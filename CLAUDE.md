@@ -1,0 +1,31 @@
+# classroom — 2027학년도 교과 수업 운영 사이트
+
+교사 1인이 운영하는 수업 관리 사이트. 수업자료 게시판 · 연습문제 게시판 · 학습 포트폴리오 · 수행평가(시트 엔진) · 개별코드 로그인 · AI 질답(Haiku).
+기획 원문(단일 진실): https://claude.ai/artifact/DsQAdzD4J55TcxKQegP7cg (탭 1 개요, 탭 2 구현 기획서, 탭 3 디자인, 탭 4 운영). 요약본은 ARCHITECTURE.md, 결정 근거는 docs/decisions/.
+
+## 스택 (바꾸지 말 것)
+TypeScript · Next.js(App Router) · PostgreSQL 16 + Prisma · pg-boss · Caddy · Tailwind + shadcn/ui · TanStack Table(자체 유형 그리드) · ExcelJS · KaTeX · PDF.js · LibreOffice headless(워커) · @anthropic-ai/sdk · Vitest + Playwright · Docker Compose.
+
+## 명령
+pnpm dev · pnpm test · pnpm e2e · pnpm db:migrate · pnpm lint · docker compose up -d
+
+## 절대 규칙
+1. 모든 API 라우트의 첫 줄은 `requireStudent(courseId)` 또는 `requireTeacher(courseId)`. 예외 없음.
+2. `sheet_entries` · `entry_attachments` · `ai_threads` · `cell_notes` 조회는 반드시 `where: { student_id: session.studentId }`(학생) 또는 담당 강좌 검사(교사)를 포함.
+3. 시간대 검사는 `access.isOpen(courseId, tab, now)`만 사용. 직접 시각 비교 금지. 서버 시각 Asia/Seoul.
+4. 교사는 학생 입력 셀을 수정할 수 없다(서버 403). 교사가 쓰는 것은 `teacherOnly` 열과 `cell_notes`뿐.
+5. 개별코드 평문은 발급 직후 응답에만 존재. DB에는 Argon2id 해시만. remember 토큰은 selector+validator(해시) 방식, 코드 자체는 어디에도 저장 안 함.
+6. Anthropic API 키는 서버 환경변수에만. 모델은 Haiku 5.5 고정, 학생당 일일 30회, 월 예산 $90, 일일 전체 상한 = 남은 예산 ÷ 남은 수업일.
+7. 영상은 서버에 올리지 않는다. 유튜브(일부 공개)·Vimeo 링크 임베드(youtube-nocookie, rel=0). ffmpeg 경로는 예비(기본 비활성).
+8. 스키마·API·모듈 경계를 바꿔야 하면 코드 전에 ARCHITECTURE.md와 docs/decisions/에 ADR을 먼저 쓰고 PR에 링크.
+9. PR에는 테스트 포함. E2E는 iPad(1024×768)·크롬북(1366×768) 뷰포트 둘 다 통과.
+10. 같은 버그가 두 번째 보고되면 수정 전에 재현 테스트부터 작성. 추측 수정 반복 금지. 반복 수정으로 남은 죽은 코드는 PR 단위로 정리.
+11. 색·간격은 tailwind.config의 토큰만 사용(ARCHITECTURE.md 디자인 토큰). hex 직접 쓰기 금지.
+
+## 작업 방식
+- 메인 세션: Opus. 구현은 `implementer`(Sonnet) 서브에이전트, 반복·정리 작업은 `helper`(Haiku) 서브에이전트에 위임. 이슈 하나 = 브랜치 하나 = PR 하나.
+- 단계 순서와 관문: docs/PLAN.md. 관문을 통과하기 전에 다음 단계 착수 금지.
+- 컨텍스트가 커지면 단계 경계에서 /clear. 큰 파일 읽기는 서브에이전트에게.
+
+## 디렉터리
+src/app/(student) 학생 화면 · src/app/admin 교사 화면 · src/app/api API · src/modules/{auth,courses,materials,problems,sheets,access,ai,audit} · src/components · src/lib · worker/ · prisma/ · tests/{unit,e2e} · scripts/

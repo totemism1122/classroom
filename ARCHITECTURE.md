@@ -1,0 +1,50 @@
+# ARCHITECTURE
+
+기획서 탭 2의 요약. 상세는 원문 참조. 충돌 시 원문이 우선하되, 원문을 고친 뒤 이 파일도 같은 PR에서 고친다.
+
+## 1. 구성
+VPS 1대(국내 리전, 2vCPU·4GB·80GB) · Docker Compose 4컨테이너: caddy(HTTPS, 업로드 2GB 제한) · app(Next.js 화면+API) · db(PostgreSQL 16) · worker(Node + LibreOffice headless; ffmpeg 예비). 외부 호출은 Claude API(서버 전용)뿐. 영상은 외부 링크 임베드.
+파일 변환은 pg-boss 큐 → worker → 파일 볼륨 + DB 상태.
+
+## 2. 역할
+학생: 개별코드 로그인, 소속 강좌 자료·문항 열람, 본인 포트폴리오·수행평가 작성(오픈 시간 내), AI 질문.
+교사(owner): 전부. 보조교사(assistant, 2학년도 이후): 열람·채점만. 교사 계정은 비밀번호+TOTP, 자동 로그인 없음.
+
+## 3. 데이터 모델 (소유자 = student_id)
+teachers · school_years · courses(year, subject, grade, class_no, teacher) · students(course_id, number, name nullable, code_hash, status) · sessions · remember_tokens(selector, validator_hash, device_label, expires_at, hard_expires_at, revoked_at; 학생당 3) · materials · material_files(kind: pdf·hwp·docx·xlsx·video_link·gdoc_link·video·other, external_url, preview_path, status) · units · problems(difficulty low·mid·high, body_md, answer_md, solution_md) · problem_views · sheet_templates(mode: assessment 기본·portfolio, schema_json, version) · sheet_entries(template, student, data_json, status empty·draft·submitted·graded, score) · sheet_entry_versions(최근 50) · entry_attachments · cell_notes(entry, cell_ref, teacher, body) · access_windows(weekday, starts, ends) · access_overrides(on_date, mode) · manual_opens(until) · ai_settings(course: enabled, daily_limit_per_student=30, extra_prompt; 전역: monthly_budget_usd=90, school_days_json) · ai_threads · ai_messages(tokens, cost_usd) · audit_log · jobs(pg-boss).
+
+### 시트 템플릿 schema_json
+```json
+{ "version": 1, "mode": "assessment", "layout": "rows", "rowMode": "fixed", "rowCount": 5,
+  "columns": [
+    { "key": "date", "label": "날짜", "type": "date", "width": 110 },
+    { "key": "problem", "label": "문항", "type": "problem_ref", "width": 260 },
+    { "key": "attempt", "label": "나의 풀이", "type": "long_text", "width": 320, "required": true },
+    { "key": "result", "label": "결과", "type": "select", "options": ["정답", "오답", "미완"] },
+    { "key": "photo", "label": "풀이 사진", "type": "image", "maxCount": 1 },
+    { "key": "score", "label": "점수", "type": "number", "teacherOnly": true, "min": 0, "max": 10 },
+    { "key": "feedback", "label": "교사 의견", "type": "long_text", "teacherOnly": true } ],
+  "export": { "sheetName": "수행평가", "includeTeacherColumns": true } }
+```
+type: text · long_text · number · date · select · checkbox · image · problem_ref · (formula 2학기). mode=portfolio면 problem_ref·AI 패널·제출 없는 누적 작성이 켜지고 학생 화면 포트폴리오 탭에 노출. 열 삭제는 숨김 처리(데이터 보존), 템플릿 수정 시 version 증가·key 기준 병합.
+
+## 4. 모듈 요약
+- auth: 코드 8자(대문자+숫자, 0·O·1·I·L 제외) CSPRNG → Argon2id. 세션 쿠키 HttpOnly·Secure·SameSite=Lax 12h. 실패 5회/15분 잠금. 재발급 시 구 코드·세션·remember 토큰 전부 폐기. remember: 30일, 사용 시 validator 회전, 절대 만료 90일, 구 validator 재사용 = 도난 → 전체 폐기 + 교사 알림. 강좌별 ON/OFF.
+- courses: 명단 업로드(번호·이름) 또는 인원 수만으로 번호 슬롯 선발급 → 출석부 확정 후 번호로 이름 매칭(코드 불변). 강좌 배정·이동은 명단에서 교사가.
+- materials: 업로드(pdf·hwp·docx·xlsx, 50MB) → 변환 큐(docx·xlsx→pdf). hwp는 다운로드 + 교사 pdf 병행 안내. gdoc_link: 문서 ID 추출 → /preview iframe, 공개 설정 HEAD 검사. video_link: 유튜브·Vimeo ID → 임베드. 파일 응답은 소속 검사 후 Range 스트리밍.
+- problems: 소단원 × 난이도 4~5문항, 마크다운+KaTeX+그림. 캡처 억제: user-select none, 우클릭·복사·인쇄 차단, visibilitychange 흐림, 반투명 워터마크(번호·이름·시각, 10%), 1문항씩 표시, 그림은 canvas, 열람 로그.
+- sheets: 템플릿 편집기(열·유형·옵션·필수·teacherOnly·행 모드·미리보기·버전·복제), 학생 그리드(열 머리글 고정, 유형별 입력기, 활성 셀 상단 스크롤), 자동 저장 2초/셀 이탈(PATCH 변경 셀만, If-Match 버전, 409 병합), IndexedDB 오프라인 보관, 제출(assessment만), xlsx 내보내기(템플릿당 시트 1장 또는 학생별, 교사 열 포함 옵션, 이미지는 링크+zip, 메모는 셀 주석), problem_ref 모달.
+- access: isOpen = manual_opens 유효 → open; overrides 해당일 → 그 값; 아니면 access_windows. 종료 1분 전 경고, 종료 시 마지막 저장 보존.
+- 열람 모드: 교사가 명단에서 학생 클릭 → 학생 화면과 같은 컴포넌트를 viewer=teacher로. teacherOnly 열만 편집, 학생 셀은 cell_notes만. 집계 보기(학생×열, 정렬·필터·일괄 점수·xlsx).
+- ai: POST /api/ai/ask → 세션·오픈·학생 일일 30회·일일 전체 상한·월 예산 검사 → 시스템 프롬프트(고정 지침+교사 지침, 캐시) + 문항·답안·최근 4턴 → Haiku 5.5 스트리밍(SSE) → ai_messages 기록. 지침: 정답·최종 수치 금지, 맞는 부분 짚고 다음 한 걸음만 질문, 과목 외 거절, 한국어 3~5문장. 80%에서 교사 알림, 100% 자동 OFF. 이름·번호는 전송하지 않음.
+
+## 5. API (전부 /api, 오류 {error:{code,message}}, S=학생 본인, T=담당 교사, ⏱=시간대 검사)
+POST auth/student · POST auth/teacher, auth/teacher/totp · POST auth/logout · GET me · GET courses/:id/materials · GET files/:id · admin/materials CRUD(T) · GET courses/:id/units, units/:id/problems · POST problems/:id/view(S) · admin/units, admin/problems CRUD(T) · GET courses/:id/templates · GET entries/mine ⏱(S) · PATCH entries/:id ⏱(S·T) · POST entries/:id/submit ⏱(S) · POST entries/:id/attachments ⏱ · POST entries/:id/notes(T) · GET admin/templates/:id/entries(T) · GET admin/templates/:id/export.xlsx(T) · admin/templates CRUD(T) · admin/courses, admin/students CRUD + POST admin/students/:id/reissue(T) · admin/access CRUD(T) · GET access/:courseId · POST ai/ask ⏱(S) · GET ai/threads/mine(S) · admin/ai/settings/:courseId, admin/ai/threads(T) · GET admin/audit(T) · GET health.
+
+## 6. 디자인 토큰
+접이식 좌측 사이드바(펼침 240px·접힘 64px 레일, 상태 기억, 그리드 진입 시 자동 접기, ≤767px는 햄버거 서랍). 분기점 768·1024.
+색: 바탕 #FFFFFF · 보조 바탕 #F5F7FB · 선 #D5DBEA · 진한 선 #B9C3DB · 글 #1F2328 · 보조 글 #5B6168 · 강조 #115E59(hover #0F766E, 연한 배경 #E6F4F1) · 성공 #15803D · 경고 #B45309 · 오류 #B91C1C.
+글꼴 Pretendard 자체 호스팅, 본문 16/1.6, 셀 15, 머리글 13/600, 코드 JetBrains Mono. 간격 4px 배수, 터치 44px, 행 44px, 모서리 8px. 다크 모드 미지원(토큰만 분리). 아이콘 Lucide, 글자 병기.
+
+## 7. 보안 점검표 (1단계 관문)
+타 학생 데이터 403 · 타 강좌 403 · 시간 외 423 · admin 라우트 학생 403/무세션 401 · 코드 6회 실패 429 · 재발급 후 구 코드 불가 · 쿠키 속성 · 업로드 화이트리스트·경로 조작·용량 · 마크다운 sanitize · 비밀은 .env만(gitleaks) · DB 포트 비노출 · 백업 암호화 · 감사 로그 · npm audit · 개인정보 컬럼 최소.
