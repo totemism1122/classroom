@@ -10,3 +10,4 @@ next-env.d.ts
 worker/dist
 src/generated
 .pnpm-store
+.seed-codes.json
