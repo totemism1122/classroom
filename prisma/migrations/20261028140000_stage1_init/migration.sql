@@ -168,6 +168,12 @@ CREATE UNIQUE INDEX "login_attempts_key_key" ON "login_attempts"("key");
 CREATE INDEX "notifications_teacher_id_read_at_idx" ON "notifications"("teacher_id", "read_at");
 
 -- CreateIndex
+CREATE INDEX "notifications_student_id_idx" ON "notifications"("student_id");
+
+-- CreateIndex
+CREATE INDEX "notifications_course_id_idx" ON "notifications"("course_id");
+
+-- CreateIndex
 CREATE INDEX "audit_log_course_id_created_at_idx" ON "audit_log"("course_id", "created_at");
 
 -- AddForeignKey
@@ -177,7 +183,7 @@ ALTER TABLE "courses" ADD CONSTRAINT "courses_school_year_id_fkey" FOREIGN KEY (
 ALTER TABLE "courses" ADD CONSTRAINT "courses_teacher_id_fkey" FOREIGN KEY ("teacher_id") REFERENCES "teachers"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
 
 -- AddForeignKey
-ALTER TABLE "students" ADD CONSTRAINT "students_course_id_fkey" FOREIGN KEY ("course_id") REFERENCES "courses"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+ALTER TABLE "students" ADD CONSTRAINT "students_course_id_fkey" FOREIGN KEY ("course_id") REFERENCES "courses"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
 
 -- AddForeignKey
 ALTER TABLE "sessions" ADD CONSTRAINT "sessions_student_id_fkey" FOREIGN KEY ("student_id") REFERENCES "students"("id") ON DELETE CASCADE ON UPDATE CASCADE;
@@ -197,9 +203,24 @@ ALTER TABLE "notifications" ADD CONSTRAINT "notifications_course_id_fkey" FOREIG
 -- AddForeignKey
 ALTER TABLE "notifications" ADD CONSTRAINT "notifications_student_id_fkey" FOREIGN KEY ("student_id") REFERENCES "students"("id") ON DELETE SET NULL ON UPDATE CASCADE;
 
--- AddForeignKey
-ALTER TABLE "audit_log" ADD CONSTRAINT "audit_log_course_id_fkey" FOREIGN KEY ("course_id") REFERENCES "courses"("id") ON DELETE SET NULL ON UPDATE CASCADE;
-
--- AddCheck: 세션은 학생 세션 또는 교사 세션 중 정확히 하나 (Prisma 스키마로는 표현 불가)
+-- AddCheck: Prisma 스키마로 표현할 수 없는 제약 (ADR 0009)
+-- 세션은 학생 세션 또는 교사 세션 중 정확히 하나
 ALTER TABLE "sessions" ADD CONSTRAINT "sessions_owner_exactly_one"
   CHECK (("student_id" IS NULL) <> ("teacher_id" IS NULL));
+-- TOTP 전 단계(mfa_pending)는 교사 세션에만 있다
+ALTER TABLE "sessions" ADD CONSTRAINT "sessions_mfa_requires_teacher"
+  CHECK (NOT "mfa_pending" OR "teacher_id" IS NOT NULL);
+ALTER TABLE "school_years" ADD CONSTRAINT "school_years_starts_before_ends"
+  CHECK ("starts_on" < "ends_on");
+ALTER TABLE "students" ADD CONSTRAINT "students_number_positive"
+  CHECK ("number" > 0);
+ALTER TABLE "courses" ADD CONSTRAINT "courses_grade_positive"
+  CHECK ("grade" > 0);
+ALTER TABLE "courses" ADD CONSTRAINT "courses_class_no_positive"
+  CHECK ("class_no" > 0);
+ALTER TABLE "remember_tokens" ADD CONSTRAINT "remember_tokens_expiry_order"
+  CHECK ("expires_at" <= "hard_expires_at");
+ALTER TABLE "login_attempts" ADD CONSTRAINT "login_attempts_fail_count_nonneg"
+  CHECK ("fail_count" >= 0);
+ALTER TABLE "teachers" ADD CONSTRAINT "teachers_email_lowercase"
+  CHECK ("email" = lower("email"));

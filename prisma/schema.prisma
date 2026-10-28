@@ -1,5 +1,6 @@
 // 1단계 테이블만 둔다 (ADR 0009). 2~4단계는 각자 마이그레이션을 추가한다.
 // 테이블·열 이름은 snake_case, 시각은 timestamptz, id는 DB가 만드는 uuid.
+// Prisma가 표현하지 못하는 CHECK 제약은 마이그레이션 SQL 끝에 있다(이름이 xxx_yyy 꼴로 테스트와 1:1).
 generator client {
   provider = "prisma-client"
   output   = "../src/generated/prisma"
@@ -74,7 +75,6 @@ model Course {
   teacher       Teacher        @relation(fields: [teacherId], references: [id])
   students      Student[]
   notifications Notification[]
-  auditLogs     AuditLog[]
 
   @@unique([schoolYearId, subject, grade, classNo])
   @@index([teacherId])
@@ -93,7 +93,7 @@ model Student {
   codeIssuedAt DateTime      @map("code_issued_at") @db.Timestamptz(3)
   status       StudentStatus @default(active)
 
-  course         Course          @relation(fields: [courseId], references: [id], onDelete: Cascade)
+  course         Course          @relation(fields: [courseId], references: [id], onDelete: Restrict)
   sessions       Session[]
   rememberTokens RememberToken[]
   notifications  Notification[]
@@ -102,7 +102,8 @@ model Student {
   @@map("students")
 }
 
-// student_id·teacher_id 중 정확히 하나만 값을 가진다: 마이그레이션 SQL의 CHECK(sessions_owner_exactly_one).
+// student_id·teacher_id 중 정확히 하나만 값을 가진다(CHECK sessions_owner_exactly_one).
+// mfa_pending은 교사 세션에서만 true일 수 있다(CHECK sessions_mfa_requires_teacher).
 model Session {
   id         String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   /// SHA-256(원 토큰). 원 토큰은 쿠키에만 있다.
@@ -169,6 +170,8 @@ model Notification {
   student Student? @relation(fields: [studentId], references: [id], onDelete: SetNull)
 
   @@index([teacherId, readAt])
+  @@index([studentId])
+  @@index([courseId])
   @@map("notifications")
 }
 
@@ -179,12 +182,11 @@ model AuditLog {
   actorType ActorType @map("actor_type")
   /// student·teacher의 id. system이면 null
   actorId   String?   @map("actor_id") @db.Uuid
+  /// FK 없음: 참조 대상이 지워져도 기록은 불변이다 (ADR 0009)
   courseId  String?   @map("course_id") @db.Uuid
   action    String
   target    String?
   meta      Json?
-
-  course Course? @relation(fields: [courseId], references: [id], onDelete: SetNull)
 
   @@index([courseId, createdAt])
   @@map("audit_log")

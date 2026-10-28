@@ -140,4 +140,118 @@ describe("제약", () => {
     await expect(db.session.create({ data: { ...sessionBase(), studentId: s.id } })).resolves.toBeTruthy();
     await expect(db.session.create({ data: { ...sessionBase(), teacherId: ids.teacherId! } })).resolves.toBeTruthy();
   });
+
+  it("students → courses는 RESTRICT: 학생이 있는 강좌 삭제는 실패하고 학생이 없으면 삭제된다", async () => {
+    const course = await db.course.create({
+      data: { schoolYearId: ids.yearId!, teacherId: ids.teacherId!, subject: "과학", grade: 1, classNo: 9 },
+    });
+    await db.student.create({ data: { courseId: course.id, number: 1, codeHash: "hash-restrict", codeIssuedAt: new Date() } });
+    await expect(db.course.delete({ where: { id: course.id } })).rejects.toMatchObject({ code: "P2003" });
+    expect(await db.student.count({ where: { courseId: course.id } })).toBe(1);
+
+    await db.student.deleteMany({ where: { courseId: course.id } });
+    await expect(db.course.delete({ where: { id: course.id } })).resolves.toBeTruthy();
+  });
+
+  it("audit_log는 FK가 없다: 존재하지 않는 course_id도 uuid로 보존된다", async () => {
+    const fks = await db.$queryRaw<{ n: bigint }[]>`
+      SELECT count(*) AS n FROM information_schema.table_constraints
+      WHERE table_schema = 'public' AND table_name = 'audit_log' AND constraint_type = 'FOREIGN KEY'`;
+    expect(Number(fks[0].n)).toBe(0);
+
+    const courseId = "00000000-0000-4000-8000-000000000001";
+    const row = await db.auditLog.create({ data: { actorType: "system", courseId, action: "test.no-fk" } });
+    expect(row.courseId).toBe(courseId);
+    await db.auditLog.delete({ where: { id: row.id } });
+  });
+
+  it("notifications에는 student_id, course_id 색인이 있다", async () => {
+    const rows = await db.$queryRaw<{ indexdef: string }[]>`
+      SELECT indexdef FROM pg_indexes WHERE schemaname = 'public' AND tablename = 'notifications'`;
+    const defs = rows.map((r) => r.indexdef);
+    expect(defs.some((d) => /(student_id)/.test(d))).toBe(true);
+    expect(defs.some((d) => /(course_id)/.test(d))).toBe(true);
+  });
+
+  describe("CHECK 제약 (ADR 0009)", () => {
+    const day = (iso: string) => new Date(iso);
+    const base = () => ({ tokenHash: `token-${Math.random()}`, expiresAt: new Date(Date.now() + 3_600_000) });
+
+    afterEach(async () => {
+      await db.schoolYear.deleteMany({ where: { year: { in: [2096, 2097] } } });
+      await db.loginAttempt.deleteMany({ where: { key: { startsWith: "check-" } } });
+      await db.teacher.deleteMany({ where: { email: { contains: "check-" } } });
+    });
+
+    it("school_years: starts_on < ends_on (같거나 거꾸로면 실패)", async () => {
+      await expect(
+        db.schoolYear.create({ data: { year: 2097, startsOn: day("2097-03-02"), endsOn: day("2097-03-02") } }),
+      ).rejects.toThrow(/school_years_starts_before_ends/);
+      await expect(
+        db.schoolYear.create({ data: { year: 2097, startsOn: day("2097-03-03"), endsOn: day("2097-03-02") } }),
+      ).rejects.toThrow(/school_years_starts_before_ends/);
+      await expect(
+        db.schoolYear.create({ data: { year: 2096, startsOn: day("2096-03-02"), endsOn: day("2097-02-28") } }),
+      ).resolves.toBeTruthy();
+    });
+
+    it("students.number > 0", async () => {
+      await expect(db.student.create({ data: student(0, "hash-n0") })).rejects.toThrow(/students_number_positive/);
+      await expect(db.student.create({ data: student(-1, "hash-n-1") })).rejects.toThrow(/students_number_positive/);
+      await expect(db.student.create({ data: student(1, "hash-n1") })).resolves.toBeTruthy();
+    });
+
+    it("courses.grade > 0, courses.class_no > 0", async () => {
+      const make = (grade: number, classNo: number) =>
+        db.course.create({ data: { schoolYearId: ids.yearId!, teacherId: ids.teacherId!, subject: "체크", grade, classNo } });
+      await expect(make(0, 1)).rejects.toThrow(/courses_grade_positive/);
+      await expect(make(1, 0)).rejects.toThrow(/courses_class_no_positive/);
+      const ok = await make(1, 1);
+      await db.course.delete({ where: { id: ok.id } });
+    });
+
+    it("remember_tokens: expires_at <= hard_expires_at", async () => {
+      const s = await db.student.create({ data: student(1, "hash-rt") });
+      const token = (selector: string, expires: string, hard: string) => ({
+        studentId: s.id,
+        selector,
+        validatorHash: "v",
+        expiresAt: day(expires),
+        hardExpiresAt: day(hard),
+      });
+      await expect(
+        db.rememberToken.create({ data: token("sel-bad", "2030-02-02T00:00:00Z", "2030-02-01T00:00:00Z") }),
+      ).rejects.toThrow(/remember_tokens_expiry_order/);
+      await expect(
+        db.rememberToken.create({ data: token("sel-eq", "2030-02-01T00:00:00Z", "2030-02-01T00:00:00Z") }),
+      ).resolves.toBeTruthy();
+    });
+
+    it("sessions: mfa_pending이면 교사 세션이어야 한다", async () => {
+      const s = await db.student.create({ data: student(1, "hash-mfa") });
+      await expect(db.session.create({ data: { ...base(), studentId: s.id, mfaPending: true } })).rejects.toThrow(
+        /sessions_mfa_requires_teacher/,
+      );
+      await expect(
+        db.session.create({ data: { ...base(), teacherId: ids.teacherId!, mfaPending: true } }),
+      ).resolves.toBeTruthy();
+    });
+
+    it("login_attempts.fail_count >= 0", async () => {
+      const row = (key: string, failCount: number) => ({ key, failCount, windowStartedAt: new Date() });
+      await expect(db.loginAttempt.create({ data: row("check-neg", -1) })).rejects.toThrow(
+        /login_attempts_fail_count_nonneg/,
+      );
+      await expect(db.loginAttempt.create({ data: row("check-zero", 0) })).resolves.toBeTruthy();
+    });
+
+    it("teachers.email은 소문자만", async () => {
+      await expect(
+        db.teacher.create({ data: { email: "Check-Upper@example.test", passwordHash: "x" } }),
+      ).rejects.toThrow(/teachers_email_lowercase/);
+      await expect(
+        db.teacher.create({ data: { email: "check-lower@example.test", passwordHash: "x" } }),
+      ).resolves.toBeTruthy();
+    });
+  });
 });
