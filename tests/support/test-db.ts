@@ -4,9 +4,9 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import EmbeddedPostgres from "embedded-postgres";
+import { DB_NAME, testDbUrl } from "./test-db-url";
 
 const root = join(import.meta.dirname, "..", "..");
-const DB_NAME = "classroom_test";
 
 function freePort(): Promise<number> {
   return new Promise((resolve, reject) => {
@@ -21,11 +21,15 @@ function freePort(): Promise<number> {
 
 const isWindows = process.platform === "win32";
 
+export type TestDb = { url: string; stop: () => Promise<void> };
+
 // 임시 PostgreSQL 16을 띄우고 마이그레이션을 적용한다. 실패해도 서버 종료와 임시 폴더 삭제를 보장한다.
-export default async function setup() {
+// port를 주면 그 포트를 쓴다(E2E: 앱 서버가 시작할 때 주소를 알아야 하므로 고정 포트). 없으면 빈 포트.
+export async function startTestDb(options: { port?: number } = {}): Promise<TestDb> {
   const dir = mkdtempSync(join(tmpdir(), "classroom-pg-"));
   let pg: EmbeddedPostgres | undefined;
   let startRequested = false;
+  let url = "";
 
   const cleanup = async () => {
     if (pg && startRequested) await pg.stop().catch(() => {});
@@ -33,7 +37,7 @@ export default async function setup() {
   };
 
   try {
-    const port = await freePort();
+    const port = options.port ?? (await freePort());
     pg = new EmbeddedPostgres({
       databaseDir: join(dir, "data"),
       port,
@@ -65,8 +69,7 @@ export default async function setup() {
       await pg.createDatabase(DB_NAME);
     }
 
-    const url = `postgresql://postgres:password@127.0.0.1:${port}/${DB_NAME}`;
-    process.env.DATABASE_URL = url;
+    url = testDbUrl(port);
     execFileSync(process.execPath, [join(root, "node_modules", "prisma", "build", "index.js"), "migrate", "deploy"], {
       cwd: root,
       env: { ...process.env, DATABASE_URL: url },
@@ -77,5 +80,5 @@ export default async function setup() {
     throw error;
   }
 
-  return cleanup;
+  return { url, stop: cleanup };
 }
