@@ -1,4 +1,5 @@
-// 모델은 1단계(마이그레이션)에서 추가한다.
+// 1단계 테이블만 둔다 (ADR 0009). 2~4단계는 각자 마이그레이션을 추가한다.
+// 테이블·열 이름은 snake_case, 시각은 timestamptz, id는 DB가 만드는 uuid.
 generator client {
   provider = "prisma-client"
   output   = "../src/generated/prisma"
@@ -6,4 +7,185 @@ generator client {
 
 datasource db {
   provider = "postgresql"
+}
+
+enum TeacherRole {
+  owner
+  assistant
+
+  @@map("teacher_role")
+}
+
+enum StudentStatus {
+  active
+  inactive
+
+  @@map("student_status")
+}
+
+enum ActorType {
+  student
+  teacher
+  system
+
+  @@map("actor_type")
+}
+
+model Teacher {
+  id            String      @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  email         String      @unique
+  passwordHash  String      @map("password_hash")
+  /// AES-256-GCM 암호문. 키는 .env의 TOTP_ENC_KEY (이슈 #6에서 사용)
+  totpSecretEnc String?     @map("totp_secret_enc")
+  totpEnabledAt DateTime?   @map("totp_enabled_at") @db.Timestamptz(3)
+  role          TeacherRole @default(owner)
+
+  courses       Course[]
+  sessions      Session[]
+  notifications Notification[]
+
+  @@map("teachers")
+}
+
+model SchoolYear {
+  id       String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  year     Int      @unique
+  startsOn DateTime @map("starts_on") @db.Date
+  endsOn   DateTime @map("ends_on") @db.Date
+  /// 학년도 종료 시 읽기 전용
+  readOnly Boolean  @default(false) @map("read_only")
+
+  courses Course[]
+
+  @@map("school_years")
+}
+
+model Course {
+  id              String  @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  schoolYearId    String  @map("school_year_id") @db.Uuid
+  teacherId       String  @map("teacher_id") @db.Uuid
+  subject         String
+  grade           Int
+  classNo         Int     @map("class_no")
+  /// ADR 0006: 강좌별 자동 로그인 ON/OFF
+  rememberEnabled Boolean @default(false) @map("remember_enabled")
+
+  schoolYear    SchoolYear     @relation(fields: [schoolYearId], references: [id])
+  teacher       Teacher        @relation(fields: [teacherId], references: [id])
+  students      Student[]
+  notifications Notification[]
+  auditLogs     AuditLog[]
+
+  @@unique([schoolYearId, subject, grade, classNo])
+  @@index([teacherId])
+  @@map("courses")
+}
+
+// 번호·이름 외 개인정보 열을 두지 않는다 (ARCHITECTURE 7절).
+model Student {
+  id           String        @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  courseId     String        @map("course_id") @db.Uuid
+  number       Int
+  /// ADR 0007: 출석부 확정 전에는 null
+  name         String?
+  /// ADR 0008: Argon2id(code, 고정 salt, CODE_PEPPER). 평문 코드는 저장하지 않는다.
+  codeHash     String        @unique @map("code_hash")
+  codeIssuedAt DateTime      @map("code_issued_at") @db.Timestamptz(3)
+  status       StudentStatus @default(active)
+
+  course         Course          @relation(fields: [courseId], references: [id], onDelete: Cascade)
+  sessions       Session[]
+  rememberTokens RememberToken[]
+  notifications  Notification[]
+
+  @@unique([courseId, number])
+  @@map("students")
+}
+
+// student_id·teacher_id 중 정확히 하나만 값을 가진다: 마이그레이션 SQL의 CHECK(sessions_owner_exactly_one).
+model Session {
+  id         String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  /// SHA-256(원 토큰). 원 토큰은 쿠키에만 있다.
+  tokenHash  String    @unique @map("token_hash")
+  studentId  String?   @map("student_id") @db.Uuid
+  teacherId  String?   @map("teacher_id") @db.Uuid
+  /// 교사: 비밀번호 통과 후 TOTP 전 단계
+  mfaPending Boolean   @default(false) @map("mfa_pending")
+  expiresAt  DateTime  @map("expires_at") @db.Timestamptz(3)
+  lastSeenAt DateTime  @default(now()) @map("last_seen_at") @db.Timestamptz(3)
+  revokedAt  DateTime? @map("revoked_at") @db.Timestamptz(3)
+
+  student Student? @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  teacher Teacher? @relation(fields: [teacherId], references: [id], onDelete: Cascade)
+
+  @@index([studentId])
+  @@index([teacherId])
+  @@map("sessions")
+}
+
+model RememberToken {
+  id                String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  studentId         String    @map("student_id") @db.Uuid
+  selector          String    @unique
+  validatorHash     String    @map("validator_hash")
+  /// 회전 직전 값. 이것이 다시 제시되면 도난으로 본다.
+  prevValidatorHash String?   @map("prev_validator_hash")
+  deviceLabel       String?   @map("device_label")
+  lastUsedAt        DateTime? @map("last_used_at") @db.Timestamptz(3)
+  expiresAt         DateTime  @map("expires_at") @db.Timestamptz(3)
+  hardExpiresAt     DateTime  @map("hard_expires_at") @db.Timestamptz(3)
+  revokedAt         DateTime? @map("revoked_at") @db.Timestamptz(3)
+
+  student Student @relation(fields: [studentId], references: [id], onDelete: Cascade)
+
+  @@index([studentId])
+  @@map("remember_tokens")
+}
+
+model LoginAttempt {
+  id              String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  /// 해시한 rate limit 키 (IP·코드 등 원본은 저장하지 않는다)
+  key             String    @unique
+  failCount       Int       @default(0) @map("fail_count")
+  windowStartedAt DateTime  @map("window_started_at") @db.Timestamptz(3)
+  lockedUntil     DateTime? @map("locked_until") @db.Timestamptz(3)
+
+  @@map("login_attempts")
+}
+
+model Notification {
+  id        String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  teacherId String    @map("teacher_id") @db.Uuid
+  courseId  String?   @map("course_id") @db.Uuid
+  studentId String?   @map("student_id") @db.Uuid
+  /// 예: remember_theft · duplicate_session · ai_budget
+  kind      String
+  body      String
+  createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  readAt    DateTime? @map("read_at") @db.Timestamptz(3)
+
+  teacher Teacher  @relation(fields: [teacherId], references: [id], onDelete: Cascade)
+  course  Course?  @relation(fields: [courseId], references: [id], onDelete: SetNull)
+  student Student? @relation(fields: [studentId], references: [id], onDelete: SetNull)
+
+  @@index([teacherId, readAt])
+  @@map("notifications")
+}
+
+// IP는 저장하지 않는다.
+model AuditLog {
+  id        String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  actorType ActorType @map("actor_type")
+  /// student·teacher의 id. system이면 null
+  actorId   String?   @map("actor_id") @db.Uuid
+  courseId  String?   @map("course_id") @db.Uuid
+  action    String
+  target    String?
+  meta      Json?
+
+  course Course? @relation(fields: [courseId], references: [id], onDelete: SetNull)
+
+  @@index([courseId, createdAt])
+  @@map("audit_log")
 }
