@@ -20,3 +20,4 @@ Dockerfile
 worker/Dockerfile
 docker-compose.yml
 .dockerignore
+.seed-codes.json
