@@ -19,51 +19,62 @@ function freePort(): Promise<number> {
   });
 }
 
-// 임시 PostgreSQL 16을 띄우고 마이그레이션을 적용한다. 로컬(Windows)과 CI(ubuntu)가 같은 경로를 쓴다.
+const isWindows = process.platform === "win32";
+
+// 임시 PostgreSQL 16을 띄우고 마이그레이션을 적용한다. 실패해도 서버 종료와 임시 폴더 삭제를 보장한다.
 export default async function setup() {
   const dir = mkdtempSync(join(tmpdir(), "classroom-pg-"));
-  const port = await freePort();
-  const pg = new EmbeddedPostgres({
-    databaseDir: join(dir, "data"),
-    port,
-    user: "postgres",
-    password: "password",
-    persistent: false,
-    // 한국어 Windows(cp949)에서는 initdb 후반 단계가 UTF8 클러스터 생성 중 바이트 오류로 실패한다.
-    // 클러스터는 SQL_ASCII로 만들고, 시험용 DB만 UTF8로 만든다(아래 createTestDatabase).
-    initdbFlags: ["--encoding=SQL_ASCII", "--locale=C"],
-    onLog: () => {},
-    onError: () => {},
-  });
+  let pg: EmbeddedPostgres | undefined;
+  let startRequested = false;
 
-  await pg.initialise();
-  await pg.start();
-
-  const admin = pg.getPgClient();
-  await admin.connect();
-  try {
-    await admin.query(`CREATE DATABASE ${DB_NAME} TEMPLATE template0 ENCODING 'UTF8' LC_COLLATE 'C' LC_CTYPE 'C'`);
-  } finally {
-    await admin.end();
-  }
-
-  const url = `postgresql://postgres:password@127.0.0.1:${port}/${DB_NAME}`;
-  process.env.DATABASE_URL = url;
+  const cleanup = async () => {
+    if (pg && startRequested) await pg.stop().catch(() => {});
+    rmSync(dir, { recursive: true, force: true });
+  };
 
   try {
+    const port = await freePort();
+    pg = new EmbeddedPostgres({
+      databaseDir: join(dir, "data"),
+      port,
+      user: "postgres",
+      password: "password",
+      persistent: false,
+      // 한국어 Windows(cp949)에서는 UTF8 클러스터를 initdb 하는 도중 바이트 오류로 실패한다.
+      // 그 환경에서만 클러스터를 SQL_ASCII + C 로캘로 만들고 시험용 DB만 UTF8로 만든다.
+      // 그 밖의 환경(CI의 ubuntu 등)은 운영과 같은 기본 로캘·UTF8 클러스터를 쓴다.
+      initdbFlags: isWindows ? ["--encoding=SQL_ASCII", "--locale=C"] : [],
+      onLog: () => {},
+      onError: () => {},
+    });
+
+    await pg.initialise();
+    startRequested = true;
+    await pg.start();
+
+    if (isWindows) {
+      const admin = pg.getPgClient();
+      await admin.connect();
+      try {
+        await admin.query(`CREATE DATABASE ${DB_NAME} TEMPLATE template0 ENCODING 'UTF8' LC_COLLATE 'C' LC_CTYPE 'C'`);
+      } finally {
+        await admin.end();
+      }
+    } else {
+      await pg.createDatabase(DB_NAME);
+    }
+
+    const url = `postgresql://postgres:password@127.0.0.1:${port}/${DB_NAME}`;
+    process.env.DATABASE_URL = url;
     execFileSync(process.execPath, [join(root, "node_modules", "prisma", "build", "index.js"), "migrate", "deploy"], {
       cwd: root,
       env: { ...process.env, DATABASE_URL: url },
       stdio: "pipe",
     });
   } catch (error) {
-    await pg.stop();
-    rmSync(dir, { recursive: true, force: true });
+    await cleanup();
     throw error;
   }
 
-  return async () => {
-    await pg.stop();
-    rmSync(dir, { recursive: true, force: true });
-  };
+  return cleanup;
 }
