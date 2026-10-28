@@ -35,7 +35,10 @@ export type AuditEvent = {
 const SECRET_WORDS = new Set([
   "token", "password", "passwords", "passwd", "passphrase", "secret", "secrets", "pepper", "validator", "selector",
   "totp", "otp", "cookie", "cookies", "authorization", "hash", "hashes",
+  "key", "apikey", "credential", "credentials", "pin", "pwd", "codes",
 ]);
+// code 바로 뒤에 이 단어가 오면 코드 값 자체를 담는 키로 본다: codeValue, codePlain
+const CODE_VALUE_SUFFIXES = new Set(["value", "plain"]);
 const CODE_SAFE_QUALIFIERS = new Set(["status", "error", "http", "response", "exit", "reason", "result", "country", "language", "zip", "postal"]);
 const TOKEN_LIKE = /[A-Za-z0-9_-]{43,}/;
 const MAX_DEPTH = 8;
@@ -52,6 +55,7 @@ function keyWords(key: string): string[] {
 function isSecretKey(key: string): boolean {
   const words = keyWords(key);
   if (words.some((w) => SECRET_WORDS.has(w))) return true;
+  if (words.some((w, i) => w === "code" && CODE_VALUE_SUFFIXES.has(words[i + 1]))) return true;
   const last = words.length - 1;
   return words[last] === "code" && !(last > 0 && CODE_SAFE_QUALIFIERS.has(words[last - 1]));
 }
