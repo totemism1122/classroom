@@ -1,0 +1,9 @@
+// 모델은 1단계(마이그레이션)에서 추가한다.
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}

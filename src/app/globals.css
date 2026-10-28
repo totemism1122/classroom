@@ -1,0 +1,15 @@
+@import "tailwindcss";
+@config "../../tailwind.config.ts";
+
+/* 기본 분기점(sm·xl 등)을 비우고 tailwind.config의 md·lg만 남긴다 */
+@theme {
+  --breakpoint-sm: initial;
+  --breakpoint-xl: initial;
+  --breakpoint-2xl: initial;
+}
+
+@layer base {
+  body {
+    @apply bg-bg font-sans text-body text-fg;
+  }
+}
