@@ -42,8 +42,9 @@ export default async function setup() {
       persistent: false,
       // 한국어 Windows(cp949)에서는 UTF8 클러스터를 initdb 하는 도중 바이트 오류로 실패한다.
       // 그 환경에서만 클러스터를 SQL_ASCII + C 로캘로 만들고 시험용 DB만 UTF8로 만든다.
-      // 그 밖의 환경(CI의 ubuntu 등)은 운영과 같은 기본 로캘·UTF8 클러스터를 쓴다.
-      initdbFlags: isWindows ? ["--encoding=SQL_ASCII", "--locale=C"] : [],
+      // 그 밖의 환경(CI의 ubuntu 등)은 인코딩을 UTF8로 명시하고 로캘은 실행 환경 것을 쓴다.
+      // 운영 postgres:16 이미지는 en_US.utf8이고 CI 러너는 자기 로캘이라 정렬 규칙은 다를 수 있다.
+      initdbFlags: isWindows ? ["--encoding=SQL_ASCII", "--locale=C"] : ["--encoding=UTF8"],
       onLog: () => {},
       onError: () => {},
     });

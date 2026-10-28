@@ -4,6 +4,7 @@ import { randomBytes } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { hash } from "@node-rs/argon2";
+import { parse } from "pg-connection-string";
 import { db } from "@/lib/db";
 import { generateCode, hashCode } from "@/modules/auth/code";
 
@@ -17,21 +18,26 @@ const COURSES = [
   { classNo: 3, named: false },
 ];
 
-const LOCAL_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
+const LOCAL_HOSTS = new Set(["localhost", "127.0.0.1", "::1"]);
 
 // 운영 DB에 잘못 연결해 실행하는 사고를 막는다. NODE_ENV 검사만으로는 막을 수 없다.
 function assertSafeTarget() {
   if (process.env.NODE_ENV === "production") throw new Error("NODE_ENV=production에서는 시드를 실행하지 않습니다.");
   const url = process.env.DATABASE_URL;
   if (!url) throw new Error("DATABASE_URL이 설정되어 있지 않습니다.");
-  let host: string;
+  // 실제 연결은 pg-connection-string이 해석한다. 같은 파서로 판정해야 URL 표준 파서와의 해석 차이를 악용당하지 않는다.
+  let host: string | null | undefined;
   try {
-    host = new URL(url).hostname;
+    host = parse(url).host;
   } catch {
     throw new Error("DATABASE_URL을 해석할 수 없습니다.");
   }
-  if (!LOCAL_HOSTS.has(host) && process.env.SEED_ALLOW_REMOTE !== "1") {
-    throw new Error(`DATABASE_URL 호스트(${host})가 로컬이 아닙니다. 정말 필요하면 SEED_ALLOW_REMOTE=1을 지정하세요.`);
+  // 쿼리의 host·hostaddr는 접속 대상을 덮어쓸 수 있으므로 허용 목록과 무관하게 원격으로 본다.
+  const overridesHost = /[?&](host|hostaddr)=/i.test(url);
+  if ((overridesHost || !host || !LOCAL_HOSTS.has(host)) && process.env.SEED_ALLOW_REMOTE !== "1") {
+    throw new Error(
+      `DATABASE_URL 호스트(${host ?? "미지정"}${overridesHost ? ", 쿼리에 host/hostaddr 있음" : ""})가 로컬이 아닙니다. 정말 필요하면 SEED_ALLOW_REMOTE=1을 지정하세요.`,
+    );
   }
   if (!process.env.CODE_PEPPER) throw new Error("CODE_PEPPER가 설정되어 있지 않습니다.");
 }

@@ -197,6 +197,18 @@ describe("시드", () => {
     expect(existsSync(file)).toBe(false);
   });
 
+  it.each([
+    ["?host=", "postgresql://u:p@localhost:5432/classroom?host=prod.example.test"],
+    ["?hostaddr=", "postgresql://u:p@localhost:5432/classroom?hostaddr=203.0.113.7"],
+    ["?host= 대문자", "postgresql://u:p@127.0.0.1:5432/classroom?sslmode=disable&HOST=prod.example.test"],
+  ])("로컬 호스트처럼 보여도 쿼리에 %s가 있으면 SEED_ALLOW_REMOTE=1 없이는 거부한다", (_label, url) => {
+    const file = join(workDir, "query-host.json");
+    const result = runSeed({ NODE_ENV: "development", DATABASE_URL: url }, file);
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toMatch(/SEED_ALLOW_REMOTE/);
+    expect(existsSync(file)).toBe(false);
+  });
+
   it("CODE_PEPPER가 없으면 실패한다", () => {
     const result = runSeed({ NODE_ENV: "development", CODE_PEPPER: "" }, join(workDir, "nopepper.json"));
     expect(result.status).not.toBe(0);

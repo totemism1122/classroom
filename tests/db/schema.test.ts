@@ -58,6 +58,12 @@ describe("마이그레이션 결과", () => {
     expect(bad).toEqual([]);
   });
 
+  it("시험용 DB의 인코딩은 UTF8이다 (운영과 같다)", async () => {
+    const rows = await db.$queryRaw<{ enc: string }[]>`
+      SELECT pg_encoding_to_char(encoding) AS enc FROM pg_database WHERE datname = current_database()`;
+    expect(rows[0].enc).toBe("UTF8");
+  });
+
   it("students 열은 허용 목록과 정확히 같다 (번호·이름 외 개인정보 열 없음)", async () => {
     expect(await columnsOf("students")).toEqual(STUDENT_COLUMNS);
   });
