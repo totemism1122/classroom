@@ -10,8 +10,8 @@ VPS 1대(국내 리전, 2vCPU·4GB·80GB) · Docker Compose 4컨테이너: caddy
 학생: 개별코드 로그인, 소속 강좌 자료·문항 열람, 본인 포트폴리오·수행평가 작성(오픈 시간 내), AI 질문.
 교사(owner): 전부. 보조교사(assistant, 2학년도 이후): 열람·채점만. 교사 계정은 비밀번호+TOTP, 자동 로그인 없음.
 
-## 3. 데이터 모델 (소유자 = student_id)
-teachers · school_years · courses(year, subject, grade, class_no, teacher) · students(course_id, number, name nullable, code_hash, status) · sessions · remember_tokens(selector, validator_hash, device_label, expires_at, hard_expires_at, revoked_at; 학생당 3) · materials · material_files(kind: pdf·hwp·docx·xlsx·video_link·gdoc_link·video·other, external_url, preview_path, status) · units · problems(difficulty low·mid·high, body_md, answer_md, solution_md) · problem_views · sheet_templates(mode: assessment 기본·portfolio, schema_json, version) · sheet_entries(template, student, data_json, status empty·draft·submitted·graded, score) · sheet_entry_versions(최근 50) · entry_attachments · cell_notes(entry, cell_ref, teacher, body) · access_windows(weekday, starts, ends) · access_overrides(on_date, mode) · manual_opens(until) · ai_settings(course: enabled, daily_limit_per_student=30, extra_prompt; 전역: monthly_budget_usd=90, school_days_json) · ai_threads · ai_messages(tokens, cost_usd) · audit_log · jobs(pg-boss).
+## 3. 데이터 모델 (소유자 = student_id, 단계별 마이그레이션 — 1단계 보강은 ADR 0009)
+teachers(email, password_hash, totp_secret_enc, role) · school_years(year, read_only) · courses(year, subject, grade, class_no, teacher, remember_enabled) · students(course_id, number, name nullable, code_hash unique, code_issued_at, status) · sessions(token_hash, student|teacher, mfa_pending) · remember_tokens(selector, validator_hash, prev_validator_hash, device_label, expires_at, hard_expires_at, revoked_at; 학생당 3) · login_attempts(key, fail_count, locked_until) · notifications(teacher, kind, read_at) · materials · material_files(kind: pdf·hwp·docx·xlsx·video_link·gdoc_link·video·other, external_url, preview_path, status) · units · problems(difficulty low·mid·high, body_md, answer_md, solution_md) · problem_views · sheet_templates(mode: assessment 기본·portfolio, schema_json, version) · sheet_entries(template, student, data_json, status empty·draft·submitted·graded, score) · sheet_entry_versions(최근 50) · entry_attachments · cell_notes(entry, cell_ref, teacher, body) · access_windows(weekday, starts, ends) · access_overrides(on_date, mode) · manual_opens(until) · ai_settings(course: enabled, daily_limit_per_student=30, extra_prompt; 전역: monthly_budget_usd=90, school_days_json) · ai_threads · ai_messages(tokens, cost_usd) · audit_log · jobs(pg-boss).
 
 ### 시트 템플릿 schema_json
 ```json
@@ -29,7 +29,7 @@ teachers · school_years · courses(year, subject, grade, class_no, teacher) · 
 type: text · long_text · number · date · select · checkbox · image · problem_ref · (formula 2학기). mode=portfolio면 problem_ref·AI 패널·제출 없는 누적 작성이 켜지고 학생 화면 포트폴리오 탭에 노출. 열 삭제는 숨김 처리(데이터 보존), 템플릿 수정 시 version 증가·key 기준 병합.
 
 ## 4. 모듈 요약
-- auth: 코드 8자(대문자+숫자, 0·O·1·I·L 제외) CSPRNG → Argon2id. 세션 쿠키 HttpOnly·Secure·SameSite=Lax 12h. 실패 5회/15분 잠금. 재발급 시 구 코드·세션·remember 토큰 전부 폐기. remember: 30일, 사용 시 validator 회전, 절대 만료 90일, 구 validator 재사용 = 도난 → 전체 폐기 + 교사 알림. 강좌별 ON/OFF.
+- auth: 코드 8자(대문자+숫자, 0·O·1·I·L 제외) CSPRNG → 결정적 Argon2id(고정 salt + CODE_PEPPER, code_hash 색인 조회, ADR 0008). 명단 화면에 코드 일부도 표시하지 않음. 세션 쿠키 HttpOnly·Secure·SameSite=Lax 12h. 실패 5회/15분 잠금. 재발급 시 구 코드·세션·remember 토큰 전부 폐기. remember: 30일, 사용 시 validator 회전, 절대 만료 90일, 구 validator 재사용 = 도난 → 전체 폐기 + 교사 알림. 강좌별 ON/OFF.
 - courses: 명단 업로드(번호·이름) 또는 인원 수만으로 번호 슬롯 선발급 → 출석부 확정 후 번호로 이름 매칭(코드 불변). 강좌 배정·이동은 명단에서 교사가.
 - materials: 업로드(pdf·hwp·docx·xlsx, 50MB) → 변환 큐(docx·xlsx→pdf). hwp는 다운로드 + 교사 pdf 병행 안내. gdoc_link: 문서 ID 추출 → /preview iframe, 공개 설정 HEAD 검사. video_link: 유튜브·Vimeo ID → 임베드. 파일 응답은 소속 검사 후 Range 스트리밍.
 - problems: 소단원 × 난이도 4~5문항, 마크다운+KaTeX+그림. 캡처 억제: user-select none, 우클릭·복사·인쇄 차단, visibilitychange 흐림, 반투명 워터마크(번호·이름·시각, 10%), 1문항씩 표시, 그림은 canvas, 열람 로그.
