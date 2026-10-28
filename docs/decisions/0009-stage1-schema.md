@@ -11,3 +11,4 @@
 - audit_log: actor_type(student·teacher·system), actor_id, course_id, action, target, meta(json). IP는 저장하지 않는다
 이유: 2·3단계가 병렬로 진행되므로 전체 모델을 한 번에 확정하면 뒤 단계 설계가 앞 단계 마이그레이션에 묶인다. 보강 항목은 4절 auth 동작(잠금, TOTP, remember 회전, 교사 알림)을 저장하려면 필요하다.
 결과: 2~4단계는 각자 마이그레이션을 추가한다. 시각 열은 timestamptz, 서버 시각은 Asia/Seoul.
+구현 세부(2026-10-28 보강): id는 전부 DB가 만드는 uuid. notifications·audit_log에 created_at. enum은 teacher_role·student_status·actor_type, notifications.kind는 단계마다 늘어나므로 text. audit_log.actor_id는 FK 없음(학생·교사·시스템 혼합). 삭제 정책: sessions·remember_tokens는 소유자 삭제 시 CASCADE, notifications·audit_log의 course·student 참조는 SET NULL, courses는 school_year·teacher에 RESTRICT.
