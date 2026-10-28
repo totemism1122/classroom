@@ -7,6 +7,14 @@
 2. Claude Code 세션: `/model opus`. 서브에이전트는 `.claude/agents/`(implementer=Sonnet, helper=Haiku, reviewer=Opus)
 3. 0단계 첫 이슈: Next.js + Prisma 스캐폴드, Dockerfile·worker/Dockerfile, CI. docs/PLAN.md 관문 기준.
 
+### 로컬 개발
+```
+corepack pnpm install        # pnpm 버전은 package.json packageManager에 고정
+pnpm dev                     # http://localhost:3000
+pnpm lint && pnpm typecheck && pnpm test
+```
+E2E는 `pnpm exec playwright install chromium webkit` 후 `pnpm e2e`. worker는 DB가 떠 있을 때 `pnpm worker`.
+
 ## 문서
 - CLAUDE.md: 에이전트 규칙(절대 규칙 11개)
 - ARCHITECTURE.md: 구성·데이터 모델·API·디자인 토큰·보안 점검표
