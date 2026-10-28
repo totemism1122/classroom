@@ -1,3 +1,4 @@
+import type { TeacherRole } from "@/generated/prisma/enums";
 import { db } from "@/lib/db";
 import { HttpError } from "@/lib/errors";
 import { readSessionToken } from "./request-session";
@@ -26,7 +27,8 @@ export type StudentContext = { studentId: string; courseId: string; sessionId: s
 
 export async function requireStudent(courseId?: string): Promise<StudentContext> {
   const session = await currentSession();
-  if (!session.studentId || !session.student) throw forbidden();
+  // 방어 심층화: 교사용(mfa_pending) 세션 표지가 붙은 세션은 학생 가드를 통과할 수 없다.
+  if (!session.studentId || !session.student || session.mfaPending) throw forbidden();
   if (session.student.status !== "active") throw forbidden();
   if (courseId !== undefined && courseId !== session.student.courseId) throw forbidden();
   return { studentId: session.studentId, courseId: session.student.courseId, sessionId: session.id };
@@ -34,7 +36,7 @@ export async function requireStudent(courseId?: string): Promise<StudentContext>
 
 export type TeacherContext = {
   teacherId: string;
-  role: "owner" | "assistant";
+  role: TeacherRole;
   /** 인자로 courseId를 넘겼을 때만 있다 */
   courseId?: string;
   sessionId: string;
@@ -43,11 +45,24 @@ export type TeacherContext = {
 export async function requireTeacher(courseId?: string): Promise<TeacherContext> {
   const session = await currentSession();
   // TOTP 전 단계(mfa_pending) 세션은 교사 기능을 쓸 수 없다.
-  if (!session.teacherId || !session.teacher || session.mfaPending) throw forbidden();
+  // 방어 심층화: 학생 id가 붙은 세션은 교사 가드를 통과할 수 없다.
+  if (!session.teacherId || !session.teacher || session.studentId || session.mfaPending) throw forbidden();
   if (courseId !== undefined) {
     if (!UUID.test(courseId)) throw forbidden();
     const owned = await db.course.findFirst({ where: { id: courseId, teacherId: session.teacherId }, select: { id: true } });
     if (!owned) throw forbidden();
   }
   return { teacherId: session.teacherId, role: session.teacher.role, courseId, sessionId: session.id };
+}
+
+export type MfaPendingContext = { teacherId: string; sessionId: string };
+
+/**
+ * auth/teacher/totp 전용: 비밀번호만 통과한 유효한 mfa_pending 교사 세션만 통과시킨다.
+ * 정식 교사 세션·학생 세션은 403, 무세션·만료·폐기는 401.
+ */
+export async function requireMfaPending(): Promise<MfaPendingContext> {
+  const session = await currentSession();
+  if (!session.teacherId || session.studentId || !session.mfaPending) throw forbidden();
+  return { teacherId: session.teacherId, sessionId: session.id };
 }

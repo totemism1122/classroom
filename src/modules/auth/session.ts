@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
+import type { Prisma } from "@/generated/prisma/client";
 import { db } from "@/lib/db";
 import { now } from "@/lib/time";
 
@@ -33,18 +34,24 @@ export function hashSessionToken(token: string): string {
   return createHash("sha256").update(token).digest("hex");
 }
 
-export type SessionOwner = { studentId: string } | { teacherId: string; mfaPending?: boolean };
+// 교사 세션은 mfaPending을 반드시 밝힌다(기본값 없음). createSession({ teacherId, mfaPending: false })는
+// TOTP 검증을 마친 직후의 로그인 코드와 promoteMfaSession만 부른다.
+export type SessionOwner = { studentId: string } | { teacherId: string; mfaPending: boolean };
 
 export type CreatedSession = { token: string; expiresAt: Date; maxAgeSeconds: number };
 
 /** 세션을 만든다. 반환된 token은 쿠키로만 내보내고 어디에도 저장하지 않는다(DB에는 해시만). */
-export async function createSession(owner: SessionOwner, at: Date = now()): Promise<CreatedSession> {
-  const mfaPending = "teacherId" in owner && owner.mfaPending === true;
+export async function createSession(
+  owner: SessionOwner,
+  at: Date = now(),
+  client: Pick<Prisma.TransactionClient, "session"> = db,
+): Promise<CreatedSession> {
+  const mfaPending = "teacherId" in owner && owner.mfaPending;
   const maxAgeSeconds =
     "studentId" in owner ? STUDENT_SESSION_SECONDS : mfaPending ? MFA_SESSION_SECONDS : TEACHER_SESSION_SECONDS;
   const token = generateSessionToken();
   const expiresAt = new Date(at.getTime() + maxAgeSeconds * 1000);
-  await db.session.create({
+  await client.session.create({
     data: {
       tokenHash: hashSessionToken(token),
       studentId: "studentId" in owner ? owner.studentId : null,
@@ -73,6 +80,8 @@ export async function findActiveSession(token: string, at: Date = now()) {
       teacher: { select: { role: true } },
     },
   });
+  // 세션 만료 비교다. 수업 시간대 검사(절대 규칙 3, access.isOpen)의 대상이 아니다(ADR 0011).
+  // expiresAt과 같은 순간부터 만료로 본다.
   if (!session || session.revokedAt || session.expiresAt <= at) return null;
 
   if (at.getTime() - session.lastSeenAt.getTime() >= LAST_SEEN_INTERVAL_MS) {
@@ -95,4 +104,26 @@ export async function revokeSession(token: string, at: Date = now()): Promise<nu
 export async function revokeAllForStudent(studentId: string, at: Date = now()): Promise<number> {
   const { count } = await db.session.updateMany({ where: { studentId, revokedAt: null }, data: { revokedAt: at } });
   return count;
+}
+
+/**
+ * TOTP를 통과한 교사의 mfa_pending 세션을 폐기하고 새 토큰으로 정식 세션을 발급한다.
+ * 유효한 mfa_pending 교사 세션이 아니면 null. 같은 토큰으로 두 번 승격할 수 없다(조건부 갱신이 한 번만 성공한다).
+ */
+export async function promoteMfaSession(pendingToken: string, at: Date = now()): Promise<CreatedSession | null> {
+  const pending = await db.session.findUnique({
+    where: { tokenHash: hashSessionToken(pendingToken) },
+    select: { id: true, teacherId: true, mfaPending: true, expiresAt: true, revokedAt: true },
+  });
+  if (!pending?.teacherId || !pending.mfaPending || pending.revokedAt || pending.expiresAt <= at) return null;
+  const { teacherId } = pending;
+
+  return db.$transaction(async (tx) => {
+    const { count } = await tx.session.updateMany({
+      where: { id: pending.id, mfaPending: true, revokedAt: null },
+      data: { revokedAt: at },
+    });
+    if (count !== 1) return null;
+    return createSession({ teacherId, mfaPending: false }, at, tx);
+  });
 }

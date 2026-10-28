@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { db } from "@/lib/db";
 import { HttpError } from "@/lib/errors";
-import { requireStudent, requireTeacher } from "@/modules/auth/guards";
+import { requireMfaPending, requireStudent, requireTeacher } from "@/modules/auth/guards";
 import { createSession, revokeAllForStudent, revokeSession } from "@/modules/auth/session";
 import { createWorld, destroyWorld, type World } from "./auth-fixtures";
 
@@ -130,5 +130,28 @@ describe("requireTeacher", () => {
     await asTeacher(w.teacherA.id, true);
     expect(await rejection(requireTeacher())).toMatchObject({ status: 403 });
     expect(await rejection(requireTeacher(w.courseA.id))).toMatchObject({ status: 403 });
+  });
+});
+
+describe("requireMfaPending (auth/teacher/totp용)", () => {
+  it("유효한 mfa_pending 교사 세션만 통과한다", async () => {
+    await asTeacher(w.teacherA.id, true);
+    expect(await requireMfaPending()).toMatchObject({ teacherId: w.teacherA.id });
+  });
+
+  it("정식 교사 세션과 학생 세션은 403", async () => {
+    await asTeacher(w.teacherA.id, false);
+    expect(await rejection(requireMfaPending())).toMatchObject({ status: 403 });
+    await asStudent(w.studentA1.id);
+    expect(await rejection(requireMfaPending())).toMatchObject({ status: 403 });
+  });
+
+  it("무세션·만료(10분)·폐기는 401", async () => {
+    expect(await rejection(requireMfaPending())).toMatchObject({ status: 401 });
+    await asTeacher(w.teacherA.id, true, new Date(Date.now() - 11 * 60_000));
+    expect(await rejection(requireMfaPending())).toMatchObject({ status: 401 });
+    const token = await asTeacher(w.teacherA.id, true);
+    await revokeSession(token);
+    expect(await rejection(requireMfaPending())).toMatchObject({ status: 401 });
   });
 });
