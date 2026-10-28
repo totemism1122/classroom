@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CODE_ALPHABET, CODE_LENGTH, generateCode, hashCode, isWellFormedCode, normalizeCode } from "@/modules/auth/code";
 
 const FORBIDDEN = ["0", "O", "1", "I", "L"];
-const TEST_PEPPER = "test-only-pepper-0000000000000000";
+const TEST_PEPPER = "test-only-pepper-0000000000000000"; // 33바이트
 
 describe("generateCode", () => {
   it("알파벳은 31자이고 금지 문자(0·O·1·I·L)를 포함하지 않는다", () => {
@@ -88,7 +88,7 @@ describe("hashCode (ADR 0008)", () => {
 
   it("pepper가 바뀌면 해시가 바뀐다", async () => {
     const before = await hashCode("ABCD2345");
-    vi.stubEnv("CODE_PEPPER", "another-test-pepper-1111111111111");
+    vi.stubEnv("CODE_PEPPER", "another-test-pepper-11111111111111");
     expect(await hashCode("ABCD2345")).not.toBe(before);
   });
 
@@ -97,5 +97,25 @@ describe("hashCode (ADR 0008)", () => {
     await expect(hashCode("ABCD2345")).rejects.toThrow(/CODE_PEPPER/);
     vi.stubEnv("CODE_PEPPER", undefined);
     await expect(hashCode("ABCD2345")).rejects.toThrow(/CODE_PEPPER/);
+  });
+
+  it("고정 코드 + 고정 pepper의 기대 해시가 변하지 않는다 (known-answer)", async () => {
+    // node:crypto의 argon2Sync(독립 구현)로 같은 매개변수에서 따로 계산한 값이다.
+    // 이 값이 바뀌면 기존 학생 코드가 전부 무효가 되므로 의도한 변경인지 ADR 0008과 함께 확인한다.
+    expect(await hashCode("ABCD2345")).toBe(
+      "$argon2id$v=19$m=19456,t=2,p=1$Y2xhc3Nyb29tOnN0dWRlbnQtY29kZTp2MQ$pRUM/wklh4C+qXbxL/KDsN8J/n9Gd0i5qlxaP/uE6Xg",
+    );
+  });
+
+  it("CODE_PEPPER가 32바이트 미만이면 throw, 32바이트면 통과", async () => {
+    vi.stubEnv("CODE_PEPPER", "a".repeat(31));
+    await expect(hashCode("ABCD2345")).rejects.toThrow(/32/);
+    vi.stubEnv("CODE_PEPPER", "a".repeat(32));
+    await expect(hashCode("ABCD2345")).resolves.toMatch(/^\$argon2id\$/);
+  });
+
+  it("바이트 길이로 센다 (한글 10자 = 30바이트는 거부)", async () => {
+    vi.stubEnv("CODE_PEPPER", "가".repeat(10));
+    await expect(hashCode("ABCD2345")).rejects.toThrow(/32/);
   });
 });
