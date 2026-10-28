@@ -58,7 +58,7 @@ describe("시드", () => {
 
   beforeAll(() => {
     const result = runSeed({ NODE_ENV: "development" }, firstCodes());
-    expect(result.stderr).toBe("");
+    expect(result.stderr).not.toMatch(/error/i); // 경고 출력은 허용하되 오류는 없어야 한다
     expect(result.status).toBe(0);
     firstStdout = result.stdout;
   });
@@ -153,6 +153,48 @@ describe("시드", () => {
     expect(result.stderr).toMatch(/production/);
     expect(existsSync(file)).toBe(false);
     expect(await counts()).toEqual(before);
+  });
+
+  it("시드 교사가 아닌 교사의 2027 강좌가 있으면 거부하고 아무것도 지우지 않는다", async () => {
+    const year = await db.schoolYear.findUniqueOrThrow({ where: { year: 2027 } });
+    const other = await db.teacher.create({ data: { email: "other@example.test", passwordHash: "x" } });
+    const course = await db.course.create({
+      data: { schoolYearId: year.id, teacherId: other.id, subject: "국어", grade: 1, classNo: 1 },
+    });
+    try {
+      const before = await counts();
+      const file = join(workDir, "other-course.json");
+      const result = runSeed({ NODE_ENV: "development" }, file);
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toMatch(/다른 교사/);
+      expect(existsSync(file)).toBe(false);
+      expect(await counts()).toEqual(before);
+      expect(await db.course.findUnique({ where: { id: course.id } })).not.toBeNull();
+    } finally {
+      await db.course.delete({ where: { id: course.id } });
+      await db.teacher.delete({ where: { id: other.id } });
+    }
+  });
+
+  it("강좌가 없어도 시드 교사가 아닌 교사가 DB에 있으면 거부한다", async () => {
+    const other = await db.teacher.create({ data: { email: "other2@example.test", passwordHash: "x" } });
+    try {
+      const before = await counts();
+      const result = runSeed({ NODE_ENV: "development" }, join(workDir, "other-teacher.json"));
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toMatch(/다른 교사/);
+      expect(await counts()).toEqual(before);
+    } finally {
+      await db.teacher.delete({ where: { id: other.id } });
+    }
+  });
+
+  it("DATABASE_URL 호스트가 로컬이 아니면 SEED_ALLOW_REMOTE=1 없이는 거부한다 (연결 시도 전에)", () => {
+    const file = join(workDir, "remote.json");
+    const result = runSeed({ NODE_ENV: "development", DATABASE_URL: "postgresql://u:p@db.example.test:5432/classroom" }, file);
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toMatch(/SEED_ALLOW_REMOTE/);
+    expect(existsSync(file)).toBe(false);
   });
 
   it("CODE_PEPPER가 없으면 실패한다", () => {

@@ -17,9 +17,29 @@ const COURSES = [
   { classNo: 3, named: false },
 ];
 
-function fail(message: string): never {
-  console.error(message);
-  process.exit(1);
+const LOCAL_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
+
+// 운영 DB에 잘못 연결해 실행하는 사고를 막는다. NODE_ENV 검사만으로는 막을 수 없다.
+function assertSafeTarget() {
+  if (process.env.NODE_ENV === "production") throw new Error("NODE_ENV=production에서는 시드를 실행하지 않습니다.");
+  const url = process.env.DATABASE_URL;
+  if (!url) throw new Error("DATABASE_URL이 설정되어 있지 않습니다.");
+  let host: string;
+  try {
+    host = new URL(url).hostname;
+  } catch {
+    throw new Error("DATABASE_URL을 해석할 수 없습니다.");
+  }
+  if (!LOCAL_HOSTS.has(host) && process.env.SEED_ALLOW_REMOTE !== "1") {
+    throw new Error(`DATABASE_URL 호스트(${host})가 로컬이 아닙니다. 정말 필요하면 SEED_ALLOW_REMOTE=1을 지정하세요.`);
+  }
+  if (!process.env.CODE_PEPPER) throw new Error("CODE_PEPPER가 설정되어 있지 않습니다.");
+}
+
+// 시드는 시드 교사의 데이터만 지운다. 다른 교사가 있으면 실제 데이터가 있는 DB로 보고 거부한다.
+async function assertOnlySeedTeacher(client: Pick<typeof db, "teacher">) {
+  const others = await client.teacher.count({ where: { email: { not: TEACHER_EMAIL } } });
+  if (others > 0) throw new Error(`${TEACHER_EMAIL} 외 다른 교사 ${others}명이 DB에 있어 시드를 실행하지 않습니다.`);
 }
 
 type IssuedCode = { code: string; codeHash: string };
@@ -45,9 +65,8 @@ async function issueCodes(count: number, taken: Set<string>): Promise<IssuedCode
 }
 
 async function main() {
-  if (process.env.NODE_ENV === "production") fail("NODE_ENV=production에서는 시드를 실행하지 않습니다.");
-  if (!process.env.DATABASE_URL) fail("DATABASE_URL이 설정되어 있지 않습니다.");
-  if (!process.env.CODE_PEPPER) fail("CODE_PEPPER가 설정되어 있지 않습니다.");
+  assertSafeTarget();
+  await assertOnlySeedTeacher(db);
 
   const codesPath = process.env.SEED_CODES_PATH || join(process.cwd(), ".seed-codes.json");
   const generatedPassword = process.env.SEED_TEACHER_PASSWORD ? null : randomBytes(12).toString("base64url");
@@ -65,8 +84,16 @@ async function main() {
   const issuedAt = new Date();
 
   await db.$transaction(async (tx) => {
-    await tx.course.deleteMany({ where: { schoolYear: { year: SEED_YEAR } } }); // 학생은 연쇄 삭제
-    await tx.schoolYear.deleteMany({ where: { year: SEED_YEAR } });
+    await assertOnlySeedTeacher(tx); // 트랜잭션 안에서 다시 확인한다
+    const previous = await tx.course.findMany({
+      where: { teacher: { email: TEACHER_EMAIL }, schoolYear: { year: SEED_YEAR } },
+      select: { id: true },
+    });
+    const courseIds = previous.map((c) => c.id);
+    // students → courses는 RESTRICT이므로 학생을 먼저 지운다.
+    await tx.student.deleteMany({ where: { courseId: { in: courseIds } } });
+    await tx.course.deleteMany({ where: { id: { in: courseIds } } });
+    await tx.schoolYear.deleteMany({ where: { year: SEED_YEAR, courses: { none: {} } } });
 
     const teacher = await tx.teacher.upsert({
       where: { email: TEACHER_EMAIL },
