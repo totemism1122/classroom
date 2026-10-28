@@ -1,7 +1,7 @@
 import type { Prisma } from "@/generated/prisma/client";
 import type { ActorType } from "@/generated/prisma/enums";
 import { db } from "@/lib/db";
-import { isWellFormedCode, normalizeCode } from "@/modules/auth/code";
+import { isWellFormedCode } from "@/modules/auth/code";
 
 // 감사 로그. IP는 저장하지 않는다(ADR 0009, ARCHITECTURE 7절).
 
@@ -26,8 +26,9 @@ export type AuditEvent = {
 //      그 앞 단어가 CODE_SAFE_QUALIFIERS(status, error …)면 값이 비밀이 아니므로 통과: statusCode, errorCode.
 //      code 가 앞이나 가운데에 있는 키(codeIssuedAt, codeLength)는 코드 값이 아니라 그에 관한 정보이므로 통과.
 // 2) 값. 문자열 값(중첩·배열 포함)과 target 에도 같은 검사를 한다.
-//    - 학생 코드 형식: 대문자화·공백·하이픈 제거 후 isWellFormedCode 에 맞는 문자열 전체.
-//      (8자 영단어가 우연히 맞아 거부될 수 있다. 사유 등은 짧은 문장이나 코드 이름으로 적는다.)
+//    - 학생 코드 형식: 공백·하이픈만 제거하고 대소문자는 바꾸지 않은 문자열 전체가 코드 알파벳(대문자+숫자) 8자일 때.
+//      소문자가 하나라도 있으면 통과하므로 students·teachers 같은 영단어는 걸리지 않는다.
+//      이 검사는 방어층일 뿐 비밀이 실리지 않음을 보장하지 않는다(소문자로 바꾼 코드 등은 못 잡는다).
 //    - 토큰 형식: base64url 문자(A-Za-z0-9_-)가 43자 이상 이어진 구간(세션 토큰, SHA-256 hex 포함).
 // 어느 쪽이든 오류에는 값이 아니라 키 경로만 싣는다.
 
@@ -56,7 +57,7 @@ function isSecretKey(key: string): boolean {
 }
 
 function isSecretValue(value: string): boolean {
-  return isWellFormedCode(normalizeCode(value)) || TOKEN_LIKE.test(value);
+  return isWellFormedCode(value.replace(/[\s-]+/g, "")) || TOKEN_LIKE.test(value);
 }
 
 /** meta(또는 target 문자열)에 비밀로 보이는 키·값이 있으면 throw. 오류에는 값 없이 경로만 싣는다. */

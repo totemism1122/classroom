@@ -41,10 +41,17 @@ describe("감사 로그 meta 방어 장치: 키 이름 (단어 단위)", () => {
 });
 
 describe("감사 로그 값 검사", () => {
-  it("학생 코드 형식 값은 거부한다 (대소문자·공백·하이픈 무관)", () => {
+  it("학생 코드 형식(대문자+숫자 8자, 공백·하이픈 제외) 값은 거부한다", () => {
     const code = generateCode();
-    for (const value of [code, code.toLowerCase(), `${code.slice(0, 4)}-${code.slice(4)}`, ` ${code.slice(0, 4)} ${code.slice(4)} `]) {
+    for (const value of ["ABCD2345", "ABCD-2345", code, `${code.slice(0, 4)}-${code.slice(4)}`, ` ${code.slice(0, 4)} ${code.slice(4)} `]) {
       expect(() => assertNoSecrets({ note: value }), value).toThrow(/meta\.note/);
+    }
+  });
+
+  it("소문자가 섞인 영단어는 통과한다 (students·teachers·inactive)", () => {
+    for (const value of ["students", "teachers", "inactive", "Teachers", "abcd2345"]) {
+      expect(() => assertNoSecrets({ note: value }), value).not.toThrow();
+      expect(() => assertNoSecrets(value, "target"), value).not.toThrow();
     }
   });
 
