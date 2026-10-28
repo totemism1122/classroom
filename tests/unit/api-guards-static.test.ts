@@ -1,138 +1,244 @@
-import { readdirSync, statSync, readFileSync } from "node:fs";
+import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 import ts from "typescript";
 import { describe, expect, it } from "vitest";
 
-// 절대 규칙 1: 모든 API 라우트 핸들러의 첫 문장은 `await requireStudent(...)` / `await requireTeacher(...)`.
-// 예외는 ADR 0010의 auth/**와 health뿐이다. 이 목록을 늘리려면 ADR을 먼저 고쳐야 한다.
-const ALLOWED_ROUTES = (route: string) => route === "health" || route.startsWith("auth/");
+// 절대 규칙 1: 모든 라우트 핸들러의 첫 문장은 `await requireStudent(...)` / `await requireTeacher(...)`.
+// 허용되는 모양은 하나뿐이다.
+//   export const GET = apiRoute(async (...) => { await requireX(...); ... });
+// 래퍼가 없으면 가드의 HttpError가 500이 되므로 래퍼도 필수다.
+// 이름만 보고 판정하지 않는다: 가드·apiRoute는 지정한 모듈에서 원래 이름으로 import된 바인딩만 인정하고,
+// 같은 이름을 다시 선언·재바인딩하면 위반이다.
+
+// 예외는 ADR 0010의 정확한 일치 목록(src/app 기준 경로). 늘리려면 ADR을 먼저 고친다.
+const ALLOWED_ROUTES = ["api/health", "api/auth/student", "api/auth/teacher", "api/auth/teacher/totp", "api/auth/logout"];
 
 const METHODS = new Set(["GET", "POST", "PATCH", "PUT", "DELETE", "HEAD", "OPTIONS"]);
+const GUARD_MODULE = "@/modules/auth/guards";
+const WRAPPER_MODULE = "@/lib/errors";
 const GUARDS = new Set(["requireStudent", "requireTeacher"]);
-const WRAPPER = "apiRoute"; // src/lib/errors.ts. 콜백의 첫 문장이 가드여야 한다.
+const WRAPPER = "apiRoute";
+const WATCHED = new Set([...GUARDS, WRAPPER]);
 
-type FnLike = ts.FunctionDeclaration | ts.FunctionExpression | ts.ArrowFunction;
+type FnLike = ts.FunctionExpression | ts.ArrowFunction;
 
-function isFnLike(node: ts.Node | undefined): node is FnLike {
-  return !!node && (ts.isFunctionDeclaration(node) || ts.isFunctionExpression(node) || ts.isArrowFunction(node));
+const isFnLike = (node: ts.Node | undefined): node is FnLike =>
+  !!node && (ts.isFunctionExpression(node) || ts.isArrowFunction(node));
+
+function hasExportModifier(node: ts.Node): boolean {
+  return !!ts.canHaveModifiers(node) && !!ts.getModifiers(node)?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword);
 }
 
-function isGuardStatement(stmt: ts.Statement | undefined): boolean {
-  if (!stmt) return false;
+// 가드 인자: 식별자 · 속성 접근 · 리터럴만. `(await params).courseId`처럼 식별자를 await하는 것도 허용한다
+// (Next 16의 params는 Promise). 호출·연산 등 부작용이 있을 수 있는 식은 거부한다.
+function isSimpleArg(node: ts.Expression): boolean {
+  if (ts.isIdentifier(node) || ts.isStringLiteral(node) || ts.isNumericLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) return true;
+  if (ts.isPropertyAccessExpression(node)) return isSimpleArg(node.expression);
+  if (ts.isParenthesizedExpression(node)) return isSimpleArg(node.expression);
+  if (ts.isAwaitExpression(node)) return ts.isIdentifier(node.expression) || ts.isPropertyAccessExpression(node.expression);
+  return false;
+}
+
+function guardNameOf(stmt: ts.Statement | undefined): string | undefined {
+  if (!stmt) return undefined;
   let expr: ts.Expression | undefined;
   if (ts.isExpressionStatement(stmt)) expr = stmt.expression;
   else if (ts.isVariableStatement(stmt) && stmt.declarationList.declarations.length === 1) {
     expr = stmt.declarationList.declarations[0].initializer;
   }
-  if (!expr || !ts.isAwaitExpression(expr)) return false;
+  if (!expr || !ts.isAwaitExpression(expr)) return undefined;
   const call = expr.expression;
-  return ts.isCallExpression(call) && ts.isIdentifier(call.expression) && GUARDS.has(call.expression.text);
+  if (!ts.isCallExpression(call) || !ts.isIdentifier(call.expression) || !GUARDS.has(call.expression.text)) return undefined;
+  if (call.arguments.length > 1 || !call.arguments.every(isSimpleArg)) return undefined;
+  return call.expression.text;
 }
 
-// 핸들러 함수 본문을 찾는다. 인식할 수 없는 형태면 undefined (= 위반으로 처리).
-function handlerFunction(init: ts.Node | undefined): FnLike | undefined {
-  if (isFnLike(init)) return init;
-  if (init && ts.isCallExpression(init) && ts.isIdentifier(init.expression) && init.expression.text === WRAPPER) {
-    const [first] = init.arguments;
-    return isFnLike(first) ? first : undefined;
-  }
-  return undefined;
-}
-
-function firstStatementIsGuard(fn: FnLike | undefined): boolean {
-  if (!fn || !fn.body || !ts.isBlock(fn.body)) return false;
-  return isGuardStatement(fn.body.statements[0]);
+// import { name } from "module" 만 올바른 바인딩이다(별칭·type-only·다른 모듈은 아님).
+function isGenuineImport(spec: ts.ImportSpecifier): boolean {
+  const decl = spec.parent.parent.parent; // NamedImports → ImportClause → ImportDeclaration
+  if (!ts.isImportDeclaration(decl) || !ts.isStringLiteral(decl.moduleSpecifier)) return false;
+  if (spec.propertyName || spec.isTypeOnly || decl.importClause?.isTypeOnly) return false;
+  const expected = spec.name.text === WRAPPER ? WRAPPER_MODULE : GUARD_MODULE;
+  return decl.moduleSpecifier.text === expected;
 }
 
 function findViolations(fileName: string, source: string): string[] {
-  const sf = ts.createSourceFile(fileName, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+  const sf = ts.createSourceFile(fileName, source, ts.ScriptTarget.Latest, true);
   const violations: string[] = [];
-  const found = new Set<string>();
-  const hasExport = (n: ts.Node) => ts.getCombinedModifierFlags(n as ts.Declaration) & ts.ModifierFlags.Export;
+  const imported = new Set<string>();
 
+  // 1) 감시 대상 이름의 모든 바인딩을 모은다. 올바른 import 외에는 위반.
+  const visit = (node: ts.Node) => {
+    const named = node as ts.Node & { name?: ts.Node };
+    const declares =
+      ts.isVariableDeclaration(node) || ts.isParameter(node) || ts.isFunctionDeclaration(node) || ts.isFunctionExpression(node) ||
+      ts.isClassDeclaration(node) || ts.isClassExpression(node) || ts.isBindingElement(node) || ts.isImportSpecifier(node) ||
+      ts.isImportClause(node) || ts.isNamespaceImport(node) || ts.isImportEqualsDeclaration(node) || ts.isEnumDeclaration(node) ||
+      ts.isModuleDeclaration(node);
+    if (declares && named.name && ts.isIdentifier(named.name) && WATCHED.has(named.name.text)) {
+      if (ts.isImportSpecifier(node) && isGenuineImport(node)) imported.add(node.name.text);
+      else violations.push(`${named.name.text}: import 외의 재선언·재바인딩`);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sf);
+
+  // 2) export 모양 검사
+  const handlers = new Set<string>();
   for (const stmt of sf.statements) {
-    if (ts.isFunctionDeclaration(stmt) && hasExport(stmt) && stmt.name && METHODS.has(stmt.name.text)) {
-      found.add(stmt.name.text);
-      if (!firstStatementIsGuard(stmt)) violations.push(`${stmt.name.text}: 첫 문장이 가드가 아님`);
-    } else if (ts.isVariableStatement(stmt) && hasExport(stmt)) {
-      for (const d of stmt.declarationList.declarations) {
-        if (!ts.isIdentifier(d.name) || !METHODS.has(d.name.text)) continue;
-        found.add(d.name.text);
-        if (!firstStatementIsGuard(handlerFunction(d.initializer))) {
-          violations.push(`${d.name.text}: 첫 문장이 가드가 아니거나 인식할 수 없는 형태`);
+    if (ts.isExportAssignment(stmt)) {
+      violations.push("export default/export = 는 허용하지 않음");
+    } else if (ts.isExportDeclaration(stmt)) {
+      if (!stmt.exportClause) violations.push("export * 는 허용하지 않음");
+      else if (ts.isNamespaceExport(stmt.exportClause)) violations.push("export * as 는 허용하지 않음");
+      else {
+        for (const el of stmt.exportClause.elements) {
+          if (METHODS.has(el.name.text) || el.name.text === "default") violations.push(`${el.name.text}: export { } 로는 내보낼 수 없음`);
         }
       }
-    } else if (ts.isExportDeclaration(stmt)) {
-      // export { GET } from "…" / export { GET } 는 본문을 볼 수 없으므로 거부한다.
-      const named = stmt.exportClause && ts.isNamedExports(stmt.exportClause) ? stmt.exportClause.elements : [];
-      for (const el of named) {
-        if (METHODS.has(el.name.text)) violations.push(`${el.name.text}: 재export는 검사할 수 없음`);
+    } else if (hasExportModifier(stmt) && ts.isFunctionDeclaration(stmt)) {
+      const name = stmt.name?.text ?? "default";
+      if (METHODS.has(name) || name === "default") violations.push(`${name}: function 선언은 허용하지 않음. apiRoute(...)로 감싼 const만 허용`);
+    } else if (hasExportModifier(stmt) && ts.isClassDeclaration(stmt)) {
+      violations.push("export class 는 허용하지 않음");
+    } else if (hasExportModifier(stmt) && ts.isVariableStatement(stmt)) {
+      const isConst = (stmt.declarationList.flags & ts.NodeFlags.Const) !== 0;
+      for (const d of stmt.declarationList.declarations) {
+        if (!ts.isIdentifier(d.name)) {
+          violations.push("구조분해 export는 허용하지 않음");
+          continue;
+        }
+        const name = d.name.text;
+        if (!METHODS.has(name)) continue;
+        handlers.add(name);
+        if (!isConst) {
+          violations.push(`${name}: let/var export는 허용하지 않음`);
+          continue;
+        }
+        const init = d.initializer;
+        const wrapped =
+          init && ts.isCallExpression(init) && ts.isIdentifier(init.expression) && init.expression.text === WRAPPER && imported.has(WRAPPER);
+        const fn = wrapped && init.arguments.length === 1 ? init.arguments[0] : undefined;
+        if (!isFnLike(fn)) {
+          violations.push(`${name}: export const ${name} = apiRoute(함수) 형태가 아님`);
+          continue;
+        }
+        const first = fn.body && ts.isBlock(fn.body) ? fn.body.statements[0] : undefined;
+        const guard = guardNameOf(first);
+        if (!guard) violations.push(`${name}: 첫 문장이 'await requireStudent/requireTeacher(식별자·속성·리터럴)'가 아님`);
+        else if (!imported.has(guard)) violations.push(`${name}: ${guard}가 ${GUARD_MODULE}에서 import되지 않음`);
       }
     }
   }
-  if (found.size === 0 && violations.length === 0) violations.push("핸들러 export가 없음");
+  if (handlers.size === 0 && violations.length === 0) violations.push("핸들러 export가 없음");
   return violations;
 }
+
+const ROUTE_FILE = /^route\.(ts|tsx|js|jsx|mts|cts|mjs|cjs)$/;
 
 function routeFiles(dir: string): string[] {
   return readdirSync(dir).flatMap((name) => {
     const path = join(dir, name);
     if (statSync(path).isDirectory()) return routeFiles(path);
-    return name === "route.ts" ? [path] : [];
+    return ROUTE_FILE.test(name) ? [path] : [];
   });
 }
 
-const apiDir = join(import.meta.dirname, "..", "..", "src", "app", "api");
+const appDir = join(import.meta.dirname, "..", "..", "src", "app");
 
-describe("API 라우트 첫 문장 가드 (정적 검사, ADR 0010)", () => {
-  const files = routeFiles(apiDir).map((file) => ({
+describe("라우트 첫 문장 가드 (정적 검사, ADR 0010)", () => {
+  const files = routeFiles(appDir).map((file) => ({
     file,
-    route: relative(apiDir, file).split(sep).slice(0, -1).join("/"),
+    route: relative(appDir, file).split(sep).slice(0, -1).join("/"),
   }));
 
-  it("검사 대상 라우트를 찾는다", () => {
-    expect(files.map((f) => f.route)).toEqual(expect.arrayContaining(["health", "me", "admin/me"]));
+  it("src/app 전체의 route 파일을 찾는다 (api 밖 포함)", () => {
+    expect(files.map((f) => f.route)).toEqual(expect.arrayContaining(["api/health", "api/me", "api/admin/me"]));
   });
 
-  it("허용 목록 밖의 모든 핸들러는 첫 문장이 requireStudent/requireTeacher다", () => {
+  it("허용 목록 밖의 모든 핸들러는 apiRoute 안에서 첫 문장이 가드다", () => {
     const failures = files
-      .filter((f) => !ALLOWED_ROUTES(f.route))
+      .filter((f) => !ALLOWED_ROUTES.includes(f.route))
       .flatMap((f) => findViolations(f.file, readFileSync(f.file, "utf8")).map((v) => `${f.route}: ${v}`));
     expect(failures).toEqual([]);
   });
 
-  it("허용 목록은 auth/**와 health뿐이다", () => {
-    expect(["health", "auth/student", "auth/teacher/totp", "auth/logout"].every(ALLOWED_ROUTES)).toBe(true);
-    expect(["me", "admin/me", "authx/foo", "health/deep", "admin/auth/x"].some(ALLOWED_ROUTES)).toBe(false);
+  it("허용 목록은 정확한 일치다 (auth/ 아래 임의 경로는 예외가 아니다)", () => {
+    expect(ALLOWED_ROUTES).toEqual(["api/health", "api/auth/student", "api/auth/teacher", "api/auth/teacher/totp", "api/auth/logout"]);
+    for (const r of ["api/auth/anything/admin-dump", "api/auth", "api/health/deep", "api/me", "api/admin/me", "admin/x"]) {
+      expect(ALLOWED_ROUTES.includes(r), r).toBe(false);
+    }
+  });
+
+  it("route 파일 이름은 ts·tsx·js·jsx 등 모든 확장자를 본다", () => {
+    for (const n of ["route.ts", "route.tsx", "route.js", "route.jsx", "route.mjs"]) expect(ROUTE_FILE.test(n), n).toBe(true);
+    for (const n of ["routes.ts", "route.test.ts", "page.tsx", "myroute.ts"]) expect(ROUTE_FILE.test(n), n).toBe(false);
   });
 });
 
 describe("검사기 자체 (fixture)", () => {
-  const ok = [
-    `export async function GET() { const s = await requireStudent(); return Response.json(s); }`,
-    `export async function POST(req: Request) { await requireTeacher("c"); return Response.json({}); }`,
-    `export const GET = apiRoute(async () => { const s = await requireStudent(id); return Response.json(s); });`,
-    `export const PATCH = async () => { await requireStudent(); return new Response(); };`,
-    `export const dynamic = "force-dynamic"; export async function GET() { await requireTeacher(); return new Response(); }`,
+  const HEAD = `import { apiRoute } from "@/lib/errors";\nimport { requireStudent, requireTeacher } from "@/modules/auth/guards";\n`;
+  const withHead = (body: string) => HEAD + body;
+
+  const ok: [string, string][] = [
+    ["학생 가드", `export const GET = apiRoute(async () => { const s = await requireStudent(); return Response.json(s); });`],
+    ["교사 가드 + 문자열 인자", `export const POST = apiRoute(async (req: Request) => { await requireTeacher("c"); return Response.json({}); });`],
+    ["구조분해 결과", `export const GET = apiRoute(async () => { const { studentId } = await requireStudent(); return Response.json({ studentId }); });`],
+    ["속성 접근 인자", `export const PATCH = apiRoute(async (req: Request, ctx: Ctx) => { await requireStudent(body.courseId); return new Response(); });`],
+    ["await params 인자", `export const GET = apiRoute(async (_r: Request, { params }: Ctx) => { const s = await requireStudent((await params).courseId); return Response.json(s); });`],
+    ["function 표현식 콜백", `export const DELETE = apiRoute(async function () { await requireTeacher(); return new Response(); });`],
+    ["여러 핸들러 + 다른 export", `export const dynamic = "force-dynamic";\nexport const GET = apiRoute(async () => { await requireStudent(); return new Response(); });\nexport const POST = apiRoute(async () => { await requireTeacher(); return new Response(); });`],
   ];
   const bad: [string, string][] = [
-    ["가드 없음", `export async function GET() { return Response.json({}); }`],
-    ["가드가 두 번째 문장", `export async function GET() { const x = 1; await requireStudent(); return Response.json(x); }`],
-    ["await 없음", `export async function GET() { requireStudent(); return Response.json({}); }`],
-    ["다른 함수 호출", `export async function GET() { await requireAdmin(); return Response.json({}); }`],
-    ["래퍼 콜백에 가드 없음", `export const GET = apiRoute(async () => { return Response.json({}); });`],
-    ["알 수 없는 래퍼", `export const GET = otherWrapper(async () => { await requireStudent(); return new Response(); });`],
-    ["식 본문 화살표", `export const GET = async () => Response.json({});`],
-    ["여러 핸들러 중 하나만 가드", `export async function GET() { await requireStudent(); return new Response(); }\nexport async function DELETE() { return new Response(); }`],
-    ["재export", `export { GET } from "./other";`],
-    ["핸들러 없음", `export const dynamic = "force-dynamic";`],
+    ["가드 없음", withHead(`export const GET = apiRoute(async () => { return Response.json({}); });`)],
+    ["가드가 두 번째 문장", withHead(`export const GET = apiRoute(async () => { const x = 1; await requireStudent(); return Response.json(x); });`)],
+    ["await 없음", withHead(`export const GET = apiRoute(async () => { requireStudent(); return Response.json({}); });`)],
+    ["다른 함수 호출", withHead(`export const GET = apiRoute(async () => { await requireAdmin(); return Response.json({}); });`)],
+    ["식 본문 화살표", withHead(`export const GET = apiRoute(async () => Response.json({}));`)],
+    ["콜백이 함수가 아님", withHead(`export const GET = apiRoute(handler);`)],
+    ["알 수 없는 래퍼", withHead(`export const GET = otherWrapper(async () => { await requireStudent(); return new Response(); });`)],
+    ["래퍼 없는 function 선언 (가드는 있어도 500이 됨)", withHead(`export async function GET() { await requireStudent(); return Response.json({}); }`)],
+    ["래퍼 없는 화살표 const", withHead(`export const GET = async () => { await requireStudent(); return Response.json({}); };`)],
+    ["여러 핸들러 중 하나만 가드", withHead(`export const GET = apiRoute(async () => { await requireStudent(); return new Response(); });\nexport const DELETE = apiRoute(async () => new Response());`)],
+    ["핸들러 없음", withHead(`export const dynamic = "force-dynamic";`)],
+    ["named 재export", withHead(`export { GET } from "./other";`)],
+    ["이름 바꿔 export", withHead(`const handler = apiRoute(async () => { await requireStudent(); return new Response(); });\nexport { handler as GET };`)],
+    ["export *", withHead(`export * from "./handlers";`)],
+    ["구조분해 export", withHead(`export const { POST } = makeHandlers();`)],
+    ["export let", withHead(`export let GET = apiRoute(async () => { await requireStudent(); return new Response(); });\nGET = async () => new Response();`)],
+    ["export var", withHead(`export var GET = apiRoute(async () => { await requireStudent(); return new Response(); });`)],
+    ["export default", withHead(`export default apiRoute(async () => { await requireStudent(); return new Response(); });`)],
+    ["가드 import 없음", `import { apiRoute } from "@/lib/errors";\nexport const GET = apiRoute(async () => { await requireStudent(); return new Response(); });`],
+    ["가드를 로컬로 선언", `import { apiRoute } from "@/lib/errors";\nconst requireStudent = async () => ({});\nexport const GET = apiRoute(async () => { await requireStudent(); return new Response(); });`],
+    ["가드를 엉뚱한 모듈에서 import", `import { apiRoute } from "@/lib/errors";\nimport { requireStudent } from "./fake";\nexport const GET = apiRoute(async () => { await requireStudent(); return new Response(); });`],
+    ["가드를 별칭으로 바꿔치기", `import { apiRoute } from "@/lib/errors";\nimport { requireTeacher as requireStudent } from "@/modules/auth/guards";\nexport const GET = apiRoute(async () => { await requireStudent(); return new Response(); });`],
+    ["type-only import", `import { apiRoute } from "@/lib/errors";\nimport type { requireStudent } from "@/modules/auth/guards";\nexport const GET = apiRoute(async () => { await requireStudent(); return new Response(); });`],
+    ["가짜 apiRoute 로컬 선언", `import { requireStudent } from "@/modules/auth/guards";\nconst apiRoute = (f: unknown) => f;\nexport const GET = apiRoute(async () => { await requireStudent(); return new Response(); });`],
+    ["가짜 apiRoute import", `import { apiRoute } from "./fake";\nimport { requireStudent } from "@/modules/auth/guards";\nexport const GET = apiRoute(async () => { await requireStudent(); return new Response(); });`],
+    ["콜백 매개변수로 가드 가리기", withHead(`export const GET = apiRoute(async (requireStudent: () => Promise<void>) => { await requireStudent(); return new Response(); });`)],
+    ["콜백 안에서 가드 재선언", withHead(`export const GET = apiRoute(async () => { const requireStudent = async () => ({}); await requireStudent(); return new Response(); });`)],
+    ["가드 인자에 부작용 호출", withHead(`export const POST = apiRoute(async () => { await requireTeacher(await db.course.deleteMany()); return new Response(); });`)],
+    ["가드 인자가 함수 호출", withHead(`export const POST = apiRoute(async () => { await requireTeacher(pickCourse()); return new Response(); });`)],
+    ["가드 인자가 연산식", withHead("export const POST = apiRoute(async () => { await requireTeacher(a + b); return new Response(); });")],
+    ["가드 인자가 템플릿 치환", withHead("export const POST = apiRoute(async () => { await requireTeacher(`${a}`); return new Response(); });")],
+    ["가드 인자가 await 호출", withHead(`export const POST = apiRoute(async () => { await requireTeacher((await load()).id); return new Response(); });`)],
+    ["가드 인자 두 개", withHead(`export const POST = apiRoute(async () => { await requireTeacher("a", sideEffect()); return new Response(); });`)],
   ];
 
-  it.each(ok)("가드가 있으면 통과: %s", (source) => {
-    expect(findViolations("route.ts", source)).toEqual([]);
+  it.each(ok)("통과: %s", (_name, body) => {
+    expect(findViolations("route.ts", withHead(body))).toEqual([]);
   });
 
   it.each(bad)("위반을 잡는다: %s", (_name, source) => {
     expect(findViolations("route.ts", source).length).toBeGreaterThan(0);
+  });
+
+  it("route.js·route.tsx 확장자의 파일도 같은 규칙으로 검사한다", () => {
+    const good = withHead(`export const GET = apiRoute(async () => { await requireStudent(); return new Response(); });`);
+    const evil = withHead(`export async function GET() { return new Response(); }`);
+    for (const name of ["route.js", "route.jsx", "route.tsx"]) {
+      expect(findViolations(name, good), name).toEqual([]);
+      expect(findViolations(name, evil).length, name).toBeGreaterThan(0);
+    }
   });
 });
