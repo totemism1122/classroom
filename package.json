@@ -17,11 +17,17 @@
     "e2e": "playwright test",
     "db:migrate": "prisma migrate dev",
     "db:deploy": "prisma migrate deploy",
+    "db:seed": "tsx --env-file-if-exists=.env scripts/seed.ts",
     "worker": "tsx worker/src/index.ts",
     "postinstall": "prisma generate"
   },
   "pnpm": {
     "onlyBuiltDependencies": [
+      "@embedded-postgres/darwin-arm64",
+      "@embedded-postgres/darwin-x64",
+      "@embedded-postgres/linux-arm64",
+      "@embedded-postgres/linux-x64",
+      "@embedded-postgres/windows-x64",
       "@prisma/engines",
       "esbuild",
       "prisma",
@@ -30,6 +36,7 @@
     ]
   },
   "dependencies": {
+    "@node-rs/argon2": "2.2.2",
     "@prisma/adapter-pg": "7.10.1",
     "@prisma/client": "7.10.1",
     "next": "^16.4.3",
@@ -45,6 +52,7 @@
     "@types/node": "^24.19.2",
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
+    "embedded-postgres": "16.14.0-beta.17",
     "eslint": "^9.39.5",
     "eslint-config-next": "^16.4.3",
     "tailwindcss": "^4.3.3",
