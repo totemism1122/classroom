@@ -126,7 +126,7 @@ describe("정상 로그인", () => {
   it("200 {courseId} + 세션 쿠키(HttpOnly·Secure·SameSite=Lax·Max-Age 12h·Path=/) + did 쿠키", async () => {
     const res = await attempt(CODE_A1, { ip: IP });
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ courseId: w.courseA.id });
+    expect(await res.json()).toEqual({ courseId: w.courseA.id, remember: false });
     expect(res.headers.get("cache-control")).toBe("no-store");
 
     const session = setCookie(res, SESSION_COOKIE)!;
@@ -148,7 +148,7 @@ describe("정상 로그인", () => {
     for (const input of ["abcd2345", "abcd-2345", " ab cd - 23 45 ", "ABCD 2345"]) {
       const res = await attempt(input, { ip: IP });
       expect(res.status, input).toBe(200);
-      expect(await res.json()).toEqual({ courseId: w.courseA.id });
+      expect(await res.json()).toEqual({ courseId: w.courseA.id, remember: false });
     }
   });
 

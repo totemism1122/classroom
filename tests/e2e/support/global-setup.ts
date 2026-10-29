@@ -20,7 +20,7 @@ export default async function globalSetup() {
     const teacher = await db.teacher.create({ data: { email: "e2e-teacher@example.test", passwordHash: "x" } });
     const year = await db.schoolYear.create({ data: { year: 2093, startsOn: new Date("2093-03-02"), endsOn: new Date("2094-02-28") } });
     const course = await db.course.create({
-      data: { schoolYearId: year.id, teacherId: teacher.id, subject: "수학", grade: 1, classNo: 1 },
+      data: { schoolYearId: year.id, teacherId: teacher.id, subject: "수학", grade: 1, classNo: 1, rememberEnabled: true },
     });
     const student = await db.student.create({
       data: { courseId: course.id, number: 7, name: "시험학생", codeHash: await hashCode(code), codeIssuedAt: new Date() },

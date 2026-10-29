@@ -105,8 +105,12 @@ export async function revokeSession(
 }
 
 /** 학생의 모든 세션을 폐기한다 (코드 재발급 등) */
-export async function revokeAllForStudent(studentId: string, at: Date = now()): Promise<number> {
-  const { count } = await db.session.updateMany({ where: { studentId, revokedAt: null }, data: { revokedAt: at } });
+export async function revokeAllForStudent(
+  studentId: string,
+  at: Date = now(),
+  client: Pick<Prisma.TransactionClient, "session"> = db,
+): Promise<number> {
+  const { count } = await client.session.updateMany({ where: { studentId, revokedAt: null }, data: { revokedAt: at } });
   return count;
 }
 
