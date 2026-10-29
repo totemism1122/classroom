@@ -13,7 +13,11 @@ corepack pnpm install        # pnpm 버전은 package.json packageManager에 고
 pnpm dev                     # http://localhost:3000
 pnpm lint && pnpm typecheck && pnpm test
 ```
-E2E는 `pnpm exec playwright install chromium webkit` 후 `pnpm e2e`. worker는 DB가 떠 있을 때 `pnpm worker`.
+E2E는 `pnpm exec playwright install chromium webkit` 후 `pnpm e2e`(인자는 playwright test로 전달: `pnpm e2e --project=ipad tests/e2e/smoke.spec.ts`).
+`pnpm e2e`는 `scripts/e2e.ts`가 실행마다 빈 포트를 골라 임시 DB·앱·TLS 프록시를 띄우고, 프록시를 거친 `/api/health`가 200일 때 Playwright를 돌린 뒤 중단·실패·강제 종료 때도 전부 정리한다.
+같은 PC에서 여러 worktree가 동시에 돌려도 포트가 겹치지 않는다. `playwright test`를 직접 부르면 포트가 없어 시작하지 않는다.
+문제 조사용: `E2E_VERBOSE=1`(서버 로그를 실시간 출력), `E2E_PROXY_VERBOSE=1`(프록시가 모든 연결·요청 시간을 기록, 보려면 `E2E_VERBOSE=1`과 함께). 포트를 직접 정하려면 `E2E_APP_PORT`·`E2E_HTTPS_PORT`·`E2E_DB_PORT`(점유돼 있으면 즉시 실패).
+worker는 DB가 떠 있을 때 `pnpm worker`.
 
 ## 문서
 - CLAUDE.md: 에이전트 규칙(절대 규칙 11개)
