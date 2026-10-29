@@ -1,0 +1,151 @@
+import { db } from "@/lib/db";
+import { record } from "@/modules/audit";
+import { hashCode, isWellFormedCode, normalizeCode } from "./code";
+import { createGate } from "./hash-gate";
+import {
+  DEVICE_RULE,
+  HASH_CONCURRENCY,
+  HASH_QUEUE,
+  IP_RULE,
+  TRUSTED_BYPASS_MAX,
+  TRUSTED_BYPASS_RULE,
+  TRUST_ISSUE_RULE,
+  TRUST_ISSUE_MAX,
+  checkLocked,
+  clearDevice,
+  limitKey,
+  limitTarget,
+  recordFailure,
+} from "./rate-limit";
+import { createSession, revokeSession, type CreatedSession } from "./session";
+
+// 학생 코드 로그인의 본체 (ADR 0012). HTTP 처리(Origin·본문·쿠키)는 app/api/auth/student/route.ts가 맡는다.
+// 순서: 잠금 확인 → 형식 검사 → Argon2id 해시(동시 실행 상한) → code_hash 조회 → active 학생만 성공.
+
+const hashGate = createGate(HASH_CONCURRENCY, HASH_QUEUE);
+
+export type StudentLoginInput = {
+  /** 사용자가 입력한 그대로. 어디에도 저장·기록하지 않는다. */
+  code: string;
+  /** 형식이 맞는 did(tag 제외). 없으면 기기 키 행을 만들지 않고 IP 행만 쓴다. */
+  did: string | undefined;
+  /** 유효한 서명이 있는 신뢰 기기: IP가 잠겨 있어도 시도할 수 있다(하루 10회 한도, 기기 잠금은 그대로, 실패는 IP 행에도 센다). */
+  trusted: boolean;
+  ip: string;
+  /** 감사 기록용 기기 요약 (summarizeUserAgent의 결과) */
+  deviceSummary: string;
+  /** 요청에 실려 온 기존 세션 토큰. 성공하면 폐기한다(세션 고정 방지). */
+  previousSessionToken: string | undefined;
+  at: Date;
+};
+
+export type StudentLoginResult =
+  | {
+      kind: "ok";
+      courseId: string;
+      session: CreatedSession;
+      /** 응답 did 쿠키에 서명을 붙일지. 신뢰 표시 발급이 학생당 한도를 넘으면 false (로그인은 성공한다). */
+      trustDevice: boolean;
+    }
+  | { kind: "invalid" }
+  | { kind: "locked"; retryAfterSeconds: number };
+
+export async function loginStudent(input: StudentLoginInput): Promise<StudentLoginResult> {
+  const { at } = input;
+  const device = input.did ? [limitTarget("student:did", input.did, DEVICE_RULE, "device")] : [];
+  const ipTarget = limitTarget("student:ip", input.ip, IP_RULE, "ip");
+  const targets = [...device, ipTarget]; // 실패는 둘 다에 센다
+
+  const deviceLock = device.length > 0 ? await checkLocked(device, at) : null;
+  if (deviceLock) return { kind: "locked", retryAfterSeconds: deviceLock.retryAfterSeconds };
+
+  const ipLock = await checkLocked([ipTarget], at);
+  if (ipLock) {
+    if (!input.trusted || !input.did) return { kind: "locked", retryAfterSeconds: ipLock.retryAfterSeconds };
+    // 신뢰 기기가 면제를 실제로 쓰는 시도다. 해시를 계산하기 전에 원자적으로 먼저 센다(동시 요청으로 앞지를 수 없다).
+    // 하루 10회를 넘으면 해시 없이 거부한다. 성공해도 지우지 않는다. IP가 잠기지 않았을 때는 이 카운터를 건드리지 않는다.
+    const bypass = limitTarget("student:trusted-bypass", input.did, TRUSTED_BYPASS_RULE, "trusted-bypass");
+    const [used] = await recordFailure([bypass], at);
+    if (used.newlyLocked) {
+      await record({ actorType: "system", actorId: null, action: "student.login.locked", meta: { scope: used.scope } });
+    }
+    if (used.failCount > TRUSTED_BYPASS_MAX) {
+      const exhausted = await checkLocked([bypass], at);
+      return { kind: "locked", retryAfterSeconds: exhausted?.retryAfterSeconds ?? ipLock.retryAfterSeconds };
+    }
+  }
+
+  const fail = async (): Promise<StudentLoginResult> => {
+    // 실패는 하나씩 audit에 남기지 않는다. 잠금이 걸리는 순간만 남기고 입력값은 싣지 않는다.
+    for (const failure of await recordFailure(targets, at)) {
+      if (!failure.newlyLocked) continue;
+      await record({ actorType: "system", actorId: null, action: "student.login.locked", meta: { scope: failure.scope } });
+    }
+    return { kind: "invalid" };
+  };
+
+  const code = normalizeCode(input.code);
+  if (!isWellFormedCode(code)) return fail();
+
+  const codeHash = await hashGate.run(() => hashCode(code));
+  const student = await db.student.findUnique({
+    where: { codeHash },
+    select: { id: true, status: true, courseId: true, number: true, name: true, course: { select: { teacherId: true } } },
+  });
+  // 없는 코드와 inactive 학생을 구분하지 않는다.
+  if (!student || student.status !== "active") return fail();
+
+  // 세션 발급·폐기·감사·알림은 한 트랜잭션이다. 어느 하나가 실패하면 쿠키를 못 받은 활성 세션이 남지 않도록 모두 되돌린다.
+  const { session, trustDevice } = await db.$transaction(async (tx) => {
+    if (input.previousSessionToken) await revokeSession(input.previousSessionToken, at, tx);
+    const created = await createSession({ studentId: student.id }, at, tx);
+    await record(
+      {
+        actorType: "student",
+        actorId: student.id,
+        courseId: student.courseId,
+        action: "student.login",
+        meta: { ua: input.deviceSummary },
+      },
+      tx,
+    );
+
+    // 같은 학생의 활성 세션이 2개 이상이면 교사 대시보드 경고용 알림을 남긴다(읽지 않은 같은 종류가 없을 때만).
+    const activeSessions = await tx.session.count({
+      where: { studentId: student.id, revokedAt: null, expiresAt: { gt: at } },
+    });
+    if (activeSessions >= 2) {
+      const pending = await tx.notification.findFirst({
+        where: { studentId: student.id, kind: "duplicate_session", readAt: null },
+        select: { id: true },
+      });
+      if (!pending) {
+        await tx.notification.create({
+          data: {
+            teacherId: student.course.teacherId,
+            courseId: student.courseId,
+            studentId: student.id,
+            kind: "duplicate_session",
+            body: `${student.number}번${student.name ? ` ${student.name}` : ""} 학생이 여러 기기에서 동시에 로그인해 있습니다.`,
+          },
+        });
+      }
+    }
+
+    // 신뢰 표시 발급은 학생당 24시간 5개까지다. 이미 신뢰 표시가 있는 did를 다시 내려줄 때는 세지 않는다.
+    // 넘으면 로그인은 성공시키되 새 did에 서명을 붙이지 않는다(센 뒤 한도와 비교하므로 동시 로그인에도 5개를 넘지 않는다).
+    let trust = input.trusted;
+    if (!trust) {
+      const [issued] = await recordFailure([limitTarget("student:trust-issue", student.id, TRUST_ISSUE_RULE, "trust-issue")], at, tx);
+      trust = issued.failCount <= TRUST_ISSUE_MAX;
+    }
+    return { session: created, trustDevice: trust };
+  });
+
+  // 성공한 기기의 실패 기록은 커밋된 뒤에 지운다. 지우기에 실패해도 로그인은 이미 끝났으므로 남은 기록은 만료로 사라진다.
+  if (input.did) {
+    await clearDevice(limitKey("student:did", input.did)).catch((error: unknown) => console.error(error));
+  }
+
+  return { kind: "ok", courseId: student.courseId, session, trustDevice };
+}

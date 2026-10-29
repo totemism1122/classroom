@@ -13,3 +13,16 @@ export function sessionTokenFrom(store: CookieStore): string | undefined {
 export async function readSessionToken(): Promise<string | undefined> {
   return sessionTokenFrom(await cookies());
 }
+
+// Cookie 요청 헤더를 쿠키 저장소 모양으로 바꾼다. Request만 있는 곳(auth/* 라우트)에서 sessionTokenFrom과 함께 쓴다.
+// 같은 이름이 여러 번 오면 첫 값을 쓴다.
+export function parseCookieHeader(header: string | null): CookieStore {
+  const values = new Map<string, string>();
+  for (const pair of (header ?? "").split(";")) {
+    const eq = pair.indexOf("=");
+    if (eq < 0) continue;
+    const name = pair.slice(0, eq).trim();
+    if (name && !values.has(name)) values.set(name, pair.slice(eq + 1).trim());
+  }
+  return { get: (name) => (values.has(name) ? { value: values.get(name)! } : undefined) };
+}

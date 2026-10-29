@@ -1,0 +1,105 @@
+import { Prisma } from "@/generated/prisma/client";
+import { db } from "@/lib/db";
+import { TRUST_DAYS } from "./device";
+import { hmacSha256 } from "./secret";
+
+// ADR 0012. 숫자는 여기 상수로 두고 tests/db/student-login.test.ts가 고정한다.
+export const DEVICE_MAX_FAILURES = 5;
+export const IP_MAX_FAILURES = 200;
+export const WINDOW_MS = 15 * 60_000;
+export const LOCK_MS = 15 * 60_000;
+/** 신뢰 기기 면제의 상한 (ADR 0012 보강) */
+export const TRUSTED_BYPASS_MAX = 10;
+export const TRUSTED_BYPASS_WINDOW_MS = 24 * 3600_000;
+export const TRUST_ISSUE_MAX = 5;
+export const TRUST_ISSUE_WINDOW_MS = TRUST_DAYS * 24 * 3600_000;
+/** Argon2id 동시 실행 수와 대기열 길이 (ADR 0008의 메모리 한계) */
+export const HASH_CONCURRENCY = 4;
+export const HASH_QUEUE = 50;
+
+/** 키 종류별 한도: max회에 도달하면 lockMs 동안 잠기고, 마지막 실패로부터 windowMs가 지나면 카운트를 다시 센다 */
+export type LimitRule = { max: number; windowMs: number; lockMs: number };
+
+export const DEVICE_RULE: LimitRule = { max: DEVICE_MAX_FAILURES, windowMs: WINDOW_MS, lockMs: LOCK_MS };
+export const IP_RULE: LimitRule = { max: IP_MAX_FAILURES, windowMs: WINDOW_MS, lockMs: LOCK_MS };
+export const TRUSTED_BYPASS_RULE: LimitRule = { max: TRUSTED_BYPASS_MAX, windowMs: TRUSTED_BYPASS_WINDOW_MS, lockMs: TRUSTED_BYPASS_WINDOW_MS };
+export const TRUST_ISSUE_RULE: LimitRule = { max: TRUST_ISSUE_MAX, windowMs: TRUST_ISSUE_WINDOW_MS, lockMs: TRUST_ISSUE_WINDOW_MS };
+
+/** 제한 대상 하나: 해시된 키, 규칙, 감사에 남길 범위 이름 */
+export type LimitTarget = LimitRule & { key: string; scope: string };
+
+/**
+ * login_attempts.key = HMAC-SHA256(SESSION_SECRET, "rate-limit\0<kind>:<value>"). 원문(IP·기기 키·이메일)은 저장하지 않는다.
+ * 교사 로그인(#6)은 kind를 "teacher:email" 같은 값으로 써서 같은 모듈을 쓴다.
+ */
+export function limitKey(kind: string, value: string): string {
+  return hmacSha256("rate-limit", `${kind}:${value}`, "hex");
+}
+
+export function limitTarget(kind: string, value: string, rule: LimitRule, scope: string): LimitTarget {
+  return { ...rule, key: limitKey(kind, value), scope };
+}
+
+export type Lock = { retryAfterSeconds: number };
+
+/** 잠겨 있는 대상이 있으면 가장 늦게 풀리는 시각까지의 남은 초를 돌려준다. 없으면 null. */
+export async function checkLocked(targets: LimitTarget[], at: Date): Promise<Lock | null> {
+  const latest = await db.loginAttempt.aggregate({
+    where: { key: { in: targets.map((t) => t.key) }, lockedUntil: { gt: at } },
+    _max: { lockedUntil: true },
+  });
+  const until = latest._max.lockedUntil;
+  if (!until) return null;
+  return { retryAfterSeconds: Math.max(1, Math.ceil((until.getTime() - at.getTime()) / 1000)) };
+}
+
+export type RecordedFailure = {
+  scope: string;
+  /** 이번 실패를 포함한 현재 창의 횟수 */
+  failCount: number;
+  /** 이번 실패로 한도에 닿아 새로 잠겼다 */
+  newlyLocked: boolean;
+};
+
+/**
+ * 실패(또는 횟수를 세는 사건) 1회를 센다. 행 하나를 한 문장(INSERT ... ON CONFLICT DO UPDATE)으로 갱신해
+ * 동시 실패가 유실되지 않는다. 창이 지났고 잠금도 끝났으면 카운트를 1로 되돌린다. 한도에 도달한 그 실패가 잠금을 건다.
+ * client를 주면 그 트랜잭션 안에서 센다.
+ */
+export async function recordFailure(
+  targets: LimitTarget[],
+  at: Date,
+  client: Pick<Prisma.TransactionClient, "$queryRaw"> = db,
+): Promise<RecordedFailure[]> {
+  const recorded: RecordedFailure[] = [];
+  for (const target of targets) {
+    const windowCutoff = new Date(at.getTime() - target.windowMs);
+    const lockEnd = new Date(at.getTime() + target.lockMs);
+    const fresh = Prisma.sql`(login_attempts.window_started_at <= ${windowCutoff}::timestamptz
+      AND (login_attempts.locked_until IS NULL OR login_attempts.locked_until <= ${at}::timestamptz))`;
+    const nextCount = Prisma.sql`(CASE WHEN ${fresh} THEN 1 ELSE login_attempts.fail_count + 1 END)`;
+    const rows = await client.$queryRaw<{ fail_count: number }[]>`
+      INSERT INTO login_attempts (key, fail_count, window_started_at, locked_until)
+      VALUES (${target.key}, 1, ${at}::timestamptz, CASE WHEN 1 >= ${target.max}::int THEN ${lockEnd}::timestamptz END)
+      ON CONFLICT (key) DO UPDATE SET
+        fail_count = ${nextCount},
+        window_started_at = CASE WHEN ${fresh} THEN ${at}::timestamptz ELSE login_attempts.window_started_at END,
+        locked_until = CASE
+          WHEN ${nextCount} >= ${target.max}::int
+            AND (login_attempts.locked_until IS NULL OR login_attempts.locked_until <= ${at}::timestamptz)
+            THEN ${lockEnd}::timestamptz
+          WHEN ${fresh} THEN NULL
+          ELSE login_attempts.locked_until
+        END
+      RETURNING fail_count`;
+    // 행 잠금 때문에 동시 실패의 fail_count는 모두 다르다. 한도에 닿은 실패 하나만 잠금을 건 것이다.
+    const failCount = rows[0]?.fail_count ?? 0;
+    recorded.push({ scope: target.scope, failCount, newlyLocked: failCount === target.max });
+  }
+  return recorded;
+}
+
+/** 성공한 기기의 실패 기록을 지운다 (IP·신뢰 기기 상한 기록은 지우지 않는다: 성공으로 상한을 되돌릴 수 없어야 한다) */
+export async function clearDevice(key: string): Promise<void> {
+  await db.loginAttempt.deleteMany({ where: { key } });
+}

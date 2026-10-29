@@ -92,8 +92,12 @@ export async function findActiveSession(token: string, at: Date = now()) {
 }
 
 /** 폐기한 세션 수를 돌려준다 (이미 폐기됐거나 없으면 0) */
-export async function revokeSession(token: string, at: Date = now()): Promise<number> {
-  const { count } = await db.session.updateMany({
+export async function revokeSession(
+  token: string,
+  at: Date = now(),
+  client: Pick<Prisma.TransactionClient, "session"> = db,
+): Promise<number> {
+  const { count } = await client.session.updateMany({
     where: { tokenHash: hashSessionToken(token), revokedAt: null },
     data: { revokedAt: at },
   });
