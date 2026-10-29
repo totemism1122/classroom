@@ -20,9 +20,9 @@ import { decryptSecret } from "./totp-secret";
 // 교사 로그인의 본체 (ADR 0012 재사용, ADR 0014). HTTP 처리(Origin·본문·쿠키)는 app/api/auth/teacher/**가 맡는다.
 // 흐름: 비밀번호(auth/teacher) → mfa_pending 세션 → TOTP(auth/teacher/totp) 또는 첫 로그인 설정(setup/finish) → 정식 세션.
 // 잠금은 이메일 키 5회/15분 + IP 상한이며, 비밀번호 실패와 TOTP 실패를 합산한다.
-// TOTP·finish는 검증 전에 이메일 키를 먼저 올린다(선차감). "확인 → 검증 → 실패 기록" 순서면 동시 요청이 한도를 넘어 검증된다.
-// 비밀번호 단계 성공은 카운트를 지우지 않는다: 지우면 비밀번호를 아는 사람이 TOTP를 무제한 추측할 수 있다.
-// 정식 세션을 받은 뒤에만 이메일 키의 기록을 지운다.
+// 비밀번호·TOTP·finish는 검증 전에 이메일 키를 먼저 올린다(선차감). "확인 → 검증 → 실패 기록" 순서면 동시 요청이 한도를 넘어 검증된다.
+// IP 키는 실패했을 때만 센다. 비밀번호 단계 성공은 올려 둔 카운트를 지우지 않는다: 지우면 비밀번호를 아는 사람이 TOTP를 무제한 추측할 수 있다.
+// 정식 세션을 받은 뒤(TOTP 또는 finish 성공)에만 이메일 키의 기록을 지운다.
 
 export const EMAIL_RULE = DEVICE_RULE; // 5회 / 15분 / 잠금 15분
 
@@ -61,20 +61,20 @@ async function auditNewLocks(failures: { scope: string; newlyLocked: boolean }[]
 }
 
 /** 실패 1회를 주어진 키에 센다. */
-export async function recordTeacherFailure(targets: LimitTarget[], at: Date): Promise<void> {
+async function recordTeacherFailure(targets: LimitTarget[], at: Date): Promise<void> {
   await auditNewLocks(await recordFailure(targets, at));
 }
 
-export type TotpCharge =
+export type AttemptCharge =
   | { allowed: true; email: { scope: string; newlyLocked: boolean } }
   | { allowed: false; retryAfterSeconds: number };
 
 /**
- * TOTP·finish 검증 직전의 선차감: 이메일 키를 먼저 올린다(한 문장 upsert라 동시 요청도 서로 다른 값을 받는다).
+ * 비밀번호·TOTP·finish 검증 직전의 선차감: 이메일 키를 먼저 올린다(한 문장 upsert라 동시 요청도 서로 다른 값을 받는다).
  * 올린 값이 한도(max)를 넘으면 검증하지 않고 거부한다. 따라서 한 창에서 검증은 최대 max번뿐이다.
  * 검증까지 가지 않는 요청(형식 오류, 정책 위반 등)은 이 함수를 부르지 않는다.
  */
-export async function chargeTotpAttempt(targets: { email: LimitTarget }, at: Date): Promise<TotpCharge> {
+export async function chargeAttempt(targets: { email: LimitTarget }, at: Date): Promise<AttemptCharge> {
   const [charged] = await recordFailure([targets.email], at);
   if (charged.failCount > targets.email.max) {
     const lock = await checkLocked([targets.email], at);
@@ -86,7 +86,7 @@ export async function chargeTotpAttempt(targets: { email: LimitTarget }, at: Dat
 /** 선차감한 시도가 실패로 끝났다: 이메일 키는 이미 셌으므로 IP 키만 세고, 이번 선차감으로 잠겼다면 audit에 남긴다. */
 export async function settleFailedCharge(
   targets: { ip: LimitTarget },
-  charge: Extract<TotpCharge, { allowed: true }>,
+  charge: Extract<AttemptCharge, { allowed: true }>,
   at: Date,
 ): Promise<void> {
   await auditNewLocks([charge.email]);
@@ -160,9 +160,11 @@ export async function loginTeacher(input: TeacherLoginInput): Promise<TeacherLog
   const { at, email } = input;
   const targets = teacherLimitTargets(email, input.ip);
 
-  // 해시를 계산하기 전에 잠금부터 본다.
+  // 해시를 계산하기 전에 잠금부터 보고, 이메일 키를 먼저 올린다. 한도를 넘은 시도는 해시 없이 거부한다.
   const lock = await checkLocked(targets.all, at);
   if (lock) return { kind: "locked", retryAfterSeconds: lock.retryAfterSeconds };
+  const charge = await chargeAttempt(targets, at);
+  if (!charge.allowed) return { kind: "locked", retryAfterSeconds: charge.retryAfterSeconds };
 
   const teacher = await db.teacher.findUnique({
     where: { email },
@@ -180,7 +182,7 @@ export async function loginTeacher(input: TeacherLoginInput): Promise<TeacherLog
   const passwordOk = await verifyPassword(teacher?.passwordHash ?? (await getDummyHash()), input.password);
   // 없는 이메일·틀린 비밀번호·비활성 교사·만료된 임시 비밀번호를 구분하지 않는다.
   if (!teacher || !passwordOk || teacher.disabledAt || isTempPasswordExpired(teacher, at)) {
-    await recordTeacherFailure(targets.all, input.at);
+    await settleFailedCharge(targets, charge, at);
     return { kind: "invalid" };
   }
 
@@ -224,7 +226,7 @@ export async function completeTeacherTotp(input: TeacherTotpInput): Promise<Teac
 
   // 6자리 숫자가 아니면 검증에 들어갈 수 없으므로 세지 않는다.
   if (!isWellFormedTotpCode(input.code)) return { kind: "invalid" };
-  const charge = await chargeTotpAttempt(targets, at);
+  const charge = await chargeAttempt(targets, at);
   if (!charge.allowed) return { kind: "locked", retryAfterSeconds: charge.retryAfterSeconds };
 
   const secret = teacher.totpSecretEnc;

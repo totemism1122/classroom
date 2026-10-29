@@ -230,19 +230,19 @@ describe("잠금 (이메일 5회/15분, 비밀번호·TOTP 실패 합산)", () =
     expect((await login(EMAILS.ready, PASSWORD)).status).toBe(200);
   });
 
-  it("비밀번호 3회 + TOTP 2회 실패 = 5회로 합산해 잠근다", async () => {
+  it("비밀번호 실패 3회 + 비밀번호 성공 1회(세어 둠) + TOTP 실패 1회 = 5회로 합산해 잠근다", async () => {
     for (let i = 0; i < 3; i++) await login(EMAILS.ready, "wrong-password-here");
-    const pending = await pendingSession();
-    expect((await totp(pending, wrongCode(SECRET))).status).toBe(401);
-    expect((await totp(pending, wrongCode(SECRET))).status).toBe(401); // 5번째 실패
+    const pending = await pendingSession(); // 4번째
+    expect((await totp(pending, wrongCode(SECRET))).status).toBe(401); // 5번째 → 잠금
     const locked = await totp(pending, codeFor(SECRET)); // 맞는 코드도 잠금
     expect(locked.status).toBe(429);
     expect((await login(EMAILS.ready, PASSWORD)).status).toBe(429);
   });
 
-  it("비밀번호 단계 성공은 실패 횟수를 지우지 않는다 (TOTP 무제한 추측 방지)", async () => {
-    for (let i = 0; i < 4; i++) await login(EMAILS.ready, "wrong-password-here");
-    const pending = await pendingSession();
+  it("비밀번호 단계 성공은 세어 둔 횟수를 지우지 않는다 (TOTP 무제한 추측 방지)", async () => {
+    for (let i = 0; i < 3; i++) await login(EMAILS.ready, "wrong-password-here");
+    const pending = await pendingSession(); // 4번째
+    expect((await emailRow(EMAILS.ready))?.failCount).toBe(4);
     expect((await totp(pending, wrongCode(SECRET))).status).toBe(401); // 5번째 → 잠금
     expect((await totp(pending, codeFor(SECRET))).status).toBe(429);
   });
@@ -393,8 +393,8 @@ describe("TOTP 단계 (POST /api/auth/teacher/totp)", () => {
     const plainPending = await pendingSession(EMAILS.plain);
     expect((await totp(plainPending, "123456")).status).toBe(403);
     expect(await db.session.count({ where: { teacherId: { in: [freshId] }, mfaPending: false } })).toBe(0);
-    // 403은 실패 횟수로 세지 않는다
-    expect(await emailRow(EMAILS.fresh)).toBeNull();
+    // 403은 실패 횟수로 세지 않는다 (세어진 것은 비밀번호 단계 성공 한 번뿐)
+    expect((await emailRow(EMAILS.fresh))?.failCount).toBe(1);
   });
 
   it("본문 오류: 415 · 413 · 400, 비활성 교사의 pending 세션은 403", async () => {
@@ -485,7 +485,7 @@ describe("첫 로그인 설정 (setup/start · setup/finish)", () => {
     expect(await errorCode(short)).toBe("invalid_password");
     const same = await finish(pending, TEMP, codeFor(secret)); // 임시 비밀번호 그대로
     expect(same.status).toBe(400);
-    expect(await emailRow(EMAILS.fresh)).toBeNull();
+    expect((await emailRow(EMAILS.fresh))?.failCount).toBe(1); // 비밀번호 단계 성공분뿐
     const row = await db.teacher.findUniqueOrThrow({ where: { id: freshId } });
     expect(row).toMatchObject({ mustChangePassword: true, passwordHash: tempHash });
     // 같은 코드로 바로 성공할 수 있다 (코드가 소비되지 않았다)
@@ -495,7 +495,8 @@ describe("첫 로그인 설정 (setup/start · setup/finish)", () => {
   it("TOTP가 틀리면 401이고 실패 횟수에 합산되어 5회째에 잠긴다", async () => {
     const pending = await pendingSession(EMAILS.fresh, TEMP);
     const secret = secretFromUri(((await (await start(pending)).json()) as { otpauthUri: string }).otpauthUri);
-    for (let i = 0; i < 5; i++) expect((await finish(pending, NEW_PASSWORD, wrongCode(secret))).status).toBe(401);
+    // 비밀번호 단계 성공이 1회로 세어져 있으므로 틀린 코드는 4번까지 검증되고 5번째 시도는 해시·검증 없이 429다
+    for (let i = 0; i < 4; i++) expect((await finish(pending, NEW_PASSWORD, wrongCode(secret))).status).toBe(401);
     expect((await finish(pending, NEW_PASSWORD, codeFor(secret))).status).toBe(429);
     expect((await db.teacher.findUniqueOrThrow({ where: { id: freshId } })).mustChangePassword).toBe(true);
   });

@@ -4,7 +4,7 @@ import { checkLocked } from "./rate-limit";
 import { hashPassword, validateNewPassword, verifyPassword } from "./password";
 import { promoteMfaSession, revokeAllForTeacher, type CreatedSession } from "./session";
 import {
-  chargeTotpAttempt,
+  chargeAttempt,
   clearTeacherFailures,
   isTempPasswordExpired,
   lockTeacherRow,
@@ -113,7 +113,7 @@ export async function finishTeacherSetup(input: SetupFinishInput): Promise<Setup
 
   // 6자리 숫자가 아니면 검증에 들어갈 수 없으므로 세지 않는다. 검증에 들어가는 시도는 먼저 센다(선차감).
   if (!isWellFormedTotpCode(input.code)) return { kind: "invalid" };
-  const charge = await chargeTotpAttempt(targets, at);
+  const charge = await chargeAttempt(targets, at);
   if (!charge.allowed) return { kind: "locked", retryAfterSeconds: charge.retryAfterSeconds };
 
   const pending = teacher.totpPendingSecretEnc;

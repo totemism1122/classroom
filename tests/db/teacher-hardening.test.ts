@@ -5,7 +5,7 @@ import { POST as setupStart } from "@/app/api/auth/teacher/setup/start/route";
 import { POST as totpRoute } from "@/app/api/auth/teacher/totp/route";
 import { db } from "@/lib/db";
 import { record } from "@/modules/audit";
-import { hashPassword } from "@/modules/auth/password";
+import { hashPassword, verifyPassword } from "@/modules/auth/password";
 import { limitKey, recordFailure } from "@/modules/auth/rate-limit";
 import { findActiveSession } from "@/modules/auth/session";
 import { resetTeacher } from "@/modules/auth/teacher-accounts";
@@ -20,6 +20,10 @@ import { codeFor, createTeacher, errorCode, jsonRequest, newSecret, secretFromUr
 vi.mock("@/modules/auth/rate-limit", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/modules/auth/rate-limit")>();
   return { ...actual, recordFailure: vi.fn(actual.recordFailure) };
+});
+vi.mock("@/modules/auth/password", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/modules/auth/password")>();
+  return { ...actual, verifyPassword: vi.fn(actual.verifyPassword) };
 });
 vi.mock("@/modules/audit", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/modules/audit")>();
@@ -104,29 +108,32 @@ const delay = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve,
 const tally = (statuses: number[]) => statuses.reduce<Record<number, number>>((acc, s) => ({ ...acc, [s]: (acc[s] ?? 0) + 1 }), {});
 
 describe("B1: TOTP 5회 잠금은 동시 요청으로 우회되지 않는다 (검증 전 선차감)", () => {
-  it("pending 세션 하나로 틀린 코드 40개를 동시에 보내도 검증은 5번뿐이고 나머지는 429다", async () => {
+  // 비밀번호 단계 성공이 이메일 키를 1 올려 두므로 TOTP·finish 검증은 최대 MAX - 1번이다.
+  const VERIFIED = MAX - 1;
+
+  it("pending 세션 하나로 틀린 코드 40개를 동시에 보내도 검증은 4번뿐이고 나머지는 429다", async () => {
     const pending = await pendingSession(EMAILS.ready, PASSWORD);
     const wrong = wrongCode(SECRET);
     const statuses = (await Promise.all(Array.from({ length: 40 }, () => totp(pending, wrong)))).map((r) => r.status);
-    expect(tally(statuses)).toEqual({ 401: MAX, 429: 40 - MAX });
+    expect(tally(statuses)).toEqual({ 401: VERIFIED, 429: 40 - VERIFIED });
     // 잠긴 뒤에는 맞는 코드도 거부된다
     expect((await totp(pending, codeFor(SECRET))).status).toBe(429);
     expect(await db.session.count({ where: { teacherId: readyId, mfaPending: false } })).toBe(0);
   });
 
-  it("setup/finish도 같다: 틀린 코드 40개 동시 → 401은 5개, 나머지 429", async () => {
+  it("setup/finish도 같다: 틀린 코드 40개 동시 → 401은 4개, 나머지 429", async () => {
     const pending = await pendingSession(EMAILS.fresh, TEMP);
     const secret = await startUri(pending);
     const wrong = wrongCode(secret);
     const statuses = (await Promise.all(Array.from({ length: 40 }, () => finish(pending, NEW_PASSWORD, wrong)))).map((r) => r.status);
-    expect(tally(statuses)).toEqual({ 401: MAX, 429: 40 - MAX });
+    expect(tally(statuses)).toEqual({ 401: VERIFIED, 429: 40 - VERIFIED });
     expect((await finish(pending, NEW_PASSWORD, codeFor(secret))).status).toBe(429);
     expect((await db.teacher.findUniqueOrThrow({ where: { id: freshId } })).mustChangePassword).toBe(true);
   });
 
   it("한도 안의 마지막(5번째) 시도가 맞으면 성공하고 기록이 지워진다", async () => {
-    const pending = await pendingSession(EMAILS.ready, PASSWORD);
-    for (let i = 0; i < MAX - 1; i++) expect((await totp(pending, wrongCode(SECRET))).status).toBe(401);
+    const pending = await pendingSession(EMAILS.ready, PASSWORD); // 1번째
+    for (let i = 0; i < MAX - 2; i++) expect((await totp(pending, wrongCode(SECRET))).status).toBe(401);
     expect((await totp(pending, codeFor(SECRET))).status).toBe(200);
     expect(await emailRow(EMAILS.ready)).toBeNull();
     // 잠금 audit은 실패로 한도에 닿았을 때만 남긴다 (성공한 5번째 시도는 남기지 않는다)
@@ -134,8 +141,8 @@ describe("B1: TOTP 5회 잠금은 동시 요청으로 우회되지 않는다 (�
   });
 
   it("5번째 시도가 틀리면 그 순간 잠기고 audit은 한 번만 남는다", async () => {
-    const pending = await pendingSession(EMAILS.ready, PASSWORD);
-    for (let i = 0; i < MAX; i++) expect((await totp(pending, wrongCode(SECRET))).status).toBe(401);
+    const pending = await pendingSession(EMAILS.ready, PASSWORD); // 1번째
+    for (let i = 0; i < VERIFIED; i++) expect((await totp(pending, wrongCode(SECRET))).status).toBe(401);
     expect((await totp(pending, wrongCode(SECRET))).status).toBe(429);
     expect(await db.auditLog.count({ where: { action: "teacher.login.locked" } })).toBe(1);
   });
@@ -145,7 +152,7 @@ describe("B1: TOTP 5회 잠금은 동시 요청으로 우회되지 않는다 (�
     for (const code of ["abc", "12345", "1234567", "12 34", "ＡＢＣＤＥＦ"]) {
       expect((await totp(pending, code)).status, code).toBe(401);
     }
-    expect(await emailRow(EMAILS.ready)).toBeNull();
+    expect((await emailRow(EMAILS.ready))?.failCount).toBe(1); // 비밀번호 단계 성공분뿐
   });
 
   it("finish의 정책 위반·현재 비밀번호와 동일은 선차감하지 않는다", async () => {
@@ -153,7 +160,7 @@ describe("B1: TOTP 5회 잠금은 동시 요청으로 우회되지 않는다 (�
     const secret = await startUri(pending);
     expect((await finish(pending, "short", codeFor(secret))).status).toBe(400);
     expect((await finish(pending, TEMP, codeFor(secret))).status).toBe(400);
-    expect(await emailRow(EMAILS.fresh)).toBeNull();
+    expect((await emailRow(EMAILS.fresh))?.failCount).toBe(1); // 비밀번호 단계 성공분뿐
   });
 });
 
@@ -262,5 +269,53 @@ describe("임시 비밀번호 만료는 setup 단계에서도 확인한다", () 
     expect(res.status).toBe(401);
     expect(await errorCode(res)).toBe("invalid_credentials");
     expect(await db.teacher.findUniqueOrThrow({ where: { id: freshId } })).toMatchObject({ mustChangePassword: true, passwordHash: tempHash });
+  });
+});
+
+describe("비밀번호 단계도 검증 전에 이메일 키를 먼저 올린다 (선차감)", () => {
+  it("같은 이메일로 틀린 비밀번호 40개를 동시에 보내면 검증은 5번뿐이고 나머지는 해시 없이 429다", async () => {
+    vi.mocked(verifyPassword).mockClear();
+    const statuses = (await Promise.all(Array.from({ length: 40 }, () => login(EMAILS.ready, "wrong-password-here")))).map((r) => r.status);
+    expect(tally(statuses)).toEqual({ 401: MAX, 429: 40 - MAX });
+    expect(vi.mocked(verifyPassword)).toHaveBeenCalledTimes(MAX);
+    // 잠긴 뒤에는 맞는 비밀번호도 해시 없이 거부된다
+    vi.mocked(verifyPassword).mockClear();
+    expect((await login(EMAILS.ready, PASSWORD)).status).toBe(429);
+    expect(vi.mocked(verifyPassword)).not.toHaveBeenCalled();
+  });
+
+  it("없는 이메일도 같다: 동시 40개 → 401은 5개", async () => {
+    const statuses = (await Promise.all(Array.from({ length: 40 }, () => login("th-nobody@example.test", "wrong-password-here")))).map((r) => r.status);
+    expect(tally(statuses)).toEqual({ 401: MAX, 429: 40 - MAX });
+  });
+
+  it("정상 흐름(비밀번호 → TOTP)은 그대로 통과하고, 성공 뒤 카운트는 0이다", async () => {
+    pinToStepMiddle();
+    const pending = await pendingSession(EMAILS.ready, PASSWORD);
+    expect((await emailRow(EMAILS.ready))?.failCount).toBe(1); // 비밀번호 단계는 성공해도 지우지 않는다
+    expect((await totp(pending, codeFor(SECRET))).status).toBe(200);
+    expect(await emailRow(EMAILS.ready)).toBeNull();
+  });
+
+  it("정상 로그인 여러 명이 동시에 들어와도 한 사람의 흐름은 깨지지 않는다", async () => {
+    pinToStepMiddle();
+    const [a, b] = await Promise.all([login(EMAILS.ready, PASSWORD), login(EMAILS.admin, PASSWORD)]);
+    expect([a.status, b.status]).toEqual([200, 200]);
+    expect((await totp(sessionOf(a)!, codeFor(SECRET))).status).toBe(200);
+    expect(await emailRow(EMAILS.ready)).toBeNull();
+  });
+
+  it("형식 오류(400)는 세지 않는다", async () => {
+    for (const raw of ["not json", "{}", JSON.stringify({ email: EMAILS.ready }), JSON.stringify({ email: EMAILS.ready, password: "" })]) {
+      expect((await call(loginRoute, "/api/auth/teacher", { raw })).status, raw).toBe(400);
+    }
+    expect(await emailRow(EMAILS.ready)).toBeNull();
+  });
+
+  it("IP 키는 실패했을 때만 센다 (성공한 로그인은 IP 행을 만들지 않는다)", async () => {
+    await pendingSession(EMAILS.ready, PASSWORD);
+    expect(await db.loginAttempt.count()).toBe(1); // 이메일 행 하나
+    await login(EMAILS.ready, "wrong-password-here");
+    expect(await db.loginAttempt.count()).toBe(2);
   });
 });
