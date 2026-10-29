@@ -35,6 +35,8 @@ describe("임시 비밀번호", () => {
   it("16자이고 혼동 문자(0 O 1 l I)가 없는 알파벳만 쓴다", () => {
     expect(TEMP_PASSWORD_LENGTH).toBe(16);
     for (const c of "0O1lI") expect(TEMP_PASSWORD_ALPHABET).not.toContain(c);
+    expect(TEMP_PASSWORD_ALPHABET).toHaveLength(55);
+    expect(new Set(TEMP_PASSWORD_ALPHABET).size).toBe(55);
     for (let i = 0; i < 200; i++) {
       const pw = generateTempPassword();
       expect(pw).toHaveLength(16);

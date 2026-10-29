@@ -12,6 +12,12 @@ export const generateTotpSecret = (): string => generateSecret();
 export const buildOtpauthUri = (email: string, secret: string): string =>
   generateURI({ issuer: TOTP_ISSUER, label: email, secret, digits: 6, period: TOTP_STEP_SECONDS });
 
+const WELL_FORMED = /^\d{6}$/;
+const normalizeCodeInput = (code: string): string => code.replace(/[\s-]+/g, "");
+
+/** 공백·하이픈을 뺀 입력이 6자리 숫자인가. 아니면 검증에 들어갈 수 없다(호출한 쪽은 실패 횟수에 세지 않는다). */
+export const isWellFormedTotpCode = (code: string): boolean => WELL_FORMED.test(normalizeCodeInput(code));
+
 export type TotpCheck = { valid: true; step: number } | { valid: false };
 
 /**
@@ -19,8 +25,8 @@ export type TotpCheck = { valid: true; step: number } | { valid: false };
  * 맞으면 코드가 속한 step 번호(UTC 에포크 초 ÷ 30)를 돌려준다. 같은 step의 재사용 거부는 claimTotpStep이 맡는다.
  */
 export function verifyTotpCode(secret: string, code: string, at: Date): TotpCheck {
-  const token = code.replace(/[\s-]+/g, "");
-  if (!/^\d{6}$/.test(token)) return { valid: false };
+  const token = normalizeCodeInput(code);
+  if (!WELL_FORMED.test(token)) return { valid: false };
   const epoch = Math.floor(at.getTime() / 1000);
   const result = verifySync({
     secret,

@@ -279,6 +279,17 @@ describe("임시 비밀번호 재발급 (POST :id/reset)", () => {
     expect((await login(EMAILS.teacher, issued.tempPassword)).status).toBe(200);
   });
 
+  it("자기 자신은 403이다 (탈취된 owner 세션이 자기 계정을 넘겨받는 경로 차단). 아무것도 바뀌지 않는다", async () => {
+    const session = await sessionFor(owner.id);
+    const before = await db.teacher.findUniqueOrThrow({ where: { id: owner.id } });
+    const res = await reset(session, owner.id);
+    expect(res.status).toBe(403);
+    expect(JSON.stringify(await res.json())).not.toMatch(/tempPassword/);
+    expect(await db.teacher.findUniqueOrThrow({ where: { id: owner.id } })).toEqual(before);
+    expect((await me(session)).status).toBe(200);
+    expect(await db.auditLog.count({ where: { action: "teacher.reset" } })).toBe(0);
+  });
+
   it("없는 id·형식이 틀린 id는 404, 비활성 교사는 409", async () => {
     const session = await sessionFor(owner.id);
     expect((await reset(session, crypto.randomUUID())).status).toBe(404);

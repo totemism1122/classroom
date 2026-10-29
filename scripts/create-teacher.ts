@@ -4,13 +4,18 @@
 //   --password는 셸 기록에 남으므로 프롬프트나 TEACHER_PASSWORD를 권한다.
 // TOTP를 등록하고 otpauth URI를 이 터미널에 한 번만 출력한다(어디에도 저장하지 않는다). 이미 owner가 있으면 거부한다.
 // 동료 교사는 owner가 POST /api/admin/teachers로 초대한다.
+// owner 복구(TOTP 분실 등): tsx --env-file-if-exists=.env scripts/create-teacher.ts --recover <이메일>
+//   (SESSION_SECRET이 필요하다: 이메일 로그인 잠금 키를 지우는 데 쓴다. .env에 있다.)
+//   새 임시 비밀번호를 터미널에 한 번 출력하고 세션·TOTP·pending 비밀을 폐기한다(다음 로그인에서 비밀번호 변경 + TOTP 재등록). 웹 경로는 없다.
 import { randomUUID } from "node:crypto";
 import { createInterface } from "node:readline/promises";
 import { Writable } from "node:stream";
 import { parseArgs } from "node:util";
 import { db } from "@/lib/db";
+import { HttpError } from "@/lib/errors";
 import { record } from "@/modules/audit";
 import { hashPassword, validateNewPassword } from "@/modules/auth/password";
+import { recoverOwner } from "@/modules/auth/teacher-accounts";
 import { normalizeEmail } from "@/modules/auth/teacher-login";
 import { buildOtpauthUri, generateTotpSecret } from "@/modules/auth/totp";
 import { encryptSecret } from "@/modules/auth/totp-secret";
@@ -46,8 +51,16 @@ async function readPassword(given: string | undefined): Promise<string> {
   return first;
 }
 
+async function recover(email: string) {
+  const issued = await recoverOwner(email, new Date());
+  console.log(`owner 교사 ${email}의 세션과 TOTP를 폐기하고 임시 비밀번호를 발급했습니다(7일 유효).`);
+  console.log("이 화면에서 한 번만 표시되며 다시 볼 수 없습니다. 다음 로그인에서 새 비밀번호를 정하고 TOTP를 다시 등록하세요.");
+  console.log(`임시 비밀번호: ${issued.tempPassword}`);
+}
+
 async function main() {
-  const { values } = parseArgs({ options: { email: { type: "string" }, password: { type: "string" } } });
+  const { values } = parseArgs({ options: { email: { type: "string" }, password: { type: "string" }, recover: { type: "string" } } });
+  if (values.recover !== undefined) return recover(normalizeEmail(values.recover));
   const email = normalizeEmail(values.email ?? (await ask("이메일: ", false)));
   if (!EMAIL_SHAPE.test(email) || email.length > 254) throw new UserError("이메일 형식이 올바르지 않습니다.");
   const password = await readPassword(values.password ?? process.env.TEACHER_PASSWORD);
@@ -77,7 +90,7 @@ async function main() {
 
 main()
   .catch((error: unknown) => {
-    console.error(error instanceof UserError ? error.message : error);
+    console.error(error instanceof UserError || error instanceof HttpError ? error.message : error);
     process.exitCode = 1;
   })
   .finally(() => db.$disconnect());

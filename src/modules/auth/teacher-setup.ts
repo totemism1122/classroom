@@ -3,8 +3,16 @@ import { record } from "@/modules/audit";
 import { checkLocked } from "./rate-limit";
 import { hashPassword, validateNewPassword, verifyPassword } from "./password";
 import { promoteMfaSession, revokeAllForTeacher, type CreatedSession } from "./session";
-import { clearTeacherFailures, needsSetup, recordTeacherFailure, teacherLimitTargets } from "./teacher-login";
-import { buildOtpauthUri, claimTotpStep, generateTotpSecret, verifyTotpCode } from "./totp";
+import {
+  chargeTotpAttempt,
+  clearTeacherFailures,
+  isTempPasswordExpired,
+  lockTeacherRow,
+  needsSetup,
+  settleFailedCharge,
+  teacherLimitTargets,
+} from "./teacher-login";
+import { buildOtpauthUri, claimTotpStep, generateTotpSecret, isWellFormedTotpCode, verifyTotpCode } from "./totp";
 import { decryptSecret, encryptSecret } from "./totp-secret";
 
 // 첫 로그인 설정 (ADR 0014): 임시 비밀번호로 들어온 mfa_pending 세션이 새 비밀번호와 TOTP를 정하고 정식 세션을 받는다.
@@ -12,16 +20,27 @@ import { decryptSecret, encryptSecret } from "./totp-secret";
 
 export type SetupStartResult =
   | { kind: "ok"; otpauthUri: string }
-  /** 이미 설정을 마친 교사이거나 없는 교사 */
-  | { kind: "not_required" };
+  /** 이미 설정을 마친 교사이거나 없는·비활성 교사 */
+  | { kind: "not_required" }
+  /** 로그인한 뒤 임시 비밀번호의 유효기간이 지났다 */
+  | { kind: "expired" };
 
 /** pending 비밀을 새로 만들어 암호화 저장한다. 다시 부르면 비밀을 새로 만들어 앞의 것은 무효가 된다. */
-export async function startTeacherSetup(teacherId: string): Promise<SetupStartResult> {
+export async function startTeacherSetup(teacherId: string, at: Date): Promise<SetupStartResult> {
   const teacher = await db.teacher.findUnique({
     where: { id: teacherId },
-    select: { id: true, email: true, mustChangePassword: true, totpSecretEnc: true, totpEnabledAt: true, disabledAt: true },
+    select: {
+      id: true,
+      email: true,
+      mustChangePassword: true,
+      tempPasswordExpiresAt: true,
+      totpSecretEnc: true,
+      totpEnabledAt: true,
+      disabledAt: true,
+    },
   });
   if (!teacher || teacher.disabledAt || !needsSetup(teacher)) return { kind: "not_required" };
+  if (isTempPasswordExpired(teacher, at)) return { kind: "expired" };
 
   const secret = generateTotpSecret();
   await db.teacher.update({ where: { id: teacher.id }, data: { totpPendingSecretEnc: encryptSecret(secret, teacher.id) } });
@@ -53,9 +72,10 @@ export type SetupFinishResult =
   | { kind: "invalid" } // TOTP 불일치·재사용 (실패 횟수에 합산)
   | { kind: "policy"; message: string }
   | { kind: "not_required" }
+  | { kind: "expired" }
   /** setup/start를 아직 부르지 않았다 */
   | { kind: "no_pending" }
-  /** 검증하는 사이에 setup/start가 다시 불려 비밀이 바뀌었다 */
+  /** 검증하는 사이에 setup/start가 다시 불려 비밀이 바뀌었거나 reset·비활성화가 끼어들었다 */
   | { kind: "stale" }
   | { kind: "locked"; retryAfterSeconds: number };
 
@@ -68,6 +88,7 @@ export async function finishTeacherSetup(input: SetupFinishInput): Promise<Setup
       email: true,
       passwordHash: true,
       mustChangePassword: true,
+      tempPasswordExpiresAt: true,
       totpSecretEnc: true,
       totpEnabledAt: true,
       totpPendingSecretEnc: true,
@@ -75,6 +96,7 @@ export async function finishTeacherSetup(input: SetupFinishInput): Promise<Setup
     },
   });
   if (!teacher || teacher.disabledAt || !needsSetup(teacher)) return { kind: "not_required" };
+  if (isTempPasswordExpired(teacher, at)) return { kind: "expired" };
   if (!teacher.totpPendingSecretEnc) return { kind: "no_pending" };
 
   const targets = teacherLimitTargets(teacher.email, input.ip);
@@ -89,9 +111,15 @@ export async function finishTeacherSetup(input: SetupFinishInput): Promise<Setup
     return { kind: "policy", message: "현재(임시) 비밀번호와 다른 비밀번호를 입력해 주세요." };
   }
 
-  const check = verifyTotpCode(decryptSecret(teacher.totpPendingSecretEnc, teacher.id), input.code, at);
+  // 6자리 숫자가 아니면 검증에 들어갈 수 없으므로 세지 않는다. 검증에 들어가는 시도는 먼저 센다(선차감).
+  if (!isWellFormedTotpCode(input.code)) return { kind: "invalid" };
+  const charge = await chargeTotpAttempt(targets, at);
+  if (!charge.allowed) return { kind: "locked", retryAfterSeconds: charge.retryAfterSeconds };
+
+  const pending = teacher.totpPendingSecretEnc;
+  const check = verifyTotpCode(decryptSecret(pending, teacher.id), input.code, at);
   if (!check.valid) {
-    await recordTeacherFailure(targets.all, at);
+    await settleFailedCharge(targets, charge, at);
     return { kind: "invalid" };
   }
   const newHash = await hashPassword(input.newPassword);
@@ -100,19 +128,23 @@ export async function finishTeacherSetup(input: SetupFinishInput): Promise<Setup
   let session: CreatedSession;
   try {
     session = await db.$transaction(async (tx) => {
-      // 검증한 pending 비밀이 그대로일 때만 확정한다(그 사이 start가 다시 불렸으면 건드리지 않는다).
-      const { count } = await tx.teacher.updateMany({
-        where: { id: teacher.id, disabledAt: null, totpPendingSecretEnc: teacher.totpPendingSecretEnc },
+      // 교사 행을 잡고 다시 확인한다: 검증한 pending 비밀이 그대로이고, 비활성이 아니고, 아직 설정 전이어야 한다.
+      // (그 사이 start가 다시 불렸거나 reset·비활성화가 커밋됐다면 건드리지 않는다. 잡고 있는 동안 reset·비활성화는 기다린다.)
+      const row = await lockTeacherRow(tx, teacher.id);
+      if (!row || row.disabledAt || row.totpPendingSecretEnc !== pending || !(row.mustChangePassword || !row.totpSecretEnc)) {
+        throw new SetupAbort("stale");
+      }
+      await tx.teacher.update({
+        where: { id: teacher.id },
         data: {
           passwordHash: newHash,
-          totpSecretEnc: teacher.totpPendingSecretEnc,
+          totpSecretEnc: pending,
           totpEnabledAt: at,
           totpPendingSecretEnc: null,
           mustChangePassword: false,
           tempPasswordExpiresAt: null,
         },
       });
-      if (count !== 1) throw new SetupAbort("stale");
       // 같은 step의 코드를 다른 요청에서 다시 쓸 수 없게 한다.
       if (!(await claimTotpStep(teacher.id, check.step, at, tx))) throw new SetupAbort("replay");
       // 이 세션(승격 대상)만 남기고 이 교사의 다른 세션은 모두 폐기한다(비밀번호가 바뀌었다).
@@ -126,7 +158,7 @@ export async function finishTeacherSetup(input: SetupFinishInput): Promise<Setup
   } catch (error) {
     if (!(error instanceof SetupAbort)) throw error;
     if (error.reason === "stale") return { kind: "stale" };
-    await recordTeacherFailure(targets.all, at); // 같은 step의 재사용
+    await settleFailedCharge(targets, charge, at); // 같은 step의 재사용
     return { kind: "invalid" };
   }
 

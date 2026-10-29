@@ -34,6 +34,8 @@ export const POST = apiRoute(async (req: Request) => {
       return errorResponse(429, "too_many_attempts", "시도 횟수가 많습니다. 잠시 후 다시 시도해 주세요.", {
         "Retry-After": String(result.retryAfterSeconds),
       });
+    case "expired":
+      return errorResponse(401, "invalid_credentials", "임시 비밀번호가 만료되었습니다. 관리자에게 다시 발급을 요청해 주세요.");
     case "not_required":
       throw new HttpError(403, "첫 로그인 설정이 필요하지 않습니다.", "setup_not_required");
     case "no_pending":
