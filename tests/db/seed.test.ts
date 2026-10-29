@@ -48,6 +48,13 @@ beforeAll(() => {
   workDir = mkdtempSync(join(tmpdir(), "classroom-seed-"));
 });
 afterAll(async () => {
+  // 시드 데이터를 남기지 않는다: 시드 owner가 남으면 owner 0명을 전제로 하는 다른 db 테스트가 실행 순서에 따라 깨진다.
+  const seeded = await db.teacher.findMany({ where: { email: "teacher@example.test" }, select: { id: true } });
+  const courseIds = (await db.course.findMany({ where: { teacherId: { in: seeded.map((t) => t.id) } }, select: { id: true } })).map((c) => c.id);
+  await db.student.deleteMany({ where: { courseId: { in: courseIds } } });
+  await db.course.deleteMany({ where: { id: { in: courseIds } } });
+  await db.schoolYear.deleteMany({ where: { year: 2027, courses: { none: {} } } });
+  await db.teacher.deleteMany({ where: { id: { in: seeded.map((t) => t.id) } } });
   await db.$disconnect();
   rmSync(workDir, { recursive: true, force: true });
 });

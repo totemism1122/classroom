@@ -3,10 +3,10 @@
 import { randomBytes } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { hash } from "@node-rs/argon2";
 import { parse } from "pg-connection-string";
 import { db } from "@/lib/db";
 import { generateCode, hashCode } from "@/modules/auth/code";
+import { hashPassword } from "@/modules/auth/password";
 
 const SEED_YEAR = 2027;
 const TEACHER_EMAIL = "teacher@example.test";
@@ -86,7 +86,7 @@ async function main() {
   );
   // 해시 계산은 트랜잭션 밖에서 끝낸다(실패 시 DB를 건드리지 않는다).
   const codes = await issueCodes(COURSES.length * STUDENTS_PER_COURSE, taken);
-  const passwordHash = await hash(teacherPassword);
+  const passwordHash = await hashPassword(teacherPassword);
   const issuedAt = new Date();
 
   await db.$transaction(async (tx) => {
@@ -104,7 +104,16 @@ async function main() {
     const teacher = await tx.teacher.upsert({
       where: { email: TEACHER_EMAIL },
       create: { email: TEACHER_EMAIL, passwordHash, role: "owner" },
-      update: { passwordHash, totpSecretEnc: null, totpEnabledAt: null },
+      update: {
+        passwordHash,
+        role: "owner",
+        totpSecretEnc: null,
+        totpEnabledAt: null,
+        totpPendingSecretEnc: null,
+        mustChangePassword: false,
+        tempPasswordExpiresAt: null,
+        disabledAt: null,
+      },
     });
     const year = await tx.schoolYear.create({
       data: { year: SEED_YEAR, startsOn: new Date("2027-03-02"), endsOn: new Date("2028-02-29") },

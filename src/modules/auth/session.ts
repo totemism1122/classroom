@@ -77,7 +77,7 @@ export async function findActiveSession(token: string, at: Date = now()) {
       lastSeenAt: true,
       revokedAt: true,
       student: { select: { courseId: true, status: true } },
-      teacher: { select: { role: true } },
+      teacher: { select: { role: true, disabledAt: true } },
     },
   });
   // 세션 만료 비교다. 수업 시간대 검사(절대 규칙 3, access.isOpen)의 대상이 아니다(ADR 0011).
@@ -117,21 +117,41 @@ export async function revokeAllForStudent(
 /**
  * TOTP를 통과한 교사의 mfa_pending 세션을 폐기하고 새 토큰으로 정식 세션을 발급한다.
  * 유효한 mfa_pending 교사 세션이 아니면 null. 같은 토큰으로 두 번 승격할 수 없다(조건부 갱신이 한 번만 성공한다).
+ * tx를 주면 호출한 쪽의 트랜잭션 안에서 처리한다(비밀번호·TOTP 확정과 함께 커밋되거나 함께 되돌려진다).
  */
-export async function promoteMfaSession(pendingToken: string, at: Date = now()): Promise<CreatedSession | null> {
-  const pending = await db.session.findUnique({
+export async function promoteMfaSession(
+  pendingToken: string,
+  at: Date = now(),
+  tx?: Prisma.TransactionClient,
+): Promise<CreatedSession | null> {
+  const pending = await (tx ?? db).session.findUnique({
     where: { tokenHash: hashSessionToken(pendingToken) },
     select: { id: true, teacherId: true, mfaPending: true, expiresAt: true, revokedAt: true },
   });
   if (!pending?.teacherId || !pending.mfaPending || pending.revokedAt || pending.expiresAt <= at) return null;
   const { teacherId } = pending;
 
-  return db.$transaction(async (tx) => {
-    const { count } = await tx.session.updateMany({
+  const promote = async (client: Prisma.TransactionClient) => {
+    const { count } = await client.session.updateMany({
       where: { id: pending.id, mfaPending: true, revokedAt: null },
       data: { revokedAt: at },
     });
     if (count !== 1) return null;
-    return createSession({ teacherId, mfaPending: false }, at, tx);
+    return createSession({ teacherId, mfaPending: false }, at, client);
+  };
+  return tx ? promote(tx) : db.$transaction(promote);
+}
+
+/** 교사의 세션을 모두 폐기한다 (비활성화·재발급·비밀번호 변경). except를 주면 그 세션은 남긴다. */
+export async function revokeAllForTeacher(
+  teacherId: string,
+  at: Date = now(),
+  client: Pick<Prisma.TransactionClient, "session"> = db,
+  except?: string,
+): Promise<number> {
+  const { count } = await client.session.updateMany({
+    where: { teacherId, revokedAt: null, ...(except ? { id: { not: except } } : {}) },
+    data: { revokedAt: at },
   });
+  return count;
 }

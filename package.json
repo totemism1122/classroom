@@ -18,6 +18,7 @@
     "db:migrate": "prisma migrate dev",
     "db:deploy": "prisma migrate deploy",
     "db:seed": "tsx --env-file-if-exists=.env scripts/seed.ts",
+    "teacher:create": "tsx --env-file-if-exists=.env scripts/create-teacher.ts",
     "worker": "tsx worker/src/index.ts",
     "postinstall": "prisma generate"
   },
@@ -40,6 +41,7 @@
     "@prisma/adapter-pg": "7.10.1",
     "@prisma/client": "7.10.1",
     "next": "^16.4.3",
+    "otplib": "13.5.0",
     "pg-boss": "^12.38.0",
     "pg-connection-string": "2.14.1",
     "prisma": "7.10.1",
