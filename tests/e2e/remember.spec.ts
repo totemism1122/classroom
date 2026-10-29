@@ -25,7 +25,8 @@ test("이 기기 기억: 세션 쿠키가 없어도 remember 쿠키로 세션을
   expect(login.body).toEqual({ courseId: expect.any(String), remember: true });
 
   const stored = (await context.cookies()).find((c) => c.name === REMEMBER);
-  expect(stored).toMatchObject({ httpOnly: true, secure: true, sameSite: "Lax", path: "/" });
+  // SameSite 속성은 확인하지 않는다: Playwright WebKit은 Lax를 "None"으로 보고한다. 서버가 보내는 속성은 tests/db/remember.test.ts가 고정한다.
+  expect(stored).toMatchObject({ httpOnly: true, secure: true, path: "/" });
   expect(await page.evaluate(() => document.cookie)).toBe(""); // 페이지 스크립트에는 보이지 않는다
   const firstValue = stored!.value;
 
@@ -50,7 +51,7 @@ test("이 기기 기억: 세션 쿠키가 없어도 remember 쿠키로 세션을
   expect((await context.cookies()).some((c) => c.name === REMEMBER)).toBe(false);
 
   // 서버에서도 폐기됐다: 로그아웃 전의 쿠키를 되돌려 놓아도 401
-  await context.addCookies([{ ...stored!, value: rotatedValue }]);
+  await context.addCookies([{ ...stored!, sameSite: "Lax", value: rotatedValue }]);
   const again = await post(page, "/api/auth/remember", {});
   expect(again.status).toBe(401);
   expect((await fetchMe(page)).status).toBe(401);
