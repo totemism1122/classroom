@@ -5,7 +5,7 @@
 - 학생 데이터(예외 없이 내 강좌만): 명단(students), 세션·remember, 시트 엔트리·버전·첨부, 셀 메모, 문항 열람 기록, AI 스레드·메시지, 시간표(access_*), 강좌별 AI 설정, 알림, 감사 로그. 강좌 id 없는 목록 조회도 `course: { teacherId: session.teacherId }`로 한정한다. 감사 로그 중 교사 계정 이벤트와 강좌가 없는 시스템 이벤트(로그인 잠금 등)는 owner만 본다.
 - 공유 라이브러리(교수 자료): 템플릿(sheet_templates), 소단원·문항(units·problems), 자료 게시글과 그 파일(materials·material_files). 학생이 올린 파일(entry_attachments)은 포함하지 않는다.
   - 읽기: `GET /api/admin/library?kind=templates|units|materials`(첫 줄 `requireTeacher()`)로 모든 교사의 항목을 읽는다. 목록에는 제목·종류·소유 교사·강좌 표시·수정 시각만 싣고 학생 관련 수치는 싣지 않는다. 상세 조회와 자료 파일 미리보기도 교사라면 누구나 된다.
-  - 복사: `POST /api/admin/courses/:courseId/library-copy`(`{ kind, id }`, 첫 줄 `requireTeacher(courseId)` = 복사해 넣을 내 강좌). 사본의 소유자는 대상 강좌의 교사이고, `copied_from_id`로 출처만 기록한다(동기화 없음, 원본 삭제 시 null). 사본은 내 강좌 안에서 완결된다: 템플릿의 problem_ref가 다른 강좌의 문항을 가리키면 그 문항(과 소단원)도 함께 복사해 참조를 바꾼다. 소단원을 복사하면 소속 문항을 모두 복사한다. 자료 파일은 저장 파일을 복제한다.
+  - 복사: `POST /api/admin/courses/:courseId/library-copy`(`{ kind, id }`, 첫 줄 `requireTeacher(courseId)` = 복사해 넣을 내 강좌). 사본의 소유자는 대상 강좌의 교사이고, `copied_from_id`로 출처만 기록한다(동기화 없음, 원본 삭제 시 null). 사본은 내 강좌 안에서 완결된다: 템플릿의 problem_ref가 다른 강좌의 문항을 가리키면 그 문항(과 소단원)도 함께 복사해 참조를 바꾼다. 소단원을 복사하면 소속 문항을 모두 복사한다. 자료 파일은 저장 파일을 복제하지 않고 참조를 공유한다(기획서 탭 2): 파일 행은 참조 수를 세고, 원본 자료를 지워도 사본이 참조하는 파일은 남으며 마지막 참조가 사라질 때 지운다. 템플릿 복사는 스키마만 옮기고 학생 데이터(엔트리·메모·첨부)는 옮기지 않는다.
   - 수정·삭제: 원본 강좌의 소유 교사만. 관리 API는 `/api/admin/courses/:courseId/{templates|units|problems|materials}/...` 아래에 두고 첫 줄 `requireTeacher(courseId)` + `where: { id, courseId }`로 막는다(다른 교사의 항목은 403).
   - 학생에게는 라이브러리가 없다. 학생은 자기 강좌의 항목(원본이든 사본이든)만 본다.
 - owner 전용 라우트의 첫 줄은 `requireOwner()`(ADR 0010). 모든 교사 가드는 비활성(`disabled_at`) 교사를 403으로 막는다(비활성화 때 세션도 폐기하지만 심층 방어). role 기본값은 teacher다.
