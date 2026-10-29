@@ -1,6 +1,6 @@
 import { defineConfig, devices } from "@playwright/test";
 import { testDbUrl } from "./tests/support/test-db-url";
-import { TEST_CODE_PEPPER, TEST_SESSION_SECRET } from "./tests/support/test-secrets";
+import { TEST_CODE_PEPPER, TEST_SESSION_SECRET, TEST_TOTP_ENC_KEY } from "./tests/support/test-secrets";
 
 // ADR 0011: Secure 쿠키를 끄지 않기 위해 E2E는 https로 돌린다.
 // 시험 전용 TLS 프록시(tests/e2e/support/https-proxy.ts)가 next start(http) 앞에서 TLS를 끝낸다. 운영의 Caddy와 같은 구성이다.
@@ -44,6 +44,7 @@ export default defineConfig({
         DATABASE_URL: testDbUrl(dbPort),
         SESSION_SECRET: TEST_SESSION_SECRET,
         CODE_PEPPER: TEST_CODE_PEPPER,
+        TOTP_ENC_KEY: TEST_TOTP_ENC_KEY,
       },
     },
     {

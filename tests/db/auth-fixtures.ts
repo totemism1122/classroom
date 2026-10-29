@@ -8,8 +8,8 @@ const YEAR = 2094;
 export async function createWorld(tag: string) {
   const email = (name: string) => `${tag}-${name}@example.test`;
   const [teacherA, teacherB] = await Promise.all([
-    db.teacher.create({ data: { email: email("a"), passwordHash: "x" } }),
-    db.teacher.create({ data: { email: email("b"), passwordHash: "x" } }),
+    db.teacher.create({ data: { email: email("a"), passwordHash: "x", role: "owner" } }),
+    db.teacher.create({ data: { email: email("b"), passwordHash: "x", role: "teacher" } }),
   ]);
   const year = await db.schoolYear.create({
     data: { year: YEAR, startsOn: new Date(`${YEAR}-03-02`), endsOn: new Date(`${YEAR + 1}-02-28`) },

@@ -12,7 +12,7 @@ datasource db {
 
 enum TeacherRole {
   owner
-  assistant
+  teacher
 
   @@map("teacher_role")
 }
@@ -33,13 +33,21 @@ enum ActorType {
 }
 
 model Teacher {
-  id            String      @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  email         String      @unique
-  passwordHash  String      @map("password_hash")
-  /// AES-256-GCM 암호문. 키는 .env의 TOTP_ENC_KEY (이슈 #6에서 사용)
-  totpSecretEnc String?     @map("totp_secret_enc")
-  totpEnabledAt DateTime?   @map("totp_enabled_at") @db.Timestamptz(3)
-  role          TeacherRole @default(owner)
+  id                    String      @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  email                 String      @unique
+  passwordHash          String      @map("password_hash")
+  /// AES-256-GCM 암호문. 키는 .env의 TOTP_ENC_KEY
+  totpSecretEnc         String?     @map("totp_secret_enc")
+  totpEnabledAt         DateTime?   @map("totp_enabled_at") @db.Timestamptz(3)
+  role                  TeacherRole @default(teacher)
+  /// ADR 0014: 초대·재발급 직후 true. 첫 로그인 설정(비밀번호 변경 + TOTP 등록)을 마쳐야 정식 세션을 받는다.
+  mustChangePassword    Boolean     @default(false) @map("must_change_password")
+  /// 임시 비밀번호 만료(발급 7일 뒤). 만료되면 일반 실패와 같은 401.
+  tempPasswordExpiresAt DateTime?   @map("temp_password_expires_at") @db.Timestamptz(3)
+  /// 설정 중인 TOTP 비밀(AES-256-GCM). setup/finish에서 totp_secret_enc로 확정하고 지운다.
+  totpPendingSecretEnc  String?     @map("totp_pending_secret_enc")
+  /// 비활성 교사는 로그인할 수 없고 기존 세션도 폐기된다.
+  disabledAt            DateTime?   @map("disabled_at") @db.Timestamptz(3)
 
   courses       Course[]
   sessions      Session[]
@@ -159,7 +167,7 @@ model Notification {
   teacherId String    @map("teacher_id") @db.Uuid
   courseId  String?   @map("course_id") @db.Uuid
   studentId String?   @map("student_id") @db.Uuid
-  /// 예: remember_theft · duplicate_session · ai_budget
+  /// 예: remember_reuse · duplicate_session · ai_budget
   kind      String
   body      String
   createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)

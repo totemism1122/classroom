@@ -58,6 +58,33 @@ describe("마이그레이션 결과", () => {
     expect(bad).toEqual([]);
   });
 
+  it("teacher_role은 owner·teacher 두 값이고 기본값은 teacher다 (ADR 0014)", async () => {
+    const roles = await db.$queryRaw<{ enumlabel: string }[]>`
+      SELECT e.enumlabel FROM pg_enum e JOIN pg_type t ON t.oid = e.enumtypid
+      WHERE t.typname = 'teacher_role' ORDER BY e.enumsortorder`;
+    expect(roles.map((r) => r.enumlabel)).toEqual(["owner", "teacher"]);
+    const [column] = await db.$queryRaw<{ column_default: string }[]>`
+      SELECT column_default FROM information_schema.columns WHERE table_name = 'teachers' AND column_name = 'role'`;
+    expect(column.column_default).toContain("'teacher'");
+  });
+
+  it("teachers에 교사 계정 열이 있다 (ADR 0014)", async () => {
+    expect(await columnsOf("teachers")).toEqual(
+      [
+        "disabled_at",
+        "email",
+        "id",
+        "must_change_password",
+        "password_hash",
+        "role",
+        "temp_password_expires_at",
+        "totp_enabled_at",
+        "totp_pending_secret_enc",
+        "totp_secret_enc",
+      ],
+    );
+  });
+
   it("시험용 DB의 인코딩은 UTF8이다 (운영과 같다)", async () => {
     const rows = await db.$queryRaw<{ enc: string }[]>`
       SELECT pg_encoding_to_char(encoding) AS enc FROM pg_database WHERE datname = current_database()`;
