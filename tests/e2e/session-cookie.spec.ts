@@ -1,6 +1,7 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 import { db } from "@/lib/db";
 import { createSession, SESSION_COOKIE } from "@/modules/auth/session";
+import { pageFetch } from "./support/page-fetch";
 
 // ADR 0011: Secure 세션 쿠키가 실제 브라우저(WebKit·Chromium)의 페이지 fetch에 실리는지 확인한다.
 // ctx.cookies()·ctx.request에는 쿠키가 보여도 페이지 요청에는 안 실리는 경우가 있어(http://localhost의 WebKit),
@@ -16,12 +17,7 @@ test.afterAll(async () => {
   await db.$disconnect();
 });
 
-async function fetchMe(page: import("@playwright/test").Page) {
-  return page.evaluate(async () => {
-    const res = await fetch("/api/me");
-    return { status: res.status, type: res.headers.get("content-type"), body: (await res.json()) as unknown };
-  });
-}
+const fetchMe = (page: Page) => pageFetch(page, "/api/me");
 
 test("쿠키가 없으면 401 {error:{code,message}}", async ({ page }) => {
   await page.goto("/");

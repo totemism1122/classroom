@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { DID_COOKIE, DID_MAX_AGE_SECONDS, didCookie, generateDid, isValidDid, parseDeviceCookie, signDid } from "@/modules/auth/device";
+import { DID_COOKIE, DID_MAX_AGE_SECONDS, didCookie, generateDid, isValidDid, parseDeviceCookie, signDid, TRUST_DAYS } from "@/modules/auth/device";
 import {
   UNKNOWN_IP,
   assertSameSiteRequest,
@@ -9,6 +9,7 @@ import {
   normalizeIp,
   summarizeUserAgent,
 } from "@/modules/auth/request-info";
+import { seoulEpochDay } from "@/lib/time";
 import { parseCookieHeader, sessionTokenFrom } from "@/modules/auth/request-session";
 import { SESSION_COOKIE } from "@/modules/auth/session";
 import { TEST_SESSION_SECRET } from "../support/test-secrets";
@@ -161,32 +162,74 @@ describe("assertSameSiteRequest · isJsonContentType", () => {
 });
 
 describe("신뢰 기기 did 서명 (ADR 0012 보강)", () => {
+  const TODAY = 20_000; // 임의의 epoch 일수
   beforeEach(() => vi.stubEnv("SESSION_SECRET", TEST_SESSION_SECRET));
   afterEach(() => vi.unstubAllEnvs());
 
-  it("signDid는 <did>.<tag>이고 tag는 43자 base64url (HMAC-SHA256)", () => {
+  it("signDid는 <did>.<issuedDay>.<tag>이고 tag는 43자 base64url", () => {
     const did = generateDid();
-    const signed = signDid(did);
-    expect(signed.startsWith(`${did}.`)).toBe(true);
-    expect(signed.slice(did.length + 1)).toMatch(/^[A-Za-z0-9_-]{43}$/);
-    expect(signDid(did)).toBe(signed);
-    expect(signDid(generateDid())).not.toBe(signed);
+    const signed = signDid(did, TODAY);
+    expect(signed.startsWith(`${did}.${TODAY}.`)).toBe(true);
+    expect(signed.split(".")[2]).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(signDid(did, TODAY)).toBe(signed);
+    expect(signDid(did, TODAY + 1)).not.toBe(signed);
+    expect(signDid(generateDid(), TODAY)).not.toBe(signed);
   });
-  it("서명이 맞으면 신뢰, 없거나 틀리면 일반 did로 강등, did 형식이 틀리면 undefined", () => {
+
+  it("서명이 맞고 발급 후 90일 이내면 신뢰하고 발급일을 돌려준다", () => {
     const did = generateDid();
-    expect(parseDeviceCookie(signDid(did))).toEqual({ did, trusted: true });
-    expect(parseDeviceCookie(did)).toEqual({ did, trusted: false });
-    expect(parseDeviceCookie(`${did}.`)).toEqual({ did, trusted: false });
-    expect(parseDeviceCookie(`${did}.${"A".repeat(43)}`)).toEqual({ did, trusted: false });
-    expect(parseDeviceCookie(`${did}.${signDid(generateDid()).split(".")[1]}`)).toEqual({ did, trusted: false });
-    expect(parseDeviceCookie(`${signDid(did)}x`)).toEqual({ did, trusted: false });
-    expect(parseDeviceCookie(`${signDid(did)}.y`)).toEqual({ did, trusted: false });
-    for (const bad of [undefined, "", ".tag", "short.tag", `${did}x.${"A".repeat(43)}`]) expect(parseDeviceCookie(bad), String(bad)).toBeUndefined();
+    expect(parseDeviceCookie(signDid(did, TODAY), TODAY)).toEqual({ did, trusted: true, issuedDay: TODAY });
+    expect(parseDeviceCookie(signDid(did, TODAY), TODAY + TRUST_DAYS - 1)?.trusted).toBe(true); // 89일째
+    expect(parseDeviceCookie(signDid(did, TODAY), TODAY + TRUST_DAYS)?.trusted).toBe(true); // 90일째까지
   });
+
+  it("91일째부터는 서명이 맞아도 일반 did로 취급한다", () => {
+    const did = generateDid();
+    expect(parseDeviceCookie(signDid(did, TODAY), TODAY + TRUST_DAYS + 1)).toEqual({ did, trusted: false });
+    expect(parseDeviceCookie(signDid(did, TODAY), TODAY + 365)).toEqual({ did, trusted: false });
+  });
+
+  it("발급일이 미래이면 일반 did로 취급한다", () => {
+    const did = generateDid();
+    expect(parseDeviceCookie(signDid(did, TODAY + 1), TODAY)).toEqual({ did, trusted: false });
+  });
+
+  it("발급일을 위조하면 서명이 맞지 않아 일반 did다 (만료를 늘릴 수 없다)", () => {
+    const did = generateDid();
+    const [, , tag] = signDid(did, TODAY).split(".");
+    const forgedLater = `${did}.${TODAY + 80}.${tag}`;
+    expect(parseDeviceCookie(forgedLater, TODAY + 100)).toEqual({ did, trusted: false });
+    expect(parseDeviceCookie(`${did}.${TODAY - 80}.${tag}`, TODAY)).toEqual({ did, trusted: false });
+  });
+
+  it("서명 없음·틀린 tag·모양이 다른 값은 일반 did, did 형식이 틀리면 undefined", () => {
+    const did = generateDid();
+    const signed = signDid(did, TODAY);
+    const cases = [did, `${did}.`, `${did}.${TODAY}`, `${did}.${TODAY}.`, `${did}.${TODAY}.${"A".repeat(43)}`, `${did}.${signed.split(".")[2]}`];
+    for (const value of cases) expect(parseDeviceCookie(value, TODAY), value).toEqual({ did, trusted: false });
+    for (const value of [`${signed}x`, `${signed}.y`, `${did}.${TODAY}x.${signed.split(".")[2]}`, `${did}.0${TODAY}.${signed.split(".")[2]}`, `${did}.-1.tag`, `${did}.1.5.tag`]) {
+      expect(parseDeviceCookie(value, TODAY)?.trusted, value).toBe(false);
+    }
+    for (const bad of [undefined, "", ".1.tag", "short.1.tag", `${did}x.${TODAY}.${"A".repeat(43)}`]) {
+      expect(parseDeviceCookie(bad, TODAY), String(bad)).toBeUndefined();
+    }
+  });
+
   it("비밀이 바뀌면 이전 서명은 무효다", () => {
     const did = generateDid();
-    const signed = signDid(did);
+    const signed = signDid(did, TODAY);
     vi.stubEnv("SESSION_SECRET", TEST_SESSION_SECRET + "-rotated");
-    expect(parseDeviceCookie(signed)).toEqual({ did, trusted: false });
+    expect(parseDeviceCookie(signed, TODAY)).toEqual({ did, trusted: false });
+  });
+});
+
+describe("seoulEpochDay", () => {
+  it("서울 기준 날짜의 epoch 일수다 (UTC 날짜와 다를 수 있다)", () => {
+    expect(seoulEpochDay(new Date("1970-01-01T00:00:00+09:00"))).toBe(0);
+    expect(seoulEpochDay(new Date("1970-01-01T08:59:59+09:00"))).toBe(0);
+    expect(seoulEpochDay(new Date("1970-01-02T00:00:00+09:00"))).toBe(1);
+    // UTC로는 2094-04-01 15:30이지만 서울은 4월 2일 00:30
+    expect(seoulEpochDay(new Date("2094-04-01T15:30:00Z"))).toBe(seoulEpochDay(new Date("2094-04-02T12:00:00+09:00")));
+    expect(seoulEpochDay(new Date("2094-04-02T00:00:00+09:00")) - seoulEpochDay(new Date("2094-04-01T23:59:59+09:00"))).toBe(1);
   });
 });

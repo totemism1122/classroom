@@ -1,5 +1,6 @@
 import { Prisma } from "@/generated/prisma/client";
 import { db } from "@/lib/db";
+import { TRUST_DAYS } from "./device";
 import { hmacSha256 } from "./secret";
 
 // ADR 0012. 숫자는 여기 상수로 두고 tests/db/student-login.test.ts가 고정한다.
@@ -8,9 +9,10 @@ export const IP_MAX_FAILURES = 200;
 export const WINDOW_MS = 15 * 60_000;
 export const LOCK_MS = 15 * 60_000;
 /** 신뢰 기기 면제의 상한 (ADR 0012 보강) */
-export const TRUSTED_FAIL_MAX = 10;
+export const TRUSTED_BYPASS_MAX = 10;
+export const TRUSTED_BYPASS_WINDOW_MS = 24 * 3600_000;
 export const TRUST_ISSUE_MAX = 5;
-export const TRUST_WINDOW_MS = 24 * 3600_000;
+export const TRUST_ISSUE_WINDOW_MS = TRUST_DAYS * 24 * 3600_000;
 /** Argon2id 동시 실행 수와 대기열 길이 (ADR 0008의 메모리 한계) */
 export const HASH_CONCURRENCY = 4;
 export const HASH_QUEUE = 50;
@@ -20,8 +22,8 @@ export type LimitRule = { max: number; windowMs: number; lockMs: number };
 
 export const DEVICE_RULE: LimitRule = { max: DEVICE_MAX_FAILURES, windowMs: WINDOW_MS, lockMs: LOCK_MS };
 export const IP_RULE: LimitRule = { max: IP_MAX_FAILURES, windowMs: WINDOW_MS, lockMs: LOCK_MS };
-export const TRUSTED_FAIL_RULE: LimitRule = { max: TRUSTED_FAIL_MAX, windowMs: TRUST_WINDOW_MS, lockMs: TRUST_WINDOW_MS };
-export const TRUST_ISSUE_RULE: LimitRule = { max: TRUST_ISSUE_MAX, windowMs: TRUST_WINDOW_MS, lockMs: TRUST_WINDOW_MS };
+export const TRUSTED_BYPASS_RULE: LimitRule = { max: TRUSTED_BYPASS_MAX, windowMs: TRUSTED_BYPASS_WINDOW_MS, lockMs: TRUSTED_BYPASS_WINDOW_MS };
+export const TRUST_ISSUE_RULE: LimitRule = { max: TRUST_ISSUE_MAX, windowMs: TRUST_ISSUE_WINDOW_MS, lockMs: TRUST_ISSUE_WINDOW_MS };
 
 /** 제한 대상 하나: 해시된 키, 규칙, 감사에 남길 범위 이름 */
 export type LimitTarget = LimitRule & { key: string; scope: string };

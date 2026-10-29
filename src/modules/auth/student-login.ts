@@ -7,7 +7,8 @@ import {
   HASH_CONCURRENCY,
   HASH_QUEUE,
   IP_RULE,
-  TRUSTED_FAIL_RULE,
+  TRUSTED_BYPASS_MAX,
+  TRUSTED_BYPASS_RULE,
   TRUST_ISSUE_RULE,
   TRUST_ISSUE_MAX,
   checkLocked,
@@ -28,7 +29,7 @@ export type StudentLoginInput = {
   code: string;
   /** 형식이 맞는 did(tag 제외). 없으면 기기 키 행을 만들지 않고 IP 행만 쓴다. */
   did: string | undefined;
-  /** did 서명이 맞는 신뢰 기기: IP 잠금을 받지 않는다(기기 잠금은 그대로, 실패는 IP 행에도 센다). */
+  /** 유효한 서명이 있는 신뢰 기기: IP가 잠겨 있어도 시도할 수 있다(하루 10회 한도, 기기 잠금은 그대로, 실패는 IP 행에도 센다). */
   trusted: boolean;
   ip: string;
   /** 감사 기록용 기기 요약 (summarizeUserAgent의 결과) */
@@ -53,15 +54,26 @@ export async function loginStudent(input: StudentLoginInput): Promise<StudentLog
   const { at } = input;
   const device = input.did ? [limitTarget("student:did", input.did, DEVICE_RULE, "device")] : [];
   const ipTarget = limitTarget("student:ip", input.ip, IP_RULE, "ip");
-  // 신뢰 did의 실패는 성공해도 지워지지 않는 24시간 카운터에도 센다. 10회가 되면 그 did는 24시간 동안 면제를 잃는다.
-  const trustedFail =
-    input.trusted && input.did ? [limitTarget("student:trusted-fail", input.did, TRUSTED_FAIL_RULE, "trusted")] : [];
-  const targets = [...device, ipTarget, ...trustedFail]; // 실패는 모두에 센다
-  const exempt = trustedFail.length > 0 && !(await checkLocked(trustedFail, at));
-  const lockTargets = exempt ? device : [...device, ipTarget]; // 면제된 신뢰 기기는 IP 잠금 검사를 건너뛴다
+  const targets = [...device, ipTarget]; // 실패는 둘 다에 센다
 
-  const lock = lockTargets.length > 0 ? await checkLocked(lockTargets, at) : null;
-  if (lock) return { kind: "locked", retryAfterSeconds: lock.retryAfterSeconds };
+  const deviceLock = device.length > 0 ? await checkLocked(device, at) : null;
+  if (deviceLock) return { kind: "locked", retryAfterSeconds: deviceLock.retryAfterSeconds };
+
+  const ipLock = await checkLocked([ipTarget], at);
+  if (ipLock) {
+    if (!input.trusted || !input.did) return { kind: "locked", retryAfterSeconds: ipLock.retryAfterSeconds };
+    // 신뢰 기기가 면제를 실제로 쓰는 시도다. 해시를 계산하기 전에 원자적으로 먼저 센다(동시 요청으로 앞지를 수 없다).
+    // 하루 10회를 넘으면 해시 없이 거부한다. 성공해도 지우지 않는다. IP가 잠기지 않았을 때는 이 카운터를 건드리지 않는다.
+    const bypass = limitTarget("student:trusted-bypass", input.did, TRUSTED_BYPASS_RULE, "trusted-bypass");
+    const [used] = await recordFailure([bypass], at);
+    if (used.newlyLocked) {
+      await record({ actorType: "system", actorId: null, action: "student.login.locked", meta: { scope: used.scope } });
+    }
+    if (used.failCount > TRUSTED_BYPASS_MAX) {
+      const exhausted = await checkLocked([bypass], at);
+      return { kind: "locked", retryAfterSeconds: exhausted?.retryAfterSeconds ?? ipLock.retryAfterSeconds };
+    }
+  }
 
   const fail = async (): Promise<StudentLoginResult> => {
     // 실패는 하나씩 audit에 남기지 않는다. 잠금이 걸리는 순간만 남기고 입력값은 싣지 않는다.

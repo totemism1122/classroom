@@ -42,8 +42,11 @@ const server = createHttpsServer({ key: pems.private, cert: pems.cert }, (req, r
       upstreamRes.pipe(res);
     },
   );
-  upstream.on("error", () => {
-    if (!res.headersSent) res.writeHead(502, { "content-type": "text/plain" });
+  upstream.on("error", (err: NodeJS.ErrnoException) => {
+    // 502가 나면 JSON이 아닌 본문 때문에 테스트가 엉뚱한 오류로 죽는다. 원인(ECONNRESET 등)을 헤더와 로그에 남긴다.
+    const code = err.code ?? err.name;
+    console.error(`[e2e-proxy] upstream error ${code}: ${req.method} ${req.url}`);
+    if (!res.headersSent) res.writeHead(502, { "content-type": "text/plain", "x-e2e-proxy-error": code });
     res.end("upstream unavailable");
   });
   req.pipe(upstream);

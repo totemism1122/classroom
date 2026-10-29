@@ -1,6 +1,6 @@
 import { readLimitedText } from "@/lib/body";
 import { HttpError, apiRoute, errorResponse } from "@/lib/errors";
-import { now } from "@/lib/time";
+import { now, seoulEpochDay } from "@/lib/time";
 import { DID_COOKIE, didCookie, generateDid, parseDeviceCookie, signDid } from "@/modules/auth/device";
 import { assertSameSiteRequest, clientIp, isJsonContentType, summarizeUserAgent } from "@/modules/auth/request-info";
 import { parseCookieHeader, sessionTokenFrom } from "@/modules/auth/request-session";
@@ -26,7 +26,9 @@ export const POST = apiRoute(async (req: Request) => {
   if (typeof body?.code !== "string") throw new HttpError(400, "코드를 입력해 주세요.", "invalid_request");
 
   const cookies = parseCookieHeader(req.headers.get("cookie"));
-  const device = parseDeviceCookie(cookies.get(DID_COOKIE)?.value);
+  const at = now();
+  const today = seoulEpochDay(at);
+  const device = parseDeviceCookie(cookies.get(DID_COOKIE)?.value, today);
 
   const result = await loginStudent({
     code: body.code,
@@ -35,16 +37,19 @@ export const POST = apiRoute(async (req: Request) => {
     ip: clientIp(req.headers.get("x-forwarded-for")),
     deviceSummary: summarizeUserAgent(req.headers.get("user-agent")),
     previousSessionToken: sessionTokenFrom(cookies),
-    at: now(),
+    at,
   });
 
   const did = device?.did ?? generateDid();
   let res: Response;
-  let deviceValue = device?.trusted ? signDid(did) : did; // 신뢰 표시는 그대로 유지한다
+  // 이미 신뢰 표시가 있으면 발급일을 그대로 유지한다(만료를 연장하지 않는다).
+  let deviceValue = device?.trusted && device.issuedDay !== undefined ? signDid(did, device.issuedDay) : did;
   if (result.kind === "ok") {
     res = Response.json({ courseId: result.courseId }, { headers: { "Cache-Control": "no-store" } });
     res.headers.append("Set-Cookie", sessionCookie(result.session.token, result.session.maxAgeSeconds));
-    deviceValue = result.trustDevice ? signDid(did) : did; // 로그인에 성공한 기기는 (발급 한도 안에서) 신뢰 기기가 된다
+    // 로그인에 성공한 기기는 (발급 한도 안에서) 신뢰 기기가 된다. 새로 발급하면 오늘이 발급일이다.
+    if (result.trustDevice) deviceValue = signDid(did, device?.issuedDay ?? today);
+    else deviceValue = did;
   } else if (result.kind === "locked") {
     res = errorResponse(429, "too_many_attempts", "시도 횟수가 많습니다. 잠시 후 다시 시도해 주세요.", {
       "Retry-After": String(result.retryAfterSeconds),

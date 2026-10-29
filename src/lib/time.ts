@@ -54,3 +54,9 @@ export function today(at: Date = now()): string {
 export function weekday(at: Date = now()): number {
   return seoulParts(at).weekday;
 }
+
+/** 서울 기준 날짜를 1970-01-01부터의 일수(정수)로 바꾼다. 단순 계산이며 수업 시간대 검사(access.isOpen)의 대상이 아니다. */
+export function seoulEpochDay(at: Date = now()): number {
+  const [year, month, day] = today(at).split("-").map(Number);
+  return Date.UTC(year, month - 1, day) / 86_400_000;
+}
