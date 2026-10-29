@@ -7,7 +7,7 @@ import { record } from "@/modules/audit";
 import { hashCode } from "@/modules/auth/code";
 import { DID_COOKIE, generateDid, parseDeviceCookie, signDid } from "@/modules/auth/device";
 import { normalizeIp } from "@/modules/auth/request-info";
-import { DEVICE_MAX_FAILURES, HASH_CONCURRENCY, HASH_QUEUE, IP_MAX_FAILURES, LOCK_MS, WINDOW_MS, limitKey } from "@/modules/auth/rate-limit";
+import { DEVICE_MAX_FAILURES, HASH_CONCURRENCY, HASH_QUEUE, IP_MAX_FAILURES, TRUSTED_FAIL_MAX, LOCK_MS, WINDOW_MS, limitKey } from "@/modules/auth/rate-limit";
 import { findActiveSession, SESSION_COOKIE } from "@/modules/auth/session";
 import { TEST_CODE_PEPPER, TEST_SESSION_SECRET } from "../support/test-secrets";
 import { createWorld, destroyWorld, type World } from "./auth-fixtures";
@@ -643,6 +643,20 @@ describe("해시 게이트 (라우트 수준)", () => {
 });
 
 describe("성공 경로의 원자성", () => {
+  it("트랜잭션이 실패하면 기기 실패 기록도 지워지지 않는다 (지우기는 커밋 뒤)", async () => {
+    const spy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const did = generateDid();
+      await failTimes(3, { did, ip: IP });
+      vi.mocked(record).mockRejectedValueOnce(new Error("audit down"));
+      expect((await attempt(CODE_A1, { did, ip: IP })).status).toBe(500);
+      expect((await deviceRow(did))?.failCount).toBe(3);
+      expect(await db.loginAttempt.count({ where: { key: limitKey("student:trust-issue", w.studentA1.id) } })).toBe(0); // 발급 카운트도 되돌려졌다
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it("audit 기록이 실패하면 새 세션이 남지 않고, 기존 세션도 폐기되지 않는다", async () => {
     const spy = vi.spyOn(console, "error").mockImplementation(() => {});
     try {
@@ -670,5 +684,131 @@ describe("성공 경로의 원자성", () => {
     } finally {
       spy.mockRestore();
     }
+  });
+});
+
+describe("신뢰 기기 면제의 상한 (ADR 0012 보강)", () => {
+  const DAY = 24 * 3600_000;
+  const START = new Date("2094-04-01T09:00:00+09:00");
+  const trustedFailRow = (did: string) => db.loginAttempt.findUnique({ where: { key: limitKey("student:trusted-fail", did) } });
+  const issueRow = (studentId: string) => db.loginAttempt.findUnique({ where: { key: limitKey("student:trust-issue", studentId) } });
+  const isSigned = (res: Response) => parseDeviceCookie(valueOf(setCookie(res, DID_COOKIE)))?.trusted === true;
+
+  // 신뢰 did 하나로 [남의 코드 4회 실패 → 자기 코드 1회 성공]을 되풀이한다 (IP는 잠겨 있다).
+  async function cycle(did: string, rounds: number) {
+    const statuses: number[] = [];
+    for (let i = 0; i < rounds; i++) {
+      statuses.push(...(await failTimes(4, { did: signDid(did), ip: IP })));
+      statuses.push((await attempt(CODE_A1, { did: signDid(did), ip: IP })).status);
+    }
+    return statuses;
+  }
+
+  // 신뢰 did의 누적 실패를 10회로 채운다. 기기 잠금(5회)에 걸리지 않도록 중간에 성공으로 기기 행을 지운다.
+  async function burnTrust(did: string) {
+    await cycle(did, 2);
+    await failTimes(2, { did: signDid(did), ip: IP });
+    expect((await trustedFailRow(did))?.failCount).toBe(TRUSTED_FAIL_MAX);
+  }
+
+  it("재현: 성공으로 기기 행을 지워 가며 시도해도 누적 실패 10회 뒤에는 429다 (IP가 잠겨 있을 때)", async () => {
+    const did = generateDid();
+    await seedIpFailures(IP, IP_MAX_FAILURES, new Date(Date.now() + 3 * DAY));
+
+    // 1~2라운드: 실패 8회 + 성공 2회. 성공이 기기 행을 지우므로 기기 잠금에는 걸리지 않는다.
+    expect(await cycle(did, 2)).toEqual([401, 401, 401, 401, 200, 401, 401, 401, 401, 200]);
+    expect(await deviceRow(did)).toBeNull();
+    expect((await trustedFailRow(did))?.failCount).toBe(8); // 성공해도 지워지지 않는다
+
+    expect(await failTimes(2, { did: signDid(did), ip: IP })).toEqual([401, 401]); // 9번째, 10번째 실패
+    expect((await trustedFailRow(did))?.lockedUntil).not.toBeNull();
+
+    // 10회 도달: 면제를 잃고 IP 잠금 검사를 다시 받는다. 올바른 코드도 막힌다.
+    for (const code of [CODE_A1, WRONG, CODE_A1]) {
+      const res = await attempt(code, { did: signDid(did), ip: IP });
+      expect(res.status, code).toBe(429);
+    }
+  });
+
+  it("면제를 잃은 did의 새 시도는 해시를 부르지 않는다", async () => {
+    const did = generateDid();
+    await seedIpFailures(IP, IP_MAX_FAILURES, new Date(Date.now() + 3 * DAY));
+    await burnTrust(did);
+    vi.mocked(hashCode).mockClear();
+    expect((await attempt(CODE_A1, { did: signDid(did), ip: IP })).status).toBe(429);
+    expect(hashCode).not.toHaveBeenCalled();
+  });
+
+  it("신뢰 did가 아닌 실패는 신뢰 카운터에 들어가지 않는다", async () => {
+    const did = generateDid();
+    await failTimes(3, { did, ip: IP });
+    expect(await trustedFailRow(did)).toBeNull();
+  });
+
+  it("같은 학생이 24시간 안에 6번째 새 기기로 로그인하면 did 쿠키에 서명이 없다", async () => {
+    const signed: boolean[] = [];
+    for (let i = 0; i < 6; i++) {
+      const res = await attempt(CODE_A1, { ip: IP }); // did 쿠키 없는 새 기기
+      expect(res.status).toBe(200);
+      signed.push(isSigned(res));
+    }
+    expect(signed).toEqual([true, true, true, true, true, false]);
+    // 서명 없는 did라도 값은 형식에 맞는 did다
+    const sixth = await attempt(CODE_A1, { ip: IP });
+    expect(valueOf(setCookie(sixth, DID_COOKIE))).toMatch(/^[A-Za-z0-9_-]{22}$/);
+    // 다른 학생은 영향이 없다
+    expect(isSigned(await attempt(CODE_A2, { ip: IP }))).toBe(true);
+  });
+
+  it("서명 없는 기존 did로 성공해도 발급 한도를 쓴다 (한도를 넘으면 서명 없이 그대로)", async () => {
+    for (let i = 0; i < 5; i++) await attempt(CODE_A1, { ip: IP });
+    const did = generateDid();
+    const res = await attempt(CODE_A1, { did, ip: IP });
+    expect(res.status).toBe(200);
+    expect(valueOf(setCookie(res, DID_COOKIE))).toBe(did);
+  });
+
+  it("이미 신뢰 표시가 있는 did를 다시 내려줄 때는 발급 카운트가 늘지 않는다", async () => {
+    const first = await attempt(CODE_A1, { ip: IP });
+    const did = parseDeviceCookie(valueOf(setCookie(first, DID_COOKIE)))!.did;
+    expect((await issueRow(w.studentA1.id))?.failCount).toBe(1);
+
+    for (let i = 0; i < 8; i++) {
+      const res = await attempt(CODE_A1, { did: signDid(did), ip: IP });
+      expect(res.status).toBe(200);
+      expect(valueOf(setCookie(res, DID_COOKIE))).toBe(signDid(did));
+    }
+    expect((await issueRow(w.studentA1.id))?.failCount).toBe(1);
+    // 그래서 새 기기 4개를 더 발급받을 수 있다
+    for (let i = 0; i < 4; i++) expect(isSigned(await attempt(CODE_A1, { ip: IP }))).toBe(true);
+    expect(isSigned(await attempt(CODE_A1, { ip: IP }))).toBe(false);
+  });
+
+  it("24시간이 지나면 신뢰 카운터와 발급 한도가 모두 풀린다 (가짜 시계)", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(START);
+    const did = generateDid();
+    await seedIpFailures(IP, IP_MAX_FAILURES, new Date(START.getTime() + 3 * DAY));
+
+    // 면제를 잃고, 발급 한도도 다 쓴다
+    await burnTrust(did);
+    expect((await attempt(CODE_A1, { did: signDid(did), ip: IP })).status).toBe(429);
+    const otherIp = "198.51.100.77";
+    for (let i = 0; i < 5; i++) await attempt(CODE_A1, { ip: otherIp });
+    expect(isSigned(await attempt(CODE_A1, { ip: otherIp }))).toBe(false);
+
+    // 24시간 직전까지는 그대로
+    vi.setSystemTime(new Date(START.getTime() + DAY - 1000));
+    expect((await attempt(CODE_A1, { did: signDid(did), ip: IP })).status).toBe(429);
+    expect(isSigned(await attempt(CODE_A1, { ip: otherIp }))).toBe(false);
+
+    // 24시간 뒤: 면제가 돌아오고(IP는 아직 잠겨 있다) 새 기기에도 서명이 붙는다
+    vi.setSystemTime(new Date(START.getTime() + DAY + 1000));
+    expect((await attempt(CODE_A1, { did: signDid(did), ip: IP })).status).toBe(200);
+    expect(isSigned(await attempt(CODE_A1, { ip: otherIp }))).toBe(true);
+    expect((await issueRow(w.studentA1.id))?.failCount).toBe(1);
+    // 새 창에서 다시 센다
+    await failTimes(1, { did: signDid(did), ip: IP });
+    expect((await trustedFailRow(did))?.failCount).toBe(1);
   });
 });

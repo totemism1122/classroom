@@ -44,7 +44,7 @@ export const POST = apiRoute(async (req: Request) => {
   if (result.kind === "ok") {
     res = Response.json({ courseId: result.courseId }, { headers: { "Cache-Control": "no-store" } });
     res.headers.append("Set-Cookie", sessionCookie(result.session.token, result.session.maxAgeSeconds));
-    deviceValue = signDid(did); // 로그인에 성공한 기기는 신뢰 기기가 된다
+    deviceValue = result.trustDevice ? signDid(did) : did; // 로그인에 성공한 기기는 (발급 한도 안에서) 신뢰 기기가 된다
   } else if (result.kind === "locked") {
     res = errorResponse(429, "too_many_attempts", "시도 횟수가 많습니다. 잠시 후 다시 시도해 주세요.", {
       "Retry-After": String(result.retryAfterSeconds),

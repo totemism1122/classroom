@@ -16,7 +16,7 @@ export function isValidDid(value: string | undefined): value is string {
   return value !== undefined && DID_PATTERN.test(value);
 }
 
-const tagOf = (did: string) => hmacSha256(`trusted-did:${did}`, "base64url");
+const tagOf = (did: string) => hmacSha256("trusted-did", did, "base64url");
 
 /** 신뢰 기기 쿠키 값: `<did>.<tag>` */
 export function signDid(did: string): string {
