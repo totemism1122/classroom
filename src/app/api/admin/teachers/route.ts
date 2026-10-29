@@ -1,8 +1,7 @@
 import { HttpError, apiRoute } from "@/lib/errors";
 import { now } from "@/lib/time";
 import { requireOwner } from "@/modules/auth/guards";
-import { readJsonObject } from "@/modules/auth/json-body";
-import { assertSameSiteRequest } from "@/modules/auth/request-info";
+import { readAuthJson } from "@/modules/auth/auth-request";
 import { inviteTeacher, listTeachers } from "@/modules/auth/teacher-accounts";
 import { normalizeEmail } from "@/modules/auth/teacher-login";
 
@@ -18,9 +17,8 @@ export const GET = apiRoute(async () => {
 // 동료 교사 초대: 임시 비밀번호(16자, 7일)는 이 응답에만 한 번 실린다.
 export const POST = apiRoute(async (req: Request) => {
   const { teacherId } = await requireOwner();
-  assertSameSiteRequest(req);
-  const body = await readJsonObject(req);
-  if (typeof body?.email !== "string") throw new HttpError(400, "이메일을 입력해 주세요.", "invalid_request");
+  const body = await readAuthJson(req);
+  if (typeof body.email !== "string") throw new HttpError(400, "이메일을 입력해 주세요.", "invalid_request");
   const email = normalizeEmail(body.email);
   if (email.length > MAX_EMAIL_LENGTH || !EMAIL_SHAPE.test(email)) throw new HttpError(400, "이메일 형식이 올바르지 않습니다.", "invalid_request");
 

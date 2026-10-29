@@ -12,7 +12,7 @@ import { describe, expect, it } from "vitest";
 
 // 예외는 ADR 0010의 정확한 일치 목록(src/app 기준 경로). 늘리려면 ADR을 먼저 고친다.
 // auth/teacher/totp·setup/*는 예외가 아니다: requireMfaPending이 일반 규칙의 가드 중 하나다.
-const ALLOWED_ROUTES = ["api/health", "api/auth/student", "api/auth/teacher", "api/auth/logout"];
+const ALLOWED_ROUTES = ["api/health", "api/auth/student", "api/auth/remember", "api/auth/teacher", "api/auth/logout"];
 // requireMfaPending(비밀번호만 통과한 mfa_pending 세션을 받는다)을 쓸 수 있는 곳: auth/teacher 아래뿐
 const MFA_ROUTE_PREFIX = "api/auth/teacher/";
 const MFA_GUARD = "requireMfaPending";
@@ -196,7 +196,7 @@ describe("라우트 첫 문장 가드 (정적 검사, ADR 0010)", () => {
   });
 
   it("허용 목록은 정확한 일치다 (auth/ 아래 임의 경로는 예외가 아니다)", () => {
-    expect(ALLOWED_ROUTES).toEqual(["api/health", "api/auth/student", "api/auth/teacher", "api/auth/logout"]);
+    expect(ALLOWED_ROUTES).toEqual(["api/health", "api/auth/student", "api/auth/remember", "api/auth/teacher", "api/auth/logout"]);
     for (const r of [
       "api/auth/anything/admin-dump",
       "api/auth",

@@ -17,7 +17,7 @@ export const TRUST_ISSUE_WINDOW_MS = TRUST_DAYS * 24 * 3600_000;
 export const HASH_CONCURRENCY = 4;
 export const HASH_QUEUE = 50;
 
-/** 키 종류별 한도: max회에 도달하면 lockMs 동안 잠기고, 마지막 실패로부터 windowMs가 지나면 카운트를 다시 센다 */
+/** 키 종류별 한도: max회에 도달하면 lockMs 동안 잠긴다. 카운트는 첫 실패가 시작한 고정 창(windowMs)이 지나면 다시 센다(마지막 실패 기준이 아니다) */
 export type LimitRule = { max: number; windowMs: number; lockMs: number };
 
 export const DEVICE_RULE: LimitRule = { max: DEVICE_MAX_FAILURES, windowMs: WINDOW_MS, lockMs: LOCK_MS };

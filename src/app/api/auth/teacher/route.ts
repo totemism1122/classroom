@@ -1,7 +1,7 @@
 import { HttpError, apiRoute, errorResponse } from "@/lib/errors";
 import { now } from "@/lib/time";
-import { readJsonObject } from "@/modules/auth/json-body";
-import { assertSameSiteRequest, clientIp } from "@/modules/auth/request-info";
+import { readAuthJson } from "@/modules/auth/auth-request";
+import { clientIp } from "@/modules/auth/request-info";
 import { parseCookieHeader, sessionTokenFrom } from "@/modules/auth/request-session";
 import { sessionCookie } from "@/modules/auth/session";
 import { loginTeacher, normalizeEmail } from "@/modules/auth/teacher-login";
@@ -10,9 +10,8 @@ const MAX_EMAIL_LENGTH = 254;
 
 // 세션이 생기기 전 단계라 가드 대신 rate limit을 건다(ADR 0010, 0012). 순서는 학생 로그인과 같다: CSRF 403 → 415 → 413 → 400.
 export const POST = apiRoute(async (req: Request) => {
-  assertSameSiteRequest(req);
-  const body = await readJsonObject(req);
-  if (typeof body?.email !== "string" || typeof body.password !== "string") {
+  const body = await readAuthJson(req);
+  if (typeof body.email !== "string" || typeof body.password !== "string") {
     throw new HttpError(400, "이메일과 비밀번호를 입력해 주세요.", "invalid_request");
   }
   const email = normalizeEmail(body.email);

@@ -1,8 +1,8 @@
 import { HttpError, apiRoute, errorResponse } from "@/lib/errors";
 import { now } from "@/lib/time";
 import { requireMfaPending } from "@/modules/auth/guards";
-import { readJsonObject } from "@/modules/auth/json-body";
-import { assertSameSiteRequest, clientIp, summarizeUserAgent } from "@/modules/auth/request-info";
+import { readAuthJson } from "@/modules/auth/auth-request";
+import { clientIp, summarizeUserAgent } from "@/modules/auth/request-info";
 import { readSessionToken } from "@/modules/auth/request-session";
 import { sessionCookie } from "@/modules/auth/session";
 import { finishTeacherSetup } from "@/modules/auth/teacher-setup";
@@ -10,9 +10,8 @@ import { finishTeacherSetup } from "@/modules/auth/teacher-setup";
 // 첫 로그인 설정 2단계: 새 비밀번호 + TOTP 6자리. 모두 맞으면 비밀번호·TOTP를 확정하고 정식 세션으로 승격한다.
 export const POST = apiRoute(async (req: Request) => {
   const { teacherId, sessionId } = await requireMfaPending();
-  assertSameSiteRequest(req);
-  const body = await readJsonObject(req);
-  if (typeof body?.newPassword !== "string" || typeof body.code !== "string" || body.code === "") {
+  const body = await readAuthJson(req);
+  if (typeof body.newPassword !== "string" || typeof body.code !== "string" || body.code === "") {
     throw new HttpError(400, "새 비밀번호와 인증 코드를 입력해 주세요.", "invalid_request");
   }
   const sessionToken = await readSessionToken();

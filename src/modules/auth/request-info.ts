@@ -5,6 +5,9 @@ import { HttpError } from "@/lib/errors";
 
 export const UNKNOWN_IP = "unknown";
 
+/** 로그인·remember 본문의 상한. Caddy는 /api/auth/*를 8KB로 막고, 앱은 4KB까지만 읽는다 (ADR 0012). */
+export const AUTH_BODY_MAX_BYTES = 4096;
+
 // IPv6 8그룹(16비트씩)으로 펼친다. isIPv6를 통과한 문자열만 받는다.
 function expandIpv6(ip: string): number[] {
   let text = ip;
