@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import EmbeddedPostgres from "embedded-postgres";
+import type EmbeddedPostgres from "embedded-postgres";
 import { DB_NAME, testDbUrl } from "./test-db-url";
 
 const root = join(import.meta.dirname, "..", "..");
@@ -20,6 +20,25 @@ function freePort(): Promise<number> {
 }
 
 const isWindows = process.platform === "win32";
+
+// embedded-postgres는 import될 때 async-exit-hook으로 종료 훅을 등록한다. beforeExit 훅이 process.exit(0)을 불러
+// vitest·Playwright가 정해 둔 process.exitCode(실패=1)를 덮어쓴다(이슈 #21). beforeExit만 떼면 exit 이벤트가 먼저
+// 훅을 done 콜백 없이 불러 TypeError로 죽으므로 beforeExit·exit 훅을 함께 뗀다. 임시 PG는 startTestDb의 cleanup이
+// 직접 멈추고, 중단 신호(SIGINT·SIGTERM 등)용 훅은 그대로 둔다.
+// 정적 import는 호이스팅돼 이 전후를 비교할 수 없으므로 동적 import를 쓴다.
+// tests/unit/exit-code.test.ts가 실패하는 db 테스트의 종료 코드가 0이 아님을 지켜본다.
+async function loadEmbeddedPostgres(): Promise<typeof EmbeddedPostgres> {
+  const beforeExitBefore = new Set(process.listeners("beforeExit"));
+  const exitBefore = new Set(process.listeners("exit"));
+  const { default: Ctor } = await import("embedded-postgres");
+  for (const listener of process.listeners("beforeExit")) {
+    if (!beforeExitBefore.has(listener)) process.removeListener("beforeExit", listener);
+  }
+  for (const listener of process.listeners("exit")) {
+    if (!exitBefore.has(listener)) process.removeListener("exit", listener);
+  }
+  return Ctor;
+}
 
 export type TestDb = { url: string; stop: () => Promise<void> };
 
@@ -38,7 +57,8 @@ export async function startTestDb(options: { port?: number } = {}): Promise<Test
 
   try {
     const port = options.port ?? (await freePort());
-    pg = new EmbeddedPostgres({
+    const Postgres = await loadEmbeddedPostgres();
+    pg = new Postgres({
       databaseDir: join(dir, "data"),
       port,
       user: "postgres",
