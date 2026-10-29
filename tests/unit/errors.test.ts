@@ -7,8 +7,8 @@ async function body(res: Response) {
 
 describe("오류 형식 {error:{code,message}}", () => {
   it("HttpError는 상태별 기본 코드를 가진다", () => {
-    const codes = ([400, 401, 403, 404, 409, 423, 429, 503] as const).map((s) => new HttpError(s, "m").code);
-    expect(codes).toEqual(["bad_request", "unauthorized", "forbidden", "not_found", "conflict", "locked", "rate_limited", "unavailable"]);
+    const codes = ([400, 401, 403, 404, 409, 413, 415, 423, 429, 503] as const).map((s) => new HttpError(s, "m").code);
+    expect(codes).toEqual(["bad_request", "unauthorized", "forbidden", "not_found", "conflict", "payload_too_large", "unsupported_media_type", "locked", "rate_limited", "unavailable"]);
   });
 
   it("HttpError의 headers(예: Retry-After)가 응답에 실린다", async () => {

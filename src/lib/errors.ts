@@ -1,6 +1,6 @@
 // 모든 API 오류 응답은 {error:{code,message}} (ARCHITECTURE 5절).
 
-export type HttpStatus = 400 | 401 | 403 | 404 | 409 | 423 | 429 | 503;
+export type HttpStatus = 400 | 401 | 403 | 404 | 409 | 413 | 415 | 423 | 429 | 503;
 
 const DEFAULT_CODES: Record<HttpStatus, string> = {
   400: "bad_request",
@@ -8,6 +8,8 @@ const DEFAULT_CODES: Record<HttpStatus, string> = {
   403: "forbidden",
   404: "not_found",
   409: "conflict",
+  413: "payload_too_large",
+  415: "unsupported_media_type",
   423: "locked",
   429: "rate_limited",
   503: "unavailable",

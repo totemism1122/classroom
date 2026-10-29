@@ -1,5 +1,14 @@
 {$SITE_DOMAIN} {
   encode zstd gzip
-  request_body { max_size 2GB }
-  reverse_proxy app:3000
+
+  # 로그인 계열은 본문이 한 줄이다. 업로드 한도(2GB)를 받지 않는다. handle 블록은 서로 배타적이라 순서와 무관하게 하나만 적용된다.
+  handle /api/auth/* {
+    request_body { max_size 8KB }
+    reverse_proxy app:3000
+  }
+
+  handle {
+    request_body { max_size 2GB }
+    reverse_proxy app:3000
+  }
 }
