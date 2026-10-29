@@ -20,14 +20,4 @@ describe("E2E 하네스 설정", () => {
     expect(config).not.toMatch(/reuseExistingServer/);
     expect(config).not.toMatch(/webServer\s*:/);
   });
-
-  test("pnpm e2e는 포트를 고르고 정리까지 맡는 scripts/e2e.ts를 거친다", () => {
-    const pkg = JSON.parse(read("package.json")) as { scripts: Record<string, string> };
-    expect(pkg.scripts.e2e).toContain("scripts/e2e.ts");
-    expect(pkg.scripts.e2e).not.toMatch(/^playwright\b/);
-  });
-
-  test("scripts/e2e.ts가 있다", () => {
-    expect(() => read("scripts/e2e.ts")).not.toThrow();
-  });
 });

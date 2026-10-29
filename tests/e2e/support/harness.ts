@@ -1,14 +1,15 @@
 import { spawn as nodeSpawn, type ChildProcess } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
-import { request as httpRequest } from "node:http";
+import { request as httpRequest, type IncomingHttpHeaders } from "node:http";
 import { request as httpsRequest } from "node:https";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { hasListener } from "./ports";
-import { killTreeSync } from "./process-tree";
+import { killTreeSync, terminateTree } from "./process-tree";
 
 const root = join(import.meta.dirname, "..", "..", "..");
 const OUTPUT_TAIL_BYTES = 16 * 1024;
+const SHUTDOWN_GRACE_MS = 5000; // db-server가 postgres를 정상 종료하는 데 걸리는 시간보다 넉넉히
 
 export type Tracked = {
   name: string;
@@ -28,15 +29,15 @@ export type SpawnOptions = {
 
 export const tcpConnectable = (port: number): Promise<boolean> => hasListener(port, "127.0.0.1");
 
-// 상태 코드를 돌려준다. 연결 실패·시간 초과는 0. 프록시의 자체 서명 인증서는 insecure로 받아들인다(브라우저 쪽은 ignoreHTTPSErrors).
-export function httpStatus(url: string, options: { insecure?: boolean } = {}): Promise<number> {
+// 상태 코드와 응답 헤더를 돌려준다. 연결 실패·시간 초과는 status 0. 프록시의 자체 서명 인증서는 insecure로 받아들인다(브라우저 쪽은 ignoreHTTPSErrors).
+export function httpProbe(url: string, options: { insecure?: boolean } = {}): Promise<{ status: number; headers: IncomingHttpHeaders }> {
   return new Promise((resolve) => {
     const request = (url.startsWith("https:") ? httpsRequest : httpRequest)(url, { rejectUnauthorized: !options.insecure, timeout: 3000 }, (res) => {
       res.resume();
-      resolve(res.statusCode ?? 0);
+      resolve({ status: res.statusCode ?? 0, headers: res.headers });
     });
     request.on("timeout", () => request.destroy());
-    request.on("error", () => resolve(0));
+    request.on("error", () => resolve({ status: 0, headers: {} }));
     request.end();
   });
 }
@@ -48,9 +49,9 @@ export class Harness {
   readonly runDir: string;
   private readonly reaper: ChildProcess;
   private readonly tracked: Tracked[] = [];
-  private disposed = false;
+  private finished = false;
 
-  private constructor() {
+  constructor() {
     this.runDir = mkdtempSync(join(tmpdir(), "classroom-e2e-"));
     // 감시자는 하네스와 별개 프로세스(POSIX: 새 세션)로 둔다. 하네스가 죽어도 살아서 EOF를 받아야 한다.
     this.reaper = nodeSpawn(process.execPath, ["--import", "tsx", join(import.meta.dirname, "reaper.ts")], {
@@ -65,10 +66,6 @@ export class Harness {
     this.send(`dir ${this.runDir}`);
   }
 
-  static create(): Promise<Harness> {
-    return Promise.resolve(new Harness());
-  }
-
   private send(line: string): void {
     this.reaper.stdin?.write(`${line}\n`);
   }
@@ -79,8 +76,10 @@ export class Harness {
       cwd: root,
       env: { ...process.env, ...options.env },
       stdio: options.inherit ? "inherit" : ["ignore", "pipe", "pipe"],
-      // POSIX에서는 새 프로세스 그룹으로 띄워 그룹 전체에 신호를 보낼 수 있게 한다. Windows는 taskkill /T가 트리를 따라간다.
-      detached: process.platform !== "win32",
+      // 항상 detached. POSIX는 새 프로세스 그룹이라 그룹 전체에 신호를 보낼 수 있다.
+      // Windows에서 detached가 아니면 Node가 자식을 job object에 넣어, 하네스가 죽을 때 OS가 직계 자식만 먼저 죽인다. 그러면 postgres의 --forkaux 같은
+      // 손자(job 밖)는 고아로 남고, 정리를 reaper가 하는지 OS가 하는지도 구분되지 않는다. detached로 두면 정리는 항상 우리 코드(taskkill /T)가 한다.
+      detached: true,
       windowsHide: true,
     });
 
@@ -132,24 +131,46 @@ export class Harness {
     }
   }
 
+  // 종료 코드는 셸 관례(128 + 신호 번호). SIGBREAK(Windows Ctrl+Break)는 번호가 21이다.
   installSignalHandlers(): void {
-    const abort = () => {
-      this.dispose();
-      process.exit(130);
-    };
-    for (const signal of ["SIGINT", "SIGTERM", "SIGHUP", "SIGBREAK"] as const) process.on(signal, abort);
+    const exitCodes = { SIGINT: 130, SIGTERM: 143, SIGHUP: 129, SIGBREAK: 149 } as const;
+    let stopping = false;
+    for (const [signal, code] of Object.entries(exitCodes) as [keyof typeof exitCodes, number][]) {
+      process.on(signal, () => {
+        if (stopping) {
+          // 정리 중에 한 번 더 받으면 기다리지 않고 강제로 끝낸다.
+          this.dispose();
+          process.exit(code);
+        }
+        stopping = true;
+        void this.shutdown().finally(() => process.exit(code));
+      });
+    }
     process.on("exit", () => this.dispose()); // process.exit()를 어디서 부르든 마지막 안전망
   }
 
-  // 멱등. 띄운 순서의 역순으로 트리를 끝내고 임시 폴더를 지운다.
+  // 정상·실패·신호 경로의 정리. 살아 있는 서비스를 비동기로 정중히 끝낸 뒤(POSIX: SIGTERM, 시간 제한 후 SIGKILL) 임시 폴더를 지운다.
+  async shutdown(): Promise<void> {
+    await Promise.all(
+      this.tracked
+        .filter((t) => t.exitCode() === undefined && t.child.pid)
+        .reverse()
+        .map((t) => terminateTree(t.child.pid!, t.exited, SHUTDOWN_GRACE_MS)),
+    );
+    this.finish();
+  }
+
+  // 동기 즉시 정리. exit 핸들러와 두 번째 신호에서만 쓴다. 이미 끝난 자식은 건너뛴다(pid가 재사용됐다면 남의 프로세스를 죽이게 된다).
   dispose(): void {
-    if (this.disposed) return;
-    this.disposed = true;
-    for (const { child } of [...this.tracked].reverse()) {
-      if (!child.pid) continue;
-      killTreeSync(child.pid);
-      this.send(`unpid ${child.pid}`);
+    for (const t of [...this.tracked].reverse()) {
+      if (t.exitCode() === undefined && t.child.pid) killTreeSync(t.child.pid);
     }
+    this.finish();
+  }
+
+  private finish(): void {
+    if (this.finished) return;
+    this.finished = true;
     try {
       rmSync(this.runDir, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 });
       this.send("clear");

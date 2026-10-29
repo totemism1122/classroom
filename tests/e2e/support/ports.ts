@@ -31,24 +31,20 @@ export async function isPortFree(port: number): Promise<boolean> {
   return !v4 && !v6 && (await canListen(port));
 }
 
-// OS가 준 임시 포트를 동시에 `count`개 잡아 서로 다름을 보장한 뒤 놓는다. 놓은 직후 다른 프로세스가 가져갈 틈은 남지만
-// (그 경우 서비스가 EADDRINUSE로 즉시 죽어 하네스가 이름을 붙여 실패시킨다) 고정 포트와 달리 다른 실행과 겹치지 않는다.
-export async function pickFreePorts(count: number): Promise<number[]> {
-  for (let attempt = 0; attempt < 5; attempt++) {
-    const servers = Array.from({ length: count }, () => createServer());
-    const ports = await Promise.all(
-      servers.map(
-        (server) =>
-          new Promise<number>((resolve, reject) => {
-            server.once("error", reject);
-            server.listen(0, "127.0.0.1", () => resolve((server.address() as { port: number }).port));
-          }),
-      ),
-    );
-    await Promise.all(servers.map((server) => new Promise((resolve) => server.close(resolve))));
-    if ((await Promise.all(ports.map(isPortFree))).every(Boolean)) return ports;
+// OS가 준 임시 포트 하나. 서비스를 띄우기 직전에 고른다: 고른 뒤 바인딩까지의 틈이 짧을수록 다른 프로세스가 가져갈 여지가 줄고,
+// 그래도 가져가면 서비스가 EADDRINUSE로 즉시 죽어 하네스가 이름을 붙여 실패시킨다. exclude는 이 실행이 이미 쓰는(또는 사용자가 지정한) 포트다.
+export async function pickFreePort(exclude: ReadonlySet<number> = new Set()): Promise<number> {
+  for (;;) {
+    const port = await new Promise<number>((resolve, reject) => {
+      const server = createServer();
+      server.once("error", reject);
+      server.listen(0, "127.0.0.1", () => {
+        const { port } = server.address() as { port: number };
+        server.close(() => resolve(port));
+      });
+    });
+    if (!exclude.has(port) && (await isPortFree(port))) return port;
   }
-  throw new Error("빈 포트를 찾지 못했습니다.");
 }
 
 // 사용자가 포트를 지정했을 때(E2E_APP_PORT 등) 점유 여부를 서버를 띄우기 전에 확인한다. 점유돼 있으면 재사용·대기 없이 바로 실패한다.

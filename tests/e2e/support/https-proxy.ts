@@ -13,6 +13,8 @@ function requiredPort(name: string): number {
   return port;
 }
 
+const runToken = process.env.E2E_RUN_TOKEN;
+if (!runToken) throw new Error("E2E_RUN_TOKEN이 필요합니다. scripts/e2e.ts(pnpm e2e)가 넘겨 줍니다.");
 const listenPort = requiredPort("E2E_HTTPS_PORT");
 const targetPort = requiredPort("E2E_APP_PORT");
 const targetHost = "127.0.0.1";
@@ -58,7 +60,8 @@ const server = createHttpsServer({ key: pems.private, cert: pems.cert }, (req, r
     (upstreamRes) => {
       upstreamMs = elapsed();
       upstreamStatus = String(upstreamRes.statusCode ?? 502);
-      res.writeHead(upstreamRes.statusCode ?? 502, upstreamRes.headers);
+      // x-e2e-run-token: 하네스가 이 프록시가 이번 실행의 것임을 확인하는 표지다(다른 실행이 같은 포트에 띄운 프록시와 구분).
+      res.writeHead(upstreamRes.statusCode ?? 502, { ...upstreamRes.headers, "x-e2e-run-token": runToken });
       upstreamRes.pipe(res);
     },
   );

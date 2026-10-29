@@ -49,7 +49,10 @@ describe("E2E 하네스 수명주기", () => {
     const info = await driver.info;
     expect(isAlive(info.service)).toBe(true);
     expect(isAlive(info.grandchild)).toBe(true);
+    const started = Date.now();
     expect((await driver.exit).code).toBe(0);
+    // POSIX: 정상 경로는 종료 대기를 이벤트 루프를 막지 않고 하므로 SHUTDOWN_GRACE(5초)를 다 기다리지 않는다. Windows에는 유예 시간이 없다.
+    if (process.platform !== "win32") expect(Date.now() - started).toBeLessThan(5000);
     await expectCleaned(info);
   }, 60_000);
 
@@ -63,11 +66,11 @@ describe("E2E 하네스 수명주기", () => {
   }, 60_000);
 
   // Windows에서 child.kill(SIGTERM)은 즉시 강제 종료라 신호 핸들러를 시험할 수 없다. 위의 강제 종료 시험이 그 경로를 덮는다.
-  test.skipIf(process.platform === "win32")("SIGTERM을 받으면 정리하고 130으로 끝난다", async () => {
+  test.skipIf(process.platform === "win32")("SIGTERM을 받으면 정리하고 143으로 끝난다", async () => {
     const driver = startDriver("hang");
     const info = await driver.info;
     process.kill(driver.pid, "SIGTERM");
-    expect((await driver.exit).code).toBe(130);
+    expect((await driver.exit).code).toBe(143);
     await expectCleaned(info);
   }, 60_000);
 

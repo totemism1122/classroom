@@ -11,15 +11,16 @@ if (!httpsPort) {
   throw new Error("E2E_HTTPS_PORT가 없습니다. E2E는 `pnpm e2e`로 실행하세요(포트·DB·서버는 scripts/e2e.ts가 준비합니다).");
 }
 
+const workerCount = Number(process.env.E2E_WORKERS ?? 2);
+if (!Number.isInteger(workerCount) || workerCount < 1) throw new Error(`E2E_WORKERS=${process.env.E2E_WORKERS}은(는) 1 이상의 정수여야 합니다.`);
+
 export default defineConfig({
   testDir: "./tests/e2e",
   globalSetup: "./tests/e2e/support/global-setup.ts",
   fullyParallel: true,
-  // 워커 2개로 고정한다(이슈 #17). Playwright 기본값은 논리 코어의 절반이라 PC마다 다르다(4코어 8스레드 노트북에서 4개).
-  // WebKit 워커 4개는 서로와 앱·DB를 CPU·메모리로 다투어, 같은 18건을 돌릴 때 가장 긴 시험이 22.8초(시험당 30초 제한의 3/4)까지 늘었고
-  // 제한을 넘겨 간헐 실패했다(요청이 멈춘 것이 아니다. 프록시 로그의 모든 요청은 끝났다). 워커 2개에서는 가장 긴 시험이 8.9초였고 전체도 72초에서 55초로 줄었다.
-  // CI 러너(vCPU 4)의 기본값도 2라서 로컬과 CI의 병렬도가 같아진다.
-  workers: 2,
+  // 기본 2개, E2E_WORKERS로 바꿀 수 있다(이슈 #17). Playwright 기본값은 논리 코어의 절반이라 PC마다 다르고(4코어 8스레드에서 4개),
+  // WebKit 워커가 많으면 서로와 앱·DB를 자원으로 다투어 시험당 30초 제한을 넘긴다. 2는 CI 러너(vCPU 4)의 기본값과 같다.
+  workers: workerCount,
   forbidOnly: !!process.env.CI,
   retries: process.env.CI ? 1 : 0,
   reporter: process.env.CI ? [["list"], ["html", { open: "never" }]] : "list",

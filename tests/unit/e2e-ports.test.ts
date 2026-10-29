@@ -1,6 +1,6 @@
 import { createServer, type Server } from "node:net";
 import { afterEach, describe, expect, test } from "vitest";
-import { assertPortsFree, isPortFree, pickFreePorts } from "../e2e/support/ports";
+import { assertPortsFree, isPortFree, pickFreePort } from "../e2e/support/ports";
 
 const open: Server[] = [];
 afterEach(async () => {
@@ -17,10 +17,10 @@ function occupy(host?: string): Promise<number> {
 }
 
 describe("E2E 포트 선택", () => {
-  test("pickFreePorts는 서로 다른 빈 포트를 요청한 개수만큼 돌려준다", async () => {
-    const ports = await pickFreePorts(3);
-    expect(new Set(ports).size).toBe(3);
-    for (const port of ports) expect(await isPortFree(port)).toBe(true);
+  test("pickFreePort는 빈 포트를 돌려주고 exclude에 든 포트는 피한다", async () => {
+    const first = await pickFreePort();
+    expect(await isPortFree(first)).toBe(true);
+    for (let i = 0; i < 20; i++) expect(await pickFreePort(new Set([first]))).not.toBe(first);
   });
 
   test("누가 점유한 포트(IPv4)는 free가 아니다", async () => {
@@ -35,14 +35,15 @@ describe("E2E 포트 선택", () => {
 
   test("assertPortsFree는 점유된 포트의 이름과 번호를 담아 즉시 실패한다", async () => {
     const busy = await occupy();
-    const [free] = await pickFreePorts(1);
+    const free = await pickFreePort();
     const started = Date.now();
     await expect(assertPortsFree({ db: free, app: busy })).rejects.toThrow(new RegExp(`app.*${busy}|${busy}.*app`));
     expect(Date.now() - started).toBeLessThan(2000);
   });
 
   test("모두 비어 있으면 assertPortsFree가 통과한다", async () => {
-    const [a, b] = await pickFreePorts(2);
+    const a = await pickFreePort();
+    const b = await pickFreePort(new Set([a]));
     await expect(assertPortsFree({ a, b })).resolves.toBeUndefined();
   });
 });
