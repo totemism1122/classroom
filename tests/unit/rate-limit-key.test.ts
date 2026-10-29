@@ -3,10 +3,10 @@ import {
   DEVICE_MAX_FAILURES,
   IP_MAX_FAILURES,
   LOCK_MS,
-  MIN_SECRET_BYTES,
   WINDOW_MS,
   limitKey,
 } from "@/modules/auth/rate-limit";
+import { MIN_SECRET_BYTES } from "@/modules/auth/secret";
 import { TEST_SESSION_SECRET } from "../support/test-secrets";
 
 afterEach(() => vi.unstubAllEnvs());

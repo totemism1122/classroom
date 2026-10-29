@@ -1,6 +1,6 @@
-import { createHmac } from "node:crypto";
 import { Prisma } from "@/generated/prisma/client";
 import { db } from "@/lib/db";
+import { hmacSha256 } from "./secret";
 
 // ADR 0012. 숫자는 여기 상수로 두고 tests/db/student-login.test.ts가 고정한다.
 export const DEVICE_MAX_FAILURES = 5;
@@ -11,8 +11,6 @@ export const LOCK_MS = 15 * 60_000;
 export const HASH_CONCURRENCY = 4;
 export const HASH_QUEUE = 50;
 
-export const MIN_SECRET_BYTES = 32;
-
 /** 제한 대상 하나: 해시된 키, 한도, 감사에 남길 범위 이름 */
 export type LimitTarget = { key: string; max: number; scope: string };
 
@@ -21,11 +19,7 @@ export type LimitTarget = { key: string; max: number; scope: string };
  * 교사 로그인(#6)은 kind를 "teacher:email" 같은 값으로 써서 같은 모듈을 쓴다.
  */
 export function limitKey(kind: string, value: string): string {
-  const secret = process.env.SESSION_SECRET;
-  if (!secret) throw new Error("SESSION_SECRET 환경변수가 설정되어 있지 않습니다.");
-  const bytes = Buffer.from(secret, "utf8");
-  if (bytes.length < MIN_SECRET_BYTES) throw new Error(`SESSION_SECRET은 ${MIN_SECRET_BYTES}바이트 이상이어야 합니다.`);
-  return createHmac("sha256", bytes).update(`${kind}:${value}`).digest("hex");
+  return hmacSha256(`${kind}:${value}`, "hex");
 }
 
 export type Lock = { retryAfterSeconds: number };

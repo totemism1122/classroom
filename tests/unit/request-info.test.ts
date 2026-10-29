@@ -1,8 +1,17 @@
-import { describe, expect, it } from "vitest";
-import { DID_COOKIE, DID_MAX_AGE_SECONDS, didCookie, generateDid, isValidDid } from "@/modules/auth/device";
-import { UNKNOWN_IP, clientIp, isSameOrigin, summarizeUserAgent } from "@/modules/auth/request-info";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { DID_COOKIE, DID_MAX_AGE_SECONDS, didCookie, generateDid, isValidDid, parseDeviceCookie, signDid } from "@/modules/auth/device";
+import {
+  UNKNOWN_IP,
+  assertSameSiteRequest,
+  clientIp,
+  isJsonContentType,
+  isSameOrigin,
+  normalizeIp,
+  summarizeUserAgent,
+} from "@/modules/auth/request-info";
 import { parseCookieHeader, sessionTokenFrom } from "@/modules/auth/request-session";
 import { SESSION_COOKIE } from "@/modules/auth/session";
+import { TEST_SESSION_SECRET } from "../support/test-secrets";
 
 describe("clientIp: X-Forwarded-For의 맨 오른쪽 값", () => {
   it("값이 하나면 그대로", () => {
@@ -97,5 +106,87 @@ describe("did 쿠키 (ADR 0012)", () => {
     for (const bad of [undefined, "", "short", "a".repeat(23), "a".repeat(21) + "!", "a".repeat(21) + " "]) {
       expect(isValidDid(bad), String(bad)).toBe(false);
     }
+  });
+});
+
+describe("normalizeIp: IPv6는 /64, IPv4-mapped는 IPv4", () => {
+  const cases: [string, string][] = [
+    ["203.0.113.7", "203.0.113.7"],
+    ["2001:db8:1:2:3:4:5:6", "2001:db8:1:2::/64"],
+    ["2001:DB8:0001:0002::1", "2001:db8:1:2::/64"], // 대소문자·앞자리 0
+    ["2001:db8:1:2:ffff:ffff:ffff:ffff", "2001:db8:1:2::/64"], // 같은 /64의 다른 주소
+    ["2001:db8:1:3::1", "2001:db8:1:3::/64"], // 다른 /64
+    ["2001:db8::1", "2001:db8:0:0::/64"], // 압축 표기
+    ["2001:db8:0:0:0:0:0:1", "2001:db8:0:0::/64"], // 풀어 쓴 표기
+    ["::1", "0:0:0:0::/64"],
+    ["::ffff:1.2.3.4", "1.2.3.4"],
+    ["::FFFF:1.2.3.4", "1.2.3.4"],
+    ["0:0:0:0:0:ffff:0102:0304", "1.2.3.4"],
+    ["[2001:db8::1]", "2001:db8:0:0::/64"],
+    ["fe80::1%eth0", "fe80:0:0:0::/64"],
+    ["::ffff:0:1.2.3.4", "0:0:0:0::/64"], // IPv4-mapped가 아니라 일반 IPv6(SIIT)
+    ["not-an-ip", "not-an-ip"],
+  ];
+  it.each(cases)("%s -> %s", (raw, expected) => {
+    expect(normalizeIp(raw)).toBe(expected);
+  });
+  it("clientIp도 맨 오른쪽 값을 정규화한다", () => {
+    expect(clientIp("1.1.1.1, 2001:DB8::1")).toBe("2001:db8:0:0::/64");
+    expect(clientIp("::ffff:9.9.9.9")).toBe("9.9.9.9");
+  });
+});
+
+describe("assertSameSiteRequest · isJsonContentType", () => {
+  const req = (headers: Record<string, string>) => new Request("https://school.test/api/auth/logout", { method: "POST", headers });
+  it("Origin이 같거나 없고 cross-site가 아니면 통과", () => {
+    expect(() => assertSameSiteRequest(req({}))).not.toThrow();
+    expect(() => assertSameSiteRequest(req({ origin: "https://school.test", "sec-fetch-site": "same-origin" }))).not.toThrow();
+    expect(() => assertSameSiteRequest(req({ "sec-fetch-site": "same-site" }))).not.toThrow();
+    expect(() => assertSameSiteRequest(req({ "sec-fetch-site": "none" }))).not.toThrow();
+  });
+  it("다른 Origin이거나 cross-site면 403", () => {
+    const bad: Record<string, string>[] = [{ origin: "https://evil.test" }, { "sec-fetch-site": "cross-site" }, { origin: "null" }];
+    for (const headers of bad) {
+      expect(() => assertSameSiteRequest(req(headers))).toThrowError(expect.objectContaining({ status: 403 }));
+    }
+  });
+  it("application/json은 파라미터·대소문자·공백을 허용한다", () => {
+    for (const v of ["application/json", "application/json; charset=utf-8", "APPLICATION/JSON", " application/json ;x=1"]) {
+      expect(isJsonContentType(v), v).toBe(true);
+    }
+    for (const v of [null, "", "text/plain", "application/jsonp", "application/ld+json", "json"]) {
+      expect(isJsonContentType(v), String(v)).toBe(false);
+    }
+  });
+});
+
+describe("신뢰 기기 did 서명 (ADR 0012 보강)", () => {
+  beforeEach(() => vi.stubEnv("SESSION_SECRET", TEST_SESSION_SECRET));
+  afterEach(() => vi.unstubAllEnvs());
+
+  it("signDid는 <did>.<tag>이고 tag는 43자 base64url (HMAC-SHA256)", () => {
+    const did = generateDid();
+    const signed = signDid(did);
+    expect(signed.startsWith(`${did}.`)).toBe(true);
+    expect(signed.slice(did.length + 1)).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(signDid(did)).toBe(signed);
+    expect(signDid(generateDid())).not.toBe(signed);
+  });
+  it("서명이 맞으면 신뢰, 없거나 틀리면 일반 did로 강등, did 형식이 틀리면 undefined", () => {
+    const did = generateDid();
+    expect(parseDeviceCookie(signDid(did))).toEqual({ did, trusted: true });
+    expect(parseDeviceCookie(did)).toEqual({ did, trusted: false });
+    expect(parseDeviceCookie(`${did}.`)).toEqual({ did, trusted: false });
+    expect(parseDeviceCookie(`${did}.${"A".repeat(43)}`)).toEqual({ did, trusted: false });
+    expect(parseDeviceCookie(`${did}.${signDid(generateDid()).split(".")[1]}`)).toEqual({ did, trusted: false });
+    expect(parseDeviceCookie(`${signDid(did)}x`)).toEqual({ did, trusted: false });
+    expect(parseDeviceCookie(`${signDid(did)}.y`)).toEqual({ did, trusted: false });
+    for (const bad of [undefined, "", ".tag", "short.tag", `${did}x.${"A".repeat(43)}`]) expect(parseDeviceCookie(bad), String(bad)).toBeUndefined();
+  });
+  it("비밀이 바뀌면 이전 서명은 무효다", () => {
+    const did = generateDid();
+    const signed = signDid(did);
+    vi.stubEnv("SESSION_SECRET", TEST_SESSION_SECRET + "-rotated");
+    expect(parseDeviceCookie(signed)).toEqual({ did, trusted: false });
   });
 });

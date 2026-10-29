@@ -23,8 +23,10 @@ const hashGate = createGate(HASH_CONCURRENCY, HASH_QUEUE);
 export type StudentLoginInput = {
   /** 사용자가 입력한 그대로. 어디에도 저장·기록하지 않는다. */
   code: string;
-  /** 형식이 맞는 did 쿠키 값. 없으면 기기 키 행을 만들지 않고 IP 행만 쓴다. */
+  /** 형식이 맞는 did(tag 제외). 없으면 기기 키 행을 만들지 않고 IP 행만 쓴다. */
   did: string | undefined;
+  /** did 서명이 맞는 신뢰 기기: IP 잠금을 받지 않는다(기기 잠금은 그대로, 실패는 IP 행에도 센다). */
+  trusted: boolean;
   ip: string;
   /** 감사 기록용 기기 요약 (summarizeUserAgent의 결과) */
   deviceSummary: string;
@@ -38,17 +40,19 @@ export type StudentLoginResult =
   | { kind: "invalid" }
   | { kind: "locked"; retryAfterSeconds: number };
 
-function limitTargets(did: string | undefined, ip: string): LimitTarget[] {
-  const targets: LimitTarget[] = [{ key: limitKey("student:ip", ip), max: IP_MAX_FAILURES, scope: "ip" }];
-  if (did) targets.unshift({ key: limitKey("student:did", did), max: DEVICE_MAX_FAILURES, scope: "device" });
-  return targets;
+function limitTargets(did: string | undefined, ip: string) {
+  const device: LimitTarget[] = did ? [{ key: limitKey("student:did", did), max: DEVICE_MAX_FAILURES, scope: "device" }] : [];
+  const ipTarget: LimitTarget = { key: limitKey("student:ip", ip), max: IP_MAX_FAILURES, scope: "ip" };
+  return { device, ipTarget };
 }
 
 export async function loginStudent(input: StudentLoginInput): Promise<StudentLoginResult> {
   const { at } = input;
-  const targets = limitTargets(input.did, input.ip);
+  const { device, ipTarget } = limitTargets(input.did, input.ip);
+  const targets = [...device, ipTarget]; // 실패는 둘 다에 센다
+  const lockTargets = input.trusted ? device : targets; // 신뢰 기기는 IP 잠금 검사를 건너뛴다
 
-  const lock = await checkLocked(targets, at);
+  const lock = lockTargets.length > 0 ? await checkLocked(lockTargets, at) : null;
   if (lock) return { kind: "locked", retryAfterSeconds: lock.retryAfterSeconds };
 
   const fail = async (): Promise<StudentLoginResult> => {
@@ -71,38 +75,45 @@ export async function loginStudent(input: StudentLoginInput): Promise<StudentLog
   if (!student || student.status !== "active") return fail();
 
   if (input.did) await clearDevice(limitKey("student:did", input.did));
-  if (input.previousSessionToken) await revokeSession(input.previousSessionToken, at);
-  const session = await createSession({ studentId: student.id }, at);
 
-  await record({
-    actorType: "student",
-    actorId: student.id,
-    courseId: student.courseId,
-    action: "student.login",
-    meta: { ua: input.deviceSummary },
-  });
+  // 세션 발급·폐기·감사·알림은 한 트랜잭션이다. 어느 하나가 실패하면 쿠키를 못 받은 활성 세션이 남지 않도록 모두 되돌린다.
+  const session = await db.$transaction(async (tx) => {
+    if (input.previousSessionToken) await revokeSession(input.previousSessionToken, at, tx);
+    const created = await createSession({ studentId: student.id }, at, tx);
+    await record(
+      {
+        actorType: "student",
+        actorId: student.id,
+        courseId: student.courseId,
+        action: "student.login",
+        meta: { ua: input.deviceSummary },
+      },
+      tx,
+    );
 
-  // 같은 학생의 활성 세션이 2개 이상이면 교사 대시보드 경고용 알림을 남긴다(읽지 않은 같은 종류가 없을 때만).
-  const activeSessions = await db.session.count({
-    where: { studentId: student.id, revokedAt: null, expiresAt: { gt: at } },
-  });
-  if (activeSessions >= 2) {
-    const pending = await db.notification.findFirst({
-      where: { studentId: student.id, kind: "duplicate_session", readAt: null },
-      select: { id: true },
+    // 같은 학생의 활성 세션이 2개 이상이면 교사 대시보드 경고용 알림을 남긴다(읽지 않은 같은 종류가 없을 때만).
+    const activeSessions = await tx.session.count({
+      where: { studentId: student.id, revokedAt: null, expiresAt: { gt: at } },
     });
-    if (!pending) {
-      await db.notification.create({
-        data: {
-          teacherId: student.course.teacherId,
-          courseId: student.courseId,
-          studentId: student.id,
-          kind: "duplicate_session",
-          body: `${student.number}번${student.name ? ` ${student.name}` : ""} 학생이 여러 기기에서 동시에 로그인해 있습니다.`,
-        },
+    if (activeSessions >= 2) {
+      const pending = await tx.notification.findFirst({
+        where: { studentId: student.id, kind: "duplicate_session", readAt: null },
+        select: { id: true },
       });
+      if (!pending) {
+        await tx.notification.create({
+          data: {
+            teacherId: student.course.teacherId,
+            courseId: student.courseId,
+            studentId: student.id,
+            kind: "duplicate_session",
+            body: `${student.number}번${student.name ? ` ${student.name}` : ""} 학생이 여러 기기에서 동시에 로그인해 있습니다.`,
+          },
+        });
+      }
     }
-  }
+    return created;
+  });
 
   return { kind: "ok", courseId: student.courseId, session };
 }

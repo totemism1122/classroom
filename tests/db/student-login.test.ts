@@ -3,9 +3,11 @@ import { POST as logout } from "@/app/api/auth/logout/route";
 import { POST as login } from "@/app/api/auth/student/route";
 import { GET as me } from "@/app/api/me/route";
 import { db } from "@/lib/db";
+import { record } from "@/modules/audit";
 import { hashCode } from "@/modules/auth/code";
-import { DID_COOKIE, generateDid } from "@/modules/auth/device";
-import { DEVICE_MAX_FAILURES, IP_MAX_FAILURES, LOCK_MS, WINDOW_MS, limitKey } from "@/modules/auth/rate-limit";
+import { DID_COOKIE, generateDid, parseDeviceCookie, signDid } from "@/modules/auth/device";
+import { normalizeIp } from "@/modules/auth/request-info";
+import { DEVICE_MAX_FAILURES, HASH_CONCURRENCY, HASH_QUEUE, IP_MAX_FAILURES, LOCK_MS, WINDOW_MS, limitKey } from "@/modules/auth/rate-limit";
 import { findActiveSession, SESSION_COOKIE } from "@/modules/auth/session";
 import { TEST_CODE_PEPPER, TEST_SESSION_SECRET } from "../support/test-secrets";
 import { createWorld, destroyWorld, type World } from "./auth-fixtures";
@@ -14,6 +16,11 @@ import { createWorld, destroyWorld, type World } from "./auth-fixtures";
 vi.mock("@/modules/auth/code", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/modules/auth/code")>();
   return { ...actual, hashCode: vi.fn(actual.hashCode) };
+});
+// 성공 경로의 audit 기록을 실패시켜 보려고 실제 구현을 감싼다.
+vi.mock("@/modules/audit", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/modules/audit")>();
+  return { ...actual, record: vi.fn(actual.record) };
 });
 // /api/me 호출용: 쿠키 대신 변수로 세션 토큰을 준다. 로그인·로그아웃 라우트는 Cookie 헤더를 직접 읽는다.
 const cookie = vi.hoisted(() => ({ token: undefined as string | undefined }));
@@ -67,9 +74,23 @@ async function clean() {
   await db.session.deleteMany({ where: { studentId: { in: [w.studentA1.id, w.studentA2.id, w.studentB1.id, w.inactiveA.id] } } });
 }
 
-type Opts = { did?: string; session?: string; ip?: string; ua?: string; origin?: string | null; raw?: string; body?: unknown };
+type Opts = {
+  /** did 쿠키 값 그대로 (신뢰 기기는 signDid(did)) */
+  did?: string;
+  session?: string;
+  ip?: string;
+  ua?: string;
+  origin?: string | null;
+  raw?: string;
+  body?: unknown;
+  contentType?: string | null;
+  secFetchSite?: string;
+  extraHeaders?: Record<string, string>;
+};
 function attempt(code: string, opts: Opts = {}) {
-  const headers: Record<string, string> = { "content-type": "application/json", "user-agent": opts.ua ?? IPAD_UA };
+  const headers: Record<string, string> = { "user-agent": opts.ua ?? IPAD_UA, ...opts.extraHeaders };
+  if (opts.contentType !== null) headers["content-type"] = opts.contentType ?? "application/json";
+  if (opts.secFetchSite) headers["sec-fetch-site"] = opts.secFetchSite;
   const cookies = [opts.did && `${DID_COOKIE}=${opts.did}`, opts.session && `${SESSION_COOKIE}=${opts.session}`].filter(Boolean);
   if (cookies.length) headers.cookie = cookies.join("; ");
   if (opts.ip !== undefined) headers["x-forwarded-for"] = opts.ip;
@@ -84,6 +105,11 @@ const sessionOf = (res: Response) => valueOf(setCookie(res, SESSION_COOKIE));
 const errorCode = async (res: Response) => ((await res.json()) as { error: { code: string } }).error.code;
 const ipRow = (ip: string) => db.loginAttempt.findUnique({ where: { key: limitKey("student:ip", ip) } });
 const deviceRow = (did: string) => db.loginAttempt.findUnique({ where: { key: limitKey("student:did", did) } });
+
+// 실제 200건을 보내지 않고 IP 행에 실패 횟수를 미리 넣는다. 실제 200건 경로는 별도 테스트가 한 번 돈다.
+async function seedIpFailures(ip: string, failCount: number, lockedUntil: Date | null = null) {
+  await db.loginAttempt.create({ data: { key: limitKey("student:ip", normalizeIp(ip)), failCount, windowStartedAt: new Date(), lockedUntil } });
+}
 
 async function failTimes(n: number, opts: Opts = {}, code = WRONG) {
   const statuses: number[] = [];
@@ -106,7 +132,7 @@ describe("정상 로그인", () => {
 
     const did = setCookie(res, DID_COOKIE)!;
     expect(did.split("; ")).toEqual(
-      expect.arrayContaining([expect.stringMatching(new RegExp(`^${DID_COOKIE}=[A-Za-z0-9_-]{22}$`)), "HttpOnly", "Secure", "SameSite=Lax", "Path=/", `Max-Age=${365 * 24 * 3600}`]),
+      expect.arrayContaining([expect.stringMatching(new RegExp(`^${DID_COOKIE}=[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}$`)), "HttpOnly", "Secure", "SameSite=Lax", "Path=/", `Max-Age=${365 * 24 * 3600}`]),
     );
 
     const row = await findActiveSession(sessionOf(res)!);
@@ -319,10 +345,20 @@ describe("IP 상한 (15분 200회)", () => {
     expect(locked.map((a) => a.meta)).toEqual([{ scope: "ip" }]);
   });
 
-  it("did를 바꿔 가며 보내도 IP 합계가 200이면 잠긴다 (쿠키를 지워도 우회 불가)", async () => {
-    for (let i = 0; i < IP_MAX_FAILURES / 4; i++) await failTimes(4, { did: generateDid(), ip: IP }, "0OIL1234");
-    const res = await attempt(CODE_A1, { did: generateDid(), ip: IP });
-    expect(res.status).toBe(429);
+  it("did를 바꿔 가며 보내도 IP 합계가 한도에 닿으면 잠긴다 (쿠키를 지워도 우회 불가)", async () => {
+    await seedIpFailures(IP, IP_MAX_FAILURES - 1);
+    expect((await attempt(WRONG, { did: generateDid(), ip: IP })).status).toBe(401); // 200번째 실패가 잠금을 건다
+    expect((await ipRow(IP))?.lockedUntil).not.toBeNull();
+    expect((await attempt(CODE_A1, { did: generateDid(), ip: IP })).status).toBe(429);
+  });
+
+  it("IPv6는 /64로 묶고, IPv4-mapped는 IPv4와 같은 키다", async () => {
+    await attempt(WRONG, { ip: "2001:db8:1:2:aaaa::1" });
+    await attempt(WRONG, { ip: "2001:0DB8:1:2:bbbb:cccc:dddd:eeee" });
+    expect((await ipRow("2001:db8:1:2::/64"))?.failCount).toBe(2);
+    await attempt(WRONG, { ip: "::ffff:198.51.100.9" });
+    await attempt(WRONG, { ip: "198.51.100.9" });
+    expect((await ipRow("198.51.100.9"))?.failCount).toBe(2);
   });
 
   it("X-Forwarded-For는 맨 오른쪽 값을 쓴다 (왼쪽을 바꿔도 같은 IP)", async () => {
@@ -400,5 +436,239 @@ describe("감사 · 알림", () => {
     for (const needle of needles) expect(dump.includes(needle), needle).toBe(false);
     expect(dump).not.toContain(IP);
     expect(dump).not.toContain(did);
+  });
+});
+
+describe("신뢰 기기 (ADR 0012 보강)", () => {
+  const lockIp = (ip = IP) => seedIpFailures(ip, IP_MAX_FAILURES, new Date(Date.now() + 10 * 60_000));
+
+  it("성공한 기기는 서명된 did(<did>.<tag>)를 받는다", async () => {
+    const res = await attempt(CODE_A1, { ip: IP });
+    const value = valueOf(setCookie(res, DID_COOKIE))!;
+    const parsed = parseDeviceCookie(value);
+    expect(parsed?.trusted).toBe(true);
+    expect(value).toBe(signDid(parsed!.did));
+  });
+
+  it("IP가 잠긴 상태에서 신뢰 did + 올바른 코드는 200이다", async () => {
+    const did = generateDid();
+    await lockIp();
+    const res = await attempt(CODE_A1, { did: signDid(did), ip: IP });
+    expect(res.status).toBe(200);
+    expect(parseDeviceCookie(valueOf(setCookie(res, DID_COOKIE)))).toEqual({ did, trusted: true });
+  });
+
+  it("같은 상태에서 일반 did + 올바른 코드는 429, did 없이도 429", async () => {
+    await lockIp();
+    expect((await attempt(CODE_A1, { did: generateDid(), ip: IP })).status).toBe(429);
+    expect((await attempt(CODE_A1, { ip: IP })).status).toBe(429);
+  });
+
+  it("위조·다른 did의 tag는 일반 did로 강등되어 IP 잠금을 받는다", async () => {
+    const did = generateDid();
+    const other = generateDid();
+    await lockIp();
+    const forged = [`${did}.${"A".repeat(43)}`, `${did}.`, `${did}.${signDid(other).split(".")[1]}`, `${did}.x.y`];
+    for (const value of forged) {
+      const res = await attempt(CODE_A1, { did: value, ip: IP });
+      expect(res.status, value).toBe(429);
+    }
+  });
+
+  it("위조 tag로 보낸 실패는 tag를 뺀 did의 기기 행에 세고, 응답 쿠키는 서명 없는 did다", async () => {
+    const did = generateDid();
+    const forged = `${did}.${"A".repeat(43)}`;
+    await failTimes(DEVICE_MAX_FAILURES, { did: forged, ip: IP });
+    expect((await deviceRow(did))?.failCount).toBe(DEVICE_MAX_FAILURES);
+    const res = await attempt(WRONG, { did: forged, ip: IP });
+    expect(res.status).toBe(429);
+    expect(valueOf(setCookie(res, DID_COOKIE))).toBe(did);
+  });
+
+  it("did 부분이 형식에 맞지 않으면 신뢰하지 않고 새 did를 발급한다", async () => {
+    await lockIp();
+    const res = await attempt(CODE_A1, { did: "short.tag", ip: IP });
+    expect(res.status).toBe(429);
+    expect(valueOf(setCookie(res, DID_COOKIE))).toMatch(/^[A-Za-z0-9_-]{22}$/);
+  });
+
+  it("신뢰 did로 5회 실패하면 기기 잠금 429이고, 같은 did의 일반 쿠키도 같은 기기 행이라 막힌다", async () => {
+    const did = generateDid();
+    expect(await failTimes(DEVICE_MAX_FAILURES, { did: signDid(did), ip: IP })).toEqual([401, 401, 401, 401, 401]);
+    expect((await attempt(CODE_A1, { did: signDid(did), ip: IP })).status).toBe(429);
+    expect((await attempt(CODE_A1, { did, ip: IP })).status).toBe(429);
+    expect(await db.loginAttempt.count({ where: { key: limitKey("student:did", did) } })).toBe(1);
+  });
+
+  it("신뢰 did의 실패도 IP 카운트에 들어가고, 잠긴 IP에서도 401로 센다", async () => {
+    const did = generateDid();
+    await failTimes(3, { did: signDid(did), ip: IP });
+    expect((await ipRow(IP))?.failCount).toBe(3);
+    expect((await deviceRow(did))?.failCount).toBe(3);
+
+    await db.loginAttempt.deleteMany({});
+    await lockIp();
+    expect((await attempt(WRONG, { did: signDid(did), ip: IP })).status).toBe(401);
+    expect((await ipRow(IP))?.failCount).toBe(IP_MAX_FAILURES + 1);
+  });
+
+  it("실패 응답은 신뢰 표시를 유지한다 (신뢰 did는 서명된 채로, 일반 did는 그대로)", async () => {
+    const did = generateDid();
+    expect(valueOf(setCookie(await attempt(WRONG, { did: signDid(did), ip: IP }), DID_COOKIE))).toBe(signDid(did));
+    expect(valueOf(setCookie(await attempt(WRONG, { did, ip: IP }), DID_COOKIE))).toBe(did);
+  });
+});
+
+describe("요청 검증 (CSRF·본문 크기)", () => {
+  it("Content-Type이 application/json이 아니면 415이고 실패로 세지 않는다 (파라미터·대소문자는 허용)", async () => {
+    for (const contentType of ["text/plain", "application/x-www-form-urlencoded", "multipart/form-data; boundary=x", "application/jsonx", null]) {
+      const res = await attempt(CODE_A1, { contentType, ip: IP });
+      expect(res.status, String(contentType)).toBe(415);
+      expect(await errorCode(res)).toBe("unsupported_media_type");
+    }
+    expect(await db.loginAttempt.count()).toBe(0);
+    for (const contentType of ["application/json; charset=utf-8", "Application/JSON", " application/json ;charset=UTF-8"]) {
+      expect((await attempt(CODE_A1, { contentType, ip: IP })).status, contentType).toBe(200);
+    }
+  });
+
+  it("Sec-Fetch-Site: cross-site는 403 (same-origin·same-site·none은 통과)", async () => {
+    const res = await attempt(CODE_A1, { secFetchSite: "cross-site", ip: IP });
+    expect(res.status).toBe(403);
+    expect(await db.loginAttempt.count()).toBe(0);
+    expect(await db.session.count({ where: { studentId: w.studentA1.id } })).toBe(0);
+    for (const site of ["same-origin", "same-site", "none"]) {
+      expect((await attempt(CODE_A1, { secFetchSite: site, ip: IP })).status, site).toBe(200);
+    }
+  });
+
+  it("Content-Length가 4KB를 넘으면 읽기 전에 413이고 실패로 세지 않는다", async () => {
+    const res = await attempt("", { raw: JSON.stringify({ code: "A".repeat(5000) }), ip: IP });
+    expect(res.status).toBe(413);
+    expect(await errorCode(res)).toBe("payload_too_large");
+
+    // 선언만 큰 경우: 본문을 읽지 않고 거부한다
+    const declared = await attempt("", { raw: "{}", extraHeaders: { "content-length": "999999" }, ip: IP });
+    expect(declared.status).toBe(413);
+    expect(await db.loginAttempt.count()).toBe(0);
+  });
+
+  it("chunked로 큰 본문은 읽는 도중 끊고 413이다", async () => {
+    let pulled = 0;
+    const chunk = new TextEncoder().encode("x".repeat(1024));
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (pulled >= 100) return controller.close();
+        pulled++;
+        controller.enqueue(chunk);
+      },
+    });
+    const req = new Request(`${SITE}/api/auth/student`, {
+      method: "POST",
+      headers: { "content-type": "application/json", origin: SITE },
+      body: stream,
+      duplex: "half",
+    } as RequestInit);
+    const res = await login(req);
+    expect(res.status).toBe(413);
+    expect(pulled).toBeLessThan(20); // 100KB를 다 읽지 않았다
+    expect(await db.loginAttempt.count()).toBe(0);
+  });
+
+  it("4KB 이하 본문은 통과한다", async () => {
+    const res = await attempt("", { raw: JSON.stringify({ code: "z".repeat(3000) }), ip: IP });
+    expect(res.status).toBe(401);
+  });
+});
+
+describe("로그아웃 CSRF", () => {
+  const out = (headers: Record<string, string>) => logout(new Request(`${SITE}/api/auth/logout`, { method: "POST", headers }));
+
+  it("Origin이 다르면 403이고 세션은 폐기되지 않는다", async () => {
+    const token = sessionOf(await attempt(CODE_A1))!;
+    const res = await out({ cookie: `${SESSION_COOKIE}=${token}`, origin: "https://evil.example" });
+    expect(res.status).toBe(403);
+    expect(res.headers.getSetCookie()).toEqual([]);
+    expect(await findActiveSession(token)).not.toBeNull();
+  });
+
+  it("Sec-Fetch-Site: cross-site면 403이고 세션은 폐기되지 않는다", async () => {
+    const token = sessionOf(await attempt(CODE_A1))!;
+    const res = await out({ cookie: `${SESSION_COOKIE}=${token}`, "sec-fetch-site": "cross-site" });
+    expect(res.status).toBe(403);
+    expect(await findActiveSession(token)).not.toBeNull();
+  });
+
+  it("같은 Origin이면 로그아웃된다", async () => {
+    const token = sessionOf(await attempt(CODE_A1))!;
+    const res = await out({ cookie: `${SESSION_COOKIE}=${token}`, origin: SITE, "sec-fetch-site": "same-origin" });
+    expect(res.status).toBe(204);
+    expect(await findActiveSession(token)).toBeNull();
+  });
+});
+
+describe("해시 게이트 (라우트 수준)", () => {
+  it("동시 55건 → 정확히 1건이 503 busy + Retry-After, 그 503은 실패 횟수를 늘리지 않는다", async () => {
+    const actual = await vi.importActual<typeof import("@/modules/auth/code")>("@/modules/auth/code");
+    let open!: () => void;
+    const opened = new Promise<void>((resolve) => (open = resolve));
+    vi.mocked(hashCode).mockImplementation(async (code) => {
+      await opened; // 해시가 끝나지 않는 상태를 만들어 게이트에 요청을 쌓는다
+      return actual.hashCode(code);
+    });
+    try {
+      const total = HASH_CONCURRENCY + HASH_QUEUE + 1;
+      const settled: Response[] = [];
+      const all = Array.from({ length: total }, () => attempt(WRONG, { ip: IP }).then((r) => (settled.push(r), r)));
+
+      // 해시가 막혀 있는 동안 응답이 나오는 것은 게이트가 거부한 요청뿐이다.
+      await vi.waitFor(() => expect(settled).toHaveLength(1), { timeout: 30_000, interval: 50 });
+      const busy = settled[0];
+      expect(busy.status).toBe(503);
+      expect(await errorCode(busy.clone())).toBe("busy");
+      expect(Number(busy.headers.get("retry-after"))).toBeGreaterThan(0);
+      expect(hashCode).toHaveBeenCalledTimes(HASH_CONCURRENCY);
+
+      open();
+      const results = await Promise.all(all);
+      expect(results.filter((r) => r.status === 503)).toHaveLength(1);
+      expect(results.filter((r) => r.status === 401)).toHaveLength(total - 1);
+      expect(hashCode).toHaveBeenCalledTimes(total - 1);
+      expect((await ipRow(IP))?.failCount).toBe(total - 1);
+    } finally {
+      open();
+      vi.mocked(hashCode).mockImplementation(actual.hashCode);
+    }
+  });
+});
+
+describe("성공 경로의 원자성", () => {
+  it("audit 기록이 실패하면 새 세션이 남지 않고, 기존 세션도 폐기되지 않는다", async () => {
+    const spy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const previous = sessionOf(await attempt(CODE_A1))!;
+      vi.mocked(record).mockRejectedValueOnce(new Error("audit down"));
+      const res = await attempt(CODE_A1, { session: previous, ip: IP });
+      expect(res.status).toBe(500);
+      expect(res.headers.getSetCookie()).toEqual([]);
+      expect(await db.session.count({ where: { studentId: w.studentA1.id } })).toBe(1);
+      expect(await findActiveSession(previous)).not.toBeNull();
+      expect(await db.notification.count({ where: { studentId: w.studentA1.id } })).toBe(0);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("두 번째 기기 로그인에서 audit이 실패하면 세션도 알림도 만들어지지 않는다", async () => {
+    const spy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      await attempt(CODE_A1);
+      vi.mocked(record).mockRejectedValueOnce(new Error("audit down"));
+      expect((await attempt(CODE_A1)).status).toBe(500);
+      expect(await db.session.count({ where: { studentId: w.studentA1.id } })).toBe(1);
+      expect(await db.notification.count({ where: { studentId: w.studentA1.id } })).toBe(0);
+    } finally {
+      spy.mockRestore();
+    }
   });
 });

@@ -83,10 +83,11 @@ export function assertNoSecrets(meta: unknown, path = "meta", depth = 0): void {
   }
 }
 
-export async function record(event: AuditEvent): Promise<void> {
+/** client를 주면 그 트랜잭션 안에서 기록한다(호출한 쪽의 롤백과 함께 사라진다). */
+export async function record(event: AuditEvent, client: Pick<Prisma.TransactionClient, "auditLog"> = db): Promise<void> {
   assertNoSecrets(event.meta);
   assertNoSecrets(event.target, "target");
-  await db.auditLog.create({
+  await client.auditLog.create({
     data: {
       actorType: event.actorType,
       actorId: event.actorId,
