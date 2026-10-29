@@ -1,5 +1,19 @@
-# 0010 가드 적용 범위: 세션 이전 라우트와 me 분리 (2026-10-29)
-결정: 절대 규칙 1(첫 줄 `requireStudent`/`requireTeacher`)의 대상은 세션을 전제로 하는 모든 라우트다. 세션이 생기기 전 단계인 `auth/*`(로그인·TOTP·로그아웃)와 `health`만 예외로 두고, 이들은 가드 대신 rate limit을 건다. 예외 목록은 정적 테스트의 허용 목록으로 고정한다. 학생·교사 겸용이던 `GET me`는 `GET me`(S, `requireStudent()`)와 `GET admin/me`(T, `requireTeacher()`)로 나눈다. 두 가드는 courseId를 생략할 수 있고, 생략하면 역할과 세션 유효성만 검사한다. 강좌 데이터에 닿는 라우트는 courseId를 반드시 넘긴다.
-이유: 로그인 라우트는 세션을 요구할 수 없다. 역할을 둘 다 받는 가드를 따로 만들면 첫 줄 규칙이 흐려지고, 정적 검사도 "어느 가드든 하나"로 느슨해진다.
-결과: 새 예외는 이 ADR을 고쳐야만 추가할 수 있다. `auth/logout`은 세션이 없어도 쿠키만 지우고 204를 돌려준다.
-보강(2026-10-29, PR #14 리뷰): 허용 목록은 `auth/*` 패턴이 아니라 정확한 경로 다섯 개다 — `health`, `auth/student`, `auth/teacher`, `auth/teacher/totp`, `auth/logout`. 가드 호출은 `export const X = apiRoute(async () => { await requireX(...); ... })` 형태만 인정하고(래퍼가 없으면 가드의 401/403이 500이 된다), 가드와 `apiRoute`는 지정 모듈에서 원래 이름으로 import된 것만 인정한다. 정적 검사는 `src/app/**/route.*` 전체를 본다. `auth/teacher/totp`는 `requireMfaPending()`으로 비밀번호만 통과한 교사 세션을 확인한다.
+# 0010 가드 적용 범위와 정적 검사 (2026-10-29, 개정 2026-10-29)
+결정: 절대 규칙 1의 "첫 줄 가드"를 다음과 같이 정한다. 이 ADR이 가드 종류와 예외 목록의 유일한 기준이고, 다른 문서는 개수를 다시 적지 않고 여기를 가리킨다.
+- 가드 네 가지(`src/modules/auth/guards.ts`):
+  - `requireStudent(courseId?)`: 학생 세션, active 학생, courseId를 주면 소속 강좌 일치.
+  - `requireTeacher(courseId?)`: 정식 교사 세션(TOTP 통과, 비활성 아님), courseId를 주면 `course.teacher_id === session.teacherId`(ADR 0014).
+  - `requireOwner()`: requireTeacher의 모든 검사 + role owner(ADR 0014).
+  - `requireMfaPending()`: 비밀번호만 통과한 교사 세션. `auth/teacher/*` 아래 라우트(totp, setup/start, setup/finish)에서만 쓴다.
+  - courseId를 생략하면 역할과 세션 유효성만 본다. 강좌 데이터에 닿는 라우트는 courseId를 반드시 넘긴다. 실패는 무세션·만료·폐기 401, 그 밖(역할 불일치·타 강좌·없는 강좌·형식 오류·비활성)은 같은 403.
+- 예외(가드 없이 rate limit·CSRF 검사로 보호하는 세션 이전 라우트), 정확한 경로만: `health`, `auth/student`, `auth/remember`(ADR 0013), `auth/teacher`, `auth/logout`. 로그아웃은 세션이 없어도 쿠키만 지우고 204.
+- `GET me`(학생, `requireStudent()`)와 `GET admin/me`(교사, `requireTeacher()`)는 따로 둔다.
+- 정적 검사(`tests/unit/api-guards-static.test.ts`)가 강제하는 형태:
+  - 대상: `src/app/**/route.{ts,tsx,js,jsx,mts,cts,mjs,cjs}` 전체. `src/pages`·루트 `pages`·루트 `app`은 없어야 한다.
+  - 핸들러는 `export const <METHOD> = apiRoute(async (...) => { await <가드>(...); ... })`만. 래퍼가 없으면 가드의 401/403이 500이 된다. `export *`·구조분해 export·`let`/`var`·`export default`·별칭 export 금지.
+  - 가드와 `apiRoute`는 지정 모듈(`@/modules/auth/guards`, `@/lib/errors`)에서 원래 이름으로 import된 바인딩만 인정한다(같은 이름의 로컬 선언·별칭·type-only 금지).
+  - 가드 인자는 식별자·속성 접근·리터럴·`(await params).x`만. 콜백 매개변수 기본값 금지(본문보다 먼저 실행된다).
+  - 예외 라우트도 `apiRoute` 형태를 쓴다.
+이유: 로그인 라우트는 세션을 요구할 수 없다. 역할을 둘 다 받는 가드나 옵션 객체를 두면 첫 줄 규칙과 정적 검사가 느슨해진다. TOTP·첫 로그인 설정 라우트도 "비밀번호만 통과한 세션"이라는 조건이 있으므로 예외가 아니라 가드(`requireMfaPending`)로 다룬다.
+결과: 새 예외나 새 가드는 이 ADR을 고쳐야만 추가할 수 있다.
+이력: 2026-10-29 최초(PR #14) · 같은 날 PR #14 리뷰로 허용 목록을 정확한 경로로, 정적 검사 규칙 추가 · ADR 0013으로 `auth/remember` 추가 · ADR 0014와 복잡도 검토로 `requireOwner`·`requireMfaPending`을 가드로 두고 totp를 예외 목록에서 뺌(본문 통합 개정).

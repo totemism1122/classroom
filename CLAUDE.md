@@ -10,7 +10,7 @@ TypeScript · Next.js(App Router) · PostgreSQL 16 + Prisma · pg-boss · Caddy 
 pnpm dev · pnpm test · pnpm e2e · pnpm db:migrate · pnpm lint · docker compose up -d
 
 ## 절대 규칙
-1. 모든 API 라우트의 첫 줄은 `requireStudent(courseId)` 또는 `requireTeacher(courseId)`. 예외 없음.
+1. 모든 API 라우트의 첫 줄은 가드(`requireStudent(courseId)` · `requireTeacher(courseId)` · `requireOwner()` · `requireMfaPending()`). 가드 없는 라우트는 ADR 0010의 예외 목록(세션 이전 라우트)뿐이고, 정적 테스트가 강제한다.
 2. 학생 데이터(`students` · `sheet_entries` · `entry_attachments` · `cell_notes` · `problem_views` · `ai_threads` · `ai_messages` · `access_*` · `audit_log`) 조회는 반드시 `where: { student_id: session.studentId }`(학생) 또는 `course.teacher_id = session.teacherId`(교사: `requireTeacher(courseId)`, 목록 조회는 `course: { teacherId }` 조건)를 포함. 교사 간 예외 없음, owner도 마찬가지. 템플릿·소단원·문항·자료만 공유 라이브러리로 모든 교사가 읽고 복사할 수 있고, 수정·삭제는 `requireTeacher(courseId)`로 소유 교사만(ADR 0014).
 3. 시간대 검사는 `access.isOpen(courseId, tab, now)`만 사용. 직접 시각 비교 금지. 서버 시각 Asia/Seoul.
 4. 교사는 학생 입력 셀을 수정할 수 없다(서버 403). 교사가 쓰는 것은 `teacherOnly` 열과 `cell_notes`뿐.
