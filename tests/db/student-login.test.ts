@@ -447,7 +447,7 @@ describe("감사 · 알림", () => {
 describe("신뢰 기기 (ADR 0012 보강)", () => {
   const lockIp = (ip = IP) => seedIpFailures(ip, IP_MAX_FAILURES, new Date(Date.now() + 10 * 60_000));
 
-  it("성공한 기기는 서명된 did(<did>.<tag>)를 받는다", async () => {
+  it("성공한 기기는 서명된 did(<did>.<day>.<tag>)를 받는다", async () => {
     const res = await attempt(CODE_A1, { ip: IP });
     const value = valueOf(setCookie(res, DID_COOKIE))!;
     const parsed = parse(value);
@@ -525,64 +525,15 @@ describe("신뢰 기기 (ADR 0012 보강)", () => {
 });
 
 describe("요청 검증 (CSRF·본문 크기)", () => {
-  it("Content-Type이 application/json이 아니면 415이고 실패로 세지 않는다 (파라미터·대소문자는 허용)", async () => {
-    for (const contentType of ["text/plain", "application/x-www-form-urlencoded", "multipart/form-data; boundary=x", "application/jsonx", null]) {
-      const res = await attempt(CODE_A1, { contentType, ip: IP });
-      expect(res.status, String(contentType)).toBe(415);
-      expect(await errorCode(res)).toBe("unsupported_media_type");
-    }
-    expect(await db.loginAttempt.count()).toBe(0);
-    for (const contentType of ["application/json; charset=utf-8", "Application/JSON", " application/json ;charset=UTF-8"]) {
-      expect((await attempt(CODE_A1, { contentType, ip: IP })).status, contentType).toBe(200);
-    }
-  });
-
-  it("Sec-Fetch-Site: cross-site는 403 (same-origin·same-site·none은 통과)", async () => {
-    const res = await attempt(CODE_A1, { secFetchSite: "cross-site", ip: IP });
-    expect(res.status).toBe(403);
+  // 검사 순서와 경계값은 tests/unit/auth-request.test.ts가 고정한다. 여기서는 이 라우트가 공통 전처리를 거치는지만 본다.
+  it("스모크: cross-site 403 · JSON이 아니면 415 · 4KB 초과 413, 모두 실패로 세지 않고 세션을 만들지 않는다", async () => {
+    expect((await attempt(CODE_A1, { secFetchSite: "cross-site", ip: IP })).status).toBe(403);
+    expect((await attempt(CODE_A1, { contentType: "text/plain", ip: IP })).status).toBe(415);
+    const big = await attempt("", { raw: JSON.stringify({ code: "A".repeat(5000) }), ip: IP });
+    expect(big.status).toBe(413);
     expect(await db.loginAttempt.count()).toBe(0);
     expect(await db.session.count({ where: { studentId: w.studentA1.id } })).toBe(0);
-    for (const site of ["same-origin", "same-site", "none"]) {
-      expect((await attempt(CODE_A1, { secFetchSite: site, ip: IP })).status, site).toBe(200);
-    }
-  });
-
-  it("Content-Length가 4KB를 넘으면 읽기 전에 413이고 실패로 세지 않는다", async () => {
-    const res = await attempt("", { raw: JSON.stringify({ code: "A".repeat(5000) }), ip: IP });
-    expect(res.status).toBe(413);
-    expect(await errorCode(res)).toBe("payload_too_large");
-
-    // 선언만 큰 경우: 본문을 읽지 않고 거부한다
-    const declared = await attempt("", { raw: "{}", extraHeaders: { "content-length": "999999" }, ip: IP });
-    expect(declared.status).toBe(413);
-    expect(await db.loginAttempt.count()).toBe(0);
-  });
-
-  it("chunked로 큰 본문은 읽는 도중 끊고 413이다", async () => {
-    let pulled = 0;
-    const chunk = new TextEncoder().encode("x".repeat(1024));
-    const stream = new ReadableStream<Uint8Array>({
-      pull(controller) {
-        if (pulled >= 100) return controller.close();
-        pulled++;
-        controller.enqueue(chunk);
-      },
-    });
-    const req = new Request(`${SITE}/api/auth/student`, {
-      method: "POST",
-      headers: { "content-type": "application/json", origin: SITE },
-      body: stream,
-      duplex: "half",
-    } as RequestInit);
-    const res = await login(req);
-    expect(res.status).toBe(413);
-    expect(pulled).toBeLessThan(20); // 100KB를 다 읽지 않았다
-    expect(await db.loginAttempt.count()).toBe(0);
-  });
-
-  it("4KB 이하 본문은 통과한다", async () => {
-    const res = await attempt("", { raw: JSON.stringify({ code: "z".repeat(3000) }), ip: IP });
-    expect(res.status).toBe(401);
+    expect((await attempt(CODE_A1, { contentType: "application/json; charset=utf-8", secFetchSite: "same-origin", ip: IP })).status).toBe(200);
   });
 });
 

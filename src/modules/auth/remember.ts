@@ -138,6 +138,8 @@ export type RememberRejection =
   | "inactive"
   | "disabled"
   | "mismatch"
+  /** 마지막 회전 뒤 30초 안의 불일치(직전 값이 아니거나 재확인에서 바뀐 경우). 브라우저의 최신 쿠키를 지우지 않도록 쿠키 삭제를 내려주지 않는다. */
+  | "concurrent"
   | "theft";
 
 export type RememberLoginInput = {
@@ -236,7 +238,7 @@ async function rotate(row: TokenRow, selector: string, input: RememberLoginInput
 async function reuse(row: TokenRow, isPrev: boolean, input: RememberLoginInput): Promise<RememberLoginResult> {
   const { at } = input;
   if (row.lastUsedAt && at.getTime() - row.lastUsedAt.getTime() <= REMEMBER_ROTATION_GRACE_MS) {
-    return isPrev ? graceSession(row, input) : rejected("mismatch");
+    return isPrev ? graceSession(row, input) : rejected("concurrent");
   }
   return theft(row, input);
 }
@@ -248,7 +250,7 @@ async function graceSession(row: TokenRow, input: RememberLoginInput): Promise<R
     const [current] = await tx.$queryRaw<{ revoked_at: Date | null; prev_validator_hash: string | null }[]>`
       SELECT revoked_at, prev_validator_hash FROM remember_tokens WHERE id = ${row.id}::uuid FOR NO KEY UPDATE`;
     if (!current || current.revoked_at) return rejected("revoked");
-    if (current.prev_validator_hash !== row.prevValidatorHash) return rejected("mismatch");
+    if (current.prev_validator_hash !== row.prevValidatorHash) return rejected("concurrent");
     const session = await startSession(tx, row, input);
     return { kind: "ok", courseId: row.student.courseId, session, rotated: null };
   });

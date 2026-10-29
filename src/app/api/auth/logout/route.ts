@@ -19,8 +19,9 @@ export const POST = apiRoute(async (req: Request) => {
   try {
     const at = now();
     await db.$transaction(async (tx) => {
-      if (token) await revokeSession(token, at, tx);
+      // 잠금 순서: remember 토큰 → 세션 (도난 처리와 교차 대기하지 않게, ADR 0013 '잠금')
       await revokeRememberByCookie(rememberValue, at, tx);
+      if (token) await revokeSession(token, at, tx);
     });
     res = new Response(null, { status: 204, headers: { "Cache-Control": "no-store" } });
   } catch (error) {

@@ -1,8 +1,8 @@
-import { readLimitedText } from "@/lib/body";
 import { HttpError, apiRoute, errorResponse } from "@/lib/errors";
 import { now, seoulEpochDay } from "@/lib/time";
+import { readAuthJson } from "@/modules/auth/auth-request";
 import { DID_COOKIE, didCookie, generateDid, parseDeviceCookie, signDid } from "@/modules/auth/device";
-import { AUTH_BODY_MAX_BYTES, assertSameSiteRequest, clientIp, isJsonContentType, summarizeUserAgent } from "@/modules/auth/request-info";
+import { clientIp, summarizeUserAgent } from "@/modules/auth/request-info";
 import { parseCookieHeader, sessionTokenFrom } from "@/modules/auth/request-session";
 import { REMEMBER_COOKIE, clearedRememberCookie, rememberCookieHeader } from "@/modules/auth/remember";
 import { sessionCookie } from "@/modules/auth/session";
@@ -10,18 +10,8 @@ import { loginStudent } from "@/modules/auth/student-login";
 
 // 세션이 생기기 전 단계라 가드 대신 rate limit을 건다(ADR 0010, 0012).
 export const POST = apiRoute(async (req: Request) => {
-  assertSameSiteRequest(req);
-  if (!isJsonContentType(req.headers.get("content-type"))) {
-    throw new HttpError(415, "JSON 요청만 받을 수 있습니다.", "unsupported_media_type");
-  }
-  let body: { code?: unknown; remember?: unknown } | null;
-  try {
-    body = JSON.parse(await readLimitedText(req, AUTH_BODY_MAX_BYTES)) as { code?: unknown; remember?: unknown } | null;
-  } catch (error) {
-    if (error instanceof HttpError) throw error;
-    body = null;
-  }
-  if (typeof body?.code !== "string") throw new HttpError(400, "코드를 입력해 주세요.", "invalid_request");
+  const body = await readAuthJson(req);
+  if (typeof body.code !== "string") throw new HttpError(400, "코드를 입력해 주세요.", "invalid_request");
   if (body.remember !== undefined && typeof body.remember !== "boolean") {
     throw new HttpError(400, "요청 형식이 올바르지 않습니다.", "invalid_request");
   }

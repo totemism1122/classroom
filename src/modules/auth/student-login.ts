@@ -104,7 +104,14 @@ export async function loginStudent(input: StudentLoginInput): Promise<StudentLog
   if (!student || student.status !== "active") return fail();
 
   // 세션 발급·폐기·감사·알림은 한 트랜잭션이다. 어느 하나가 실패하면 쿠키를 못 받은 활성 세션이 남지 않도록 모두 되돌린다.
+  // 잠금 순서: remember 토큰 행을 세션 행보다 먼저 잠근다. 도난 처리(토큰 → 세션)와 교차 대기하지 않게 하는 순서다(ADR 0013 '잠금').
   const { session, trustDevice, remember } = await db.$transaction(async (tx) => {
+    // 이 기기에 남아 있던 remember(다른 학생 것이든 같은 학생 것이든)는 새로 발급하든 아니든 폐기한다.
+    // 먼저 폐기해야 같은 기기의 재로그인이 3기기 슬롯을 더 차지하지 않는다.
+    if (input.previousRememberCookie) await revokeRememberByCookie(input.previousRememberCookie, at, tx);
+    // remember 발급도 같은 트랜잭션이다. 쿠키를 못 받은 토큰이나 토큰 없는 성공 응답이 남지 않는다.
+    const remember = input.remember ? await issueRemember(tx, { studentId: student.id, deviceLabel: input.deviceSummary, at }) : null;
+
     if (input.previousSessionToken) await revokeSession(input.previousSessionToken, at, tx);
     const created = await createSession({ studentId: student.id }, at, tx);
     await record(
@@ -124,13 +131,7 @@ export async function loginStudent(input: StudentLoginInput): Promise<StudentLog
       at,
     );
 
-    // 이 기기에 남아 있던 remember(다른 학생 것이든 같은 학생 것이든)는 새로 발급하든 아니든 폐기한다.
-    // 먼저 폐기해야 같은 기기의 재로그인이 3기기 슬롯을 더 차지하지 않는다.
-    if (input.previousRememberCookie) await revokeRememberByCookie(input.previousRememberCookie, at, tx);
-    // remember 발급도 같은 트랜잭션이다. 쿠키를 못 받은 토큰이나 토큰 없는 성공 응답이 남지 않는다.
-    const remember = input.remember ? await issueRemember(tx, { studentId: student.id, deviceLabel: input.deviceSummary, at }) : null;
-
-    // 신뢰 표시 발급은 학생당 24시간 5개까지다. 이미 신뢰 표시가 있는 did를 다시 내려줄 때는 세지 않는다.
+    // 신뢰 표시 발급은 학생당 90일에 5개까지다. 이미 신뢰 표시가 있는 did를 다시 내려줄 때는 세지 않는다.
     // 넘으면 로그인은 성공시키되 새 did에 서명을 붙이지 않는다(센 뒤 한도와 비교하므로 동시 로그인에도 5개를 넘지 않는다).
     let trust = input.trusted;
     if (!trust) {

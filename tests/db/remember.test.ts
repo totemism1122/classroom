@@ -12,10 +12,21 @@ import {
   REMEMBER_ROTATION_GRACE_MS,
   issueRemember,
   revokeAllRememberForStudent,
+  revokeRememberByCookie,
 } from "@/modules/auth/remember";
-import { SESSION_COOKIE, findActiveSession } from "@/modules/auth/session";
+import { SESSION_COOKIE, findActiveSession, revokeSession } from "@/modules/auth/session";
 import { TEST_CODE_PEPPER, TEST_SESSION_SECRET } from "../support/test-secrets";
 import { createWorld, destroyWorld, type World } from "./auth-fixtures";
+
+// 트랜잭션 안 호출 순서(잠금 순서)를 보려고 실제 구현을 감싼다.
+vi.mock("@/modules/auth/session", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/modules/auth/session")>();
+  return { ...actual, revokeSession: vi.fn(actual.revokeSession) };
+});
+vi.mock("@/modules/auth/remember", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/modules/auth/remember")>();
+  return { ...actual, issueRemember: vi.fn(actual.issueRemember), revokeRememberByCookie: vi.fn(actual.revokeRememberByCookie) };
+});
 
 // 이슈 #5 / ADR 0006·0013. 라우트 핸들러를 직접 불러 쿠키·Set-Cookie까지 확인한다.
 
@@ -124,6 +135,32 @@ async function issue(studentId: string, ua = "iPad Safari"): Promise<string> {
 
 const tokens = (studentId: string) => db.rememberToken.findMany({ where: { studentId }, orderBy: { hardExpiresAt: "asc" } });
 const active = (studentId: string) => db.rememberToken.count({ where: { studentId, revokedAt: null } });
+
+// 토큰 변경(폐기·회전)을 커밋하지 않은 채 붙잡아 두고 사용 요청을 겹친다. 사용 요청은 변경 전 상태를 읽은 뒤 잠금에서 기다린다.
+async function withUncommittedChange(
+  studentId: string,
+  data: Parameters<typeof db.rememberToken.updateMany>[0]["data"],
+  during: () => Promise<Response>,
+): Promise<Response> {
+  let locked!: () => void;
+  let release!: () => void;
+  const lockedPromise = new Promise<void>((resolve) => (locked = resolve));
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  const blocker = db.$transaction(
+    async (tx) => {
+      await tx.rememberToken.updateMany({ where: { studentId, revokedAt: null }, data });
+      locked();
+      await gate;
+    },
+    { timeout: 30_000 },
+  );
+  await lockedPromise;
+  const pending = during();
+  await new Promise((resolve) => setTimeout(resolve, 400)); // 사용 요청이 읽기를 마치고 잠금에서 기다리게 한다
+  release();
+  await blocker;
+  return pending;
+}
 
 describe("발급 (POST /api/auth/student)", () => {
   it("remember: true면 응답 remember:true + 쿠키(HttpOnly·Secure·SameSite=Lax·Path=/·30일), DB에는 selector와 해시만", async () => {
@@ -316,7 +353,8 @@ describe("사용과 회전 (POST /api/auth/remember)", () => {
     at(10_000);
     const res = await use(`${split(real).selector}.${"A".repeat(43)}`);
     expect(res.status).toBe(401);
-    expect(setCookie(res, REMEMBER_COOKIE)).toContain("Max-Age=0");
+    // 쿠키 삭제를 내리지 않는다: 늦게 도착한 응답이 브라우저의 최신 쿠키를 지우면 안 된다.
+    expect(setCookie(res, REMEMBER_COOKIE)).toBeUndefined();
     expect(await tokens(w.studentA1.id)).toEqual(before);
     expect(await db.session.count({ where: { studentId: w.studentA1.id } })).toBe(sessions);
     expect(await db.notification.count({ where: { kind: "remember_reuse" } })).toBe(0);
@@ -371,6 +409,7 @@ describe("사용과 회전 (POST /api/auth/remember)", () => {
     at(8_000);
     const res = await use(v0); // 마지막 회전은 3초 전, v0은 직전 값(v1)이 아니다
     expect(res.status).toBe(401);
+    expect(setCookie(res, REMEMBER_COOKIE)).toBeUndefined();
     expect(await active(w.studentA1.id)).toBe(1);
     expect(await db.notification.count({ where: { kind: "remember_reuse" } })).toBe(0);
     at(5_000 + REMEMBER_ROTATION_GRACE_MS + 1);
@@ -568,48 +607,19 @@ describe("로그아웃", () => {
   });
 });
 
-describe("요청 검사 (ADR 0012 순서: 출처 → Content-Type → 크기)", () => {
-  it("Origin이 다르거나 Sec-Fetch-Site가 cross-site면 403", async () => {
+describe("요청 검사", () => {
+  // 검사 순서와 경계값은 tests/unit/auth-request.test.ts가 고정한다. 여기서는 이 라우트가 공통 전처리를 거치고,
+  // 거부된 요청이 토큰을 건드리지 않으며, 본문 없는 호출(allowEmpty)이 통하는지만 본다.
+  it("스모크: cross-site 403 · JSON이 아니면 415(본문이 비어 있어도) · 4KB 초과 413, 토큰은 회전하지 않는다", async () => {
     const real = await issue(w.studentA1.id);
-    expect((await use(real, { origin: "https://evil.example" })).status).toBe(403);
     expect((await use(real, { secFetchSite: "cross-site" })).status).toBe(403);
-    expect((await use(real, { origin: null })).status).toBe(200); // Origin 없음은 통과
-  });
+    expect((await use(real, { contentType: null })).status).toBe(415);
+    expect((await use(real, { body: JSON.stringify({ pad: "x".repeat(5000) }) })).status).toBe(413);
+    expect((await tokens(w.studentA1.id))[0].prevValidatorHash).toBeNull();
 
-  it("Content-Type이 application/json이 아니면(없음 포함) 415 — 본문이 비어 있어도 마찬가지", async () => {
-    const real = await issue(w.studentA1.id);
-    for (const contentType of ["text/plain", "application/x-www-form-urlencoded", "multipart/form-data; boundary=x", null]) {
-      const res = await use(real, { contentType });
-      expect(res.status, String(contentType)).toBe(415);
-      expect(await errorCode(res)).toBe("unsupported_media_type");
-    }
-    expect((await use(real, { contentType: "application/json; charset=utf-8" })).status).toBe(200);
-  });
-
-  it("본문이 4KB를 넘으면 413", async () => {
-    const real = await issue(w.studentA1.id);
-    const res = await use(real, { body: JSON.stringify({ pad: "x".repeat(5000) }) });
-    expect(res.status).toBe(413);
-    expect(await errorCode(res)).toBe("payload_too_large");
-    expect(await active(w.studentA1.id)).toBe(1);
-    expect((await tokens(w.studentA1.id))[0].prevValidatorHash).toBeNull(); // 회전하지 않았다
-  });
-
-  it("본문은 비어 있거나 JSON 객체여야 한다 (그 밖은 400)", async () => {
-    const real = await issue(w.studentA1.id);
-    const first = await use(real, { body: "" });
+    const first = await use(real, { body: "" }); // 본문 없이 호출해도 된다
     expect(first.status).toBe(200);
-    let cookie = rememberOf(first)!;
-    for (const body of ["{}", " {} ", '{"anything":1}']) {
-      const res = await use(cookie, { body });
-      expect(res.status, body).toBe(200);
-      cookie = rememberOf(res) ?? cookie;
-    }
-    for (const body of ["not json", "null", "[]", "12", '"x"']) {
-      const res = await use(cookie, { body });
-      expect(res.status, body).toBe(400);
-      expect(await errorCode(res)).toBe("invalid_request");
-    }
+    expect((await use(rememberOf(first)!, { body: "{}" })).status).toBe(200);
   });
 });
 
@@ -681,31 +691,9 @@ describe("동시 요청과 교착", () => {
     }
   });
 
-  // 폐기 트랜잭션을 커밋하지 않은 채 붙잡아 두고 사용 요청을 겹친다. 사용 요청은 폐기 전 상태를 읽은 뒤 잠금에서 기다린다.
-  async function withUncommittedRevocation(studentId: string, during: () => Promise<Response>): Promise<Response> {
-    let locked!: () => void;
-    let release!: () => void;
-    const lockedPromise = new Promise<void>((resolve) => (locked = resolve));
-    const gate = new Promise<void>((resolve) => (release = resolve));
-    const blocker = db.$transaction(
-      async (tx) => {
-        await tx.rememberToken.updateMany({ where: { studentId, revokedAt: null }, data: { revokedAt: new Date() } });
-        locked();
-        await gate;
-      },
-      { timeout: 30_000 },
-    );
-    await lockedPromise;
-    const pending = during();
-    await new Promise((resolve) => setTimeout(resolve, 400)); // 사용 요청이 읽기를 마치고 잠금에서 기다리게 한다
-    release();
-    await blocker;
-    return pending;
-  }
-
   it("폐기와 회전이 동시에 들어오면 세션이 나오지 않는다", async () => {
     const v0 = await issue(w.studentA1.id);
-    const res = await withUncommittedRevocation(w.studentA1.id, () => use(v0));
+    const res = await withUncommittedChange(w.studentA1.id, { revokedAt: new Date() }, () => use(v0));
     expect(res.status).toBe(401);
     expect(setCookie(res, SESSION_COOKIE)).toBeUndefined();
     expect(await db.session.count({ where: { studentId: w.studentA1.id } })).toBe(0);
@@ -716,10 +704,90 @@ describe("동시 요청과 교착", () => {
     await use(v0); // 회전: v0은 직전 값, 30초 유예 안
     const before = await db.session.count({ where: { studentId: w.studentA1.id } });
     at(5_000);
-    const res = await withUncommittedRevocation(w.studentA1.id, () => use(v0));
+    const res = await withUncommittedChange(w.studentA1.id, { revokedAt: new Date() }, () => use(v0));
     expect(res.status).toBe(401);
     expect(setCookie(res, SESSION_COOKIE)).toBeUndefined();
     expect(await db.session.count({ where: { studentId: w.studentA1.id } })).toBe(before);
+  });
+});
+
+describe("잠금 순서: 모든 트랜잭션은 remember 토큰 행을 세션 행보다 먼저 잠근다 (ADR 0013)", () => {
+  const order = (fn: unknown) => vi.mocked(fn as () => unknown).mock.invocationCallOrder[0];
+
+  it("코드 로그인: 기존 remember 폐기 → remember 발급 → 세션 폐기·발급", async () => {
+    const cookie = rememberOf(await loginWith(CODE_A1, true))!;
+    const session = sessionOf(await use(cookie))!;
+    vi.mocked(revokeRememberByCookie).mockClear();
+    vi.mocked(issueRemember).mockClear();
+    vi.mocked(revokeSession).mockClear();
+
+    const res = await loginWith(CODE_A1, true, { session, remember: cookie });
+    expect(res.status).toBe(200);
+    expect(order(revokeRememberByCookie)).toBeLessThan(order(issueRemember));
+    expect(order(issueRemember)).toBeLessThan(order(revokeSession));
+  });
+
+  it("로그아웃: remember 폐기 → 세션 폐기", async () => {
+    const cookie = rememberOf(await loginWith(CODE_A1, true))!;
+    const session = sessionOf(await use(cookie))!;
+    vi.mocked(revokeRememberByCookie).mockClear();
+    vi.mocked(revokeSession).mockClear();
+
+    expect((await doLogout({ session, remember: cookie })).status).toBe(204);
+    expect(order(revokeRememberByCookie)).toBeLessThan(order(revokeSession));
+  });
+
+  // 결정적 시나리오. 학생 행 잠금을 쥔 트랜잭션이 코드 로그인을 세션 INSERT에서 붙잡는다(세션 행 잠금은 이미 쥔 뒤).
+  // 그 사이 도난 처리가 들어와 토큰 행을 잠근 채 같은 세션 행을 기다린다. 풀어 주면 로그인이 토큰 행을 원할 때 교차 대기가 된다.
+  it("도난 처리와 코드 로그인(세션·remember 쿠키 동반)이 겹쳐도 교착이 없다", async () => {
+    const v0 = await issue(w.studentA1.id);
+    const rotation = await use(v0);
+    const v1 = rememberOf(rotation)!;
+    const previousSession = sessionOf(rotation)!;
+    at(REMEMBER_ROTATION_GRACE_MS + 1000);
+
+    let locked!: () => void;
+    let release!: () => void;
+    const lockedPromise = new Promise<void>((resolve) => (locked = resolve));
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    const blocker = db.$transaction(
+      async (tx) => {
+        await tx.$queryRaw`SELECT id FROM students WHERE id = ${w.studentA1.id}::uuid FOR UPDATE`;
+        locked();
+        await gate;
+      },
+      { timeout: 30_000 },
+    );
+    await lockedPromise;
+    const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+    const loginPending = loginWith(CODE_A1, false, { session: previousSession, remember: v1 });
+    await sleep(1000); // 로그인이 해시를 끝내고 트랜잭션 안에서 막힌다
+    const theftPending = use(v0);
+    await sleep(500);
+    release();
+    await blocker;
+
+    const [loginRes, theftRes] = await Promise.all([loginPending, theftPending]);
+    expect([loginRes.status, theftRes.status]).toEqual([200, 401]);
+  });
+});
+
+describe("유예 경로 재확인", () => {
+  it("유예 판정 직후 다른 요청이 회전해 prev가 바뀌면 세션을 발급하지 않고 쿠키도 지우지 않는다", async () => {
+    const v0 = await issue(w.studentA1.id);
+    await use(v0); // 회전: v0은 직전 값, 30초 유예 안
+    const before = await db.session.count({ where: { studentId: w.studentA1.id } });
+    at(5_000);
+    const res = await withUncommittedChange(
+      w.studentA1.id,
+      { prevValidatorHash: sha256("rotated-again-prev"), validatorHash: sha256("rotated-again-current"), lastUsedAt: new Date() },
+      () => use(v0),
+    );
+    expect(res.status).toBe(401);
+    expect(setCookie(res, SESSION_COOKIE)).toBeUndefined();
+    expect(setCookie(res, REMEMBER_COOKIE)).toBeUndefined();
+    expect(await db.session.count({ where: { studentId: w.studentA1.id } })).toBe(before);
+    expect(await active(w.studentA1.id)).toBe(1);
   });
 });
 
