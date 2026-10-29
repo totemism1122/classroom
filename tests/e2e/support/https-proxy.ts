@@ -87,7 +87,7 @@ const server = createHttpsServer({ key: pems.private, cert: pems.cert }, (req, r
 });
 
 // 자체 서명 인증서이므로 WebKit이 연결마다 UNKNOWN_CA 경고로 첫 핸드셰이크를 끊고 다시 붙는다. 그 정상 동작은 verbose일 때만 남긴다.
-const EXPECTED_TLS_ERRORS = new Set(["ERR_SSL_TLSV1_ALERT_UNKNOWN_CA", "ECONNRESET"]);
+const EXPECTED_TLS_ERRORS = new Set(["ERR_SSL_TLSV1_ALERT_UNKNOWN_CA", "ERR_SSL_SSL/TLS_ALERT_CERTIFICATE_UNKNOWN", "ECONNRESET"]);
 server.on("tlsClientError", (err) => {
   const code = (err as NodeJS.ErrnoException).code ?? err.message;
   if (verbose || !EXPECTED_TLS_ERRORS.has(code)) log(`tls client error ${code}`);

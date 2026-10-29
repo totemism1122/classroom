@@ -1,8 +1,9 @@
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { describe, expect, test } from "vitest";
+import { Harness } from "../e2e/support/harness";
 import { isAlive } from "../e2e/support/process-tree";
 import { isPortFree } from "../e2e/support/ports";
 
@@ -88,5 +89,26 @@ describe("E2E 하네스 수명주기", () => {
     const { code, output } = await startDriver("never-ready").exit;
     expect(code).toBe(1);
     expect(output).toMatch(/DRIVER_ERROR.*idle.*1500/);
+  }, 60_000);
+
+  // Windows에서 detached 프로세스는 콘솔이 없다. 그 아래에서 콘솔 프로그램을 windowsHide 없이 띄우면 새 콘솔 창이 생긴다
+  // (embedded-postgres의 initdb·postgres, Playwright 워커가 그렇다). 사용자가 그 창을 닫으면 아래 프로세스가 죽는다.
+  test.skipIf(process.platform !== "win32")("Windows: 서비스 아래에서 콘솔 프로그램을 띄워도 보이는 콘솔 창이 생기지 않는다", async () => {
+    const countWindows = () =>
+      Number(
+        execFileSync("powershell", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", join(import.meta.dirname, "fixtures", "console-windows.ps1")], {
+          encoding: "utf8",
+        }).trim(),
+      );
+    const harness = new Harness();
+    try {
+      const before = countWindows();
+      const service = harness.spawn("console-child", process.execPath, [join(import.meta.dirname, "fixtures", "console-child.mjs")]);
+      await harness.waitReady("console-child", service, async () => service.output().includes("READY"), { timeoutMs: 15_000 });
+      await new Promise((resolve) => setTimeout(resolve, 2000)); // cmd.exe가 콘솔을 만들 시간
+      expect(countWindows()).toBe(before);
+    } finally {
+      await harness.shutdown();
+    }
   }, 60_000);
 });

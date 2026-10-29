@@ -19,8 +19,10 @@ try {
     await harness.waitReady("idle", idle, () => tcpConnectable(port), { timeoutMs: 1500 });
   } else {
     const service = harness.spawn("fake", process.execPath, [fakeService, String(port)]);
-    await harness.waitReady("fake", service, () => tcpConnectable(port), { timeoutMs: 15_000 });
+    // READY 줄(손자 pid가 들어 있다)과 TCP 연결이 모두 돼야 준비된 것이다. TCP만 보면 READY보다 먼저 통과해 손자 pid를 못 읽을 수 있다.
+    await harness.waitReady("fake", service, async () => /grandchild=\d+/.test(service.output()) && (await tcpConnectable(port)), { timeoutMs: 15_000 });
     const grandchild = Number(/grandchild=(\d+)/.exec(service.output())?.[1]);
+    if (!Number.isInteger(grandchild)) throw new Error(`손자 pid를 읽지 못했습니다: ${service.output()}`);
     console.log(`INFO ${JSON.stringify({ driver: process.pid, service: service.child.pid, grandchild, port, runDir: harness.runDir })}`);
     if (scenario === "finish") {
       await harness.shutdown();

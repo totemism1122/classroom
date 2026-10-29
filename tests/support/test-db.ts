@@ -65,6 +65,9 @@ export async function startTestDb(options: { port?: number; baseDir?: string } =
       user: "postgres",
       password: "password",
       persistent: false,
+      // 시험용 DB에는 autovacuum이 필요 없다. 끄면 autovacuum worker(--forkavworker)가 주기적으로 새로 뜨지 않으므로,
+      // Windows에서 강제 종료(taskkill /T)와 겹쳐 고아로 남는 경우가 없어진다(이슈 #17에서 실측으로 한 번 남았다).
+      postgresFlags: ["-c", "autovacuum=off"],
       // 한국어 Windows(cp949)에서는 UTF8 클러스터를 initdb 하는 도중 바이트 오류로 실패한다.
       // 그 환경에서만 클러스터를 SQL_ASCII + C 로캘로 만들고 시험용 DB만 UTF8로 만든다.
       // 그 밖의 환경(CI의 ubuntu 등)은 인코딩을 UTF8로 명시하고 로캘은 실행 환경 것을 쓴다.
