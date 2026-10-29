@@ -1,17 +1,26 @@
 import { defineConfig, devices } from "@playwright/test";
-import { testDbUrl } from "./tests/support/test-db-url";
-import { TEST_CODE_PEPPER, TEST_SESSION_SECRET, TEST_TOTP_ENC_KEY } from "./tests/support/test-secrets";
 
 // ADR 0011: Secure 쿠키를 끄지 않기 위해 E2E는 https로 돌린다.
 // 시험 전용 TLS 프록시(tests/e2e/support/https-proxy.ts)가 next start(http) 앞에서 TLS를 끝낸다. 운영의 Caddy와 같은 구성이다.
-const appPort = 3000;
-const httpsPort = 3443;
-const dbPort = Number(process.env.E2E_DB_PORT ?? 54329); // tests/e2e/support/global-setup.ts가 같은 값을 쓴다
+//
+// DB·앱·프록시의 기동·준비 확인·정리와 포트 선택은 이 설정이 아니라 scripts/e2e.ts(pnpm e2e)가 맡는다(이슈 #17).
+// 설정은 워커마다 다시 평가되므로 빈 포트를 여기서 고르면 워커마다 값이 달라진다. 그래서 포트는 환경변수로만 받는다.
+// Playwright webServer와 reuseExistingServer를 쓰지 않는 것도 같은 이유다: 이전 실행이나 다른 worktree가 남긴 서버를 재사용하지 않는다.
+const httpsPort = process.env.E2E_HTTPS_PORT;
+if (!httpsPort) {
+  throw new Error("E2E_HTTPS_PORT가 없습니다. E2E는 `pnpm e2e`로 실행하세요(포트·DB·서버는 scripts/e2e.ts가 준비합니다).");
+}
+
+const workerCount = Number(process.env.E2E_WORKERS ?? 2);
+if (!Number.isInteger(workerCount) || workerCount < 1) throw new Error(`E2E_WORKERS=${process.env.E2E_WORKERS}은(는) 1 이상의 정수여야 합니다.`);
 
 export default defineConfig({
   testDir: "./tests/e2e",
   globalSetup: "./tests/e2e/support/global-setup.ts",
   fullyParallel: true,
+  // 기본 2개, E2E_WORKERS로 바꿀 수 있다(이슈 #17). Playwright 기본값은 논리 코어의 절반이라 PC마다 다르고(4코어 8스레드에서 4개),
+  // WebKit 워커가 많으면 서로와 앱·DB를 자원으로 다투어 시험당 30초 제한을 넘긴다. 2는 CI 러너(vCPU 4)의 기본값과 같다.
+  workers: workerCount,
   forbidOnly: !!process.env.CI,
   retries: process.env.CI ? 1 : 0,
   reporter: process.env.CI ? [["list"], ["html", { open: "never" }]] : "list",
@@ -30,29 +39,6 @@ export default defineConfig({
       // 크롬북 (1366x768)
       name: "chromebook",
       use: { ...devices["Desktop Chrome"], viewport: { width: 1366, height: 768 } },
-    },
-  ],
-  webServer: [
-    {
-      // package.json의 build·start 스크립트와 같다. pnpm이 PATH에 없는 환경(corepack)에서도 돌도록 실행 파일을 직접 부른다.
-      command: "prisma generate && next build && next start",
-      url: `http://localhost:${appPort}`,
-      reuseExistingServer: !process.env.CI,
-      timeout: 300_000,
-      env: {
-        PORT: String(appPort),
-        DATABASE_URL: testDbUrl(dbPort),
-        SESSION_SECRET: TEST_SESSION_SECRET,
-        CODE_PEPPER: TEST_CODE_PEPPER,
-        TOTP_ENC_KEY: TEST_TOTP_ENC_KEY,
-      },
-    },
-    {
-      command: "tsx tests/e2e/support/https-proxy.ts",
-      port: httpsPort,
-      reuseExistingServer: !process.env.CI,
-      timeout: 60_000,
-      env: { E2E_HTTPS_PORT: String(httpsPort), E2E_APP_PORT: String(appPort) },
     },
   ],
 });

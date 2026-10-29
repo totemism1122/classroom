@@ -43,9 +43,10 @@ async function loadEmbeddedPostgres(): Promise<typeof EmbeddedPostgres> {
 export type TestDb = { url: string; stop: () => Promise<void> };
 
 // 임시 PostgreSQL 16을 띄우고 마이그레이션을 적용한다. 실패해도 서버 종료와 임시 폴더 삭제를 보장한다.
-// port를 주면 그 포트를 쓴다(E2E: 앱 서버가 시작할 때 주소를 알아야 하므로 고정 포트). 없으면 빈 포트.
-export async function startTestDb(options: { port?: number } = {}): Promise<TestDb> {
-  const dir = mkdtempSync(join(tmpdir(), "classroom-pg-"));
+// port를 주면 그 포트를 쓴다(E2E: 앱 서버가 시작할 때 주소를 알아야 하므로 scripts/e2e.ts가 미리 골라 준다). 없으면 빈 포트.
+// baseDir를 주면 임시 데이터 폴더를 그 아래에 만든다(E2E: 실행 폴더 하나로 묶어 강제 종료 때도 한 번에 지우려고).
+export async function startTestDb(options: { port?: number; baseDir?: string } = {}): Promise<TestDb> {
+  const dir = mkdtempSync(join(options.baseDir ?? tmpdir(), "classroom-pg-"));
   let pg: EmbeddedPostgres | undefined;
   let startRequested = false;
   let url = "";
@@ -64,6 +65,9 @@ export async function startTestDb(options: { port?: number } = {}): Promise<Test
       user: "postgres",
       password: "password",
       persistent: false,
+      // 시험용 DB에는 autovacuum이 필요 없다. 끄면 autovacuum worker(--forkavworker)가 주기적으로 새로 뜨지 않으므로,
+      // Windows에서 강제 종료(taskkill /T)와 겹쳐 고아로 남는 경우가 없어진다(이슈 #17에서 실측으로 한 번 남았다).
+      postgresFlags: ["-c", "autovacuum=off"],
       // 한국어 Windows(cp949)에서는 UTF8 클러스터를 initdb 하는 도중 바이트 오류로 실패한다.
       // 그 환경에서만 클러스터를 SQL_ASCII + C 로캘로 만들고 시험용 DB만 UTF8로 만든다.
       // 그 밖의 환경(CI의 ubuntu 등)은 인코딩을 UTF8로 명시하고 로캘은 실행 환경 것을 쓴다.
