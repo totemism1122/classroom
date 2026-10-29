@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
-// ADR 0012: Argon2id는 libuv 스레드 풀을 쓰므로 app 컨테이너는 풀 크기를 기본 4보다 키워 둔다(동시 해시 4개 + 여유).
+// ADR 0012: Argon2id는 libuv 스레드 풀을 쓰므로 app 컨테이너는 풀 크기를 기본 4보다 키워 둔다(학생·교사 게이트 합 8개 + 여유).
 const root = join(import.meta.dirname, "..", "..");
 const read = (file: string) => readFileSync(join(root, file), "utf8");
 

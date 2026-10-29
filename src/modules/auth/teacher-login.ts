@@ -185,6 +185,13 @@ export async function loginTeacher(input: TeacherLoginInput): Promise<TeacherLog
     await settleFailedCharge(targets, charge, at);
     return { kind: "invalid" };
   }
+  // 비밀번호가 맞아도 이번 선차감으로 한도에 닿았다면(앞서 4번 틀림) 이메일 키가 잠겼다. 이어질 TOTP가 어차피 429가 되므로
+  // pending 세션을 만들지 않고 지금 잠금을 알린다.
+  if (charge.email.newlyLocked) {
+    await auditNewLocks([charge.email]);
+    const locked = await checkLocked([targets.email], at);
+    return { kind: "locked", retryAfterSeconds: locked?.retryAfterSeconds ?? Math.ceil(EMAIL_RULE.lockMs / 1000) };
+  }
 
   const session = await db.$transaction(async (tx) => {
     if (input.previousSessionToken) await revokeSession(input.previousSessionToken, at, tx);

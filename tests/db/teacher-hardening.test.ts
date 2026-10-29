@@ -289,6 +289,17 @@ describe("비밀번호 단계도 검증 전에 이메일 키를 먼저 올린다
     expect(tally(statuses)).toEqual({ 401: MAX, 429: 40 - MAX });
   });
 
+  it("4번 틀린 뒤 맞는 비밀번호는 5번째 선차감에서 잠기므로 세션 없이 429 + Retry-After이고 잠금 audit이 1건 남는다", async () => {
+    for (let i = 0; i < MAX - 1; i++) expect((await login(EMAILS.ready, "wrong-password-here")).status).toBe(401);
+    const res = await login(EMAILS.ready, PASSWORD);
+    expect(res.status).toBe(429);
+    expect(await errorCode(res)).toBe("too_many_attempts");
+    expect(Number(res.headers.get("retry-after"))).toBeGreaterThan(0);
+    expect(sessionOf(res)).toBeUndefined();
+    expect(await db.session.count({ where: { teacherId: readyId } })).toBe(0);
+    expect(await db.auditLog.count({ where: { action: "teacher.login.locked" } })).toBe(1);
+  });
+
   it("정상 흐름(비밀번호 → TOTP)은 그대로 통과하고, 성공 뒤 카운트는 0이다", async () => {
     pinToStepMiddle();
     const pending = await pendingSession(EMAILS.ready, PASSWORD);
