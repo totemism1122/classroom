@@ -11,7 +11,7 @@ import { describe, expect, it } from "vitest";
 // 같은 이름을 다시 선언·재바인딩하면 위반이다.
 
 // 예외는 ADR 0010의 정확한 일치 목록(src/app 기준 경로). 늘리려면 ADR을 먼저 고친다.
-const ALLOWED_ROUTES = ["api/health", "api/auth/student", "api/auth/teacher", "api/auth/teacher/totp", "api/auth/logout"];
+const ALLOWED_ROUTES = ["api/health", "api/auth/student", "api/auth/remember", "api/auth/teacher", "api/auth/teacher/totp", "api/auth/logout"];
 
 const METHODS = new Set(["GET", "POST", "PATCH", "PUT", "DELETE", "HEAD", "OPTIONS"]);
 const GUARD_MODULE = "@/modules/auth/guards";
@@ -176,7 +176,7 @@ describe("라우트 첫 문장 가드 (정적 검사, ADR 0010)", () => {
   });
 
   it("허용 목록은 정확한 일치다 (auth/ 아래 임의 경로는 예외가 아니다)", () => {
-    expect(ALLOWED_ROUTES).toEqual(["api/health", "api/auth/student", "api/auth/teacher", "api/auth/teacher/totp", "api/auth/logout"]);
+    expect(ALLOWED_ROUTES).toEqual(["api/health", "api/auth/student", "api/auth/remember", "api/auth/teacher", "api/auth/teacher/totp", "api/auth/logout"]);
     for (const r of ["api/auth/anything/admin-dump", "api/auth", "api/health/deep", "api/me", "api/admin/me", "admin/x"]) {
       expect(ALLOWED_ROUTES.includes(r), r).toBe(false);
     }

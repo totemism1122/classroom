@@ -19,7 +19,7 @@ test("로그인 응답의 Set-Cookie로 /api/me가 200이고, 로그아웃하면
 
   const login = await post(page, "/api/auth/student", { code: studentCode().toLowerCase() }); // 소문자 입력도 통과
   expect(login.status).toBe(200);
-  expect(login.body).toEqual({ courseId: expect.any(String) });
+  expect(login.body).toEqual({ courseId: expect.any(String), remember: false });
 
   const me = await fetchMe(page);
   expect(me.status).toBe(200);
