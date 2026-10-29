@@ -19,5 +19,5 @@ E2E는 `pnpm exec playwright install chromium webkit` 후 `pnpm e2e`. worker는 
 - CLAUDE.md: 에이전트 규칙(절대 규칙 11개)
 - ARCHITECTURE.md: 구성·데이터 모델·API·디자인 토큰·보안 점검표
 - docs/PLAN.md: 6단계 로드맵과 관문
-- docs/decisions/: ADR 0001~0012
+- docs/decisions/: ADR 0001~0014
 - 기획 원문: https://claude.ai/artifact/DsQAdzD4J55TcxKQegP7cg
