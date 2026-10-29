@@ -1,5 +1,7 @@
+import { generateCode, hashCode } from "@/modules/auth/code";
 import { createTestDb } from "../../db/helpers";
 import { startTestDb } from "../../support/test-db";
+import { TEST_CODE_PEPPER } from "../../support/test-secrets";
 
 // E2E용 임시 PostgreSQL. 앱 서버(webServer)가 시작할 때 주소를 알아야 하므로 포트가 고정이다(playwright.config.ts와 같은 값).
 // 앱 서버는 연결을 첫 쿼리 때 맺으므로, 서버가 먼저 떠 있어도 이 DB가 준비된 뒤에 쓰면 된다.
@@ -10,6 +12,9 @@ export default async function globalSetup() {
   process.env.DATABASE_URL = testDb.url; // 이후 만들어지는 테스트 워커가 상속한다
 
   // 학생 1명(가상 데이터). 세션은 테스트마다 새로 만든다.
+  // 코드 평문은 이 테스트 프로세스의 메모리(환경변수)에만 두고 파일·DB에는 쓰지 않는다. DB에는 해시만 들어간다.
+  process.env.CODE_PEPPER = TEST_CODE_PEPPER;
+  const code = generateCode();
   const db = createTestDb();
   try {
     const teacher = await db.teacher.create({ data: { email: "e2e-teacher@example.test", passwordHash: "x" } });
@@ -18,9 +23,10 @@ export default async function globalSetup() {
       data: { schoolYearId: year.id, teacherId: teacher.id, subject: "수학", grade: 1, classNo: 1 },
     });
     const student = await db.student.create({
-      data: { courseId: course.id, number: 7, name: "시험학생", codeHash: "e2e-code-hash", codeIssuedAt: new Date() },
+      data: { courseId: course.id, number: 7, name: "시험학생", codeHash: await hashCode(code), codeIssuedAt: new Date() },
     });
     process.env.E2E_STUDENT_ID = student.id;
+    process.env.E2E_STUDENT_CODE = code;
   } finally {
     await db.$disconnect();
   }
