@@ -256,23 +256,14 @@ describe("사용과 회전 (POST /api/auth/remember)", () => {
     expect(setCookie(res, REMEMBER_COOKIE)).toContain(`Max-Age=${REMEMBER_IDLE_MS / 1000}`);
   });
 
-  it("새 validator로만 통과한다: 두 번 회전한 뒤 첫 validator는 401이고 토큰은 그대로다", async () => {
+  it("새 validator로만 통과한다: 현재 값이 아니면 직전 값이든 더 오래된 값이든 통과하지 못한다", async () => {
     const v0 = rememberOf(await loginWith(CODE_A1, true))!;
     at(60_000);
     const v1 = rememberOf(await use(v0))!;
     at(120_000);
     const v2 = rememberOf(await use(v1))!;
     at(180_000);
-
-    const stale = await use(v0); // 현재도 직전도 아닌 값
-    expect(stale.status).toBe(401);
-    expect(await errorCode(stale)).toBe("invalid_remember");
-    const [row] = await tokens(w.studentA1.id);
-    expect(row.revokedAt).toBeNull();
-    expect(row.validatorHash).toBe(sha256(split(v2).validator));
-    expect(await db.notification.count({ where: { kind: "remember_reuse" } })).toBe(0);
-
-    expect((await use(v2)).status).toBe(200); // 정상 기기는 계속 쓴다
+    expect((await use(v2)).status).toBe(200); // 현재 값만 통과
   });
 
   it("성공하면 audit student.remember.login(기기 요약만)이 남는다", async () => {
@@ -316,19 +307,79 @@ describe("사용과 회전 (POST /api/auth/remember)", () => {
     expect(await active(w.studentA2.id)).toBe(1);
   });
 
-  it("selector만 맞고 validator가 틀리면 401이고 토큰·세션·알림은 그대로다", async () => {
+  it("마지막 회전 뒤 30초 안에 아예 틀린 validator가 오면 401만 돌려주고 토큰·세션·알림은 그대로다", async () => {
     const real = await issue(w.studentA1.id);
+    const v1 = rememberOf(await use(real))!; // 회전: last_used_at = 지금
     const before = await tokens(w.studentA1.id);
-    const forged = `${split(real).selector}.${"A".repeat(43)}`;
-    const res = await use(forged);
+    const sessions = await db.session.count({ where: { studentId: w.studentA1.id } });
+
+    at(10_000);
+    const res = await use(`${split(real).selector}.${"A".repeat(43)}`);
     expect(res.status).toBe(401);
+    expect(setCookie(res, REMEMBER_COOKIE)).toContain("Max-Age=0");
     expect(await tokens(w.studentA1.id)).toEqual(before);
-    expect(await db.session.count({ where: { studentId: w.studentA1.id } })).toBe(0);
-    expect(await db.notification.count()).toBe(0);
-    expect((await use(real)).status).toBe(200); // 진짜 기기는 영향 없음
+    expect(await db.session.count({ where: { studentId: w.studentA1.id } })).toBe(sessions);
+    expect(await db.notification.count({ where: { kind: "remember_reuse" } })).toBe(0);
+    expect((await use(v1)).status).toBe(200); // 진짜 기기는 영향 없음
   });
 
-  it("강좌가 OFF가 되면 사용도 거부되고 쿠키가 삭제된다", async () => {
+  it("30초가 지난 뒤 아예 틀린 validator가 오면 도난으로 보고 전부 폐기한다 (회전한 적 없는 토큰도 마찬가지)", async () => {
+    const real = await issue(w.studentA1.id);
+    const rotated = rememberOf(await use(real))!;
+    const unused = await issue(w.studentA1.id);
+    at(REMEMBER_ROTATION_GRACE_MS + 1000);
+
+    const res = await use(`${split(rotated).selector}.${"A".repeat(43)}`);
+    expect(res.status).toBe(401);
+    expect(await active(w.studentA1.id)).toBe(0);
+    expect(await db.notification.count({ where: { kind: "remember_reuse" } })).toBe(1);
+    expect((await use(unused)).status).toBe(401);
+
+    // 회전한 적 없는 토큰에 틀린 validator: 유예 근거(마지막 회전)가 없으므로 도난이다
+    const fresh = await issue(w.studentA1.id);
+    expect((await use(`${split(fresh).selector}.${"B".repeat(43)}`)).status).toBe(401);
+    expect(await active(w.studentA1.id)).toBe(0);
+    expect(await db.notification.count({ where: { kind: "remember_reuse" } })).toBe(2);
+  });
+
+  it("공격자가 훔친 값으로 먼저 두 번 회전해도, 피해자의 옛 값이 오는 순간 드러난다", async () => {
+    const v0 = rememberOf(await loginWith(CODE_A1, true))!; // 피해자와 공격자가 같은 v0을 가졌다
+    at(60_000);
+    const v1 = rememberOf(await use(v0))!; // 공격자 회전 1
+    at(120_000);
+    const v2 = rememberOf(await use(v1))!; // 공격자 회전 2
+    const attackerSession = sessionOf(await use(v2))!; // 공격자는 회전 3까지 하고 세션을 쥐고 있다
+    at(180_000);
+
+    const res = await use(v0, { ua: CHROMEBOOK_UA }); // 피해자 기기가 옛 값을 낸다: 직전 값도 아닌 더 오래된 값
+    expect(res.status).toBe(401);
+    expect(setCookie(res, REMEMBER_COOKIE)).toContain("Max-Age=0");
+    expect(await active(w.studentA1.id)).toBe(0);
+    expect(await findActiveSession(attackerSession, new Date())).toBeNull();
+    expect(await db.session.count({ where: { studentId: w.studentA1.id, revokedAt: null } })).toBe(0);
+    const notices = await db.notification.findMany({ where: { kind: "remember_reuse" } });
+    expect(notices).toHaveLength(1);
+    expect(notices[0]).toMatchObject({ teacherId: w.teacherA.id, studentId: w.studentA1.id });
+    expect(await db.auditLog.count({ where: { action: "student.remember.reuse" } })).toBe(1);
+  });
+
+  it("회전 직후 30초 안이라도 직전 값이 아닌 더 오래된 값은 401만이다 (도난 처리는 30초 뒤)", async () => {
+    const v0 = await issue(w.studentA1.id);
+    const v1 = rememberOf(await use(v0))!;
+    at(5_000);
+    rememberOf(await use(v1));
+    at(8_000);
+    const res = await use(v0); // 마지막 회전은 3초 전, v0은 직전 값(v1)이 아니다
+    expect(res.status).toBe(401);
+    expect(await active(w.studentA1.id)).toBe(1);
+    expect(await db.notification.count({ where: { kind: "remember_reuse" } })).toBe(0);
+    at(5_000 + REMEMBER_ROTATION_GRACE_MS + 1);
+    expect((await use(v0)).status).toBe(401);
+    expect(await active(w.studentA1.id)).toBe(0);
+    expect(await db.notification.count({ where: { kind: "remember_reuse" } })).toBe(1);
+  });
+
+  it("강좌가 OFF가 되면 사용도 거부되고 쿠키가 삭제된다 (의도: 다시 켜도 브라우저 쪽 쿠키는 복구되지 않는다)", async () => {
     const v0 = rememberOf(await loginWith(CODE_A1, true))!;
     await setRemember(false);
     const res = await use(v0);
@@ -336,7 +387,7 @@ describe("사용과 회전 (POST /api/auth/remember)", () => {
     expect(setCookie(res, REMEMBER_COOKIE)).toContain("Max-Age=0");
     expect(await db.session.count({ where: { studentId: w.studentA1.id } })).toBe(1); // 로그인 때 만든 것뿐
     await setRemember(true);
-    expect((await use(v0)).status).toBe(200); // 다시 켜면 토큰은 유효(폐기하지 않았다)
+    expect((await use(v0)).status).toBe(200); // 토큰 자체는 폐기하지 않았다(쿠키를 다시 갖고 있다면 통한다)
   });
 
   it("inactive 학생은 거부된다", async () => {
@@ -595,5 +646,156 @@ describe("전체 폐기 (코드 재발급 #7이 쓴다)", () => {
     expect(await revokeAllRememberForStudent(w.studentA1.id)).toBe(0);
     expect(await active(w.studentA1.id)).toBe(0);
     expect(await active(w.studentA2.id)).toBe(1);
+  });
+});
+
+describe("동시 요청과 교착", () => {
+  it("같은 학생이 remember:true로 동시에 로그인해도 500이 없고 유효 토큰은 3개를 넘지 않는다 (3건 × 6라운드)", async () => {
+    for (let round = 0; round < 6; round++) {
+      await clean();
+      const statuses = (await Promise.all([1, 2, 3].map(() => loginWith(CODE_A1, true)))).map((r) => r.status);
+      expect(statuses, `round ${round}`).toEqual([200, 200, 200]);
+      expect(await active(w.studentA1.id), `round ${round}`).toBeLessThanOrEqual(3);
+    }
+  });
+
+  it("4기기가 차 있는 학생의 로그인(LRU 폐기)·회전·도난 처리가 겹쳐도 교착이 없다", async () => {
+    for (let round = 0; round < 4; round++) {
+      await clean();
+      const a = await issue(w.studentA1.id);
+      const b = await issue(w.studentA1.id);
+      const c = await issue(w.studentA1.id);
+      const rotated = rememberOf(await use(a))!;
+      at(REMEMBER_ROTATION_GRACE_MS + 1000);
+      const results = await Promise.all([
+        use(a), // 도난 판정: 전부 폐기
+        use(b),
+        use(c),
+        use(rotated),
+        loginWith(CODE_A1, true), // LRU 폐기
+        loginWith(CODE_A1, true),
+      ]);
+      expect(results.map((r) => r.status).filter((s) => s !== 200 && s !== 401), `round ${round}`).toEqual([]);
+      expect(await active(w.studentA1.id)).toBeLessThanOrEqual(3);
+      vi.setSystemTime(T0);
+    }
+  });
+
+  // 폐기 트랜잭션을 커밋하지 않은 채 붙잡아 두고 사용 요청을 겹친다. 사용 요청은 폐기 전 상태를 읽은 뒤 잠금에서 기다린다.
+  async function withUncommittedRevocation(studentId: string, during: () => Promise<Response>): Promise<Response> {
+    let locked!: () => void;
+    let release!: () => void;
+    const lockedPromise = new Promise<void>((resolve) => (locked = resolve));
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    const blocker = db.$transaction(
+      async (tx) => {
+        await tx.rememberToken.updateMany({ where: { studentId, revokedAt: null }, data: { revokedAt: new Date() } });
+        locked();
+        await gate;
+      },
+      { timeout: 30_000 },
+    );
+    await lockedPromise;
+    const pending = during();
+    await new Promise((resolve) => setTimeout(resolve, 400)); // 사용 요청이 읽기를 마치고 잠금에서 기다리게 한다
+    release();
+    await blocker;
+    return pending;
+  }
+
+  it("폐기와 회전이 동시에 들어오면 세션이 나오지 않는다", async () => {
+    const v0 = await issue(w.studentA1.id);
+    const res = await withUncommittedRevocation(w.studentA1.id, () => use(v0));
+    expect(res.status).toBe(401);
+    expect(setCookie(res, SESSION_COOKIE)).toBeUndefined();
+    expect(await db.session.count({ where: { studentId: w.studentA1.id } })).toBe(0);
+  });
+
+  it("폐기와 유예 사용이 동시에 들어오면 폐기 뒤에 살아남는 세션이 없다", async () => {
+    const v0 = await issue(w.studentA1.id);
+    await use(v0); // 회전: v0은 직전 값, 30초 유예 안
+    const before = await db.session.count({ where: { studentId: w.studentA1.id } });
+    at(5_000);
+    const res = await withUncommittedRevocation(w.studentA1.id, () => use(v0));
+    expect(res.status).toBe(401);
+    expect(setCookie(res, SESSION_COOKIE)).toBeUndefined();
+    expect(await db.session.count({ where: { studentId: w.studentA1.id } })).toBe(before);
+  });
+});
+
+describe("알려진 오탐 (ADR 0013): 응답 유실 후 재시도", () => {
+  it("회전 응답이 유실되면 30초 안 재시도는 세션만 받고, 브라우저에 남은 옛 값은 다음 사용에서 도난으로 처리된다", async () => {
+    const v0 = await issue(w.studentA1.id);
+    const lost = await use(v0); // 응답이 브라우저에 닿지 않았다: 브라우저는 v0을 그대로 갖고 있다
+    expect(lost.status).toBe(200);
+    at(10_000);
+    const retry = await use(v0);
+    expect(retry.status).toBe(200);
+    expect(setCookie(retry, REMEMBER_COOKIE)).toBeUndefined(); // 새 토큰을 따로 발급하지 않는다
+
+    at(REMEMBER_ROTATION_GRACE_MS + 1000);
+    expect((await use(v0)).status).toBe(401);
+    expect(await active(w.studentA1.id)).toBe(0);
+    expect(await db.notification.count({ where: { kind: "remember_reuse" } })).toBe(1);
+  });
+});
+
+describe("코드 로그인과 기존 remember 쿠키", () => {
+  it("X의 remember 쿠키가 남은 기기에서 Y가 remember:false로 로그인하면 X의 토큰을 폐기하고 쿠키를 지운다", async () => {
+    const x = rememberOf(await loginWith(CODE_A1, true))!;
+    const res = await loginWith(CODE_A2, false, { remember: x });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ courseId: w.courseA.id, remember: false });
+    expect(setCookie(res, REMEMBER_COOKIE)).toContain("Max-Age=0");
+    expect(await active(w.studentA1.id)).toBe(0);
+    expect(await active(w.studentA2.id)).toBe(0);
+    expect((await use(x)).status).toBe(401);
+  });
+
+  it("쿠키를 보내지 않은 remember:false 로그인은 remember 쿠키를 건드리지 않는다", async () => {
+    const res = await loginWith(CODE_A1, false);
+    expect(setCookie(res, REMEMBER_COOKIE)).toBeUndefined();
+  });
+
+  it("validator가 맞지 않는 쿠키로는 남의 토큰을 폐기할 수 없다 (쿠키 삭제는 내려준다)", async () => {
+    const x = await issue(w.studentA1.id);
+    const res = await loginWith(CODE_A2, false, { remember: `${split(x).selector}.${"A".repeat(43)}` });
+    expect(res.status).toBe(200);
+    expect(await active(w.studentA1.id)).toBe(1);
+  });
+
+  it("같은 기기에서 remember:true로 다시 로그인하면 이전 토큰을 폐기하고 새 토큰 하나만 남긴다", async () => {
+    const first = rememberOf(await loginWith(CODE_A1, true))!;
+    const res = await loginWith(CODE_A1, true, { remember: first });
+    const second = rememberOf(res)!;
+    expect(second).toBeDefined();
+    expect(split(second).selector).not.toBe(split(first).selector);
+    expect(await active(w.studentA1.id)).toBe(1);
+    expect((await use(first)).status).toBe(401);
+    expect((await use(second)).status).toBe(200);
+  });
+
+  it("다른 기기의 토큰은 건드리지 않는다", async () => {
+    const other = await issue(w.studentA1.id);
+    const mine = rememberOf(await loginWith(CODE_A1, true))!;
+    await loginWith(CODE_A1, true, { remember: mine });
+    expect(await active(w.studentA1.id)).toBe(2);
+    expect((await use(other)).status).toBe(200);
+  });
+});
+
+describe("로그아웃 실패 시에도 쿠키는 지운다", () => {
+  it("DB 오류로 폐기에 실패하면 500이지만 두 쿠키 삭제 헤더가 함께 나간다", async () => {
+    const spy = vi.spyOn(db, "$transaction").mockRejectedValueOnce(new Error("db down"));
+    const errors = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      const res = await doLogout({ remember: "x", session: "y" });
+      expect(res.status).toBe(500);
+      expect(setCookie(res, SESSION_COOKIE)).toContain("Max-Age=0");
+      expect(setCookie(res, REMEMBER_COOKIE)).toContain("Max-Age=0");
+    } finally {
+      spy.mockRestore();
+      errors.mockRestore();
+    }
   });
 });

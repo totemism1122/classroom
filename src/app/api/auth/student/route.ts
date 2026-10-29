@@ -4,7 +4,7 @@ import { now, seoulEpochDay } from "@/lib/time";
 import { DID_COOKIE, didCookie, generateDid, parseDeviceCookie, signDid } from "@/modules/auth/device";
 import { AUTH_BODY_MAX_BYTES, assertSameSiteRequest, clientIp, isJsonContentType, summarizeUserAgent } from "@/modules/auth/request-info";
 import { parseCookieHeader, sessionTokenFrom } from "@/modules/auth/request-session";
-import { rememberCookieHeader } from "@/modules/auth/remember";
+import { REMEMBER_COOKIE, clearedRememberCookie, rememberCookieHeader } from "@/modules/auth/remember";
 import { sessionCookie } from "@/modules/auth/session";
 import { loginStudent } from "@/modules/auth/student-login";
 
@@ -29,6 +29,7 @@ export const POST = apiRoute(async (req: Request) => {
   const cookies = parseCookieHeader(req.headers.get("cookie"));
   const at = now();
   const today = seoulEpochDay(at);
+  const previousRememberCookie = cookies.get(REMEMBER_COOKIE)?.value;
   const device = parseDeviceCookie(cookies.get(DID_COOKIE)?.value, today);
 
   const result = await loginStudent({
@@ -38,6 +39,7 @@ export const POST = apiRoute(async (req: Request) => {
     ip: clientIp(req.headers.get("x-forwarded-for")),
     deviceSummary: summarizeUserAgent(req.headers.get("user-agent")),
     remember: body.remember === true,
+    previousRememberCookie,
     previousSessionToken: sessionTokenFrom(cookies),
     at,
   });
@@ -50,7 +52,9 @@ export const POST = apiRoute(async (req: Request) => {
     // remember는 실제로 발급했는지다. 강좌가 OFF면 false이고 로그인만 성공한다.
     res = Response.json({ courseId: result.courseId, remember: result.remember !== null }, { headers: { "Cache-Control": "no-store" } });
     res.headers.append("Set-Cookie", sessionCookie(result.session.token, result.session.maxAgeSeconds));
+    // 새로 발급하지 않았는데 이 기기에 remember 쿠키가 있었다면 지운다(서버 쪽 토큰은 로그인 트랜잭션에서 이미 폐기했다).
     if (result.remember) res.headers.append("Set-Cookie", rememberCookieHeader(result.remember));
+    else if (previousRememberCookie !== undefined) res.headers.append("Set-Cookie", clearedRememberCookie());
     // 로그인에 성공한 기기는 (발급 한도 안에서) 신뢰 기기가 된다. 새로 발급하면 오늘이 발급일이다.
     if (result.trustDevice) deviceValue = signDid(did, device?.issuedDay ?? today);
     else deviceValue = did;

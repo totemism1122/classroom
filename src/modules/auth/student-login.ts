@@ -18,7 +18,7 @@ import {
   limitTarget,
   recordFailure,
 } from "./rate-limit";
-import { issueRemember, type RememberCookie } from "./remember";
+import { issueRemember, revokeRememberByCookie, type RememberCookie } from "./remember";
 import { createSession, revokeSession, type CreatedSession } from "./session";
 
 // 학생 코드 로그인의 본체 (ADR 0012). HTTP 처리(Origin·본문·쿠키)는 app/api/auth/student/route.ts가 맡는다.
@@ -38,6 +38,8 @@ export type StudentLoginInput = {
   deviceSummary: string;
   /** "이 기기 기억" 요청. 강좌가 허용할 때만 실제로 발급한다(ADR 0013). */
   remember: boolean;
+  /** 요청에 실려 온 remember 쿠키 값. validator가 맞으면 이 로그인과 같은 트랜잭션에서 폐기한다(공용 기기에서 남의 remember가 되살아나지 않게, ADR 0013). */
+  previousRememberCookie: string | undefined;
   /** 요청에 실려 온 기존 세션 토큰. 성공하면 폐기한다(세션 고정 방지). */
   previousSessionToken: string | undefined;
   at: Date;
@@ -122,6 +124,9 @@ export async function loginStudent(input: StudentLoginInput): Promise<StudentLog
       at,
     );
 
+    // 이 기기에 남아 있던 remember(다른 학생 것이든 같은 학생 것이든)는 새로 발급하든 아니든 폐기한다.
+    // 먼저 폐기해야 같은 기기의 재로그인이 3기기 슬롯을 더 차지하지 않는다.
+    if (input.previousRememberCookie) await revokeRememberByCookie(input.previousRememberCookie, at, tx);
     // remember 발급도 같은 트랜잭션이다. 쿠키를 못 받은 토큰이나 토큰 없는 성공 응답이 남지 않는다.
     const remember = input.remember ? await issueRemember(tx, { studentId: student.id, deviceLabel: input.deviceSummary, at }) : null;
 

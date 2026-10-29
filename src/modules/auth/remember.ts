@@ -63,7 +63,9 @@ export type IssueInput = { studentId: string; deviceLabel: string; at: Date };
 export async function issueRemember(tx: Prisma.TransactionClient, input: IssueInput): Promise<RememberCookie | null> {
   const { studentId, deviceLabel, at } = input;
   // 같은 학생의 동시 발급이 서로의 개수를 보지 못해 4개가 되지 않도록 학생 행을 잠근다.
-  await tx.$queryRaw`SELECT id FROM students WHERE id = ${studentId}::uuid FOR UPDATE`;
+  // FOR UPDATE가 아니라 FOR NO KEY UPDATE다: 세션·알림 INSERT의 외래키 검사가 잡는 KEY SHARE와 충돌하지 않아야
+  // 같은 학생의 동시 로그인에서 교착(40P01)이 나지 않는다 (ADR 0013 '잠금').
+  await tx.$queryRaw`SELECT id FROM students WHERE id = ${studentId}::uuid FOR NO KEY UPDATE`;
   const student = await tx.student.findUnique({ where: { id: studentId }, select: { course: { select: { rememberEnabled: true } } } });
   if (!student?.course.rememberEnabled) return null;
 
@@ -105,13 +107,17 @@ export async function revokeAllRememberForStudent(
 }
 
 /**
- * 로그아웃: 쿠키의 토큰(그 기기)만 폐기한다. 현재 또는 직전 validator가 맞아야 한다 —
- * selector만 아는 사람이 남의 토큰을 지우지 못하게 한다. 폐기했으면 true.
+ * 쿠키의 토큰(그 기기)만 폐기한다 (로그아웃, 코드 로그인). 현재 또는 직전 validator가 맞을 때만 폐기한다.
+ * 이 경로는 도난 판정을 하지 않는다: 틀린 값으로 부르면 아무것도 하지 않는다. 폐기했으면 true.
  */
-export async function revokeRememberByCookie(value: string | undefined, at: Date = now()): Promise<boolean> {
+export async function revokeRememberByCookie(
+  value: string | undefined,
+  at: Date = now(),
+  client: Pick<Prisma.TransactionClient, "rememberToken"> = db,
+): Promise<boolean> {
   const parsed = parseRememberCookie(value);
   if (!parsed) return false;
-  const row = await db.rememberToken.findUnique({
+  const row = await client.rememberToken.findUnique({
     where: { selector: parsed.selector },
     select: { id: true, validatorHash: true, prevValidatorHash: true },
   });
@@ -120,7 +126,7 @@ export async function revokeRememberByCookie(value: string | undefined, at: Date
   const isCurrent = equalHashes(presented, row.validatorHash);
   const isPrev = row.prevValidatorHash !== null && equalHashes(presented, row.prevValidatorHash);
   if (!isCurrent && !isPrev) return false;
-  const { count } = await db.rememberToken.updateMany({ where: { id: row.id, revokedAt: null }, data: { revokedAt: at } });
+  const { count } = await client.rememberToken.updateMany({ where: { id: row.id, revokedAt: null }, data: { revokedAt: at } });
   return count === 1;
 }
 
@@ -224,15 +230,32 @@ async function rotate(row: TokenRow, selector: string, input: RememberLoginInput
   });
 }
 
-// 구 validator가 다시 왔을 때: 마지막 회전 뒤 30초 안이면 동시 요청이다. 회전 없이 세션만 준다.
-// 그 밖에는 도난으로 보고 학생의 remember 토큰·세션을 모두 폐기하고 교사에게 알린다.
-async function graceOrTheft(row: TokenRow, input: RememberLoginInput): Promise<RememberLoginResult> {
+// 현재 validator가 아닌 값이 왔을 때 (직전 값이든, 더 오래된 값이든, 아예 틀린 값이든):
+// - 마지막 회전 뒤 30초 안이면 같은 기기의 동시 요청으로 본다. 직전 값이면 회전 없이 세션만 발급하고, 그 밖의 값은 401만 돌려준다.
+// - 그 밖에는(회전한 적 없는 토큰 포함) 도난으로 보고 학생의 remember 토큰·세션을 모두 폐기하고 교사에게 알린다.
+async function reuse(row: TokenRow, isPrev: boolean, input: RememberLoginInput): Promise<RememberLoginResult> {
   const { at } = input;
   if (row.lastUsedAt && at.getTime() - row.lastUsedAt.getTime() <= REMEMBER_ROTATION_GRACE_MS) {
-    const session = await db.$transaction((tx) => startSession(tx, row, input));
-    return { kind: "ok", courseId: row.student.courseId, session, rotated: null };
+    return isPrev ? graceSession(row, input) : rejected("mismatch");
   }
+  return theft(row, input);
+}
 
+// 유예 경로: 읽은 뒤 폐기가 끼어들 수 있으므로 트랜잭션 안에서 토큰 행을 잠그고 다시 확인한다.
+// 폐기되지 않았고 직전 값이 그대로일 때만 세션을 발급한다. 폐기 트랜잭션이 먼저 커밋되면 여기서 보인다.
+async function graceSession(row: TokenRow, input: RememberLoginInput): Promise<RememberLoginResult> {
+  return db.$transaction(async (tx): Promise<RememberLoginResult> => {
+    const [current] = await tx.$queryRaw<{ revoked_at: Date | null; prev_validator_hash: string | null }[]>`
+      SELECT revoked_at, prev_validator_hash FROM remember_tokens WHERE id = ${row.id}::uuid FOR NO KEY UPDATE`;
+    if (!current || current.revoked_at) return rejected("revoked");
+    if (current.prev_validator_hash !== row.prevValidatorHash) return rejected("mismatch");
+    const session = await startSession(tx, row, input);
+    return { kind: "ok", courseId: row.student.courseId, session, rotated: null };
+  });
+}
+
+async function theft(row: TokenRow, input: RememberLoginInput): Promise<RememberLoginResult> {
+  const { at } = input;
   await db.$transaction(async (tx) => {
     // 동시에 들어온 다른 재사용 요청이 먼저 처리했다면 폐기한 수가 0이다. 알림·감사는 한 번만 남긴다.
     if ((await revokeAllRememberForStudent(row.studentId, at, tx)) === 0) return;
@@ -243,7 +266,7 @@ async function graceOrTheft(row: TokenRow, input: RememberLoginInput): Promise<R
         courseId: row.student.courseId,
         studentId: row.studentId,
         kind: "remember_reuse",
-        body: `${row.student.number}번${row.student.name ? ` ${row.student.name}` : ""} 학생의 '이 기기 기억' 쿠키가 폐기된 뒤에 다시 쓰였습니다. 쿠키 도난이 의심되어 이 학생의 기억된 기기와 로그인을 모두 해제했습니다.`,
+        body: `${row.student.number}번${row.student.name ? ` ${row.student.name}` : ""} 학생의 '이 기기 기억' 쿠키가 폐기되었거나 이미 바뀐 값으로 다시 쓰였습니다. 쿠키 도난이 의심되어 이 학생의 기억된 기기와 로그인을 모두 해제했습니다.`,
       },
     });
     await record(
@@ -262,7 +285,7 @@ async function graceOrTheft(row: TokenRow, input: RememberLoginInput): Promise<R
 
 /**
  * remember 쿠키로 새 세션을 발급한다 (ADR 0013). 순서: 형식 → selector 조회 → 폐기·만료·inactive·강좌 OFF → validator 판정.
- * validator가 어느 쪽과도 맞지 않으면 토큰을 건드리지 않는다(selector만 아는 사람이 남의 토큰을 지우지 못하게).
+ * 현재 값이면 회전, 현재 값이 아니면 재사용이다(reuse: 30초 유예 또는 도난 처리).
  */
 export async function loginWithRemember(input: RememberLoginInput): Promise<RememberLoginResult> {
   const parsed = parseRememberCookie(input.cookie);
@@ -276,6 +299,7 @@ export async function loginWithRemember(input: RememberLoginInput): Promise<Reme
     if (row.revokedAt) return rejected("revoked");
     if (row.expiresAt <= input.at || row.hardExpiresAt <= input.at) return rejected("expired");
     if (row.student.status !== "active") return rejected("inactive");
+    // 강좌 OFF면 401이고 라우트가 쿠키도 지운다(의도). 토큰은 폐기하지 않지만, 강좌를 다시 켜도 지워진 쿠키는 브라우저에 돌아오지 않는다.
     if (!row.student.course.rememberEnabled) return rejected("disabled");
 
     const isCurrent = equalHashes(presented, row.validatorHash);
@@ -283,11 +307,11 @@ export async function loginWithRemember(input: RememberLoginInput): Promise<Reme
     if (isCurrent) {
       const result = await rotate(row, parsed.selector, input);
       if (result) return result;
-    } else if (isPrev) {
-      return graceOrTheft(row, input);
     } else {
-      return rejected("mismatch");
+      return reuse(row, isPrev, input);
     }
   }
+  // 도달하지 않는다: 회전에서 졌다는 것은 이긴 쪽이 validator를 새 난수로 바꿨다는 뜻이라, 두 번째 판정에서는 현재 값과 일치할 수 없다.
+  // 타입 완결성을 위한 안전한 기본값(거부)이다.
   return rejected("mismatch");
 }
