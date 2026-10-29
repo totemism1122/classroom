@@ -7,8 +7,16 @@ async function body(res: Response) {
 
 describe("오류 형식 {error:{code,message}}", () => {
   it("HttpError는 상태별 기본 코드를 가진다", () => {
-    const codes = ([401, 403, 404, 409, 423, 429] as const).map((s) => new HttpError(s, "m").code);
-    expect(codes).toEqual(["unauthorized", "forbidden", "not_found", "conflict", "locked", "rate_limited"]);
+    const codes = ([400, 401, 403, 404, 409, 423, 429, 503] as const).map((s) => new HttpError(s, "m").code);
+    expect(codes).toEqual(["bad_request", "unauthorized", "forbidden", "not_found", "conflict", "locked", "rate_limited", "unavailable"]);
+  });
+
+  it("HttpError의 headers(예: Retry-After)가 응답에 실린다", async () => {
+    const res = toErrorResponse(new HttpError(503, "busy", "busy", { "Retry-After": "2" }));
+    expect(res.status).toBe(503);
+    expect(res.headers.get("retry-after")).toBe("2");
+    expect(res.headers.get("cache-control")).toBe("no-store");
+    expect(await body(res)).toEqual({ error: { code: "busy", message: "busy" } });
   });
 
   it("코드를 직접 지정할 수 있다", () => {

@@ -1,14 +1,16 @@
 // 모든 API 오류 응답은 {error:{code,message}} (ARCHITECTURE 5절).
 
-export type HttpStatus = 401 | 403 | 404 | 409 | 423 | 429;
+export type HttpStatus = 400 | 401 | 403 | 404 | 409 | 423 | 429 | 503;
 
 const DEFAULT_CODES: Record<HttpStatus, string> = {
+  400: "bad_request",
   401: "unauthorized",
   403: "forbidden",
   404: "not_found",
   409: "conflict",
   423: "locked",
   429: "rate_limited",
+  503: "unavailable",
 };
 
 export class HttpError extends Error {
@@ -16,18 +18,20 @@ export class HttpError extends Error {
     readonly status: HttpStatus,
     message: string,
     readonly code: string = DEFAULT_CODES[status],
+    /** 응답에 덧붙일 헤더 (예: Retry-After) */
+    readonly headers?: Record<string, string>,
   ) {
     super(message);
     this.name = "HttpError";
   }
 }
 
-export function errorResponse(status: number, code: string, message: string): Response {
-  return Response.json({ error: { code, message } }, { status, headers: { "Cache-Control": "no-store" } });
+export function errorResponse(status: number, code: string, message: string, headers?: Record<string, string>): Response {
+  return Response.json({ error: { code, message } }, { status, headers: { "Cache-Control": "no-store", ...headers } });
 }
 
 export function toErrorResponse(error: unknown): Response {
-  if (error instanceof HttpError) return errorResponse(error.status, error.code, error.message);
+  if (error instanceof HttpError) return errorResponse(error.status, error.code, error.message, error.headers);
   // 내부 메시지에는 쿼리·값이 섞일 수 있으므로 서버 로그에만 남기고 응답에는 싣지 않는다.
   console.error(error);
   return errorResponse(500, "internal", "서버 오류가 발생했습니다.");
