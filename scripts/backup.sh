@@ -5,8 +5,9 @@
 #
 # 설정은 환경변수 > .env(해당 줄만 읽음) > 기본값 순서로 정한다. cron에는 .env가 없으므로 .env에 두면 편하다.
 #   BACKUP_AGE_RECIPIENT  (필수) age 공개키(age1...). 운영 서버에는 공개키만 둔다. 비밀키는 서버에 두지 않는다.
-#   BACKUP_OFFSITE_HOOK   서버 밖 복사를 하는 실행 파일 경로. 최종 백업 파일 경로들을 인자로 받는다(.partial은 넘기지 않는다).
+#   BACKUP_OFFSITE_HOOK   서버 밖 복사를 하는 실행 파일의 절대경로. 최종 백업 파일 경로들을 인자로 받는다(.partial은 넘기지 않는다).
 #                         훅이 실패하면 이 스크립트도 실패하고 오래된 백업 정리는 하지 않는다. 없으면 경고만 남긴다.
+#                         훅 파일과 .env가 그룹·기타 사용자에게 쓰기 가능하면 거부한다(cron 사용자 권한으로 실행되는 파일이므로).
 #   BACKUP_DIR            출력 폴더 (기본 <저장소>/backups)
 #   BACKUP_KEEP           DB 백업 보관 개수 (기본 30. 매일 1회면 30일치. 기획서 탭 4)
 #   BACKUP_KEEP_FILES     파일 볼륨 백업 보관 개수 (기본 7. 파일 백업은 크기가 커서 80GB 디스크에 30벌은 감당이 안 된다)
@@ -21,6 +22,14 @@ cd "$ROOT_DIR"
 
 log() { printf '[backup] %s\n' "$*" >&2; }
 die() { log "오류: $*"; exit 1; }
+
+# 이 스크립트가 읽거나 실행하는 파일을 다른 사용자가 고칠 수 있으면 그 사용자가 우리 권한으로 코드를 실행할 수 있다.
+reject_writable() {
+  if [ -n "$(find "$1" -maxdepth 0 -perm /022 2>/dev/null)" ]; then
+    die "$2이(가) 그룹 또는 다른 사용자에게 쓰기 가능합니다: $1 (chmod go-w 로 고치세요)"
+  fi
+}
+if [ -f "$ROOT_DIR/.env" ]; then reject_writable "$ROOT_DIR/.env" ".env"; fi
 
 # .env는 source하지 않는다(값에 특수문자가 있을 수 있다). 해당 줄만 읽는다.
 dotenv_get() {
@@ -51,8 +60,11 @@ STAMP=$(TZ=Asia/Seoul date +%Y%m%d-%H%M%S)
 [[ "$BACKUP_KEEP" =~ ^[1-9][0-9]*$ ]] || die "BACKUP_KEEP은 1 이상의 정수여야 합니다: $BACKUP_KEEP"
 [[ "$BACKUP_KEEP_FILES" =~ ^[1-9][0-9]*$ ]] || die "BACKUP_KEEP_FILES는 1 이상의 정수여야 합니다: $BACKUP_KEEP_FILES"
 # 훅이 잘못돼 있으면 백업을 다 만든 뒤가 아니라 시작 전에 알린다.
-if [ -n "$BACKUP_OFFSITE_HOOK" ] && { [ ! -f "$BACKUP_OFFSITE_HOOK" ] || [ ! -x "$BACKUP_OFFSITE_HOOK" ]; }; then
-  die "BACKUP_OFFSITE_HOOK가 실행 가능한 파일이 아닙니다: $BACKUP_OFFSITE_HOOK"
+# 절대경로만 받는다: 상대 이름이면 검사하는 파일과 PATH에서 찾아 실행하는 파일이 달라질 수 있다.
+if [ -n "$BACKUP_OFFSITE_HOOK" ]; then
+  [[ "$BACKUP_OFFSITE_HOOK" =~ ^/ ]] || die "BACKUP_OFFSITE_HOOK는 절대경로여야 합니다: $BACKUP_OFFSITE_HOOK"
+  { [ -f "$BACKUP_OFFSITE_HOOK" ] && [ -x "$BACKUP_OFFSITE_HOOK" ]; } || die "BACKUP_OFFSITE_HOOK가 실행 가능한 파일이 아닙니다: $BACKUP_OFFSITE_HOOK"
+  reject_writable "$BACKUP_OFFSITE_HOOK" "BACKUP_OFFSITE_HOOK 파일"
 fi
 
 case "$BACKUP_MODE" in
@@ -121,7 +133,9 @@ encrypt_to() {
   [ ! -e "$final" ] || die "이미 있는 파일입니다: $final"
   PARTIAL="$final.partial.$$"
   # pipefail 때문에 앞 명령(pg_dump, tar)이나 age가 하나라도 실패하면 서브셸이 실패한다.
-  ("$@" | age -r "$BACKUP_AGE_RECIPIENT" -o "$PARTIAL") &
+  # set -m 아래의 백그라운드 작업은 stdin이 자동으로 /dev/null이 되지 않는다. 터미널(ssh -t)에서 실행하면 docker compose exec/run -T가
+  # tty를 읽다가 SIGTTIN으로 멈추므로 stdin을 /dev/null로 고정한다(덤프 입력은 앞 명령의 출력이라 stdin이 필요 없다).
+  ("$@" | age -r "$BACKUP_AGE_RECIPIENT" -o "$PARTIAL") < /dev/null &
   BG_PID=$!
   wait "$BG_PID" || rc=$?
   BG_PID=""

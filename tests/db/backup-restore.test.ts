@@ -159,6 +159,8 @@ describe.skipIf(unavailable.length > 0)("backup.sh · restore.sh (age, pg_dump �
     writeFileSync(truncated, bytes.subarray(0, Math.floor(bytes.length / 2)));
     const result = restore(["--yes", "--identity", identity, truncated]);
     expect(result.status).not.toBe(0);
+    // 사전 복호화 확인에서 멈춘 것이어야 한다(pg_restore까지 갔다면 이 메시지가 아니다).
+    expect(result.stderr).toContain("복호화할 수 없습니다");
     expect(await rowCounts(clientFor(dstUrl))).toEqual({});
   });
 

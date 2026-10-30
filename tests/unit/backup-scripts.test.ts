@@ -1,8 +1,8 @@
 import { spawn, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
-import { findBash, posix } from "../support/bash";
+import { findBash, msys, posix } from "../support/bash";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
 // scripts/backup.sh · restore.sh 흐름 검사. age·pg_dump·pg_restore·docker는 가짜 실행 파일로 바꿔 끼우고
@@ -232,7 +232,8 @@ esac`,
     });
 
     describe("서버 밖 복사 훅 (BACKUP_OFFSITE_HOOK)", () => {
-      const hookEnv = () => ({ BACKUP_OFFSITE_HOOK: posix(join(shims, "hook")) });
+      // 훅은 절대경로(/로 시작)만 받는다. Windows Git bash에서는 C:/x를 /c/x로 바꿔 준다.
+      const hookEnv = () => ({ BACKUP_OFFSITE_HOOK: msys(join(shims, "hook")) });
       const seedOld = () => {
         mkdirSync(join(dir, "bk"));
         for (const day of ["01", "02", "03"]) writeFileSync(join(dir, "bk", `db-202601${day}-030000.dump.age`), "old");
@@ -281,9 +282,56 @@ esac`,
       });
 
       it("훅이 실행 가능한 파일이 아니면 백업을 만들기 전에 실패한다", () => {
-        const result = backup({ BACKUP_OFFSITE_HOOK: posix(join(dir, "missing-hook")) });
+        const result = backup({ BACKUP_OFFSITE_HOOK: msys(join(dir, "missing-hook")) });
         expect(result.status).not.toBe(0);
         expect(backups()).toEqual([]);
+      });
+
+      it("상대경로·PATH 이름은 거부한다(검사하는 파일과 실행하는 파일이 달라질 수 있다)", () => {
+        // shims가 PATH에 있어 "hook"은 실행은 되지만 절대경로가 아니므로 거부해야 한다.
+        const result = backup({ BACKUP_OFFSITE_HOOK: "hook" });
+        expect(result.status).not.toBe(0);
+        expect(result.stderr).toContain("절대경로");
+        expect(backups()).toEqual([]);
+        expect(logged()).not.toContain("hook ");
+      });
+
+      it.skipIf(process.platform === "win32")("그룹·기타 사용자가 쓸 수 있는 훅 파일은 거부한다", () => {
+        const writable = join(dir, "writable-hook");
+        writeFileSync(writable, "#!/usr/bin/env bash\necho \"hook $*\" >> \"$SHIM_LOG\"\n");
+        chmodSync(writable, 0o775);
+        const result = backup({ BACKUP_OFFSITE_HOOK: writable });
+        expect(result.status).not.toBe(0);
+        expect(result.stderr).toContain("쓰기 가능");
+        expect(backups()).toEqual([]);
+        expect(logged()).not.toContain("hook ");
+      });
+
+      // .env는 저장소 루트에서 읽으므로 스크립트를 임시 루트에 복사해 시험한다.
+      describe.skipIf(process.platform === "win32")(".env", () => {
+        const runIn = (envMode: number) => {
+          const tmpRoot = join(dir, "root");
+          mkdirSync(join(tmpRoot, "scripts"), { recursive: true });
+          copyFileSync(join(root, "scripts", "backup.sh"), join(tmpRoot, "scripts", "backup.sh"));
+          writeFileSync(join(tmpRoot, ".env"), `BACKUP_AGE_RECIPIENT=${recipient}\nBACKUP_KEEP=5\n`);
+          chmodSync(join(tmpRoot, ".env"), envMode);
+          const env = { ...process.env, PATH: [posix(shims), process.env.PATH ?? ""].join(delimiter), SHIM_LOG: posix(log), BACKUP_MODE: "local", BACKUP_DATABASE_URL: "postgresql://x/y", BACKUP_DIR: posix(join(dir, "bk")), BACKUP_OFFSITE_HOOK: "" };
+          delete (env as Record<string, string | undefined>).BACKUP_AGE_RECIPIENT;
+          return spawnSync(bash!, ["scripts/backup.sh"], { cwd: tmpRoot, encoding: "utf8", input: "", env });
+        };
+
+        it("소유자만 쓰는 .env에서 공개키를 읽는다", () => {
+          const result = runIn(0o600);
+          expect(result.status, result.stderr).toBe(0);
+          expect(backups()).toHaveLength(1);
+        });
+
+        it("그룹·기타 사용자가 쓸 수 있는 .env는 거부한다", () => {
+          const result = runIn(0o666);
+          expect(result.status).not.toBe(0);
+          expect(result.stderr).toContain("쓰기 가능");
+          expect(backups()).toEqual([]);
+        });
       });
     });
 
@@ -371,6 +419,7 @@ esac`,
       writeFileSync(wrong, "age1someoneelse");
       const result = restore(["--yes", "--identity", wrong, dump]);
       expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain("복호화할 수 없습니다");
       expect(logged()).toBe("");
     });
 
@@ -402,6 +451,8 @@ esac`,
       expect(result.status).not.toBe(0);
       expect(result.stderr).toContain("docker compose stop app worker");
       expect(logged()).not.toContain("pg_restore");
+      // 재시작을 반복하는 restarting 상태도 실행 중으로 본다.
+      expect(logged()).toContain("ps --status running --status restarting -q app worker");
     });
 
     it("확인 화면에 이 컴퓨터 이름, 복원 대상, 실제 DB 이름을 보여 준다", () => {

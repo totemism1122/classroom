@@ -46,9 +46,11 @@ CSP는 지금 `frame-ancestors`만 있다. 본문 정책(script-src 등)은 PDF.
    - `BACKUP_DIR`: 저장 폴더 (기본 `./backups`)
    - `BACKUP_KEEP`: DB 백업 보관 개수 (기본 30, 매일 1회면 30일치)
    - `BACKUP_KEEP_FILES`: 파일 볼륨 백업 보관 개수 (기본 7). 파일 백업은 한 벌이 크다(업로드가 쌓일수록 커진다). 80GB 디스크에 30벌은 감당이 안 되므로 DB와 따로 센다.
-   - `BACKUP_OFFSITE_HOOK`: 서버 밖 복사 훅의 경로 (7번)
+   - `BACKUP_OFFSITE_HOOK`: 서버 밖 복사 훅의 **절대경로** (7번). 상대경로나 PATH 이름은 거부한다.
+   - `.env`와 훅 파일은 소유자만 쓸 수 있게 한다(`chmod 600 .env`, `chmod 700 /srv/classroom/offsite.sh`). 그룹·기타 사용자가 쓸 수 있으면 backup.sh가 거부한다. 다른 사용자가 이 파일을 고치면 cron 사용자 권한으로 코드를 실행시킬 수 있기 때문이다.
+   - **cron을 root로 돌리지 않는다.** root로 돌리면 훅이나 `.env`의 변조가 곧 서버 전체의 권한 상승이 된다. docker 그룹에 속한 일반 사용자(예: 배포 계정)의 crontab에 건다.
 4. 서버에 age를 설치한다(`apt install age`). 서버 시간대를 Asia/Seoul로 맞춘다(`timedatectl set-timezone Asia/Seoul`, 확인은 `timedatectl`). 스크립트의 파일 이름 시각은 시간대와 상관없이 서울 기준이지만, cron 시각은 시스템 시간대를 따른다.
-5. 첫 실행으로 확인한다. `./scripts/backup.sh` 후 `backups/`에 `db-날짜-시각.dump.age`, `files-날짜-시각.tar.age`가 생기고, `head -c 21 backups/db-*.age`가 `age-encryption.org/v1`이면 된다. 스크립트는 실행 권한이 있어야 한다(`ls -l scripts/*.sh`의 `x`).
+5. 첫 실행으로 확인한다(`ssh -t` 터미널에서 직접 실행해도 된다). `./scripts/backup.sh` 후 `backups/`에 `db-날짜-시각.dump.age`, `files-날짜-시각.tar.age`가 생기고, `head -c 21 backups/db-*.age`가 `age-encryption.org/v1`이면 된다. 스크립트는 실행 권한이 있어야 한다(`ls -l scripts/*.sh`의 `x`).
 6. 매일 새벽 실행하도록 cron에 건다(`crontab -e`, 스크립트를 쓸 수 있는 사용자로). 로그는 그 사용자가 쓸 수 있는 곳에 남긴다(`/var/log`는 일반 사용자가 쓸 수 없다).
    ```
    30 3 * * * cd /srv/classroom && ./scripts/backup.sh >> "$HOME/classroom-backup.log" 2>&1
@@ -58,15 +60,18 @@ CSP는 지금 `frame-ancestors`만 있다. 본문 정책(script-src 등)은 PDF.
    ```
    #!/usr/bin/env bash
    set -euo pipefail
-   # 받은 파일(방금 만든 최종 백업)만 복사한다. 폴더 전체를 동기화하지 않는다.
-   for f in "$@"; do rclone copyto "$f" "remote:classroom-backups/$(basename "$f")"; done
+   # 인자로 받은 백업이 들어 있는 폴더를 통째로 copy한다. sync가 아니다: 서버에서 정리된 파일을 외부에서 지우지 않는다.
+   # 폴더 단위라서 훅이 실패한 날의 파일도 다음 실행 때 자연히 따라잡는다. 이미 올라간 파일은 건너뛰고(--immutable은 같은 이름이
+   # 다른 내용이면 덮어쓰지 않고 오류), 진행 중인 .partial은 include 패턴에 맞지 않아 복사되지 않는다.
+   rclone copy --immutable --include 'db-*.age' --include 'files-*.age' "$(dirname "$1")" remote:classroom-backups
    ```
    - **외부 저장소의 키는 삭제 권한이 없는 것을 쓴다**(쓰기·업로드 전용 키 또는 B2 같은 object lock·버전 보존). 서버가 뚫려도 공격자가 외부 백업까지 지우지 못하게 하려는 것이다. 외부 저장소의 보관 기간 정리는 저장소 쪽 수명 규칙으로 한다.
    - 암호문이라 외부에 둬도 되지만, **비밀키**는 외부 저장소에도 두지 않는다.
+   - **훅이 계속 실패하면 오래된 백업 정리(prune)가 멈춰 서버 디스크가 찬다.** 실패한 날에 오래된 백업까지 잃지 않으려는 의도적인 동작이지만, 방치하면 디스크 15% 미만 경고(기획서 탭 4)에 이른다. cron 로그에 `서버 밖 복사 훅 실패`가 이틀 연속 보이면 원인(외부 저장소 키 만료·용량·네트워크)을 바로 고친다. 고친 뒤 첫 실행은 폴더 단위 copy라 밀린 파일을 한꺼번에 올리고, 이어서 정리가 재개된다.
    - [ ] 실제로 복사됐는지 확인한다. 첫 실행 후 외부 저장소에 오늘 날짜의 `db-*.dump.age`와 `files-*.tar.age`가 있고 크기가 서버의 파일과 같은지 본다. 훅이 실패하면 cron 로그에 `서버 밖 복사 훅 실패`가 남는다.
 8. **`.env`도 별도로 보관한다.** 백업에는 `.env`가 들어 있지 않다. `CODE_PEPPER`·`TOTP_ENC_KEY`·`SESSION_SECRET`을 잃으면 DB를 복원해도 학생 코드 로그인과 교사 TOTP가 모두 동작하지 않는다. 비밀 관리 방식(교사 PC의 비밀번호 관리자)으로 `.env` 사본을 비밀키와 같은 수준으로 보관한다.
 
-월별 점검: 외부 저장소에 어제 날짜 백업이 있는지 본다. 이 점검이 빠지면 실패한 cron을 모른 채 지나간다.
+월별 점검: 외부 저장소에 어제 날짜 백업이 있는지, 서버의 `backups/` 크기가 보관 개수에 맞게 유지되는지(정리가 멈추지 않았는지) 본다. 이 점검이 빠지면 실패한 cron을 모른 채 지나간다.
 
 ## 5. 복구 리허설 (학기 1회, 30분)
 복구해 보지 않은 백업은 없는 것과 같다. 빈 환경(교사 PC의 Docker 또는 임시 VPS)에서 한다. 운영 서버를 건드리지 않는다.
@@ -79,8 +84,8 @@ CSP는 지금 `frame-ancestors`만 있다. 본문 정책(script-src 등)은 PDF.
      --files backups/files-20270301-033000.tar.age backups/db-20270301-033000.dump.age
    ```
    - 비대화 실행은 `--yes`를 붙인다.
-   - docker 모드에서 app 또는 worker가 실행 중이면 스크립트가 거부한다. 먼저 `docker compose stop app worker`.
-   - **실제 장애 복구처럼 이미 객체가 있는 DB에 덮어써야 할 때만** `--clean`을 붙인다. 이때는 `restore` 대신 화면에 보인 DB 이름을 직접 입력해야 한다.
+   - docker 모드에서 app 또는 worker가 실행 중이거나 재시작 중(restarting)이면 스크립트가 거부한다. 먼저 `docker compose stop app worker`.
+   - **실제 장애 복구처럼 이미 객체가 있는 DB에 덮어써야 할 때만** `--clean`을 붙인다. 이때는 `restore` 대신 화면에 보인 이 컴퓨터 이름(`hostname`)을 직접 입력해야 한다. 운영과 리허설이 같은 `.env`(같은 DB 이름)를 쓸 수 있어 DB 이름으로는 구분이 되지 않기 때문이다.
 5. `docker compose up -d` 로 전체를 올리고 확인한다: 학생 코드 로그인, 교사 로그인(TOTP), 강좌·명단 열람, 파일이 있으면 내려받기.
 6. 소요 시간과 막힌 곳을 운영 노트에 적는다. 새 서버로 옮기는 실제 장애 복구 목표는 DNS 변경 포함 1시간이다.
 
