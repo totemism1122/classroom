@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import JSZip from "jszip";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { HttpError } from "@/lib/errors";
 import { XLSX_MAX_ENTRY_BYTES, assertSafeXlsx } from "@/lib/xlsx-guard";
 import { readXlsxLines } from "@/modules/courses/roster-xlsx";
@@ -35,13 +35,40 @@ describe("xlsx 압축 폭탄 방지", { timeout: 60_000 }, () => {
     expect(process.memoryUsage().rss - before).toBeLessThan(150 * MB);
   });
 
-  it("항목당 한도(5MB)를 넘으면 400, 한도 안이면 통과", async () => {
+  it("한도를 넘겨 400을 낸 뒤에는 압축 해제가 계속 돌지 않는다 (중단 뒤 더 풀려 나오는 바이트가 없다)", async () => {
+    const bomb = await zipOf({ "a.xml": 200 * MB });
+    // JSZip 항목의 내부 스트림에 계수기를 붙여, 가드가 중단한 뒤에도 바이트가 더 풀려 나오는지 본다(CPU 시간 대신 결정적인 신호).
+    const proto = Object.getPrototypeOf((await JSZip.loadAsync(bomb)).files["a.xml"]) as {
+      internalStream(this: unknown, type: string): { on(event: string, handler: (chunk: Uint8Array) => void): unknown };
+    };
+    const original = proto.internalStream;
+    let unpacked = 0;
+    const spy = vi.spyOn(proto, "internalStream").mockImplementation(function (this: unknown, type: string) {
+      const stream = original.call(this, type);
+      stream.on("data", (chunk) => {
+        unpacked += chunk.length;
+      });
+      return stream;
+    });
+    try {
+      expect(await status(assertSafeXlsx(bomb))).toBe(400);
+      const atAbort = unpacked;
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+      expect(atAbort).toBeGreaterThan(XLSX_MAX_ENTRY_BYTES); // 한도를 넘는 순간 멈췄다
+      expect(atAbort).toBeLessThan(20 * MB); // 200MB를 끝까지 풀지 않았다
+      expect(unpacked - atAbort).toBeLessThan(MB); // 멈춘 뒤에는 더 풀리지 않는다
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("항목당 한도(2MB)를 넘으면 400, 한도 안이면 통과", async () => {
     expect(await status(assertSafeXlsx(await zipOf({ a: XLSX_MAX_ENTRY_BYTES + 1 })))).toBe(400);
     expect(await status(assertSafeXlsx(await zipOf({ a: XLSX_MAX_ENTRY_BYTES })))).toBe(200);
   });
 
-  it("항목은 작아도 합계(20MB)를 넘으면 400", async () => {
-    const entries = Object.fromEntries(Array.from({ length: 5 }, (_, i) => [`e${i}.xml`, 4.9 * MB | 0]));
+  it("항목은 작아도 합계(8MB)를 넘으면 400", async () => {
+    const entries = Object.fromEntries(Array.from({ length: 5 }, (_, i) => [`e${i}.xml`, (1.9 * MB) | 0]));
     expect(await status(assertSafeXlsx(await zipOf(entries)))).toBe(400);
   });
 

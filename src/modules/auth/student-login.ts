@@ -2,11 +2,9 @@ import { db } from "@/lib/db";
 import { record } from "@/modules/audit";
 import { hashCode, isWellFormedCode, normalizeCode } from "./code";
 import { noteDuplicateSessions } from "./duplicate-session";
-import { createGate } from "./hash-gate";
+import { hashGate } from "./hash-gate";
 import {
   DEVICE_RULE,
-  HASH_CONCURRENCY,
-  HASH_QUEUE,
   IP_RULE,
   TRUSTED_BYPASS_MAX,
   TRUSTED_BYPASS_RULE,
@@ -23,9 +21,6 @@ import { createSession, revokeSession, type CreatedSession } from "./session";
 
 // 학생 코드 로그인의 본체 (ADR 0012). HTTP 처리(Origin·본문·쿠키)는 app/api/auth/student/route.ts가 맡는다.
 // 순서: 잠금 확인 → 형식 검사 → Argon2id 해시(동시 실행 상한) → code_hash 조회 → active 학생만 성공.
-
-// 코드 해시 계산의 동시 실행 상한. 코드 발급(courses)도 같은 게이트를 거쳐 로그인과 CPU·메모리를 나눠 쓴다.
-export const hashGate = createGate(HASH_CONCURRENCY, HASH_QUEUE);
 
 export type StudentLoginInput = {
   /** 사용자가 입력한 그대로. 어디에도 저장·기록하지 않는다. */
@@ -105,11 +100,12 @@ export async function loginStudent(input: StudentLoginInput): Promise<StudentLog
   if (!student || student.status !== "active") return fail();
 
   // 세션 발급·폐기·감사·알림은 한 트랜잭션이다. 어느 하나가 실패하면 쿠키를 못 받은 활성 세션이 남지 않도록 모두 되돌린다.
-  // 잠금 순서: remember 토큰 행을 세션 행보다 먼저 잠근다. 도난 처리(토큰 → 세션)와 교차 대기하지 않게 하는 순서다(ADR 0013 '잠금').
+  // 잠금 순서(ADR 0013 '잠금'): 학생 행 → remember 토큰 → 세션. 아래 첫 문장이 학생 행을 잠그고, 토큰 행을 세션 행보다 먼저 잠가 도난 처리(토큰 → 세션)와 교차 대기하지 않는다.
   const committed = await db.$transaction(async (tx) => {
     // 첫 문장: 조회 뒤에 재발급·비활성화가 커밋됐을 수 있으므로 학생 행을 code_hash·status로 다시 확인하며 잠근다.
     // 진행 중인 재발급(학생 행 UPDATE)이 있으면 여기서 기다렸다가 커밋 뒤의 값으로 다시 판정하므로, 구 코드로는 행이 없다.
     // 재발급·비활성화도 학생 행을 가장 먼저 잠그므로, 그 뒤에 만들어진 세션·remember는 폐기 트랜잭션이 함께 본다(7절 "재발급 후 구 코드 불가").
+    // 전체 잠금 순서(ADR 0013): 강좌(id 순) → 학생 행(NO KEY UPDATE) → remember 토큰 → 세션 → 학생의 key 열 UPDATE(FOR UPDATE).
     const [stillValid] = await tx.$queryRaw<{ id: string }[]>`
       SELECT id FROM students WHERE id = ${student.id}::uuid AND code_hash = ${codeHash} AND status = 'active' FOR NO KEY UPDATE`;
     if (!stillValid) return null;

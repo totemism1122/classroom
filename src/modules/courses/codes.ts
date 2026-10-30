@@ -1,7 +1,7 @@
 import { Prisma } from "@/generated/prisma/client";
 import { db } from "@/lib/db";
 import { generateCode, hashCode } from "@/modules/auth/code";
-import { hashGate } from "@/modules/auth/student-login";
+import { hashGate } from "@/modules/auth/hash-gate";
 
 // 학생 코드 발급 도구. 평문 코드는 이 모듈의 반환값에만 있고 호출한 서비스가 응답으로만 돌려준다(DB·audit·로그에 남기지 않는다).
 
