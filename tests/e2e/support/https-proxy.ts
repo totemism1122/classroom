@@ -2,7 +2,7 @@ import { request as httpRequest } from "node:http";
 import { createServer as createHttpsServer } from "node:https";
 import { generate } from "selfsigned";
 
-// ADR 0011: 시험 전용 TLS 프록시. 운영의 Caddy처럼 TLS를 끝내고 `next start`(http)로 그대로 전달한다.
+// ADR 0011: 시험 전용 TLS 프록시. 운영의 Caddy처럼 TLS를 끝내고 운영과 같은 standalone 서버(`node .next/standalone/server.js`, http)로 그대로 전달한다.
 // Secure 쿠키를 WebKit도 페이지 요청에 싣도록 E2E를 https로 돌리기 위한 것이며, 앱에는 시험용 코드가 없다.
 // 자체 서명 인증서는 실행 때마다 메모리에서 만들고 파일로 저장하지 않는다(저장소에도 없다).
 // 포트는 scripts/e2e.ts가 환경변수로 넘긴다.

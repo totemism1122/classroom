@@ -21,6 +21,8 @@ export default defineConfig({
   // 기본 2개, E2E_WORKERS로 바꿀 수 있다(이슈 #17). Playwright 기본값은 논리 코어의 절반이라 PC마다 다르고(4코어 8스레드에서 4개),
   // WebKit 워커가 많으면 서로와 앱·DB를 자원으로 다투어 시험당 30초 제한을 넘긴다. 2는 CI 러너(vCPU 4)의 기본값과 같다.
   workers: workerCount,
+  // expect 재시도 대기: 로그인(Argon2id)·서버 렌더 뒤 화면 변화를 기다리는 단언이 부하가 큰 PC의 WebKit에서 기본 5초를 넘기곤 한다.
+  expect: { timeout: 15_000 },
   forbidOnly: !!process.env.CI,
   retries: process.env.CI ? 1 : 0,
   reporter: process.env.CI ? [["list"], ["html", { open: "never" }]] : "list",

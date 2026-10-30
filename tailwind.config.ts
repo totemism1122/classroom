@@ -46,6 +46,8 @@ const config = {
       },
       // 간격은 기본 4px 배수를 유지한다. 터치 대상·그리드 행은 44px(= 기본 spacing 11).
       spacing: { touch: "44px", row: "44px" },
+      // 본문 최대 폭(디자인 제안서 2절): 768~1023px는 720px 중앙, 1024px 이상은 1200px
+      maxWidth: { reading: "720px", page: "1200px" },
     },
   },
 } satisfies Config;
