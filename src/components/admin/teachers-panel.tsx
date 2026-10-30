@@ -1,11 +1,12 @@
 "use client";
 
 import { Copy, KeyRound, Power, UserPlus } from "lucide-react";
-import { useState } from "react";
-import { getJson, postJson } from "@/lib/api-client";
+import { useCallback, useState } from "react";
+import { getJson, postEmpty, postJson } from "@/lib/api-client";
 import { formatSeoulDateTime } from "@/lib/format";
-import { useLeaveGuard } from "@/lib/use-leave-guard";
+import { useClearOnRestore, useLeaveGuard } from "@/lib/use-leave-guard";
 import { ConfirmDialog } from "./confirm-dialog";
+import { PanelMessage, type PanelMessageValue } from "./panel-message";
 import { BTN, BTN_PRIMARY, CARD, INPUT, LABEL, TD, TH } from "./ui";
 
 // 교사 계정 관리(owner 전용, ADR 0014·0016). 서버가 requireOwnerPage()로 막은 화면이고, 쓰기 API도 requireOwner()다.
@@ -39,8 +40,10 @@ export function TeachersPanel({ initialTeachers, selfId }: Props) {
   const [issued, setIssued] = useState<Issued | null>(null);
   const [pending, setPending] = useState<Pending>(null);
   const [busy, setBusy] = useState(false);
-  const [message, setMessage] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
+  const [message, setMessage] = useState<PanelMessageValue>(null);
   useLeaveGuard(issued ? LEAVE_MESSAGE : null);
+  // 뒤로 가기 캐시에서 되살아나면 메모리의 임시 비밀번호도 비운다
+  useClearOnRestore(useCallback(() => setIssued(null), []));
 
   const fail = (text: string) => setMessage({ kind: "error", text });
   const ok = (text: string) => setMessage({ kind: "ok", text });
@@ -70,11 +73,11 @@ export function TeachersPanel({ initialTeachers, selfId }: Props) {
     setBusy(true);
     setMessage(null);
     if (kind === "reset") {
-      const result = await postJson<{ tempPassword: string; expiresAt: string }>(`/api/admin/teachers/${teacher.id}/reset`);
+      const result = await postEmpty<{ tempPassword: string; expiresAt: string }>(`/api/admin/teachers/${teacher.id}/reset`);
       if (result.ok) setIssued({ email: teacher.email, tempPassword: result.data.tempPassword, expiresAt: result.data.expiresAt, reason: "reset" });
       else fail(result.message ?? "재발급하지 못했습니다. 다시 시도해 주세요.");
     } else {
-      const result = await postJson(`/api/admin/teachers/${teacher.id}/disable`);
+      const result = await postEmpty(`/api/admin/teachers/${teacher.id}/disable`);
       if (result.ok) ok(`${teacher.email} 계정을 비활성화했습니다. 로그인된 기기는 모두 로그아웃됩니다.`);
       else fail(result.message ?? "비활성화하지 못했습니다. 다시 시도해 주세요.");
     }
@@ -98,13 +101,7 @@ export function TeachersPanel({ initialTeachers, selfId }: Props) {
       <h1 className="text-2xl font-semibold">교사 계정</h1>
       <p className="mt-1 text-fg-muted">동료 교사를 초대하고 임시 비밀번호를 다시 발급하거나 계정을 비활성화합니다. 관리 교사(owner)만 볼 수 있습니다.</p>
 
-      <p
-        role={message?.kind === "error" ? "alert" : "status"}
-        data-testid="panel-message"
-        className={message ? `mt-4 rounded border p-3 ${message.kind === "error" ? "border-danger text-danger" : "border-line bg-accent-soft"}` : "sr-only"}
-      >
-        {message?.text}
-      </p>
+      <PanelMessage message={message} />
 
       {issued && (
         <section aria-labelledby="temp-heading" className="mt-6 rounded border border-warning bg-bg-subtle p-4">

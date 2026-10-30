@@ -13,7 +13,7 @@ export type ApiFailure = {
 };
 export type ApiResult<T> = ApiSuccess<T> | ApiFailure;
 
-type Method = "GET" | "POST" | "PATCH" | "DELETE";
+type Method = "GET" | "POST" | "PATCH";
 
 async function send<T>(method: Method, path: string, init: { body?: BodyInit; contentType?: string }): Promise<ApiResult<T>> {
   let res: Response;

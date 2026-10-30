@@ -8,6 +8,8 @@ import { addStudentsTo, createCourseFor, createTeacherAccount, ensureSchoolYear 
 
 test.describe.configure({ timeout: 150_000 });
 
+const UNLOCK_MAX = 3; // 교사별 해제 상한(시간당). src/modules/auth/rate-limit.ts의 UNLOCK_MAX와 같다(DB 시험이 값을 고정한다).
+
 const octet = () => 1 + Math.floor(Math.random() * 254);
 const CLIENT_IP = `198.18.${octet()}.${octet()}`; // 시험용 대역(RFC 2544)
 test.use({ extraHTTPHeaders: { "x-e2e-client-ip": CLIENT_IP } });
@@ -27,7 +29,7 @@ test("학생 한 명이 일부러 IP를 잠가도 교사가 강좌 화면에서 
   await loginAsTeacher(page, teacher);
   await page.goto(`/admin/courses/${course.id}/students`);
   const status = page.getByTestId("lock-status");
-  await expect(status).toHaveText("이 네트워크는 잠겨 있지 않습니다.");
+  await expect(status).toHaveText("선생님이 지금 접속한 네트워크는 잠겨 있지 않습니다.");
   await expect(page.getByRole("button", { name: "잠금 풀기" })).toBeDisabled(); // 잠기지 않았으면 풀 것이 없다
 
   // 잠그기: 처음 쓰는 기기(쿠키 없음)는 올바른 코드로도 막힌다
@@ -37,7 +39,7 @@ test("학생 한 명이 일부러 IP를 잠가도 교사가 강좌 화면에서 
   expect(Number(blocked.retryAfter)).toBeGreaterThan(0);
 
   await page.getByRole("button", { name: "다시 확인" }).click();
-  await expect(status).toContainText("이 네트워크는 잠겨 있습니다");
+  await expect(status).toContainText("선생님이 지금 접속한 네트워크는 잠겨 있습니다");
   await expect(status).toContainText(/약 \d+분 남음/);
 
   // 확인 대화상자: 취소하면 그대로
@@ -52,6 +54,25 @@ test("학생 한 명이 일부러 IP를 잠가도 교사가 강좌 화면에서 
   await page.getByRole("button", { name: "잠금 풀기" }).click();
   await dialog.getByRole("button", { name: "잠금 풀기" }).click();
   await expect(page.getByTestId("lock-message")).toHaveText("잠금을 풀었습니다. 학생들이 다시 로그인할 수 있습니다.");
-  await expect(status).toHaveText("이 네트워크는 잠겨 있지 않습니다.");
+  await expect(status).toHaveText("선생님이 지금 접속한 네트워크는 잠겨 있지 않습니다.");
   expect((await postFromIp(baseURL!, "/api/auth/student", { code: student.code }, CLIENT_IP)).status).toBe(200);
+
+  // 교사별 해제 상한: 1시간에 3번. 다시 잠그고 두 번 더 풀면 네 번째는 429 안내가 나온다.
+  for (let released = 1; released < UNLOCK_MAX; released++) {
+    await lockIp(baseURL!);
+    await page.getByRole("button", { name: "다시 확인" }).click();
+    await expect(status).toContainText("잠겨 있습니다");
+    await page.getByRole("button", { name: "잠금 풀기" }).click();
+    await dialog.getByRole("button", { name: "잠금 풀기" }).click();
+    await expect(status).toHaveText("선생님이 지금 접속한 네트워크는 잠겨 있지 않습니다.");
+  }
+  await lockIp(baseURL!);
+  await page.getByRole("button", { name: "다시 확인" }).click();
+  await expect(status).toContainText("잠겨 있습니다");
+  await page.getByRole("button", { name: "잠금 풀기" }).click();
+  await dialog.getByRole("button", { name: "잠금 풀기" }).click();
+  await expect(page.getByTestId("lock-message")).toContainText("너무 자주");
+  await expect(page.getByTestId("lock-message")).toContainText("분 뒤에 다시");
+  await expect(status).toContainText("잠겨 있습니다"); // 풀리지 않았다
+  expect((await postFromIp(baseURL!, "/api/auth/student", { code: student.code }, CLIENT_IP)).status).toBe(429);
 });

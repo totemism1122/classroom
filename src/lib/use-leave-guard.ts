@@ -19,3 +19,17 @@ export function useLeaveGuard(message: string | null): void {
     };
   }, [message]);
 }
+
+/**
+ * 뒤로 가기/앞으로 가기 캐시(bfcache)에서 이 페이지가 되살아나면(event.persisted) 메모리에 있던 값(코드 쪽지, 임시 비밀번호)을 비운다.
+ * 되살아난 화면에 지난 코드가 남아 있으면 "새로고침하면 사라진다"는 약속이 깨진다(절대 규칙 5, ADR 0016).
+ */
+export function useClearOnRestore(clear: () => void): void {
+  useEffect(() => {
+    const onPageShow = (event: PageTransitionEvent) => {
+      if (event.persisted) clear();
+    };
+    window.addEventListener("pageshow", onPageShow);
+    return () => window.removeEventListener("pageshow", onPageShow);
+  }, [clear]);
+}

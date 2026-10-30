@@ -37,7 +37,9 @@ export function LoginLockCard({ courseId }: { courseId: string }) {
     setPending(false);
     setConfirming(false);
     if (!result.ok) {
-      setMessage(result.message ?? "잠금을 풀지 못했습니다. 다시 시도해 주세요.");
+      // 429: 교사별 해제 상한(1시간 3번)에 걸렸다
+      const wait = result.status === 429 && result.retryAfter ? ` 약 ${Math.ceil(result.retryAfter / 60)}분 뒤에 다시 시도할 수 있습니다.` : "";
+      setMessage((result.message ?? "잠금을 풀지 못했습니다. 다시 시도해 주세요.") + wait);
       return;
     }
     setMessage(result.data.released ? "잠금을 풀었습니다. 학생들이 다시 로그인할 수 있습니다." : "이미 풀려 있습니다.");
@@ -53,13 +55,13 @@ export function LoginLockCard({ courseId }: { courseId: string }) {
         학생 로그인 잠금
       </h2>
       <p className="mt-1 text-fg-muted">
-        잘못된 코드가 짧은 시간에 아주 많이 들어오면 이 네트워크(IP)에서 처음 로그인하는 기기가 15분간 막힙니다. 지금 접속한 네트워크만 확인하고 풀 수 있습니다.
+        잘못된 코드가 짧은 시간에 아주 많이 들어오면 그 네트워크(IP)에서 처음 로그인하는 기기가 15분간 막힙니다. 여기서는 선생님이 지금 접속한 네트워크만 확인하고 풀 수 있습니다. 학생이 다른 네트워크(예: 학생 와이파이)를 쓰면 여기서 풀 수 없고, 15분 뒤에 저절로 풀립니다. 풀기는 한 시간에 3번까지입니다.
       </p>
       <p data-testid="lock-status" role="status" className="mt-3 font-semibold">
         {state === null && "확인하는 중입니다."}
         {state === "error" && "잠금 상태를 확인하지 못했습니다."}
         {state === "unknown-ip" && "접속 주소를 확인할 수 없어 잠금을 확인할 수 없습니다."}
-        {typeof state === "object" && state !== null && (locked ? `이 네트워크는 잠겨 있습니다 (약 ${minutes}분 남음)` : "이 네트워크는 잠겨 있지 않습니다.")}
+        {typeof state === "object" && state !== null && (locked ? `선생님이 지금 접속한 네트워크는 잠겨 있습니다 (약 ${minutes}분 남음)` : "선생님이 지금 접속한 네트워크는 잠겨 있지 않습니다.")}
       </p>
       <div className="mt-3 flex flex-wrap gap-2">
         <button type="button" onClick={() => void refresh()} className={BTN}>

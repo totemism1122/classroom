@@ -2,7 +2,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 import { GET as lockGet } from "@/app/api/admin/courses/[courseId]/login-lock/route";
 import { POST as lockRelease } from "@/app/api/admin/courses/[courseId]/login-lock/release/route";
 import { db } from "@/lib/db";
-import { DEVICE_RULE, IP_MAX_FAILURES, IP_RULE, LOCK_MS, limitKey, limitTarget, recordFailure } from "@/modules/auth/rate-limit";
+import { DEVICE_RULE, IP_MAX_FAILURES, IP_RULE, LOCK_MS, UNLOCK_MAX, UNLOCK_WINDOW_MS, limitKey, limitTarget, recordFailure } from "@/modules/auth/rate-limit";
 import { normalizeIp } from "@/modules/auth/request-info";
 import { createSession } from "@/modules/auth/session";
 import { TEST_SESSION_SECRET } from "../support/test-secrets";
@@ -23,12 +23,13 @@ const OTHER_IP = "203.0.113.20";
 const SESSION_COOKIE = "__Host-classroom_session";
 
 type Handler = (req: Request, ctx: never) => Promise<Response>;
-async function call(handler: Handler, method: "GET" | "POST", courseId: string, opts: { as?: string; ip?: string | null; origin?: string } = {}) {
+async function call(handler: Handler, method: "GET" | "POST", courseId: string, opts: { as?: string; ip?: string | null; origin?: string; headers?: Record<string, string> } = {}) {
   cookie.token = opts.as;
   const headers: Record<string, string> = { "user-agent": IPAD_UA, origin: opts.origin ?? SITE };
   if (opts.as) headers.cookie = `${SESSION_COOKIE}=${opts.as}`;
   const ip = opts.ip === undefined ? MY_IP : opts.ip;
   if (ip !== null) headers["x-forwarded-for"] = ip;
+  Object.assign(headers, opts.headers);
   const suffix = handler === lockRelease ? "/release" : "";
   const req = new Request(`${SITE}/api/admin/courses/${courseId}/login-lock${suffix}`, { method, headers });
   return handler(req, { params: Promise.resolve({ courseId }) } as never);
@@ -200,5 +201,66 @@ describe("POST login-lock/release", () => {
       expect((await json<{ error: { code: string } }>(res)).error.code).toBe("ip_unknown");
     }
     expect(await db.loginAttempt.count({ where: { key: ipKey("unknown") } })).toBe(1);
+  });
+
+  it("XFF 없이 x-e2e-client-ip만 보내도 접속 IP로 쓰지 않는다(시험 전용 헤더는 프록시만 해석한다)", async () => {
+    await lockRow(ipKey("198.18.0.9"));
+    const headers = { "x-e2e-client-ip": "198.18.0.9" };
+    for (const [handler, method] of [
+      [lockGet, "GET"],
+      [lockRelease, "POST"],
+    ] as const) {
+      const res = await call(handler, method, courseA.id, { as: sA, ip: null, headers });
+      expect(res.status).toBe(409);
+      expect((await json<{ error: { code: string } }>(res)).error.code).toBe("ip_unknown");
+    }
+    expect(await db.loginAttempt.count({ where: { key: ipKey("198.18.0.9") } })).toBe(1);
+  });
+});
+
+describe("교사별 해제 상한 (ADR 0016)", () => {
+  const release = async (as: string, courseId: string) => call(lockRelease, "POST", courseId, { as });
+
+  it(`교사 한 명은 1시간에 ${UNLOCK_MAX}번까지 풀 수 있고, 그다음은 429와 Retry-After이며 잠금은 그대로다`, async () => {
+    for (let i = 0; i < UNLOCK_MAX; i++) {
+      await lockRow(ipKey(MY_IP));
+      expect(await json(await release(sA, courseA.id))).toEqual({ released: true });
+    }
+    await lockRow(ipKey(MY_IP));
+    const denied = await release(sA, courseA.id);
+    expect(denied.status).toBe(429);
+    expect((await json<{ error: { code: string } }>(denied)).error.code).toBe("too_many_unlocks");
+    const retryAfter = Number(denied.headers.get("retry-after"));
+    expect(retryAfter).toBeGreaterThan(0);
+    expect(retryAfter).toBeLessThanOrEqual(UNLOCK_WINDOW_MS / 1000);
+    expect(await db.loginAttempt.count({ where: { key: ipKey(MY_IP) } })).toBe(1); // 풀리지 않았다
+    expect(await db.auditLog.count({ where: { action: "student.login.unlock", actorId: tA.id } })).toBe(UNLOCK_MAX);
+    // 막힌 뒤에도 계속 429
+    expect((await release(sA, courseA.id)).status).toBe(429);
+  });
+
+  it("다른 교사의 상한은 독립이다(A가 막혀도 B는 푼다)", async () => {
+    for (let i = 0; i < UNLOCK_MAX; i++) {
+      await lockRow(ipKey(MY_IP));
+      await release(sA, courseA.id);
+    }
+    await lockRow(ipKey(MY_IP));
+    expect((await release(sA, courseA.id)).status).toBe(429);
+    expect(await json(await release(sB, courseB.id))).toEqual({ released: true });
+  });
+
+  it("잠기지 않은 IP를 푸는 시도는 상한에 세지 않는다", async () => {
+    for (let i = 0; i < UNLOCK_MAX + 3; i++) expect(await json(await release(sA, courseA.id))).toEqual({ released: false });
+    await lockRow(ipKey(MY_IP));
+    expect(await json(await release(sA, courseA.id))).toEqual({ released: true });
+  });
+
+  it("창이 지나면 다시 풀 수 있다", async () => {
+    const hourAgo = new Date(Date.now() - 2 * UNLOCK_WINDOW_MS);
+    await db.loginAttempt.create({
+      data: { key: limitKey("teacher:unlock", tA.id), failCount: UNLOCK_MAX + 5, windowStartedAt: hourAgo, lockedUntil: new Date(hourAgo.getTime() + UNLOCK_WINDOW_MS) },
+    });
+    await lockRow(ipKey(MY_IP));
+    expect(await json(await release(sA, courseA.id))).toEqual({ released: true });
   });
 });

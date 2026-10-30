@@ -1,8 +1,9 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { postBytes, postJson, type ApiResult } from "@/lib/api-client";
 import type { RosterPreview, RosterResult } from "@/modules/courses/roster";
+import { ROSTER_MAX_BYTES } from "@/modules/courses/roster-parse";
 import { BTN, BTN_PRIMARY, CARD, INPUT, LABEL, TD, TH } from "./ui";
 
 // 명단 올리기(ADR 0007): 번호·이름 두 열을 붙여넣거나 xlsx로 올리고, 미리보기(쓰기 없음)를 본 뒤 확정한다.
@@ -19,7 +20,9 @@ type Props = {
 
 export function RosterImport({ courseId, disabled, onApplied }: Props) {
   const [text, setText] = useState("");
-  const [file, setFile] = useState<File | null>(null);
+  // 고른 xlsx는 고른 순간 바이트로 읽어 두고 미리보기와 확정에 같은 바이트를 보낸다(그 사이 파일이 바뀌어도 미리보기와 확정 내용이 같다).
+  const [file, setFile] = useState<{ name: string; bytes: ArrayBuffer } | null>(null);
+  const readToken = useRef(0);
   const [preview, setPreview] = useState<RosterPreview | null>(null);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -28,8 +31,28 @@ export function RosterImport({ courseId, disabled, onApplied }: Props) {
   const hasInput = file !== null || text.trim() !== "";
   const base = `/api/admin/courses/${courseId}/students/roster`;
 
-  const send = async <T,>(mode: "preview" | "apply"): Promise<ApiResult<T>> =>
-    file ? postBytes<T>(`${base}?mode=${mode}`, await file.arrayBuffer(), XLSX_TYPE) : postJson<T>(`${base}?mode=${mode}`, { text });
+  const send = <T,>(mode: "preview" | "apply"): Promise<ApiResult<T>> =>
+    file ? postBytes<T>(`${base}?mode=${mode}`, file.bytes, XLSX_TYPE) : postJson<T>(`${base}?mode=${mode}`, { text });
+
+  const pickFile = async (picked: File | null) => {
+    const token = ++readToken.current;
+    changed();
+    setFile(null);
+    if (!picked) return;
+    if (picked.size > ROSTER_MAX_BYTES) {
+      setFileInputKey((k) => k + 1);
+      setError("파일이 1MB를 넘습니다. 번호와 이름 두 열만 있는 명단 파일을 올려 주세요.");
+      return;
+    }
+    try {
+      const bytes = await picked.arrayBuffer();
+      if (token === readToken.current) setFile({ name: picked.name, bytes });
+    } catch {
+      if (token !== readToken.current) return;
+      setFileInputKey((k) => k + 1);
+      setError("파일을 읽지 못했습니다. 파일을 다시 골라 주세요.");
+    }
+  };
 
   const changed = () => {
     setPreview(null);
@@ -94,10 +117,7 @@ export function RosterImport({ courseId, disabled, onApplied }: Props) {
             type="file"
             accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
             disabled={disabled || pending}
-            onChange={(event) => {
-              setFile(event.target.files?.[0] ?? null);
-              changed();
-            }}
+            onChange={(event) => void pickFile(event.target.files?.[0] ?? null)}
             className={`${INPUT} py-2`}
           />
         </label>

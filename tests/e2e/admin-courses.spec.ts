@@ -101,8 +101,15 @@ test("강좌 생성 → 슬롯 25개 발급 → 쪽지 25장 → 인쇄 레이�
     return event.defaultPrevented;
   })).toBe(true);
   decline = true;
+  // 화면 안의 "강좌 목록" 링크도 셸 메뉴와 같은 확인을 거친다(터치 영역 44px 이상)
+  const backLink = page.getByRole("link", { name: "강좌 목록" });
+  expect((await backLink.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+  await backLink.click();
+  await expect.poll(() => dialogs.filter((d) => d === "confirm").length).toBe(1);
+  await expect(page).toHaveURL(/\/students$/);
+  await expect(page.getByTestId("code-slip")).toHaveCount(25);
   await page.locator("#app-sidebar").getByRole("link", { name: "강좌", exact: true }).click();
-  await expect.poll(() => dialogs.includes("confirm")).toBe(true);
+  await expect.poll(() => dialogs.filter((d) => d === "confirm").length).toBe(2);
   await expect(page).toHaveURL(/\/students$/);
   await expect(page.getByTestId("code-slip")).toHaveCount(25);
   decline = false;
@@ -121,6 +128,7 @@ test("강좌 생성 → 슬롯 25개 발급 → 쪽지 25장 → 인쇄 레이�
 });
 
 test("개학 첫 주: 슬롯 발급 → 명단 붙여넣기로 이름 매칭(코드 불변) → 같은 코드로 로그인, 재발급·비활성화·강좌 이동", async ({ page, browser, baseURL }) => {
+  test.setTimeout(300_000); // 교사 로그인 1번 + 학생 로그인 9번(Argon2id)과 재발급·명단 반영이 이어진다. 부하가 큰 PC의 WebKit에서는 150초를 넘긴 적이 있다.
   const teacher = await createTeacherAccount("active");
   const yearId = await ensureSchoolYear(YEAR);
   const subject = `수학${suffix()}`;
@@ -322,4 +330,52 @@ test("학생 세션으로 관리자 화면을 열면 교사 로그인으로 간�
     await page.goto(path);
     await page.waitForURL(/\/admin\/login$/);
   }
+});
+
+test("owner는 학년도를 만들고 읽기 전용으로 바꾸고 풀 수 있다(둘 다 확인 대화상자를 거친다)", async ({ page }, testInfo) => {
+  const owner = await createTeacherAccount("active", "owner");
+  // 두 뷰포트 프로젝트가 병렬로 돌므로 프로젝트마다 다른 대역의 연도를 쓴다
+  const year = (testInfo.project.name === "ipad" ? 2040 : 2060) + Math.floor(Math.random() * 20);
+  await loginAsTeacher(page, owner);
+  await page.goto("/admin/courses");
+
+  const form = page.getByRole("region", { name: "학년도 만들기 (관리 교사)" });
+  await form.getByLabel("학년도").fill(String(year));
+  await form.getByLabel("시작일").fill(`${year}-03-02`);
+  await form.getByLabel("종료일").fill(`${year + 1}-02-28`);
+  await form.getByRole("button", { name: "학년도 만들기" }).click();
+  await expect(page.getByTestId("panel-message")).toHaveText("학년도를 만들었습니다.");
+  const section = page.getByRole("region", { name: `${year}학년도`, exact: true });
+  await expect(section).toBeVisible();
+  await expect(section.getByText("읽기 전용", { exact: true })).toHaveCount(0);
+  // 같은 학년도를 또 만들면 서버의 409 안내가 나온다
+  await form.getByLabel("학년도").fill(String(year));
+  await form.getByLabel("시작일").fill(`${year}-03-02`);
+  await form.getByLabel("종료일").fill(`${year + 1}-02-28`);
+  await form.getByRole("button", { name: "학년도 만들기" }).click();
+  await expect(page.getByTestId("panel-message")).toContainText("이미 있는");
+
+  // 읽기 전용으로 바꾸기: 취소하면 그대로, 확인하면 바뀐다. 읽기 전용 학년도에는 강좌를 만들 수 없다.
+  const dialog = page.getByRole("dialog");
+  await section.getByRole("button", { name: `${year}학년도 읽기 전용으로 바꾸기` }).click();
+  await expect(dialog.getByRole("heading", { name: `${year}학년도를 읽기 전용으로 바꿀까요?` })).toBeVisible();
+  await dialog.getByRole("button", { name: "취소" }).click();
+  await expect(section.getByText("읽기 전용", { exact: true })).toHaveCount(0);
+  await section.getByRole("button", { name: `${year}학년도 읽기 전용으로 바꾸기` }).click();
+  await dialog.getByRole("button", { name: "읽기 전용으로 바꾸기" }).click();
+  await expect(page.getByTestId("panel-message")).toHaveText(`${year}학년도를 읽기 전용으로 바꿨습니다.`);
+  await expect(section.getByText("읽기 전용", { exact: true })).toBeVisible();
+  await expect(page.getByRole("region", { name: "강좌 만들기" }).getByLabel("학년도").locator("option", { hasText: `${year}학년도` })).toHaveCount(0);
+
+  // 풀기도 확인을 거친다. 닫은 뒤 초점이 문서 처음(body)으로 날아가지 않는다(누른 버튼이 쓸 수 없으면 결과 문구로 간다).
+  await section.getByRole("button", { name: `${year}학년도 읽기 전용 풀기` }).click();
+  await expect(dialog.getByRole("heading", { name: `${year}학년도의 읽기 전용을 풀까요?` })).toBeVisible();
+  await dialog.getByRole("button", { name: "취소" }).click();
+  await expect(section.getByText("읽기 전용", { exact: true })).toBeVisible();
+  await section.getByRole("button", { name: `${year}학년도 읽기 전용 풀기` }).click();
+  await dialog.getByRole("button", { name: "읽기 전용 풀기" }).click();
+  await expect(page.getByTestId("panel-message")).toHaveText(`${year}학년도의 읽기 전용을 풀었습니다.`);
+  await expect(section.getByText("읽기 전용", { exact: true })).toHaveCount(0);
+  await expect(page.getByRole("region", { name: "강좌 만들기" }).getByLabel("학년도").locator("option", { hasText: `${year}학년도` })).toHaveCount(1);
+  await expect.poll(() => page.evaluate(() => document.activeElement !== document.body)).toBe(true);
 });

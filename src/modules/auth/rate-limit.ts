@@ -14,6 +14,9 @@ export const TRUSTED_BYPASS_WINDOW_MS = 24 * 3600_000;
 export const TRUST_ISSUE_MAX = 5;
 export const TRUST_ISSUE_WINDOW_MS = TRUST_DAYS * 24 * 3600_000;
 /** Argon2id 동시 실행 수와 대기열 길이 (ADR 0008의 메모리 한계) */
+/** 교사의 학생 로그인 IP 잠금 해제 상한: 교사 한 명당 1시간에 3번 (ADR 0016). 넘으면 같은 시간 동안 해제할 수 없다. */
+export const UNLOCK_MAX = 3;
+export const UNLOCK_WINDOW_MS = 3600_000;
 export const HASH_CONCURRENCY = 4;
 export const HASH_QUEUE = 50;
 
@@ -24,6 +27,7 @@ export const DEVICE_RULE: LimitRule = { max: DEVICE_MAX_FAILURES, windowMs: WIND
 export const IP_RULE: LimitRule = { max: IP_MAX_FAILURES, windowMs: WINDOW_MS, lockMs: LOCK_MS };
 export const TRUSTED_BYPASS_RULE: LimitRule = { max: TRUSTED_BYPASS_MAX, windowMs: TRUSTED_BYPASS_WINDOW_MS, lockMs: TRUSTED_BYPASS_WINDOW_MS };
 export const TRUST_ISSUE_RULE: LimitRule = { max: TRUST_ISSUE_MAX, windowMs: TRUST_ISSUE_WINDOW_MS, lockMs: TRUST_ISSUE_WINDOW_MS };
+export const UNLOCK_RULE: LimitRule = { max: UNLOCK_MAX, windowMs: UNLOCK_WINDOW_MS, lockMs: UNLOCK_WINDOW_MS };
 
 /** 제한 대상 하나: 해시된 키, 규칙, 감사에 남길 범위 이름 */
 export type LimitTarget = LimitRule & { key: string; scope: string };
@@ -39,6 +43,9 @@ export function limitKey(kind: string, value: string): string {
 export function limitTarget(kind: string, value: string, rule: LimitRule, scope: string): LimitTarget {
   return { ...rule, key: limitKey(kind, value), scope };
 }
+
+/** 학생 로그인의 IP 키(실패 횟수·잠금). 로그인과 교사의 잠금 확인·해제(ADR 0016)가 같은 키를 쓰도록 한 곳에서 만든다. ip는 normalizeIp를 거친 값(clientIp의 결과). */
+export const studentIpTarget = (ip: string): LimitTarget => limitTarget("student:ip", ip, IP_RULE, "ip");
 
 export type Lock = { retryAfterSeconds: number };
 

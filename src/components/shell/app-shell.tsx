@@ -16,11 +16,11 @@ import {
   X,
   type LucideIcon,
 } from "lucide-react";
-import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { postJson } from "@/lib/api-client";
 import { confirmLeave } from "@/lib/leave-guard";
+import { GuardedLink } from "./guarded-link";
 import { readSidebarPref, subscribeSidebarPref, writeSidebarPref } from "@/lib/sidebar-state";
 
 // 학생·교사 화면이 함께 쓰는 껍데기(디자인 제안서 1·2절, ARCHITECTURE 6절).
@@ -224,22 +224,16 @@ export function AppShell({ title, nav, account, logoutTo, children }: Props) {
                       </span>
                     </span>
                   ) : (
-                    <Link
+                    <GuardedLink
                       href={item.href}
                       aria-current={active ? "page" : undefined}
                       title={item.label}
-                      onClick={(event) => {
-                        if (!confirmLeave()) {
-                          event.preventDefault(); // 사라지는 값(코드 쪽지 등)이 화면에 있으면 먼저 묻는다
-                          return;
-                        }
-                        setDrawerOpen(false);
-                      }}
+                      onClick={() => setDrawerOpen(false)}
                       className={`${base} ${active ? "border-accent bg-accent-soft font-semibold text-accent" : "border-transparent text-fg hover:bg-accent-soft"}`}
                     >
                       <Icon aria-hidden className="size-5 shrink-0" />
                       <span className={labelHide}>{item.label}</span>
-                    </Link>
+                    </GuardedLink>
                   )}
                 </li>
               );

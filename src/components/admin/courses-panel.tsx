@@ -8,22 +8,23 @@ import { courseLabel } from "@/lib/format";
 import type { CourseView } from "@/modules/courses/courses";
 import type { SchoolYearView } from "@/modules/courses/school-years";
 import { ConfirmDialog } from "./confirm-dialog";
+import { PanelMessage, type PanelMessageValue } from "./panel-message";
 import { BTN, BTN_PRIMARY, CARD, INPUT, LABEL, TD, TH } from "./ui";
 
 // 강좌 목록(이슈 #9, ADR 0016): 내 강좌만 보인다(서버가 teacherId 조건으로 내려준다). 생성·수정은 기존 /api/admin/courses를 부른다.
 // 읽기 전용 학년도의 강좌는 생성·이름 변경을 막는다(서버도 409, ARCHITECTURE 4절). 학년도 생성·읽기 전용 전환은 owner에게만 보인다(서버도 owner 전용).
 
 type Props = { initialCourses: CourseView[]; initialYears: SchoolYearView[]; isOwner: boolean };
-type Message = { kind: "ok" | "error"; text: string } | null;
 type Edit = { id: string; subject: string; grade: string; classNo: string; rememberEnabled: boolean };
 
 export function CoursesPanel({ initialCourses, initialYears, isOwner }: Props) {
   const [courses, setCourses] = useState(initialCourses);
   const [years, setYears] = useState(initialYears);
-  const [message, setMessage] = useState<Message>(null);
+  const [message, setMessage] = useState<PanelMessageValue>(null);
   const [busy, setBusy] = useState(false);
   const [edit, setEdit] = useState<Edit | null>(null);
-  const [readOnlyChange, setReadOnlyChange] = useState<SchoolYearView | null>(null);
+  // 읽기 전용 전환·해제 모두 확인 대화상자를 거친다
+  const [readOnlyChange, setReadOnlyChange] = useState<{ year: SchoolYearView; readOnly: boolean } | null>(null);
 
   const writableYears = years.filter((y) => !y.readOnly);
   const [create, setCreate] = useState({ schoolYearId: "", subject: "", grade: "1", classNo: "1" });
@@ -104,13 +105,7 @@ export function CoursesPanel({ initialCourses, initialYears, isOwner }: Props) {
       <h1 className="text-2xl font-semibold">강좌</h1>
       <p className="mt-1 text-fg-muted">내가 맡은 강좌만 보입니다.</p>
 
-      <p
-        role={message?.kind === "error" ? "alert" : "status"}
-        data-testid="panel-message"
-        className={message ? `mt-4 rounded border p-3 ${message.kind === "error" ? "border-danger text-danger" : "border-line bg-accent-soft"}` : "sr-only"}
-      >
-        {message?.text}
-      </p>
+      <PanelMessage message={message} />
 
       <section aria-labelledby="new-course-heading" className={`${CARD} mt-6`}>
         <h2 id="new-course-heading" className="text-xl font-semibold">
@@ -167,7 +162,7 @@ export function CoursesPanel({ initialCourses, initialYears, isOwner }: Props) {
                 <button
                   type="button"
                   disabled={busy}
-                  onClick={() => (year.readOnly ? void setReadOnly(year, false) : setReadOnlyChange(year))}
+                  onClick={() => setReadOnlyChange({ year, readOnly: !year.readOnly })}
                   className={BTN}
                   aria-label={year.readOnly ? `${year.year}학년도 읽기 전용 풀기` : `${year.year}학년도 읽기 전용으로 바꾸기`}
                 >
@@ -287,14 +282,18 @@ export function CoursesPanel({ initialCourses, initialYears, isOwner }: Props) {
 
       <ConfirmDialog
         open={readOnlyChange !== null}
-        title={`${readOnlyChange?.year}학년도를 읽기 전용으로 바꿀까요?`}
-        confirmLabel="읽기 전용으로 바꾸기"
-        danger
+        title={readOnlyChange?.readOnly ? `${readOnlyChange.year.year}학년도를 읽기 전용으로 바꿀까요?` : `${readOnlyChange?.year.year}학년도의 읽기 전용을 풀까요?`}
+        confirmLabel={readOnlyChange?.readOnly ? "읽기 전용으로 바꾸기" : "읽기 전용 풀기"}
+        danger={readOnlyChange?.readOnly}
         pending={busy}
-        onConfirm={() => readOnlyChange && void setReadOnly(readOnlyChange, true)}
+        onConfirm={() => readOnlyChange && void setReadOnly(readOnlyChange.year, readOnlyChange.readOnly)}
         onCancel={() => setReadOnlyChange(null)}
       >
-        <p>이 학년도의 모든 교사의 강좌에서 강좌 생성·이름 변경·명단 반영·학생 이동을 할 수 없게 됩니다. 비활성화와 코드 재발급은 계속 할 수 있습니다.</p>
+        {readOnlyChange?.readOnly ? (
+          <p>이 학년도의 모든 교사의 강좌에서 강좌 생성·이름 변경·명단 반영·학생 이동을 할 수 없게 됩니다. 비활성화와 코드 재발급은 계속 할 수 있습니다.</p>
+        ) : (
+          <p>이 학년도의 모든 교사의 강좌에서 강좌 생성·이름 변경·명단 반영·학생 이동을 다시 할 수 있게 됩니다.</p>
+        )}
       </ConfirmDialog>
     </>
   );

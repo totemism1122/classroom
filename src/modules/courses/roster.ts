@@ -6,7 +6,7 @@ import { readAuthJson } from "@/modules/auth/auth-request";
 import { assertSameSiteRequest } from "@/modules/auth/request-info";
 import { withNewCodes } from "./codes";
 import { invalid } from "./input";
-import { parseRosterLines, parseRosterText, type ParsedRoster, type RosterIssue, type RosterRow } from "./roster-parse";
+import { ROSTER_MAX_BYTES, parseRosterLines, parseRosterText, type ParsedRoster, type RosterIssue, type RosterRow } from "./roster-parse";
 import { readXlsxLines } from "./roster-xlsx";
 import { assertWritable, loadOwnCourse, lockCourse } from "./scope";
 import { staleRoster } from "./students";
@@ -17,7 +17,6 @@ import { staleRoster } from "./students";
 // (미리보기 이후 명단이 바뀌었어도 오래된 계획을 그대로 적용하지 않는다).
 // audit meta에는 번호와 개수만 싣는다. 이름은 개인정보라 싣지 않는다.
 
-export const ROSTER_MAX_BYTES = 1024 * 1024;
 const XLSX_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
 
 export type RosterPlan = {

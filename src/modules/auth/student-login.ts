@@ -5,7 +5,6 @@ import { noteDuplicateSessions } from "./duplicate-session";
 import { hashGate } from "./hash-gate";
 import {
   DEVICE_RULE,
-  IP_RULE,
   TRUSTED_BYPASS_MAX,
   TRUSTED_BYPASS_RULE,
   TRUST_ISSUE_RULE,
@@ -15,6 +14,7 @@ import {
   limitKey,
   limitTarget,
   recordFailure,
+  studentIpTarget,
 } from "./rate-limit";
 import { issueRemember, revokeRememberByCookie, type RememberCookie } from "./remember";
 import { createSession, revokeSession, type CreatedSession } from "./session";
@@ -57,7 +57,7 @@ export type StudentLoginResult =
 export async function loginStudent(input: StudentLoginInput): Promise<StudentLoginResult> {
   const { at } = input;
   const device = input.did ? [limitTarget("student:did", input.did, DEVICE_RULE, "device")] : [];
-  const ipTarget = limitTarget("student:ip", input.ip, IP_RULE, "ip");
+  const ipTarget = studentIpTarget(input.ip);
   const targets = [...device, ipTarget]; // 실패는 둘 다에 센다
 
   const deviceLock = device.length > 0 ? await checkLocked(device, at) : null;

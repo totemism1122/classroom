@@ -1,16 +1,17 @@
 "use client";
 
 import { ArrowRightLeft, KeyRound, Power, PowerOff } from "lucide-react";
-import Link from "next/link";
-import { useMemo, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { getJson, patchJson, postEmpty, postJson } from "@/lib/api-client";
 import { courseLabel, formatSeoulDateTime } from "@/lib/format";
-import { useLeaveGuard } from "@/lib/use-leave-guard";
+import { useClearOnRestore, useLeaveGuard } from "@/lib/use-leave-guard";
+import { GuardedLink } from "@/components/shell/guarded-link";
 import type { RosterResult } from "@/modules/courses/roster";
 import type { StudentView } from "@/modules/courses/students";
 import { CodeSlips, type Slip } from "./code-slips";
 import { ConfirmDialog } from "./confirm-dialog";
 import { LoginLockCard } from "./login-lock-card";
+import { PanelMessage, type PanelMessageValue } from "./panel-message";
 import { RosterImport } from "./roster-import";
 import { BTN, BTN_PRIMARY, CARD, INPUT, LABEL, TD, TH } from "./ui";
 
@@ -30,7 +31,7 @@ const LEAVE_MESSAGE = "발급한 코드 쪽지가 사라집니다. 인쇄하지 
 export function StudentsPanel({ course, initialStudents, targets }: Props) {
   const [students, setStudents] = useState(initialStudents);
   const [codes, setCodes] = useState<Record<number, string>>({});
-  const [message, setMessage] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
+  const [message, setMessage] = useState<PanelMessageValue>(null);
   const [slotCount, setSlotCount] = useState("25");
   const [busy, setBusy] = useState(false);
   const [pending, setPending] = useState<Pending>(null);
@@ -40,6 +41,8 @@ export function StudentsPanel({ course, initialStudents, targets }: Props) {
   const label = courseLabel(course);
   const readOnly = course.readOnly;
   useLeaveGuard(Object.keys(codes).length > 0 ? LEAVE_MESSAGE : null);
+  // 뒤로 가기 캐시에서 되살아나면 메모리의 코드도 비운다
+  useClearOnRestore(useCallback(() => setCodes({}), []));
 
   const slips: Slip[] = useMemo(
     () =>
@@ -136,9 +139,9 @@ export function StudentsPanel({ course, initialStudents, targets }: Props) {
     <>
       <div className="print:hidden">
         <p className="text-fg-muted">
-          <Link href="/admin/courses" className="text-accent underline">
+          <GuardedLink href="/admin/courses" className="inline-flex min-h-touch items-center text-accent underline">
             강좌 목록
-          </Link>
+          </GuardedLink>
         </p>
         <h1 className="mt-1 text-2xl font-semibold">{label} 명단</h1>
         <p className="mt-1 text-fg-muted">
@@ -151,9 +154,7 @@ export function StudentsPanel({ course, initialStudents, targets }: Props) {
           </p>
         )}
 
-        <p role={message?.kind === "error" ? "alert" : "status"} data-testid="panel-message" className={message ? `mt-4 rounded border p-3 ${message.kind === "error" ? "border-danger text-danger" : "border-line bg-accent-soft"}` : "sr-only"}>
-          {message?.text}
-        </p>
+        <PanelMessage message={message} />
 
         <div className="mt-6 grid gap-4 lg:grid-cols-2">
           <section aria-labelledby="slots-heading" className={CARD}>
