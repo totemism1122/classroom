@@ -80,6 +80,7 @@ export function AppShell({ title, nav, account, logoutTo, children }: Props) {
   const pathname = usePathname();
   const pref = useSyncExternalStore(subscribeSidebarPref, readSidebarPref, () => null);
   const isLarge = useMediaQuery("(min-width: 1024px)");
+  const isMedium = useMediaQuery("(min-width: 768px)");
   const [drawerOpen, setDrawerOpen] = useState(false);
   // 전환 애니메이션은 사용자가 직접 접기·펼치기·서랍을 조작한 뒤에만 켠다. 저장된 선택이 첫 화면에서 적용될 때 펼친 모양에서 접히며 번쩍이지 않게 한다.
   const [animate, setAnimate] = useState(false);
@@ -90,6 +91,24 @@ export function AppShell({ title, nav, account, logoutTo, children }: Props) {
   const wasOpen = useRef(false);
 
   const expanded = pref ? pref === "expanded" : isLarge;
+  // 767px 이하에서 열린 서랍은 모달이다: 배경은 inert, 초점은 서랍 안에서만 돈다. 폭이 넓어지면 일반 사이드바로 돌아간다.
+  const modal = drawerOpen && !isMedium;
+  const asideRef = useRef<HTMLElement>(null);
+  const trapFocus = (event: React.KeyboardEvent) => {
+    if (!modal || event.key !== "Tab") return;
+    // 보이지 않는 요소(예: 767px 이하에서 숨은 접기 버튼)는 초점을 받지 못하므로 처음·마지막 판정에서 뺀다.
+    const focusable = [...(asideRef.current?.querySelectorAll<HTMLElement>("a[href], button:not([disabled])") ?? [])].filter((el) => el.getClientRects().length > 0);
+    if (focusable.length === 0) return;
+    const first = focusable[0];
+    const last = focusable[focusable.length - 1];
+    if (event.shiftKey && document.activeElement === first) {
+      event.preventDefault();
+      last.focus();
+    } else if (!event.shiftKey && document.activeElement === last) {
+      event.preventDefault();
+      first.focus();
+    }
+  };
 
   // 서랍이 열리면 닫기 버튼으로, 닫히면 햄버거로 초점을 옮긴다.
   useEffect(() => {
@@ -138,6 +157,7 @@ export function AppShell({ title, nav, account, logoutTo, children }: Props) {
     <div className="flex min-h-dvh">
       <a
         href="#main-content"
+        inert={modal || undefined}
         className="sr-only z-50 rounded bg-bg px-4 py-2 text-accent focus:not-sr-only focus:fixed focus:left-2 focus:top-2"
       >
         본문으로 건너뛰기
@@ -148,8 +168,12 @@ export function AppShell({ title, nav, account, logoutTo, children }: Props) {
       {drawerOpen && <button type="button" tabIndex={-1} aria-label="메뉴 닫기" className="fixed inset-0 z-30 bg-fg/40 md:hidden" onClick={() => setDrawerOpen(false)} />}
 
       <aside
+        ref={asideRef}
         id="app-sidebar"
         aria-label="사이드바"
+        role={modal ? "dialog" : undefined}
+        aria-modal={modal || undefined}
+        onKeyDown={trapFocus}
         className={`fixed inset-y-0 left-0 z-40 flex w-60 flex-col border-r border-line bg-bg-subtle ${motion} md:translate-x-0 md:visible ${asideWidth} ${overlayShadow} ${
           drawerOpen ? "visible translate-x-0 shadow-lg" : "invisible -translate-x-full"
         }`}
@@ -236,7 +260,7 @@ export function AppShell({ title, nav, account, logoutTo, children }: Props) {
         </div>
       </aside>
 
-      <div className="flex min-w-0 flex-1 flex-col">
+      <div inert={modal || undefined} className="flex min-w-0 flex-1 flex-col">
         <header className="sticky top-0 z-20 flex h-12 shrink-0 items-center gap-2 border-b border-line bg-bg px-4">
           <button
             ref={hamburgerRef}

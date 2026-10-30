@@ -27,6 +27,9 @@ test("이메일·비밀번호 다음에 TOTP 6자리를 입력하면 admin 홈�
   await submitCredentials(page, teacher.email, "wrong-password-xyz");
   await expect(loginError(page)).toHaveText("이메일 또는 비밀번호를 확인해 주세요.");
   await expect(loginError(page)).toHaveAttribute("role", "alert");
+  // 오류가 나면 초점이 비밀번호 입력란으로 가고 잘못됐음을 알린다
+  await expect(page.getByLabel("비밀번호")).toBeFocused();
+  await expect(page.getByLabel("비밀번호")).toHaveAttribute("aria-invalid", "true");
 
   await page.getByLabel("비밀번호").fill(teacher.password);
   await page.getByRole("button", { name: "다음" }).click();
@@ -38,6 +41,8 @@ test("이메일·비밀번호 다음에 TOTP 6자리를 입력하면 admin 홈�
   await page.getByLabel(/인증 코드/).fill("000000");
   await page.getByRole("button", { name: "로그인" }).click();
   await expect(loginError(page)).toHaveText("인증 코드를 다시 확인해 주세요.");
+  await expect(page.getByLabel(/인증 코드/)).toBeFocused();
+  await expect(page.getByLabel(/인증 코드/)).toHaveAttribute("aria-invalid", "true");
 
   await page.getByLabel(/인증 코드/).fill(generateSync({ secret: teacher.totpSecret! }));
   await page.getByRole("button", { name: "로그인" }).click();
@@ -126,4 +131,37 @@ test("초대된 교사: 임시 비밀번호 → 새 비밀번호·인증 앱 등
   // 임시 비밀번호는 더 이상 통하지 않는다
   const reused = await pageFetch(page, "/api/auth/teacher", { method: "POST", body: { email: teacher.email, password: teacher.password } });
   expect(reused.status).toBe(401);
+});
+
+test("자바스크립트 없이(하이드레이션 전) Enter로 제출해도 주소에 이메일·비밀번호가 남지 않는다", async ({ browser, baseURL }) => {
+  const context = await browser.newContext({ baseURL, ignoreHTTPSErrors: true, javaScriptEnabled: false });
+  try {
+    const page = await context.newPage();
+    await page.goto("/admin/login");
+    const form = page.locator("form");
+    await expect(form).toHaveAttribute("method", "post"); // 혹시 제출돼도 본문으로 간다
+    await expect(page.getByRole("button", { name: "다음" })).toBeDisabled(); // 하이드레이션 전에는 제출 버튼이 막혀 있다
+    await page.getByLabel("이메일").fill("someone@example.test");
+    await page.getByLabel("비밀번호").fill("secret-password-value");
+    await page.getByLabel("비밀번호").press("Enter");
+    await page.waitForTimeout(1000);
+    expect(page.url()).toBe(new URL("/admin/login", baseURL).toString());
+    expect(page.url()).not.toMatch(/email|password|secret/);
+
+    // 학생 로그인 화면은 서버 HTML에 입력 폼 자체가 없다(코드 입력란은 remember 확인 뒤 클라이언트에서만 나온다)
+    await page.goto("/login");
+    await expect(page.locator("form")).toHaveCount(0);
+  } finally {
+    await context.close();
+  }
+});
+
+test("TOTP 전(mfa_pending) 세션으로 /admin을 열면 교사 로그인으로 보낸다", async ({ page }) => {
+  const teacher = await createTeacherAccount("active");
+  await page.goto("/admin/login");
+  const first = await pageFetch(page, "/api/auth/teacher", { method: "POST", body: { email: teacher.email, password: teacher.password } });
+  expect(first.status).toBe(200);
+  await page.goto("/admin");
+  await page.waitForURL(/\/admin\/login$/);
+  await expect(page.getByLabel("이메일")).toBeVisible();
 });

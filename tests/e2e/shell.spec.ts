@@ -11,8 +11,7 @@ const sidebar = (page: Page) => page.locator("#app-sidebar");
 async function openCourseHome(page: Page) {
   const student = await createStudent();
   await page.goto("/login");
-  await page.getByLabel("개별 코드").fill(student.code);
-  await page.getByRole("button", { name: "들어가기" }).click();
+  await page.getByLabel("개별 코드").fill(student.code); // 8자가 되면 자동 제출된다
   await page.waitForURL(/\/courses\//);
   await expect(sidebar(page)).toBeVisible();
   return student;
@@ -71,6 +70,19 @@ test("768px 미만에서는 사이드바가 숨고 햄버거로 서랍이 열린
   await expect(sidebar(page)).toHaveCSS("width", "240px");
   await expect(page.getByRole("button", { name: "로그아웃" })).toBeVisible();
   await expect(page.getByRole("button", { name: "닫기", exact: true })).toBeFocused();
+
+  // 열린 서랍은 모달이다: aria-modal, 초점은 서랍 안에서만 돈다(Tab·Shift+Tab 모두)
+  await expect(sidebar(page)).toHaveAttribute("aria-modal", "true");
+  await expect(sidebar(page)).toHaveAttribute("role", "dialog");
+  const focusInsideSidebar = () => page.evaluate(() => !!document.activeElement?.closest("#app-sidebar"));
+  for (let i = 0; i < 8; i++) {
+    await page.keyboard.press("Tab");
+    expect(await focusInsideSidebar()).toBe(true);
+  }
+  for (let i = 0; i < 8; i++) {
+    await page.keyboard.press("Shift+Tab");
+    expect(await focusInsideSidebar()).toBe(true);
+  }
 
   await page.keyboard.press("Escape");
   await expect(sidebar(page)).toBeHidden();

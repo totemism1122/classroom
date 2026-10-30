@@ -4,7 +4,7 @@ import { SIDEBAR_KEY, readSidebarPref, writeSidebarPref } from "@/lib/sidebar-st
 // 저장소가 막힌 환경(사생활 보호 모드, 차단된 사이트 데이터)에서도 던지지 않고 이 탭 안에서는 동작해야 한다.
 const memoryStorage = () => {
   const map = new Map<string, string>();
-  return { getItem: (k: string) => map.get(k) ?? null, setItem: (k: string, v: string) => void map.set(k, v), map };
+  return { getItem: (k: string) => map.get(k) ?? null, setItem: (k: string, v: string) => void map.set(k, v), removeItem: (k: string) => void map.delete(k), map };
 };
 
 afterEach(() => {

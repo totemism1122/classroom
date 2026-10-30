@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { QrCode } from "@/components/auth/qr-code";
 import { postJson, type ApiFailure } from "@/lib/api-client";
 import { setupFailureMessage, teacherPasswordFailureMessage, totpFailureMessage } from "@/lib/auth-messages";
@@ -19,13 +19,24 @@ const PRIMARY = "min-h-touch w-full rounded bg-accent px-4 font-semibold text-wh
 
 type Step = "password" | "totp" | "setup";
 
+const subscribeNothing = () => () => {};
+/** 서버 렌더와 하이드레이션 직전에는 false, 하이드레이션이 끝난 뒤에는 true. */
+const useHydrated = () => useSyncExternalStore(subscribeNothing, () => true, () => false);
+
 export function TeacherLoginForm() {
   const router = useRouter();
   const [step, setStep] = useState<Step>("password");
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
   const [otpauthUri, setOtpauthUri] = useState<string | null>(null);
+  const hydrated = useHydrated();
+  const formRef = useRef<HTMLFormElement>(null);
   const tempPassword = useRef(""); // 첫 로그인: "임시 비밀번호와 달라야 한다"를 화면에서 먼저 확인하려고 이 컴포넌트 안에서만 쓴다
+
+  // 오류가 나면 초점을 그 단계의 입력란으로 옮긴다(스크린리더는 role=alert 문구를 바로 읽는다).
+  useEffect(() => {
+    if (error) formRef.current?.querySelector<HTMLInputElement>("[data-focus-on-error]")?.focus();
+  }, [error]);
 
   const toPassword = (message: string) => {
     tempPassword.current = "";
@@ -136,22 +147,22 @@ export function TeacherLoginForm() {
 
   if (step === "password") {
     return (
-      <form onSubmit={submitPassword} noValidate className="flex flex-col gap-5">
+      <form ref={formRef} method="post" onSubmit={submitPassword} noValidate className="flex flex-col gap-5">
         <div className="flex flex-col gap-2">
           <label htmlFor="email" className="font-semibold">
             이메일
           </label>
-          <input id="email" name="email" type="email" autoComplete="username" autoCapitalize="none" spellCheck={false} autoFocus className={INPUT} />
+          <input id="email" name="email" type="email" autoComplete="username" autoCapitalize="none" spellCheck={false} autoFocus aria-invalid={error !== null} className={INPUT} />
         </div>
         <div className="flex flex-col gap-2">
           <label htmlFor="password" className="font-semibold">
             비밀번호
           </label>
-          <input id="password" name="password" type="password" autoComplete="current-password" aria-describedby="login-error" className={INPUT} />
+          <input id="password" name="password" type="password" autoComplete="current-password" aria-describedby="login-error" aria-invalid={error !== null} data-focus-on-error className={INPUT} />
           <p className={HINT}>처음 로그인하는 교사는 받은 임시 비밀번호를 입력하세요.</p>
         </div>
         {errorLine}
-        <button type="submit" disabled={pending} className={PRIMARY}>
+        <button type="submit" disabled={pending || !hydrated} className={PRIMARY}>
           {pending ? "확인하는 중" : "다음"}
         </button>
         <FooterLink />
@@ -161,18 +172,18 @@ export function TeacherLoginForm() {
 
   if (step === "totp") {
     return (
-      <form onSubmit={submitTotp} noValidate className="flex flex-col gap-5">
+      <form ref={formRef} method="post" onSubmit={submitTotp} noValidate className="flex flex-col gap-5">
         <div className="flex flex-col gap-2">
           <label htmlFor="totp" className="font-semibold">
             인증 코드 ({TOTP_LENGTH}자리)
           </label>
-          <TotpInput id="totp" describedBy="totp-help login-error" autoFocus />
+          <TotpInput id="totp" describedBy="totp-help login-error" invalid={error !== null} autoFocus focusOnError />
           <p id="totp-help" className={HINT}>
             인증 앱에 표시된 {TOTP_LENGTH}자리 숫자를 입력하세요.
           </p>
         </div>
         {errorLine}
-        <button type="submit" disabled={pending} className={PRIMARY}>
+        <button type="submit" disabled={pending || !hydrated} className={PRIMARY}>
           {pending ? "확인하는 중" : "로그인"}
         </button>
         <FooterLink />
@@ -182,7 +193,7 @@ export function TeacherLoginForm() {
 
   const secret = otpauthUri ? secretFromOtpauthUri(otpauthUri) : null;
   return (
-    <form onSubmit={submitSetup} noValidate className="flex flex-col gap-6" aria-label="첫 로그인 설정">
+    <form ref={formRef} method="post" onSubmit={submitSetup} noValidate className="flex flex-col gap-6" aria-label="첫 로그인 설정">
       <p className="text-fg-muted">처음 로그인하셨습니다. 새 비밀번호를 정하고 인증 앱을 등록하면 로그인이 끝납니다.</p>
 
       <fieldset className="flex flex-col gap-3">
@@ -192,11 +203,11 @@ export function TeacherLoginForm() {
         </p>
         <div className="flex flex-col gap-2">
           <label htmlFor="newPassword">새 비밀번호</label>
-          <input id="newPassword" name="newPassword" type="password" autoComplete="new-password" aria-describedby="password-policy" autoFocus className={INPUT} />
+          <input id="newPassword" name="newPassword" type="password" autoComplete="new-password" aria-describedby="password-policy" autoFocus aria-invalid={error !== null} data-focus-on-error className={INPUT} />
         </div>
         <div className="flex flex-col gap-2">
           <label htmlFor="confirmPassword">새 비밀번호 확인</label>
-          <input id="confirmPassword" name="confirmPassword" type="password" autoComplete="new-password" className={INPUT} />
+          <input id="confirmPassword" name="confirmPassword" type="password" autoComplete="new-password" aria-invalid={error !== null} className={INPUT} />
         </div>
       </fieldset>
 
@@ -222,19 +233,19 @@ export function TeacherLoginForm() {
         <legend className="mb-1 font-semibold">3. 인증 코드 확인</legend>
         <div className="flex flex-col gap-2">
           <label htmlFor="setup-totp">인증 앱에 표시된 {TOTP_LENGTH}자리 숫자</label>
-          <TotpInput id="setup-totp" describedBy="login-error" />
+          <TotpInput id="setup-totp" describedBy="login-error" invalid={error !== null} />
         </div>
       </fieldset>
 
       {errorLine}
-      <button type="submit" disabled={pending || !otpauthUri} className={PRIMARY}>
+      <button type="submit" disabled={pending || !hydrated || !otpauthUri} className={PRIMARY}>
         {pending ? "확인하는 중" : "설정 완료"}
       </button>
     </form>
   );
 }
 
-function TotpInput({ id, describedBy, autoFocus = false }: { id: string; describedBy: string; autoFocus?: boolean }) {
+function TotpInput({ id, describedBy, invalid, autoFocus = false, focusOnError = false }: { id: string; describedBy: string; invalid: boolean; autoFocus?: boolean; focusOnError?: boolean }) {
   // 제어 입력으로 두지 않고 제출 때 FormData에서 읽는다. 붙여넣은 "123 456"도 formatTotpInput이 정리한다.
   return (
     <input
@@ -246,6 +257,8 @@ function TotpInput({ id, describedBy, autoFocus = false }: { id: string; describ
       maxLength={TOTP_LENGTH + 4}
       aria-describedby={describedBy}
       autoFocus={autoFocus}
+      aria-invalid={invalid}
+      data-focus-on-error={focusOnError ? "" : undefined}
       className={`${INPUT} text-center font-mono text-2xl tracking-widest`}
     />
   );

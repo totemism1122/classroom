@@ -25,7 +25,7 @@ export function readSidebarPref(): SidebarPref {
 export function writeSidebarPref(pref: SidebarPref): void {
   memory = pref;
   try {
-    if (pref === null) localStorage.removeItem?.(SIDEBAR_KEY);
+    if (pref === null) localStorage.removeItem(SIDEBAR_KEY);
     else localStorage.setItem(SIDEBAR_KEY, pref);
   } catch {
     /* 저장하지 못해도 memory에는 남아 있다 */

@@ -1,10 +1,9 @@
 import type { Metadata } from "next";
-import { LoginNotice, type NoticeKind } from "@/components/auth/login-notice";
+import { LoginNotice } from "@/components/auth/login-notice";
+import { parseNotice } from "@/lib/notice-kinds";
 import { getStudentContext } from "./student-context";
 
 export const metadata: Metadata = { title: "강좌 홈" };
-
-const NOTICES: readonly NoticeKind[] = ["auto-login", "remember-off"];
 
 // 자리표시 페이지(이슈 #8). 가드는 레이아웃과 따로 여기서도 부른다(getStudentContext 안의 requireStudentPage).
 export default async function CourseHomePage({
@@ -17,7 +16,7 @@ export default async function CourseHomePage({
   const { courseId } = await params;
   const me = await getStudentContext(courseId);
   const { notice } = await searchParams;
-  const kind = NOTICES.find((k) => k === notice);
+  const kind = parseNotice(notice);
 
   return (
     <>

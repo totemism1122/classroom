@@ -21,3 +21,16 @@ export const TOTP_LENGTH = 6;
 export function formatTotpInput(raw: string): string {
   return raw.replace(/\D+/g, "").slice(0, TOTP_LENGTH);
 }
+
+/**
+ * 자동 제출 판정(기획서 4.1). 입력이 바뀔 때마다 부른다.
+ * - 8자 미만이면 다시 "무장"한다(다음에 8자가 되면 제출할 수 있다).
+ * - 형식이 맞는 8자가 되었고 무장돼 있으면 제출하고 무장을 푼다. 실패해도 입력을 고치기(8자 미만으로 줄이기) 전에는 같은 값으로 다시 자동 제출하지 않는다:
+ *   실패 횟수가 서버 한도(ADR 0012)에 세어지므로 반복 루프를 만들지 않는다. 제출 버튼은 언제든 직접 쓸 수 있다.
+ * - 형식이 틀린 8자는 보내지 않는다(화면 안내는 codeEntryProblem).
+ */
+export function nextAutoSubmit(code: string, armed: boolean): { submit: boolean; armed: boolean } {
+  if (code.length < CODE_LENGTH) return { submit: false, armed: true };
+  if (armed && isWellFormedCode(code)) return { submit: true, armed: false };
+  return { submit: false, armed };
+}
