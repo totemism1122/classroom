@@ -172,7 +172,8 @@ describe("라우트 첫 문장 가드 (정적 검사, ADR 0010)", () => {
       .filter((f) => !ALLOWED_ROUTES.includes(f.route))
       .flatMap((f) => findViolations(f.file, readFileSync(f.file, "utf8")).map((v) => `${f.route}: ${v}`));
     expect(failures).toEqual([]);
-  });
+    // 라우트가 늘수록 TypeScript 파싱 시간이 늘어난다. 느린 환경에서 기본 5초를 넘기지 않게 한다.
+  }, 60_000);
 
   it("MFA 경로(totp·setup)는 허용 목록 없이 일반 규칙으로 검사받고, 가드는 requireMfaPending이다", () => {
     const mfaRoutes = ["api/auth/teacher/totp", "api/auth/teacher/setup/start", "api/auth/teacher/setup/finish"];

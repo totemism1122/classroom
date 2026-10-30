@@ -9,13 +9,20 @@ import { generateCode, hashCode } from "@/modules/auth/code";
 import { hashPassword } from "@/modules/auth/password";
 
 const SEED_YEAR = 2027;
-const TEACHER_EMAIL = "teacher@example.test";
+// 교사 간 격리(ADR 0014)를 손으로 확인할 수 있게 교사를 둘 둔다. 시드 안전 검사는 이 목록으로 판정한다.
+const SEED_TEACHERS = [
+  { email: "teacher@example.test", role: "owner" },
+  { email: "teacher2@example.test", role: "teacher" },
+] as const;
+const SEED_EMAILS: string[] = SEED_TEACHERS.map((t) => t.email);
 const STUDENTS_PER_COURSE = 25;
-// named=false는 출석부 확정 전 번호 슬롯만 있는 강좌(ADR 0007)
+// named=false는 출석부 확정 전 번호 슬롯만 있는 강좌(ADR 0007).
+// 두 교사가 같은 학년도·과목·학년·반(수학 1학년 1반)을 각자 연다: 교사 둘의 강좌 키가 겹쳐도 되는지(ADR 0014) 확인용이다.
 const COURSES = [
-  { classNo: 1, named: true },
-  { classNo: 2, named: true },
-  { classNo: 3, named: false },
+  { teacher: SEED_TEACHERS[0].email, classNo: 1, named: true },
+  { teacher: SEED_TEACHERS[0].email, classNo: 2, named: true },
+  { teacher: SEED_TEACHERS[0].email, classNo: 3, named: false },
+  { teacher: SEED_TEACHERS[1].email, classNo: 1, named: true },
 ];
 
 const LOCAL_HOSTS = new Set(["localhost", "127.0.0.1", "::1"]);
@@ -42,10 +49,10 @@ function assertSafeTarget() {
   if (!process.env.CODE_PEPPER) throw new Error("CODE_PEPPER가 설정되어 있지 않습니다.");
 }
 
-// 시드는 시드 교사의 데이터만 지운다. 다른 교사가 있으면 실제 데이터가 있는 DB로 보고 거부한다.
-async function assertOnlySeedTeacher(client: Pick<typeof db, "teacher">) {
-  const others = await client.teacher.count({ where: { email: { not: TEACHER_EMAIL } } });
-  if (others > 0) throw new Error(`${TEACHER_EMAIL} 외 다른 교사 ${others}명이 DB에 있어 시드를 실행하지 않습니다.`);
+// 시드는 시드 교사(SEED_EMAILS)의 데이터만 지운다. 그 밖의 교사가 있으면 실제 데이터가 있는 DB로 보고 거부한다.
+async function assertOnlySeedTeachers(client: Pick<typeof db, "teacher">) {
+  const others = await client.teacher.count({ where: { email: { notIn: SEED_EMAILS } } });
+  if (others > 0) throw new Error(`시드 교사(${SEED_EMAILS.join(", ")}) 외 다른 교사 ${others}명이 DB에 있어 시드를 실행하지 않습니다.`);
 }
 
 type IssuedCode = { code: string; codeHash: string };
@@ -72,7 +79,7 @@ async function issueCodes(count: number, taken: Set<string>): Promise<IssuedCode
 
 async function main() {
   assertSafeTarget();
-  await assertOnlySeedTeacher(db);
+  await assertOnlySeedTeachers(db);
 
   const codesPath = process.env.SEED_CODES_PATH || join(process.cwd(), ".seed-codes.json");
   const generatedPassword = process.env.SEED_TEACHER_PASSWORD ? null : randomBytes(12).toString("base64url");
@@ -90,9 +97,9 @@ async function main() {
   const issuedAt = new Date();
 
   await db.$transaction(async (tx) => {
-    await assertOnlySeedTeacher(tx); // 트랜잭션 안에서 다시 확인한다
+    await assertOnlySeedTeachers(tx); // 트랜잭션 안에서 다시 확인한다
     const previous = await tx.course.findMany({
-      where: { teacher: { email: TEACHER_EMAIL }, schoolYear: { year: SEED_YEAR } },
+      where: { teacher: { email: { in: SEED_EMAILS } }, schoolYear: { year: SEED_YEAR } },
       select: { id: true },
     });
     const courseIds = previous.map((c) => c.id);
@@ -101,20 +108,24 @@ async function main() {
     await tx.course.deleteMany({ where: { id: { in: courseIds } } });
     await tx.schoolYear.deleteMany({ where: { year: SEED_YEAR, courses: { none: {} } } });
 
-    const teacher = await tx.teacher.upsert({
-      where: { email: TEACHER_EMAIL },
-      create: { email: TEACHER_EMAIL, passwordHash, role: "owner" },
-      update: {
-        passwordHash,
-        role: "owner",
-        totpSecretEnc: null,
-        totpEnabledAt: null,
-        totpPendingSecretEnc: null,
-        mustChangePassword: false,
-        tempPasswordExpiresAt: null,
-        disabledAt: null,
-      },
-    });
+    const teachers = new Map<string, string>();
+    for (const { email, role } of SEED_TEACHERS) {
+      const teacher = await tx.teacher.upsert({
+        where: { email },
+        create: { email, passwordHash, role },
+        update: {
+          passwordHash,
+          role,
+          totpSecretEnc: null,
+          totpEnabledAt: null,
+          totpPendingSecretEnc: null,
+          mustChangePassword: false,
+          tempPasswordExpiresAt: null,
+          disabledAt: null,
+        },
+      });
+      teachers.set(email, teacher.id);
+    }
     const year = await tx.schoolYear.create({
       data: { year: SEED_YEAR, startsOn: new Date("2027-03-02"), endsOn: new Date("2028-02-29") },
     });
@@ -123,7 +134,7 @@ async function main() {
       await tx.course.create({
         data: {
           schoolYearId: year.id,
-          teacherId: teacher.id,
+          teacherId: teachers.get(def.teacher)!,
           subject: "수학",
           grade: 1,
           classNo: def.classNo,
@@ -143,6 +154,7 @@ async function main() {
   const report = {
     year: SEED_YEAR,
     courses: COURSES.map((def, index) => ({
+      teacher: def.teacher,
       subject: "수학",
       grade: 1,
       classNo: def.classNo,
@@ -156,11 +168,14 @@ async function main() {
   };
   writeFileSync(codesPath, JSON.stringify(report, null, 2), { mode: 0o600 });
 
-  console.log(`시드 완료: 학년도 ${SEED_YEAR}, 교사 1명, 강좌 ${COURSES.length}개, 학생 ${codes.length}명`);
-  console.log(`교사 ${TEACHER_EMAIL}` + (generatedPassword ? ` 비밀번호(생성됨, 이번 한 번만 표시): ${generatedPassword}` : " 비밀번호: SEED_TEACHER_PASSWORD 값"));
+  console.log(`시드 완료: 학년도 ${SEED_YEAR}, 교사 ${SEED_TEACHERS.length}명, 강좌 ${COURSES.length}개, 학생 ${codes.length}명`);
+  console.log(
+    `교사 ${SEED_EMAILS.join(", ")} (같은 비밀번호)` +
+      (generatedPassword ? ` 비밀번호(생성됨, 이번 한 번만 표시): ${generatedPassword}` : " 비밀번호: SEED_TEACHER_PASSWORD 값"),
+  );
   console.log(`코드 평문은 이 표와 ${codesPath}에만 있습니다.`);
   for (const course of report.courses) {
-    console.log(`\n수학 ${course.grade}학년 ${course.classNo}반${course.named ? "" : " (이름 없는 번호 슬롯)"}`);
+    console.log(`\n${course.teacher} 수학 ${course.grade}학년 ${course.classNo}반${course.named ? "" : " (이름 없는 번호 슬롯)"}`);
     console.log("번호  이름      코드");
     for (const s of course.students) console.log(`${String(s.number).padStart(2)}    ${(s.name ?? "-").padEnd(6)}  ${s.code}`);
   }

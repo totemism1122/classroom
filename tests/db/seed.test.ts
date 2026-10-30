@@ -13,7 +13,7 @@ const TEST_PASSWORD = "test-only-teacher-password";
 
 type SeedCodes = {
   year: number;
-  courses: { subject: string; grade: number; classNo: number; named: boolean; students: { number: number; name: string | null; code: string }[] }[];
+  courses: { teacher: string; subject: string; grade: number; classNo: number; named: boolean; students: { number: number; name: string | null; code: string }[] }[];
 };
 
 let db: PrismaClient;
@@ -49,7 +49,7 @@ beforeAll(() => {
 });
 afterAll(async () => {
   // 시드 데이터를 남기지 않는다: 시드 owner가 남으면 owner 0명을 전제로 하는 다른 db 테스트가 실행 순서에 따라 깨진다.
-  const seeded = await db.teacher.findMany({ where: { email: "teacher@example.test" }, select: { id: true } });
+  const seeded = await db.teacher.findMany({ where: { email: { in: ["teacher@example.test", "teacher2@example.test"] } }, select: { id: true } });
   const courseIds = (await db.course.findMany({ where: { teacherId: { in: seeded.map((t) => t.id) } }, select: { id: true } })).map((c) => c.id);
   await db.student.deleteMany({ where: { courseId: { in: courseIds } } });
   await db.course.deleteMany({ where: { id: { in: courseIds } } });
@@ -70,29 +70,42 @@ describe("시드", () => {
     firstStdout = result.stdout;
   });
 
-  it("교사 1명(teacher@example.test)이 Argon2id 해시로 만들어지고 TOTP는 비어 있다", async () => {
-    const teachers = await db.teacher.findMany();
-    expect(teachers).toHaveLength(1);
-    expect(teachers[0].email).toBe("teacher@example.test");
-    expect(teachers[0].passwordHash).toMatch(/^\$argon2id\$/);
-    expect(teachers[0].passwordHash).not.toContain(TEST_PASSWORD);
-    expect(teachers[0].totpSecretEnc).toBeNull();
-    expect(teachers[0].totpEnabledAt).toBeNull();
+  it("교사 2명(owner teacher@example.test, teacher teacher2@example.test)이 Argon2id 해시로 만들어지고 TOTP는 비어 있다", async () => {
+    const teachers = await db.teacher.findMany({ orderBy: { email: "asc" } });
+    expect(teachers.map((t) => [t.email, t.role])).toEqual([
+      ["teacher2@example.test", "teacher"],
+      ["teacher@example.test", "owner"],
+    ]);
+    for (const teacher of teachers) {
+      expect(teacher.passwordHash).toMatch(/^\$argon2id\$/);
+      expect(teacher.passwordHash).not.toContain(TEST_PASSWORD);
+      expect(teacher.totpSecretEnc).toBeNull();
+      expect(teacher.totpEnabledAt).toBeNull();
+    }
   });
 
-  it("가상 학년도 2027과 강좌 3개가 만들어진다", async () => {
+  it("가상 학년도 2027과 강좌 4개(교사1 3개, 교사2 1개)가 만들어지고, 두 교사가 같은 키(수학 1학년 1반)의 강좌를 각자 가진다", async () => {
     const year = await db.schoolYear.findUniqueOrThrow({ where: { year: 2027 } });
     expect(year.readOnly).toBe(false);
-    const courses = await db.course.findMany({ where: { schoolYearId: year.id }, include: { _count: { select: { students: true } } } });
-    expect(courses).toHaveLength(3);
-    expect(courses.map((c) => c._count.students)).toEqual([25, 25, 25]);
+    const courses = await db.course.findMany({
+      where: { schoolYearId: year.id },
+      include: { _count: { select: { students: true } }, teacher: { select: { email: true } } },
+      orderBy: [{ teacher: { email: "asc" } }, { classNo: "asc" }],
+    });
+    expect(courses.map((c) => [c.teacher.email, c.classNo])).toEqual([
+      ["teacher2@example.test", 1],
+      ["teacher@example.test", 1],
+      ["teacher@example.test", 2],
+      ["teacher@example.test", 3],
+    ]);
+    expect(courses.map((c) => c._count.students)).toEqual([25, 25, 25, 25]);
   });
 
-  it("이름 있는 명단 2개는 '학생01'… 형식, 이름 없는 강좌 1개는 name이 전부 null이다", async () => {
-    const courses = await db.course.findMany({ orderBy: { classNo: "asc" }, include: { students: { orderBy: { number: "asc" } } } });
+  it("이름 있는 명단 3개는 '학생01'… 형식, 이름 없는 강좌 1개는 name이 전부 null이다", async () => {
+    const courses = await db.course.findMany({ orderBy: [{ classNo: "asc" }, { teacherId: "asc" }], include: { students: { orderBy: { number: "asc" } } } });
     const named = courses.filter((c) => c.students.every((s) => s.name !== null));
     const slots = courses.filter((c) => c.students.every((s) => s.name === null));
-    expect(named).toHaveLength(2);
+    expect(named).toHaveLength(3);
     expect(slots).toHaveLength(1);
     for (const course of named) {
       expect(course.students.map((s) => s.number)).toEqual(Array.from({ length: 25 }, (_, i) => i + 1));
@@ -108,15 +121,16 @@ describe("시드", () => {
     try {
       const codes = JSON.parse(readFileSync(firstCodes(), "utf8")) as SeedCodes;
       expect(codes.year).toBe(2027);
-      expect(codes.courses).toHaveLength(3);
+      expect(codes.courses).toHaveLength(4);
+      expect(codes.courses.map((c) => c.teacher)).toEqual(["teacher@example.test", "teacher@example.test", "teacher@example.test", "teacher2@example.test"]);
       const all = codes.courses.flatMap((c) => c.students.map((s) => s.code));
-      expect(all).toHaveLength(75);
-      expect(new Set(all).size).toBe(75);
+      expect(all).toHaveLength(100);
+      expect(new Set(all).size).toBe(100);
       expect(all.every(isWellFormedCode)).toBe(true);
 
       const stored = new Set((await db.student.findMany({ select: { codeHash: true } })).map((s) => s.codeHash));
       for (const code of all.slice(0, 5)) expect(stored).toContain(await hashCode(code));
-      expect(stored.size).toBe(75);
+      expect(stored.size).toBe(100);
     } finally {
       vi.unstubAllEnvs();
     }
@@ -136,7 +150,7 @@ describe("시드", () => {
     const result = runSeed({ NODE_ENV: "development" }, secondFile);
     expect(result.status).toBe(0);
     expect(await counts()).toEqual(before);
-    expect(before).toEqual({ teachers: 1, years: 1, courses: 3, students: 75 });
+    expect(before).toEqual({ teachers: 2, years: 1, courses: 4, students: 100 });
 
     const a = JSON.parse(readFileSync(firstCodes(), "utf8")) as SeedCodes;
     const b = JSON.parse(readFileSync(secondFile, "utf8")) as SeedCodes;
@@ -149,6 +163,7 @@ describe("시드", () => {
     const result = runSeed({ NODE_ENV: "development", SEED_TEACHER_PASSWORD: "" }, join(workDir, "third.json"));
     expect(result.status).toBe(0);
     expect(result.stdout).toMatch(/teacher@example\.test/);
+    expect(result.stdout).toMatch(/teacher2@example\.test/);
     expect(result.stdout).toMatch(/비밀번호/);
   });
 
@@ -160,6 +175,19 @@ describe("시드", () => {
     expect(result.stderr).toMatch(/production/);
     expect(existsSync(file)).toBe(false);
     expect(await counts()).toEqual(before);
+  });
+
+  it("시드 교사 둘은 허용하고, 세 번째 교사(시드 목록 밖)가 있으면 거부한다 (이름이 비슷해도 SEED_EMAILS 정확 일치만 인정)", async () => {
+    const lookalike = await db.teacher.create({ data: { email: "teacher3@example.test", passwordHash: "x" } });
+    try {
+      const before = await counts();
+      const result = runSeed({ NODE_ENV: "development" }, join(workDir, "lookalike.json"));
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toMatch(/다른 교사/);
+      expect(await counts()).toEqual(before);
+    } finally {
+      await db.teacher.delete({ where: { id: lookalike.id } });
+    }
   });
 
   it("시드 교사가 아닌 교사의 2027 강좌가 있으면 거부하고 아무것도 지우지 않는다", async () => {

@@ -9,7 +9,7 @@ import { describe, expect, it } from "vitest";
 const root = join(import.meta.dirname, "..", "..");
 const BINARY_EXTENSIONS = new Set([
   ".png", ".jpg", ".jpeg", ".gif", ".webp", ".avif", ".ico", ".pdf", ".woff", ".woff2", ".ttf", ".otf", ".eot",
-  ".zip", ".gz", ".tgz", ".mp4", ".webm", ".mp3", ".wasm", ".node",
+  ".xlsx", ".zip", ".gz", ".tgz", ".mp4", ".webm", ".mp3", ".wasm", ".node",
 ]);
 
 const tracked = execFileSync("git", ["ls-files", "-z"], { cwd: root, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 })
@@ -27,5 +27,6 @@ describe("추적 중인 텍스트 파일에는 NUL 바이트가 없다", () => {
       .filter((file) => !BINARY_EXTENSIONS.has(extname(file).toLowerCase()))
       .filter((file) => readFileSync(join(root, file)).includes(0));
     expect(offenders).toEqual([]);
-  });
+    // 추적 파일 전체를 읽으므로 느린 디스크·백신이 있는 Windows에서는 기본 5초를 넘길 수 있다.
+  }, 60_000);
 });

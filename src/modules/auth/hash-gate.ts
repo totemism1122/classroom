@@ -1,4 +1,5 @@
 import { HttpError } from "@/lib/errors";
+import { HASH_CONCURRENCY, HASH_QUEUE } from "./rate-limit";
 
 /** 가득 찼을 때 클라이언트가 다시 시도할 때까지 기다릴 초 */
 export const BUSY_RETRY_AFTER_SECONDS = 2;
@@ -45,3 +46,9 @@ export function createGate(limit: number, maxWaiting: number): Gate {
     },
   };
 }
+
+/**
+ * 학생 코드 해시(Argon2id) 계산의 동시 실행 상한. 로그인과 코드 발급(courses)이 같은 인스턴스를 거쳐 CPU·메모리를 나눠 쓴다.
+ * 교사 비밀번호 해시는 password.ts의 passwordGate를 따로 쓴다.
+ */
+export const hashGate = createGate(HASH_CONCURRENCY, HASH_QUEUE);
