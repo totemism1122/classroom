@@ -8,7 +8,7 @@ services:
   app:
     build: .
     env_file: .env
-    # Argon2id(@node-rs/argon2)가 libuv 스레드 풀을 쓴다: 동시 4개 + 여유 (ADR 0012)
+    # Argon2id(@node-rs/argon2)가 libuv 스레드 풀을 쓴다: 학생·교사 해시 게이트 합 8개 + 여유 (ADR 0012)
     environment: { TZ: Asia/Seoul, UV_THREADPOOL_SIZE: "12" }
     volumes: ["files:/data/files"]
     depends_on: [db]

@@ -35,3 +35,54 @@ describe("Caddyfile 본문 크기 한도", () => {
     expect(outside).not.toContain("request_body");
   });
 });
+
+// 보안 헤더(#10). 헤더 정의는 (security_headers) snippet 하나에 두고 두 handle 블록이 import한다.
+// CSP 본문 정책은 PDF.js·KaTeX·유튜브 임베드가 들어오는 2단계에서 정한다. 그때까지는 frame-ancestors만 둔다.
+describe("Caddyfile 보안 헤더", () => {
+  const snippet = /^\(security_headers\) \{\n([\s\S]*?)\n\}$/m.exec(caddyfile)?.[1];
+  // `>이름 "값"`(응답 직전에 덮어쓰기) 또는 `이름 "값"` 형태를 { 이름: 값 }으로 푼다.
+  const headers = new Map<string, string>();
+  for (const line of (snippet ?? "").split("\n")) {
+    const m = /^\s*>?([A-Za-z][\w-]*)\s+"([^"]*)"\s*$/.exec(line);
+    if (m) headers.set(m[1].toLowerCase(), m[2]);
+  }
+
+  it("(security_headers) snippet이 있다", () => {
+    expect(snippet, "(security_headers) { header { ... } }").toBeDefined();
+    expect(snippet).toMatch(/^\s*header \{/m);
+  });
+
+  it("HSTS는 1년 + includeSubDomains", () => {
+    expect(headers.get("strict-transport-security")).toBe("max-age=31536000; includeSubDomains");
+  });
+
+  it("nosniff, Referrer-Policy, frame-ancestors를 보낸다", () => {
+    expect(headers.get("x-content-type-options")).toBe("nosniff");
+    expect(headers.get("referrer-policy")).toBe("strict-origin-when-cross-origin");
+    expect(headers.get("content-security-policy")).toContain("frame-ancestors 'none'");
+  });
+
+  it("Permissions-Policy로 쓰지 않는 기능을 끈다", () => {
+    expect(headers.get("permissions-policy")).toMatch(/camera=\(\)/);
+    expect(headers.get("permissions-policy")).toMatch(/microphone=\(\)/);
+  });
+
+  it("업스트림이 같은 헤더를 보내도 한 번만 나가도록 응답 직전에 덮어쓴다(> 접두사)", () => {
+    const deferred = (snippet ?? "").split("\n").filter((l) => /^\s*[A-Za-z]/.test(l) && !/^\s*header \{/.test(l));
+    expect(deferred, "접두사 없는 헤더 줄").toEqual([]);
+  });
+
+  it("Server 헤더를 지운다", () => {
+    expect(snippet).toMatch(/^\s*-Server\s*$/m);
+  });
+
+  it("두 handle 블록 모두 snippet을 import한다", () => {
+    const blocks = handleBlocks(caddyfile.replace(/request_body \{ ([^}]*) \}/g, "request_body $1"));
+    expect(blocks.map((b) => b.matcher).sort()).toEqual(["(default)", "/api/auth/*"]);
+    for (const block of blocks) expect(block.body, `handle ${block.matcher}`).toMatch(/^\s*import security_headers\s*$/m);
+  });
+
+  it("snippet은 사이트 블록 밖에 한 번만 정의된다", () => {
+    expect(caddyfile.match(/^\(security_headers\)/gm)).toHaveLength(1);
+  });
+});
