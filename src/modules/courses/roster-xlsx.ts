@@ -1,5 +1,6 @@
 import ExcelJS from "exceljs";
 import { HttpError } from "@/lib/errors";
+import { assertSafeXlsx } from "@/lib/xlsx-guard";
 import type { RawRosterLine } from "./roster-parse";
 
 // xlsx 명단 읽기. 첫 시트의 A열(번호)·B열(이름)만 쓴다. 수식·서식·다른 시트는 무시한다.
@@ -10,6 +11,7 @@ export const MAX_XLSX_ROWS = 1000;
 const invalid = (message: string) => new HttpError(400, message, "invalid_request");
 
 export async function readXlsxLines(bytes: Uint8Array): Promise<RawRosterLine[]> {
+  await assertSafeXlsx(bytes); // 압축 폭탄 방지: ExcelJS가 항목을 메모리에 풀기 전에 실제 풀린 크기를 센다
   const workbook = new ExcelJS.Workbook();
   try {
     // ExcelJS의 d.ts는 옛 Buffer 타입을 요구한다. 런타임에는 Node Buffer면 충분하다.

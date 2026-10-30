@@ -83,6 +83,11 @@ export function parseRosterLines(lines: RawRosterLine[]): ParsedRoster {
       issues.push({ line, message: "번호와 이름 두 열이 필요합니다." });
       continue;
     }
+    // 3번째 이후 칸에 내용이 있으면 이름 속 쉼표·탭이거나 열이 하나 더 있는 파일이다. 조용히 버리지 않고 알린다.
+    if (cells.slice(2).some((c) => c.trim() !== "")) {
+      issues.push({ line, message: "번호와 이름 두 칸만 있어야 합니다. 칸이 더 있습니다(이름 안에 쉼표나 탭이 있는지 확인하세요)." });
+      continue;
+    }
     if (!NUMBER_SHAPE.test(numberCell)) {
       issues.push({ line, message: "번호가 숫자가 아닙니다." });
       continue;

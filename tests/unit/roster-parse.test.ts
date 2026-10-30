@@ -85,6 +85,14 @@ describe("붙여넣기 명단 파서", () => {
     expect(issues.some((i) => /줄까지만/.test(i.message))).toBe(true);
   });
 
+  it("칸이 3개 이상이고 3번째 이후에 내용이 있으면 오류로 알린다 (끝의 빈 칸은 허용)", () => {
+    const text = ['1,"김, 가"', "2\t이도윤\t", "3\t박서연\t메모", "4,최지우,,"].join("\n");
+    const { rows, issues } = parseRosterText(text);
+    expect(rows.map((r) => r.number)).toEqual([2, 4]);
+    expect(issues.map((i) => i.line)).toEqual([1, 3]);
+    expect(JSON.stringify(issues)).not.toMatch(/김|박서연/);
+  });
+
   it("빈 입력은 행도 오류도 없다 (호출하는 쪽이 빈 명단을 거절한다)", () => {
     expect(parseRosterText("")).toEqual({ rows: [], issues: [] });
     expect(parseRosterText("\n \n")).toEqual({ rows: [], issues: [] });

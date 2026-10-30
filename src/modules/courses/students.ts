@@ -6,7 +6,7 @@ import { record } from "@/modules/audit";
 import { revokeAllRememberForStudent } from "@/modules/auth/remember";
 import { revokeAllForStudent } from "@/modules/auth/session";
 import { isCodeHashConflict, withNewCodes } from "./codes";
-import { assertWritable, loadOwnCourse, lockCourse } from "./scope";
+import { assertWritable, loadOwnCourse, lockCourse, lockStudent } from "./scope";
 
 // 학생(명단 행) 서비스. 모든 함수는 teacherId·courseId로 강좌 소유를 다시 확인하고(loadOwnCourse), 학생 조회에는 courseId 조건을 건다.
 // 평문 코드는 발급·재발급 반환값에만 있다. audit meta에는 번호·개수만 싣고 이름·코드는 싣지 않는다(개인정보·비밀).
@@ -60,23 +60,28 @@ export async function createStudent(
 
 export type StudentPatch = { name?: string | null; number?: number; status?: StudentStatus };
 
+/** 읽기 전용 학년도에서 허용하는 변경은 비활성화뿐이다(코드가 유출됐을 때 끊을 수단). 다시 활성화하거나 이름·번호를 바꾸는 것은 막는다. */
+const isDeactivationOnly = (patch: StudentPatch) => Object.keys(patch).length === 1 && patch.status === "inactive";
+
 /**
  * 이름·번호·상태 변경. 코드는 바뀌지 않는다. inactive로 바꾸면 그 학생의 세션·remember를 같은 트랜잭션에서 모두 폐기한다
  * (로그인은 막혀 있지만 이미 발급된 세션·토큰이 남아 있으면 안 된다).
+ * 잠금 순서: 강좌(번호를 바꿀 때) → 학생 행 → remember 토큰 → 세션 → 학생 UPDATE. 학생 행을 먼저 잠가야 진행 중인 로그인과 직렬화된다.
  */
 export async function updateStudent(teacherId: string, courseId: string, studentId: string, patch: StudentPatch, at: Date): Promise<StudentView> {
-  assertWritable(await loadOwnCourse(teacherId, courseId));
+  const course = await loadOwnCourse(teacherId, courseId);
+  if (!isDeactivationOnly(patch)) assertWritable(course);
   try {
     return await db.$transaction(async (tx) => {
-      const before = await tx.student.findFirst({ where: { id: studentId, courseId }, select: { number: true } });
-      if (!before) throw notFound();
-      const { count } = await tx.student.updateMany({ where: { id: studentId, courseId }, data: patch });
-      if (count !== 1) throw notFound();
-      const row = await tx.student.findFirstOrThrow({ where: { id: studentId, courseId }, select: VIEW });
+      if (patch.number !== undefined) await lockCourse(tx, courseId);
+      if (!(await lockStudent(tx, courseId, studentId))) throw notFound();
+      const before = await tx.student.findFirstOrThrow({ where: { id: studentId, courseId }, select: { number: true } });
       if (patch.status === "inactive") {
-        await revokeAllForStudent(studentId, at, tx);
         await revokeAllRememberForStudent(studentId, at, tx);
+        await revokeAllForStudent(studentId, at, tx);
       }
+      await tx.student.updateMany({ where: { id: studentId, courseId }, data: patch });
+      const row = await tx.student.findFirstOrThrow({ where: { id: studentId, courseId }, select: VIEW });
       await record(
         {
           actorType: "teacher",
@@ -97,25 +102,6 @@ export async function updateStudent(teacherId: string, courseId: string, student
     });
   } catch (error) {
     if (isNumberConflict(error)) throw numberTaken();
-    throw error;
-  }
-}
-
-/** 학생 행 삭제(세션·remember는 함께 지워진다). 이후 단계에서 이 학생을 참조하는 자료가 생기면 RESTRICT로 409가 된다. */
-export async function deleteStudent(teacherId: string, courseId: string, studentId: string): Promise<void> {
-  assertWritable(await loadOwnCourse(teacherId, courseId));
-  try {
-    await db.$transaction(async (tx) => {
-      const found = await tx.student.findFirst({ where: { id: studentId, courseId }, select: { number: true } });
-      if (!found) throw notFound();
-      const { count } = await tx.student.deleteMany({ where: { id: studentId, courseId } });
-      if (count !== 1) throw notFound();
-      await record({ actorType: "teacher", actorId: teacherId, courseId, action: "student.delete", target: studentId, meta: { number: found.number } }, tx);
-    });
-  } catch (error) {
-    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2003") {
-      throw new HttpError(409, "이 학생의 기록이 있어 삭제할 수 없습니다. 상태를 비활성으로 바꿔 주세요.", "has_records");
-    }
     throw error;
   }
 }
@@ -158,15 +144,18 @@ export async function issueSlots(teacherId: string, courseId: string, count: num
 /**
  * 코드 재발급: 새 코드 + 그 학생의 세션·remember 전부 폐기 + audit를 한 트랜잭션으로 처리한다.
  * 구 코드는 즉시 로그인할 수 없고(code_hash 교체), 구 세션은 401, remember는 401이 된다.
+ * 읽기 전용 학년도에서도 된다(코드가 유출됐을 때 끊을 수단).
+ * 잠금 순서: 학생 행 → remember 토큰 → 세션 → 학생 UPDATE(ADR 0013의 "토큰 먼저"). 학생 행을 가장 먼저 잠가야, 구 코드로 조회한 뒤 트랜잭션을 여는
+ * 로그인이 폐기 뒤에 새 세션·remember를 만들 수 없다(로그인도 첫 문장에서 같은 행을 잠그고 code_hash를 다시 확인한다).
  */
 export async function reissueCode(teacherId: string, courseId: string, studentId: string, at: Date): Promise<IssuedStudent> {
-  assertWritable(await loadOwnCourse(teacherId, courseId));
+  await loadOwnCourse(teacherId, courseId);
   return withNewCodes(1, ([issued]) =>
     db.$transaction(async (tx) => {
-      const { count } = await tx.student.updateMany({ where: { id: studentId, courseId }, data: { codeHash: issued.codeHash, codeIssuedAt: at } });
-      if (count !== 1) throw notFound();
-      await revokeAllForStudent(studentId, at, tx);
+      if (!(await lockStudent(tx, courseId, studentId))) throw notFound();
       await revokeAllRememberForStudent(studentId, at, tx);
+      await revokeAllForStudent(studentId, at, tx);
+      await tx.student.updateMany({ where: { id: studentId, courseId }, data: { codeHash: issued.codeHash, codeIssuedAt: at } });
       const row = await tx.student.findFirstOrThrow({ where: { id: studentId, courseId }, select: VIEW });
       await record({ actorType: "teacher", actorId: teacherId, courseId, action: "student.code_reissue", target: studentId, meta: { number: row.number } }, tx);
       return { student: toStudentView(row), code: issued.code };
@@ -179,6 +168,7 @@ export async function reissueCode(teacherId: string, courseId: string, studentId
  * 이동하면 그 학생의 세션·remember를 모두 폐기한다: 세션은 학생 id에 묶여 있어 기술적으로는 계속 유효하지만,
  * 학생이 보던 강좌가 바뀌었고 remember는 강좌별 ON/OFF 설정(ADR 0013)이 다른 강좌로 옮겨 가면 의미가 달라지므로
  * 새 강좌의 조건으로 다시 로그인하게 하는 편이 안전하다.
+ * 잠금 순서: 두 강좌(id 순서) → 학생 행 → remember 토큰 → 세션 → 학생 UPDATE.
  */
 export async function moveStudent(teacherId: string, courseId: string, studentId: string, targetCourseId: string, at: Date): Promise<StudentView> {
   assertWritable(await loadOwnCourse(teacherId, courseId));
@@ -186,10 +176,11 @@ export async function moveStudent(teacherId: string, courseId: string, studentId
   assertWritable(await loadOwnCourse(teacherId, targetCourseId));
   try {
     return await db.$transaction(async (tx) => {
-      const { count } = await tx.student.updateMany({ where: { id: studentId, courseId }, data: { courseId: targetCourseId } });
-      if (count !== 1) throw notFound();
-      await revokeAllForStudent(studentId, at, tx);
+      await lockCourse(tx, courseId, targetCourseId);
+      if (!(await lockStudent(tx, courseId, studentId))) throw notFound();
       await revokeAllRememberForStudent(studentId, at, tx);
+      await revokeAllForStudent(studentId, at, tx);
+      await tx.student.updateMany({ where: { id: studentId, courseId }, data: { courseId: targetCourseId } });
       const row = await tx.student.findFirstOrThrow({ where: { id: studentId, courseId: targetCourseId }, select: VIEW });
       await record(
         { actorType: "teacher", actorId: teacherId, courseId, action: "student.move", target: studentId, meta: { number: row.number, fromCourseId: courseId, toCourseId: targetCourseId } },

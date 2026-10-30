@@ -24,7 +24,8 @@ import { createSession, revokeSession, type CreatedSession } from "./session";
 // 학생 코드 로그인의 본체 (ADR 0012). HTTP 처리(Origin·본문·쿠키)는 app/api/auth/student/route.ts가 맡는다.
 // 순서: 잠금 확인 → 형식 검사 → Argon2id 해시(동시 실행 상한) → code_hash 조회 → active 학생만 성공.
 
-const hashGate = createGate(HASH_CONCURRENCY, HASH_QUEUE);
+// 코드 해시 계산의 동시 실행 상한. 코드 발급(courses)도 같은 게이트를 거쳐 로그인과 CPU·메모리를 나눠 쓴다.
+export const hashGate = createGate(HASH_CONCURRENCY, HASH_QUEUE);
 
 export type StudentLoginInput = {
   /** 사용자가 입력한 그대로. 어디에도 저장·기록하지 않는다. */
@@ -105,7 +106,13 @@ export async function loginStudent(input: StudentLoginInput): Promise<StudentLog
 
   // 세션 발급·폐기·감사·알림은 한 트랜잭션이다. 어느 하나가 실패하면 쿠키를 못 받은 활성 세션이 남지 않도록 모두 되돌린다.
   // 잠금 순서: remember 토큰 행을 세션 행보다 먼저 잠근다. 도난 처리(토큰 → 세션)와 교차 대기하지 않게 하는 순서다(ADR 0013 '잠금').
-  const { session, trustDevice, remember } = await db.$transaction(async (tx) => {
+  const committed = await db.$transaction(async (tx) => {
+    // 첫 문장: 조회 뒤에 재발급·비활성화가 커밋됐을 수 있으므로 학생 행을 code_hash·status로 다시 확인하며 잠근다.
+    // 진행 중인 재발급(학생 행 UPDATE)이 있으면 여기서 기다렸다가 커밋 뒤의 값으로 다시 판정하므로, 구 코드로는 행이 없다.
+    // 재발급·비활성화도 학생 행을 가장 먼저 잠그므로, 그 뒤에 만들어진 세션·remember는 폐기 트랜잭션이 함께 본다(7절 "재발급 후 구 코드 불가").
+    const [stillValid] = await tx.$queryRaw<{ id: string }[]>`
+      SELECT id FROM students WHERE id = ${student.id}::uuid AND code_hash = ${codeHash} AND status = 'active' FOR NO KEY UPDATE`;
+    if (!stillValid) return null;
     // 이 기기에 남아 있던 remember(다른 학생 것이든 같은 학생 것이든)는 새로 발급하든 아니든 폐기한다.
     // 먼저 폐기해야 같은 기기의 재로그인이 3기기 슬롯을 더 차지하지 않는다.
     if (input.previousRememberCookie) await revokeRememberByCookie(input.previousRememberCookie, at, tx);
@@ -140,6 +147,8 @@ export async function loginStudent(input: StudentLoginInput): Promise<StudentLog
     }
     return { session: created, trustDevice: trust, remember };
   });
+  if (!committed) return fail(); // 조회와 트랜잭션 사이에 코드가 바뀌었거나 비활성화됐다: 일반 실패와 같다
+  const { session, trustDevice, remember } = committed;
 
   // 성공한 기기의 실패 기록은 커밋된 뒤에 지운다. 지우기에 실패해도 로그인은 이미 끝났으므로 남은 기록은 만료로 사라진다.
   if (input.did) {

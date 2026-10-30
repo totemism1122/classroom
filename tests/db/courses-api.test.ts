@@ -2,7 +2,8 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { GET as courseGet, PATCH as coursePatch, DELETE as courseDelete } from "@/app/api/admin/courses/[courseId]/route";
-import { PATCH as studentPatch, DELETE as studentDelete } from "@/app/api/admin/courses/[courseId]/students/[id]/route";
+import { PATCH as studentPatch } from "@/app/api/admin/courses/[courseId]/students/[id]/route";
+import * as studentRoute from "@/app/api/admin/courses/[courseId]/students/[id]/route";
 import { POST as moveRoute } from "@/app/api/admin/courses/[courseId]/students/[id]/move/route";
 import { POST as reissueRoute } from "@/app/api/admin/courses/[courseId]/students/[id]/reissue/route";
 import { POST as rosterRoute } from "@/app/api/admin/courses/[courseId]/students/roster/route";
@@ -16,6 +17,10 @@ import { POST as studentLogin } from "@/app/api/auth/student/route";
 import { GET as me } from "@/app/api/me/route";
 import { db } from "@/lib/db";
 import * as audit from "@/modules/audit";
+import { deleteCourse, getCourse, updateCourse } from "@/modules/courses/courses";
+import { applyRoster, previewRoster } from "@/modules/courses/roster";
+import { parseRosterText } from "@/modules/courses/roster-parse";
+import { createStudent, issueSlots, listStudents, moveStudent, reissueCode, updateStudent } from "@/modules/courses/students";
 import { generateCode, hashCode, isWellFormedCode } from "@/modules/auth/code";
 import { createSession } from "@/modules/auth/session";
 import { TEST_CODE_PEPPER, TEST_SESSION_SECRET } from "../support/test-secrets";
@@ -624,17 +629,6 @@ describe("재발급·이동·상태 변경", () => {
     expect((await meAs(s.session)).status).toBe(200); // 이름·번호 변경은 세션을 끊지 않는다
   });
 
-  it("삭제: 학생 행과 세션·remember가 사라지고 audit에는 번호만 남는다", async () => {
-    const s = await loggedInStudent();
-    const res = await call(studentDelete, "DELETE", `${base(s.courseId)}/${s.id}`, { as: sA, params: { courseId: s.courseId, id: s.id } });
-    expect(res.status).toBe(204);
-    expect(await db.student.count({ where: { id: s.id } })).toBe(0);
-    expect(await db.session.count({ where: { studentId: s.id } })).toBe(0);
-    const [log] = await db.auditLog.findMany({ where: { action: "student.delete" } });
-    expect(log.meta).toEqual({ number: 1 });
-    expect((await call(studentDelete, "DELETE", `${base(s.courseId)}/${s.id}`, { as: sA, params: { courseId: s.courseId, id: s.id } })).status).toBe(404);
-  });
-
   it("학생 한 명 추가: 번호 중복 409, 이름은 생략 가능, 목록에는 코드 정보가 없다", async () => {
     const make = (body: unknown) => call(studentsCreate, "POST", base(cA1.id), { as: sA, body, params: { courseId: cA1.id } });
     const created = await make({ number: 4 });
@@ -662,7 +656,6 @@ describe("교사 간 격리와 가드", () => {
     { name: "명단 반영", handler: rosterRoute, method: "POST", path: (c) => `${base(c)}/roster`, params: (c) => ({ courseId: c }), body: () => ({ text: "1\t침입" }), query: "?mode=apply" },
     { name: "학생 수정", student: true, handler: studentPatch, method: "PATCH", path: (c, s) => `${base(c)}/${s}`, params: (c, s) => ({ courseId: c, id: s }), body: () => ({ name: "침입" }) },
     { name: "학생 상태 변경", student: true, handler: studentPatch, method: "PATCH", path: (c, s) => `${base(c)}/${s}`, params: (c, s) => ({ courseId: c, id: s }), body: () => ({ status: "inactive" }) },
-    { name: "학생 삭제", student: true, handler: studentDelete, method: "DELETE", path: (c, s) => `${base(c)}/${s}`, params: (c, s) => ({ courseId: c, id: s }) },
     { name: "재발급", student: true, handler: reissueRoute, method: "POST", path: (c, s) => `${base(c)}/${s}/reissue`, params: (c, s) => ({ courseId: c, id: s }) },
     { name: "이동", student: true, handler: moveRoute, method: "POST", path: (c, s) => `${base(c)}/${s}/move`, params: (c, s) => ({ courseId: c, id: s }), body: (target) => ({ targetCourseId: target }) },
   ];
@@ -751,5 +744,83 @@ describe("교사 간 격리와 가드", () => {
     }
     expect(await db.student.count({ where: { courseId: cA1.id } })).toBe(3);
     expect(await db.course.count({ where: { id: cA1.id } })).toBe(1);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+describe("읽기 전용 학년도: 폐기성 작업만 허용", () => {
+  it("비활성화와 재발급은 되고, 이름 변경·재활성화·이동·명단 반영은 409", async () => {
+    const issued = await slots(cA1.id, 2);
+    const [s1, s2] = await db.student.findMany({ where: { courseId: cA1.id }, orderBy: { number: "asc" } });
+    await db.schoolYear.update({ where: { id: year.id }, data: { readOnly: true } });
+
+    const patch = (id: string, body: unknown) => call(studentPatch, "PATCH", `${base(cA1.id)}/${id}`, { as: sA, body, params: { courseId: cA1.id, id } });
+    const reissue = await call(reissueRoute, "POST", `${base(cA1.id)}/${s1.id}/reissue`, { as: sA, params: { courseId: cA1.id, id: s1.id } });
+    expect(reissue.status).toBe(200);
+    expect((await json<Issued>(reissue)).code).not.toBe(issued.created[0].code);
+    expect((await patch(s2.id, { status: "inactive" })).status).toBe(200);
+
+    expect((await patch(s2.id, { status: "active" })).status).toBe(409);
+    expect((await patch(s1.id, { name: "새이름" })).status).toBe(409);
+    expect((await patch(s1.id, { status: "inactive", name: "새이름" })).status).toBe(409);
+    expect((await patch(s1.id, { number: 9 })).status).toBe(409);
+    const move = await call(moveRoute, "POST", `${base(cA1.id)}/${s1.id}/move`, { as: sA, body: { targetCourseId: cA2.id }, params: { courseId: cA1.id, id: s1.id } });
+    expect(move.status).toBe(409);
+    const roster = await call(rosterRoute, "POST", `${base(cA1.id)}/roster`, { as: sA, body: { text: "1\t가" }, params: { courseId: cA1.id }, query: "?mode=apply" });
+    expect(roster.status).toBe(409);
+    expect(await db.student.findUniqueOrThrow({ where: { id: s2.id } })).toMatchObject({ status: "inactive", name: null });
+  });
+});
+
+describe("학생 하드 삭제는 없다 (ADR 0009)", () => {
+  it("학생 라우트에 DELETE 핸들러가 없다", () => {
+    expect("DELETE" in studentRoute).toBe(false);
+  });
+});
+
+// 라우트의 가드와 서비스의 소유 검사가 서로 가리지 않도록, 가드를 거치지 않고 서비스를 직접 부른다.
+describe("서비스 직접 호출: 남의 teacherId는 가드 없이도 403", () => {
+  const forbidden = async (promise: Promise<unknown>) => {
+    const error = await promise.then(() => undefined, (e: unknown) => e);
+    expect(error, "거부되어야 한다").toBeDefined();
+    expect((error as { status?: number }).status).toBe(403);
+  };
+
+  it("교사 B의 id로 교사 A의 강좌·명단·학생을 다루는 모든 서비스 함수가 403", async () => {
+    await slots(cA1.id, 2);
+    const [student] = await db.student.findMany({ where: { courseId: cA1.id }, orderBy: { number: "asc" } });
+    const before = JSON.stringify(await db.student.findMany({ orderBy: [{ courseId: "asc" }, { number: "asc" }] }));
+    const at = new Date();
+    const parsed = parseRosterText("1\t침입");
+
+    await forbidden(getCourse(tB.id, cA1.id));
+    await forbidden(updateCourse(tB.id, cA1.id, { subject: "해킹" }));
+    await forbidden(deleteCourse(tB.id, cA1.id));
+    await forbidden(listStudents(tB.id, cA1.id));
+    await forbidden(createStudent(tB.id, cA1.id, { number: 30, name: null }, at));
+    await forbidden(issueSlots(tB.id, cA1.id, 10, at));
+    await forbidden(previewRoster(tB.id, cA1.id, parsed));
+    await forbidden(applyRoster(tB.id, cA1.id, parsed, at));
+    await forbidden(updateStudent(tB.id, cA1.id, student.id, { status: "inactive" }, at));
+    await forbidden(reissueCode(tB.id, cA1.id, student.id, at));
+    await forbidden(moveStudent(tB.id, cA1.id, student.id, cB1.id, at));
+    expect(JSON.stringify(await db.student.findMany({ orderBy: [{ courseId: "asc" }, { number: "asc" }] }))).toBe(before);
+    expect(await db.auditLog.count({ where: { actorId: tB.id } })).toBe(0);
+  });
+
+  it("내 강좌 경로에 남의 학생 id를 넣으면 404, 이동 대상이 남의 강좌면 403 (서비스 직접)", async () => {
+    await slots(cA1.id, 1);
+    await slots(cB1.id, 1, sB);
+    const [mine] = await db.student.findMany({ where: { courseId: cA1.id } });
+    const [theirs] = await db.student.findMany({ where: { courseId: cB1.id } });
+    const at = new Date();
+    const notFound = async (promise: Promise<unknown>) => expect(((await promise.then(() => undefined, (e: unknown) => e)) as { status?: number }).status).toBe(404);
+
+    await notFound(reissueCode(tA.id, cA1.id, theirs.id, at));
+    await notFound(updateStudent(tA.id, cA1.id, theirs.id, { status: "inactive" }, at));
+    await notFound(moveStudent(tA.id, cA1.id, theirs.id, cA2.id, at));
+    await forbidden(moveStudent(tA.id, cA1.id, mine.id, cB1.id, at));
+    expect(await db.student.findUniqueOrThrow({ where: { id: theirs.id } })).toMatchObject({ courseId: cB1.id, status: "active" });
+    expect(await db.student.findUniqueOrThrow({ where: { id: mine.id } })).toMatchObject({ courseId: cA1.id });
   });
 });

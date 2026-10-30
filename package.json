@@ -41,6 +41,7 @@
     "@prisma/adapter-pg": "7.10.1",
     "@prisma/client": "7.10.1",
     "exceljs": "4.4.0",
+    "jszip": "3.10.2",
     "next": "^16.4.3",
     "otplib": "13.5.0",
     "pg-boss": "^12.38.0",

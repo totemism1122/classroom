@@ -1,12 +1,13 @@
 import { Prisma } from "@/generated/prisma/client";
 import { db } from "@/lib/db";
 import { generateCode, hashCode } from "@/modules/auth/code";
+import { hashGate } from "@/modules/auth/student-login";
 
 // 학생 코드 발급 도구. 평문 코드는 이 모듈의 반환값에만 있고 호출한 서비스가 응답으로만 돌려준다(DB·audit·로그에 남기지 않는다).
 
 export type IssuedCode = { code: string; codeHash: string };
 
-/** Argon2id 1회가 19MiB를 쓰므로(ADR 0008) 한꺼번에 계산하는 수를 제한한다. */
+/** Argon2id 1회가 19MiB를 쓰므로(ADR 0008) 한꺼번에 계산하는 수를 제한한다(로그인과 공유하는 hashGate가 전체 상한을 맡는다). */
 const HASH_BATCH = 4;
 const MAX_ATTEMPTS = 5;
 
@@ -24,7 +25,8 @@ export async function issueCodes(count: number): Promise<IssuedCode[]> {
       const batch = await Promise.all(
         Array.from({ length: Math.min(HASH_BATCH, need - done) }, async () => {
           const code = generateCode();
-          return { code, codeHash: await hashCode(code) };
+          // 로그인과 같은 동시 실행 상한을 거친다(발급이 로그인 CPU·메모리를 독점하지 않게)
+          return { code, codeHash: await hashGate.run(() => hashCode(code)) };
         }),
       );
       candidates.push(...batch);
