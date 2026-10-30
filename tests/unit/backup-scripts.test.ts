@@ -13,7 +13,9 @@ const root = join(import.meta.dirname, "..", "..");
 const bash = findBash();
 // Windows의 Git bash는 프로세스 생성이 느려 흐름 검사가 70초 넘게 걸리고 다른 테스트를 지연시킨다. 로컬 Windows에서는
 // RUN_SHELL_TESTS=1일 때만 돌린다(Linux·CI는 항상). 문법 검사(bash -n)는 어디서나 돌린다.
-const flowBash = process.platform === "win32" && !process.env.RUN_SHELL_TESTS ? undefined : bash;
+// tty를 붙이는 시험에는 util-linux의 script가 필요하다(Windows에는 없다).
+const hasScript = process.platform !== "win32" && spawnSync("script", ["--version"]).status === 0;
+const flowBash =process.platform === "win32" && !process.env.RUN_SHELL_TESTS ? undefined : bash;
 
 // cron이 ./scripts/backup.sh로 부르므로 git이 실행 비트(100755)를 가지고 있어야 한다. Windows에서는 파일 시스템으로 알 수 없어 인덱스를 본다.
 describe("셸 스크립트 실행 권한", { timeout: 30_000 }, () => {
@@ -70,6 +72,8 @@ if [ "\${FAKE_DUMP_FAIL:-0}" = 1 ]; then echo "boom" >&2; exit 3; fi`,
     shim(
       "docker",
       `echo "docker $*" >> "$SHIM_LOG"
+# 진짜 docker compose exec/run -T는 stdin을 읽는다. stdin이 터미널이면 백그라운드 작업이 SIGTTIN으로 멈추므로 실패시킨다.
+if [ -t 0 ]; then echo "docker: stdin is a tty" >&2; exit 9; fi
 case "$*" in
   *"ps --status running"*) if [ "\${FAKE_APP_RUNNING:-0}" = 1 ]; then echo abc123; fi ;;
   *printf*) printf classroom ;;
@@ -170,6 +174,29 @@ esac`,
       const calls = logged();
       expect(calls).toMatch(/docker compose exec -T db sh -c exec pg_dump .*-Fc/);
       expect(calls).toContain("docker compose run --rm -T --no-deps app tar -C /data/files -cf - .");
+      expect(backups().map((n) => n.split("-")[0])).toEqual(["db", "files"]);
+    });
+
+    // ssh -t 등 터미널에서 직접 실행하는 경로(deploy-checklist 4절 5번). set -m 아래의 백그라운드 파이프라인은 stdin이
+    // 자동으로 /dev/null이 되지 않아, tty를 읽는 docker compose exec/run -T가 SIGTTIN으로 멈춘다. util-linux의 script로 tty를 붙인다.
+    it.skipIf(!hasScript)("터미널(tty)에서 docker 모드로 실행해도 docker에는 tty가 stdin으로 넘어가지 않는다", () => {
+      const result = spawnSync("script", ["-qec", "bash scripts/backup.sh", "/dev/null"], {
+        cwd: root,
+        encoding: "utf8",
+        input: "",
+        timeout: 30_000,
+        env: {
+          ...process.env,
+          PATH: [posix(shims), process.env.PATH ?? ""].join(delimiter),
+          BACKUP_AGE_RECIPIENT: recipient,
+          BACKUP_OFFSITE_HOOK: "",
+          BACKUP_MODE: "docker",
+          BACKUP_DIR: posix(join(dir, "bk")),
+          SHIM_LOG: posix(log),
+          SHIM_OUT: posix(out),
+        },
+      });
+      expect(result.status, `${result.stdout}${result.stderr}`).toBe(0);
       expect(backups().map((n) => n.split("-")[0])).toEqual(["db", "files"]);
     });
 
@@ -390,7 +417,8 @@ esac`,
 
 // 로컬(Windows 등)에서 bash가 없으면 위 검사를 건너뛰지만, CI에서는 조용히 건너뛰지 않는다.
 describe("셸 스크립트 검사 환경", () => {
-  it.skipIf(!process.env.CI)("CI에는 bash가 있다", () => {
+  it.skipIf(!process.env.CI)("CI에는 bash와 script(tty 시험용)가 있다", () => {
     expect(bash, "bash를 찾을 수 없습니다").toBeDefined();
+    expect(hasScript, "util-linux script를 찾을 수 없습니다").toBe(true);
   });
 });
