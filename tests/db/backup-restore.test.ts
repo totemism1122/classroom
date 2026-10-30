@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PrismaPg } from "@prisma/adapter-pg";
@@ -117,6 +117,7 @@ describe.skipIf(unavailable.length > 0)("backup.sh · restore.sh (age, pg_dump �
       BACKUP_DATABASE_URL: srcUrl,
       BACKUP_FILES_DIR: posix(filesDir),
       BACKUP_DIR: backupDir,
+      BACKUP_OFFSITE_HOOK: "",
     });
     expect(made.status, made.stderr).toBe(0);
     const names = readdirSync(join(work, "backups")).sort();
@@ -140,6 +141,25 @@ describe.skipIf(unavailable.length > 0)("backup.sh · restore.sh (age, pg_dump �
       expect(text).not.toContain("CREATE TABLE");
       expect(text).not.toContain("teacher@example.test");
     }
+  });
+
+  it("files 백업 암호문에 원본 파일 이름·내용 바이트가 들어 있지 않다", () => {
+    const bytes = readFileSync(filesBackup);
+    expect(bytes.includes(Buffer.from("학생 업로드 파일"))).toBe(false);
+    expect(bytes.includes(Buffer.from("풀이사진.txt"))).toBe(false);
+  });
+
+  it.skipIf(process.platform === "win32")("백업 파일 권한은 소유자만 읽고 쓰는 600이다", () => {
+    for (const file of [dbBackup, filesBackup]) expect(statSync(file).mode & 0o777, file).toBe(0o600);
+  });
+
+  it("잘린 암호문으로 복원하면 실패하고 대상 DB는 건드리지 않는다", async () => {
+    const bytes = readFileSync(dbBackup);
+    const truncated = posix(join(work, "truncated.dump.age"));
+    writeFileSync(truncated, bytes.subarray(0, Math.floor(bytes.length / 2)));
+    const result = restore(["--yes", "--identity", identity, truncated]);
+    expect(result.status).not.toBe(0);
+    expect(await rowCounts(clientFor(dstUrl))).toEqual({});
   });
 
   it("비밀키가 없거나 다른 키로는 열리지 않고, 맞는 비밀키로는 pg_dump 형식 평문이 나온다", () => {

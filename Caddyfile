@@ -1,10 +1,11 @@
 # 보안 헤더. 아래 두 handle 블록이 모두 가져다 쓴다(handle은 배타적이라 사이트 전체에 한 번에 걸 수 없는 경로가 생기지 않도록 각 블록에서 import).
 # > 접두사는 응답을 다 쓰기 직전에 값을 덮어쓴다. upstream(Next.js)이 같은 헤더를 보내도 한 번만 나가고, 앱이 값을 바꿀 수 없다.
+# HSTS는 개통 초기에 하루(86400)로 시작한다. 서버 점검이 끝나면 1년(31536000)으로 올린다(docs/deploy-checklist.md).
 # Content-Security-Policy는 지금 frame-ancestors(클릭재킹 방지)만 둔다. 본문 정책(script-src, style-src, img-src, frame-src 등)은
 # PDF.js·KaTeX·유튜브 임베드(youtube-nocookie)가 들어오는 2단계에서 그 자원을 보고 정한다. 그때 이 줄을 확장한다.
 (security_headers) {
   header {
-    >Strict-Transport-Security "max-age=31536000; includeSubDomains"
+    >Strict-Transport-Security "max-age=86400; includeSubDomains"
     >X-Content-Type-Options "nosniff"
     >Referrer-Policy "strict-origin-when-cross-origin"
     >Content-Security-Policy "frame-ancestors 'none'"
@@ -20,13 +21,17 @@
   # 로그인 계열은 본문이 한 줄이다. 업로드 한도(2GB)를 받지 않는다. handle 블록은 서로 배타적이라 순서와 무관하게 하나만 적용된다.
   handle /api/auth/* {
     import security_headers
-    request_body { max_size 8KB }
+    request_body {
+      max_size 8KB
+    }
     reverse_proxy app:3000
   }
 
   handle {
     import security_headers
-    request_body { max_size 2GB }
+    request_body {
+      max_size 2GB
+    }
     reverse_proxy app:3000
   }
 }

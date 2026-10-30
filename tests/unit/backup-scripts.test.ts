@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
@@ -15,7 +15,15 @@ const bash = findBash();
 // RUN_SHELL_TESTS=1일 때만 돌린다(Linux·CI는 항상). 문법 검사(bash -n)는 어디서나 돌린다.
 const flowBash = process.platform === "win32" && !process.env.RUN_SHELL_TESTS ? undefined : bash;
 
-describe.skipIf(!bash)("셸 스크립트 문법", () => {
+// cron이 ./scripts/backup.sh로 부르므로 git이 실행 비트(100755)를 가지고 있어야 한다. Windows에서는 파일 시스템으로 알 수 없어 인덱스를 본다.
+describe("셸 스크립트 실행 권한", { timeout: 30_000 }, () => {
+  it.each(["scripts/backup.sh", "scripts/restore.sh"])("%s는 git 모드가 100755다", (script) => {
+    const entry = spawnSync("git", ["ls-files", "-s", "--", script], { cwd: root, encoding: "utf8" }).stdout;
+    expect(entry.split(" ")[0], `git ls-files -s ${script}: ${entry}`).toBe("100755");
+  });
+});
+
+describe.skipIf(!bash)("셸 스크립트 문법", { timeout: 30_000 }, () => {
   it.each(["scripts/backup.sh", "scripts/restore.sh"])("%s는 bash -n 문법 검사를 통과한다", (script) => {
     const result = spawnSync(bash!, ["-n", script], { cwd: root, encoding: "utf8" });
     expect(result.stderr, script).toBe("");
@@ -53,19 +61,25 @@ fi
     shim(
       "pg_dump",
       `echo "pg_dump $*" >> "$SHIM_LOG"
-echo "DUMP-BODY"
-[ "\${FAKE_DUMP_FAIL:-0}" = 1 ] && { echo "boom" >&2; exit 3; }; exit 0`,
+if [ "\${FAKE_DUMP_GARBAGE:-0}" = 1 ]; then echo "pg_dump: error: oops"; exit 0; fi
+echo "PGDMP-BODY"
+if [ "\${FAKE_DUMP_SLEEP:-0}" = 1 ]; then exec sleep 30; fi
+if [ "\${FAKE_DUMP_FAIL:-0}" = 1 ]; then echo "boom" >&2; exit 3; fi`,
     );
     shim("pg_restore", `echo "pg_restore $*" >> "$SHIM_LOG"; cat > "$SHIM_OUT"`);
     shim(
       "docker",
       `echo "docker $*" >> "$SHIM_LOG"
 case "$*" in
-  *pg_dump*) echo "DUMP-BODY" ;;
+  *"ps --status running"*) if [ "\${FAKE_APP_RUNNING:-0}" = 1 ]; then echo abc123; fi ;;
+  *printf*) printf classroom ;;
+  *pg_dump*) echo "PGDMP-BODY" ;;
   *"tar -C /data/files -cf"*) echo "TAR-BODY" ;;
   *) cat > "$SHIM_OUT" ;;
 esac`,
     );
+    // 서버 밖 복사 훅 대역: 받은 인자를 기록하고 FAKE_HOOK_RC로 종료한다.
+    shim("hook", `echo "hook $*" >> "$SHIM_LOG"; exit "\${FAKE_HOOK_RC:-0}"`);
   });
   afterAll(() => rmSync(work, { recursive: true, force: true }));
 
@@ -86,6 +100,8 @@ esac`,
         ...process.env,
         PATH: [posix(shims), process.env.PATH ?? ""].join(delimiter),
         BACKUP_AGE_RECIPIENT: recipient,
+        // 개발 PC의 .env 값이 시험에 섞이지 않게 훅은 비워 둔다(지정된 빈 값은 .env보다 우선한다).
+        BACKUP_OFFSITE_HOOK: "",
         SHIM_LOG: posix(log),
         SHIM_OUT: posix(out),
         ...env,
@@ -104,7 +120,7 @@ esac`,
       expect(names).toHaveLength(1);
       expect(names[0]).toMatch(/^db-\d{8}-\d{6}\.dump\.age$/);
       const body = readFileSync(join(dir, "bk", names[0]), "utf8");
-      expect(body).toBe(`FAKE-AGE ${recipient}\nDUMP-BODY\n`);
+      expect(body).toBe(`FAKE-AGE ${recipient}\nPGDMP-BODY\n`);
       expect(logged()).toContain("pg_dump -Fc --dbname postgresql://x/y");
     });
 
@@ -156,6 +172,117 @@ esac`,
       expect(calls).toContain("docker compose run --rm -T --no-deps app tar -C /data/files -cf - .");
       expect(backups().map((n) => n.split("-")[0])).toEqual(["db", "files"]);
     });
+
+    it("pg_dump 출력이 PGDMP로 시작하지 않으면(오류 메시지 등) 백업으로 치지 않는다", () => {
+      const result = backup({ FAKE_DUMP_GARBAGE: "1" });
+      expect(result.status).not.toBe(0);
+      expect(backups()).toEqual([]);
+    });
+
+    it("파일 백업은 BACKUP_KEEP_FILES(기본 7)로 따로 정리하고 DB 보관 개수는 그대로다", () => {
+      const filesDir = join(dir, "files");
+      mkdirSync(filesDir);
+      mkdirSync(join(dir, "bk"));
+      for (let day = 10; day < 19; day++) {
+        writeFileSync(join(dir, "bk", `files-202601${day}-030000.tar.age`), "old");
+        writeFileSync(join(dir, "bk", `db-202601${day}-030000.dump.age`), "old");
+      }
+      const result = backup({ BACKUP_FILES_DIR: posix(filesDir), BACKUP_KEEP_FILES: "3" });
+      expect(result.status, result.stderr).toBe(0);
+      const names = backups();
+      expect(names.filter((n) => n.startsWith("files-"))).toHaveLength(3);
+      expect(names.filter((n) => n.startsWith("db-"))).toHaveLength(10);
+      expect(backup({ BACKUP_KEEP_FILES: "0" }).status).not.toBe(0);
+    });
+
+    it("BACKUP_KEEP_FILES를 정하지 않으면 파일 백업은 7개를 남긴다", () => {
+      const filesDir = join(dir, "files");
+      mkdirSync(filesDir);
+      mkdirSync(join(dir, "bk"));
+      for (let day = 10; day < 19; day++) writeFileSync(join(dir, "bk", `files-202601${day}-030000.tar.age`), "old");
+      expect(backup({ BACKUP_FILES_DIR: posix(filesDir) }).status).toBe(0);
+      expect(backups().filter((n) => n.startsWith("files-"))).toHaveLength(7);
+    });
+
+    describe("서버 밖 복사 훅 (BACKUP_OFFSITE_HOOK)", () => {
+      const hookEnv = () => ({ BACKUP_OFFSITE_HOOK: posix(join(shims, "hook")) });
+      const seedOld = () => {
+        mkdirSync(join(dir, "bk"));
+        for (const day of ["01", "02", "03"]) writeFileSync(join(dir, "bk", `db-202601${day}-030000.dump.age`), "old");
+      };
+
+      it("성공한 최종 파일 경로들만 인자로 한 번 호출하고, .partial은 넘기지 않는다", () => {
+        const filesDir = join(dir, "files");
+        mkdirSync(filesDir);
+        const result = backup({ ...hookEnv(), BACKUP_FILES_DIR: posix(filesDir) });
+        expect(result.status, result.stderr).toBe(0);
+        const calls = logged().split("\n").filter((line) => line.startsWith("hook "));
+        expect(calls).toHaveLength(1);
+        expect(calls[0]).not.toContain(".partial");
+        const args = calls[0].slice("hook ".length).split(" ");
+        expect(args.map((a) => a.split("/").pop())).toEqual(backups());
+        for (const arg of args) expect(arg).toMatch(/\/bk\/(db-\d{8}-\d{6}\.dump|files-\d{8}-\d{6}\.tar)\.age$/);
+      });
+
+      it("백업이 실패하면 호출하지 않는다", () => {
+        const result = backup({ ...hookEnv(), FAKE_DUMP_FAIL: "1" });
+        expect(result.status).not.toBe(0);
+        expect(logged()).not.toContain("hook ");
+      });
+
+      it("훅이 실패하면 0이 아닌 코드로 끝나고 오래된 백업을 정리하지 않는다", () => {
+        seedOld();
+        const result = backup({ ...hookEnv(), FAKE_HOOK_RC: "7", BACKUP_KEEP: "1" });
+        expect(result.status).not.toBe(0);
+        expect(logged()).toContain("hook ");
+        // 새 백업 1개 + 오래된 3개가 모두 남는다(정리했다면 1개만 남았을 것이다).
+        expect(backups()).toHaveLength(4);
+      });
+
+      it("훅이 성공하면 그 뒤에 오래된 백업을 정리한다", () => {
+        seedOld();
+        const result = backup({ ...hookEnv(), BACKUP_KEEP: "1" });
+        expect(result.status, result.stderr).toBe(0);
+        expect(backups()).toHaveLength(1);
+      });
+
+      it("훅이 없으면 경고만 남기고 계속한다", () => {
+        const result = backup();
+        expect(result.status, result.stderr).toBe(0);
+        expect(result.stderr).toContain("BACKUP_OFFSITE_HOOK가 없어");
+        expect(logged()).not.toContain("hook ");
+      });
+
+      it("훅이 실행 가능한 파일이 아니면 백업을 만들기 전에 실패한다", () => {
+        const result = backup({ BACKUP_OFFSITE_HOOK: posix(join(dir, "missing-hook")) });
+        expect(result.status).not.toBe(0);
+        expect(backups()).toEqual([]);
+      });
+    });
+
+    it.skipIf(process.platform === "win32")("TERM을 받으면 .partial을 지우고 143으로 끝난다", async () => {
+      const env = {
+        ...process.env,
+        PATH: [posix(shims), process.env.PATH ?? ""].join(delimiter),
+        BACKUP_AGE_RECIPIENT: recipient,
+        BACKUP_OFFSITE_HOOK: "",
+        BACKUP_MODE: "local",
+        BACKUP_DATABASE_URL: "postgresql://x/y",
+        BACKUP_DIR: posix(join(dir, "bk")),
+        SHIM_LOG: posix(log),
+        FAKE_DUMP_SLEEP: "1",
+      };
+      const child = spawn(bash!, ["scripts/backup.sh"], { cwd: root, env, stdio: "ignore" });
+      const exited = new Promise<number | null>((resolve) => child.on("exit", (code) => resolve(code)));
+      // 가짜 pg_dump가 자는 동안 .partial이 생길 때까지 기다린다.
+      for (let i = 0; i < 100 && !backups().some((n) => n.includes(".partial")); i++) await new Promise((r) => setTimeout(r, 100));
+      expect(backups().some((n) => n.includes(".partial")), "신호를 보내기 전에 .partial이 있어야 한다").toBe(true);
+      const started = Date.now();
+      child.kill("SIGTERM");
+      expect(await exited).toBe(143);
+      expect(Date.now() - started, "pg_dump의 sleep(30초)를 기다리지 않고 바로 끝나야 한다").toBeLessThan(10_000);
+      expect(backups()).toEqual([]);
+    });
   });
 
   describe("restore.sh", () => {
@@ -176,6 +303,7 @@ esac`,
           ...process.env,
           PATH: [posix(shims), process.env.PATH ?? ""].join(delimiter),
           BACKUP_AGE_RECIPIENT: recipient,
+          BACKUP_OFFSITE_HOOK: "",
           BACKUP_MODE: "local",
           BACKUP_DATABASE_URL: "postgresql://x/y",
           BACKUP_DIR: posix(join(fixture, "bk")),
@@ -185,12 +313,12 @@ esac`,
       expect(made.status, made.stderr).toBe(0);
       dump = posix(join(fixture, "bk", readdirSync(join(fixture, "bk"))[0]));
       identity = posix(join(fixture, "key.txt"));
-    });
+    }, 60_000);
 
     it("--yes로 복호화한 본문을 pg_restore에 넘긴다 (--clean 없이는 객체 삭제 옵션이 없다)", () => {
       const result = restore(["--yes", "--identity", identity, dump]);
       expect(result.status, result.stderr).toBe(0);
-      expect(readFileSync(out, "utf8")).toBe("DUMP-BODY\n");
+      expect(readFileSync(out, "utf8")).toBe("PGDMP-BODY\n");
       expect(logged()).toContain("pg_restore --dbname postgresql://x/new --no-owner --no-privileges --single-transaction --exit-on-error");
       expect(logged()).not.toContain("--clean");
     });
@@ -240,6 +368,22 @@ esac`,
       const result = restore(["--yes", "--identity", identity, dump], { BACKUP_MODE: "docker" });
       expect(result.status, result.stderr).toBe(0);
       expect(logged()).toMatch(/docker compose exec -T db sh -c exec pg_restore .* sh --no-owner/);
+    });
+
+    it("docker 모드에서 app 또는 worker가 실행 중이면 복원을 거부한다", () => {
+      const result = restore(["--yes", "--identity", identity, dump], { BACKUP_MODE: "docker", FAKE_APP_RUNNING: "1" });
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain("docker compose stop app worker");
+      expect(logged()).not.toContain("pg_restore");
+    });
+
+    it("확인 화면에 이 컴퓨터 이름, 복원 대상, 실제 DB 이름을 보여 준다", () => {
+      const local = restore(["--yes", "--identity", identity, dump]);
+      expect(local.stderr).toContain("이 컴퓨터:");
+      expect(local.stderr).toContain("대상 DB 이름: new");
+      const docker = restore(["--yes", "--identity", identity, dump], { BACKUP_MODE: "docker", COMPOSE_PROJECT_NAME: "My_Class" });
+      expect(docker.stderr).toContain("프로젝트 'my_class'");
+      expect(docker.stderr).toContain("대상 DB 이름: classroom");
     });
   });
 });

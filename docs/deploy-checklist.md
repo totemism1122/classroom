@@ -14,9 +14,10 @@ Caddyfile의 `(security_headers)` snippet이 두 `handle` 블록(`/api/auth/*`, 
 curl -sI https://<도메인>/ | grep -iE 'strict-transport|x-content-type|referrer-policy|content-security|permissions-policy|^server'
 curl -si -X POST https://<도메인>/api/auth/student -H 'content-type: application/json' -d '{}' | grep -iE 'strict-transport|x-content-type|referrer-policy|content-security|permissions-policy|^server'
 ```
-둘 다 HSTS(`max-age=31536000; includeSubDomains`), `nosniff`, `strict-origin-when-cross-origin`, `frame-ancestors 'none'`, Permissions-Policy가 한 번씩 보이고, `Server` 헤더는 없어야 한다.
+둘 다 HSTS(`max-age=86400; includeSubDomains`), `nosniff`, `strict-origin-when-cross-origin`, `frame-ancestors 'none'`, Permissions-Policy가 한 번씩 보이고, `Server` 헤더는 없어야 한다.
 CSP는 지금 `frame-ancestors`만 있다. 본문 정책(script-src 등)은 PDF.js·KaTeX·유튜브 임베드가 들어오는 2단계에서 정한다.
-HSTS는 한 번 받으면 브라우저가 1년간 HTTPS만 쓴다. 도메인이 바뀌거나 HTTPS가 잠시 깨지는 일이 없는지 확인하고 올린다.
+- [ ] Caddy가 직접 만든 오류 응답에도 헤더가 붙는지 본다. 앱을 잠깐 멈추고(`docker compose stop app`) 같은 `curl -sI https://<도메인>/`로 502 응답의 헤더를 확인한 뒤 `docker compose start app`. 본문이 한도(8KB)를 넘는 로그인 요청의 413 응답도 같은 방식으로 본다. 붙지 않으면 알려서 Caddyfile 구조를 고친다.
+- [ ] **HSTS를 1년으로 올린다.** HSTS는 한 번 받으면 브라우저가 그 기간 동안 HTTPS만 쓴다. 개통 초기에는 하루(`max-age=86400`)로 두고, 인증서 갱신과 두 학급의 실제 접속까지 문제가 없는 것을 확인한 뒤(1~2주) Caddyfile의 값을 `max-age=31536000; includeSubDomains`로 올리고 `tests/unit/caddyfile.test.ts`의 기대값도 맞춘다. 도메인이 바뀔 가능성이 있으면 올리지 않는다.
 
 ## 3. Caddy가 실제 접속 IP를 보는지 확인 (ADR 0012)
 학생 로그인의 IP 상한(15분 200회)은 Caddy가 붙인 `X-Forwarded-For` 맨 오른쪽 값으로 센다. Docker 경로에서 모든 접속이 브리지 게이트웨이 주소(예: 172.18.0.1) 하나로 보이면 IP 상한이 사이트 전체 상한이 되어, 한 반이 오타를 내는 것만으로 전교가 15분 잠길 수 있다. 서버를 처음 올릴 때와 Docker·OS를 업그레이드한 뒤, IPv6를 켜거나 끌 때마다 확인한다.
@@ -41,15 +42,28 @@ HSTS는 한 번 받으면 브라우저가 1년간 HTTPS만 쓴다. 도메인이 
 백업은 age로 암호화한다. 서버에는 공개키만 둔다. 비밀키가 서버에 없으므로 서버가 뚫려도 백업 파일은 읽히지 않는다.
 1. 교사 PC(서버가 아닌 곳)에서 키를 만든다. `age-keygen -o classroom-backup-key.txt` 출력의 `Public key: age1...` 가 공개키다.
 2. **비밀키 파일은 두 곳 이상에 따로 보관한다**(비밀번호 관리자 + 오프라인 USB 등). 잃으면 모든 백업이 복구 불가이고, 저장소와 서버에는 절대 두지 않는다.
-3. 서버 `.env`의 `BACKUP_AGE_RECIPIENT`에 공개키를 넣는다. 필요하면 `BACKUP_DIR`(기본 `./backups`), `BACKUP_KEEP`(기본 30)도 넣는다.
-4. 서버에 age를 설치한다(`apt install age`). 서버 시각은 Asia/Seoul 기준이다.
-5. 첫 실행으로 확인한다. `./scripts/backup.sh` 후 `backups/`에 `db-날짜-시각.dump.age`, `files-날짜-시각.tar.age`가 생기고, `head -c 21 backups/db-*.age`가 `age-encryption.org/v1`이면 된다.
-6. 매일 새벽 실행하도록 cron에 건다(`crontab -e`). 기본 30개는 매일 1회 실행 기준 30일치이고, 종류(db, files)별로 센다.
+3. 서버 `.env`의 `BACKUP_AGE_RECIPIENT`에 공개키를 넣는다. cron에는 `.env`가 없으므로 backup.sh가 `.env`에서 해당 줄을 직접 읽는다(환경변수가 있으면 그것이 우선). 필요하면 아래 값도 넣는다.
+   - `BACKUP_DIR`: 저장 폴더 (기본 `./backups`)
+   - `BACKUP_KEEP`: DB 백업 보관 개수 (기본 30, 매일 1회면 30일치)
+   - `BACKUP_KEEP_FILES`: 파일 볼륨 백업 보관 개수 (기본 7). 파일 백업은 한 벌이 크다(업로드가 쌓일수록 커진다). 80GB 디스크에 30벌은 감당이 안 되므로 DB와 따로 센다.
+   - `BACKUP_OFFSITE_HOOK`: 서버 밖 복사 훅의 경로 (7번)
+4. 서버에 age를 설치한다(`apt install age`). 서버 시간대를 Asia/Seoul로 맞춘다(`timedatectl set-timezone Asia/Seoul`, 확인은 `timedatectl`). 스크립트의 파일 이름 시각은 시간대와 상관없이 서울 기준이지만, cron 시각은 시스템 시간대를 따른다.
+5. 첫 실행으로 확인한다. `./scripts/backup.sh` 후 `backups/`에 `db-날짜-시각.dump.age`, `files-날짜-시각.tar.age`가 생기고, `head -c 21 backups/db-*.age`가 `age-encryption.org/v1`이면 된다. 스크립트는 실행 권한이 있어야 한다(`ls -l scripts/*.sh`의 `x`).
+6. 매일 새벽 실행하도록 cron에 건다(`crontab -e`, 스크립트를 쓸 수 있는 사용자로). 로그는 그 사용자가 쓸 수 있는 곳에 남긴다(`/var/log`는 일반 사용자가 쓸 수 없다).
    ```
-   CRON_TZ=Asia/Seoul
-   30 3 * * * cd /srv/classroom && ./scripts/backup.sh >> /var/log/classroom-backup.log 2>&1
+   30 3 * * * cd /srv/classroom && ./scripts/backup.sh >> "$HOME/classroom-backup.log" 2>&1
    ```
-7. **서버 밖으로 복사한다.** 서버 디스크가 망가지면 같은 서버의 백업도 같이 사라지므로 외부 저장소(교사 PC, Google Drive, B2 등)에 복사한다. 암호문이라 외부에 둬도 된다. 예: `50 3 * * * rclone copy /srv/classroom/backups remote:classroom-backups`. 이 복사는 backup.sh 밖의 별도 작업이다.
+   서버 밖 복사까지 이 한 번의 실행에서 끝나므로 복사용 cron을 따로 만들지 않는다(진행 중인 `.partial` 파일을 복사할 위험이 있다).
+7. **서버 밖으로 복사한다.** 서버 디스크가 망가지면 같은 서버의 백업도 같이 사라지므로 `BACKUP_OFFSITE_HOOK`에 복사 스크립트(실행 파일)를 지정한다. backup.sh는 최종 백업 파일이 모두 만들어진 직후 훅에 그 파일들의 경로를 인자로 넘기고(`.partial`은 넘기지 않는다), 훅이 실패하면 오래된 백업 정리를 하지 않고 실패로 끝난다. 훅을 지정하지 않으면 경고 한 줄만 남기고 계속한다. rclone 예시(`/srv/classroom/offsite.sh`, `chmod +x`):
+   ```
+   #!/usr/bin/env bash
+   set -euo pipefail
+   # 받은 파일(방금 만든 최종 백업)만 복사한다. 폴더 전체를 동기화하지 않는다.
+   for f in "$@"; do rclone copyto "$f" "remote:classroom-backups/$(basename "$f")"; done
+   ```
+   - **외부 저장소의 키는 삭제 권한이 없는 것을 쓴다**(쓰기·업로드 전용 키 또는 B2 같은 object lock·버전 보존). 서버가 뚫려도 공격자가 외부 백업까지 지우지 못하게 하려는 것이다. 외부 저장소의 보관 기간 정리는 저장소 쪽 수명 규칙으로 한다.
+   - 암호문이라 외부에 둬도 되지만, **비밀키**는 외부 저장소에도 두지 않는다.
+   - [ ] 실제로 복사됐는지 확인한다. 첫 실행 후 외부 저장소에 오늘 날짜의 `db-*.dump.age`와 `files-*.tar.age`가 있고 크기가 서버의 파일과 같은지 본다. 훅이 실패하면 cron 로그에 `서버 밖 복사 훅 실패`가 남는다.
 8. **`.env`도 별도로 보관한다.** 백업에는 `.env`가 들어 있지 않다. `CODE_PEPPER`·`TOTP_ENC_KEY`·`SESSION_SECRET`을 잃으면 DB를 복원해도 학생 코드 로그인과 교사 TOTP가 모두 동작하지 않는다. 비밀 관리 방식(교사 PC의 비밀번호 관리자)으로 `.env` 사본을 비밀키와 같은 수준으로 보관한다.
 
 월별 점검: 외부 저장소에 어제 날짜 백업이 있는지 본다. 이 점검이 빠지면 실패한 cron을 모른 채 지나간다.
@@ -59,12 +73,14 @@ HSTS는 한 번 받으면 브라우저가 1년간 HTTPS만 쓴다. 도메인이 
 1. 저장소를 받고 `.env`를 준비한다(운영 `.env` 사본. 4절의 8번). `docker compose build`.
 2. 외부 저장소에서 가장 최근의 `db-*.dump.age`, `files-*.tar.age`와 같은 시각의 쌍을 가져온다. 비밀키 파일도 가져온다.
 3. `docker compose up -d db` 로 DB만 올린다.
-4. 복원한다. `--clean`은 백업에 있는 객체를 지우고 다시 만든다(빈 DB에서도 안전). 확인 프롬프트에 `restore`를 입력한다.
+4. 복원한다. 리허설은 새 환경의 빈 DB에 하므로 **`--clean`을 쓰지 않는다**. 운영 서버 터미널에 잘못 붙여 넣어도 이미 데이터가 있는 DB에서는 "객체가 이미 있다"는 오류로 안전하게 실패한다. 화면에 이 컴퓨터 이름, 복원 대상, 실제 DB 이름이 나오니 맞는지 읽고 `restore`를 입력한다.
    ```
-   ./scripts/restore.sh --clean --identity ~/classroom-backup-key.txt \
+   ./scripts/restore.sh --identity ~/classroom-backup-key.txt \
      --files backups/files-20270301-033000.tar.age backups/db-20270301-033000.dump.age
    ```
-   비대화 실행은 `--yes`를 붙인다. 운영 서버에 되돌릴 때는 먼저 `docker compose stop app worker`로 앱을 멈춘다.
+   - 비대화 실행은 `--yes`를 붙인다.
+   - docker 모드에서 app 또는 worker가 실행 중이면 스크립트가 거부한다. 먼저 `docker compose stop app worker`.
+   - **실제 장애 복구처럼 이미 객체가 있는 DB에 덮어써야 할 때만** `--clean`을 붙인다. 이때는 `restore` 대신 화면에 보인 DB 이름을 직접 입력해야 한다.
 5. `docker compose up -d` 로 전체를 올리고 확인한다: 학생 코드 로그인, 교사 로그인(TOTP), 강좌·명단 열람, 파일이 있으면 내려받기.
 6. 소요 시간과 막힌 곳을 운영 노트에 적는다. 새 서버로 옮기는 실제 장애 복구 목표는 DNS 변경 포함 1시간이다.
 

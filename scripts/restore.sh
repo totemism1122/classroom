@@ -10,10 +10,11 @@
 #   --clean          DB: 백업에 들어 있는 객체(테이블 등)를 먼저 DROP한 뒤 만든다 (pg_restore --clean --if-exists).
 #                    백업에 없는 객체는 그대로 남는다. 빈 DB를 원하면 DB를 새로 만들어 --clean 없이 복원한다.
 #                    --clean이 없으면 이미 객체가 있는 DB에서는 오류로 멈춘다.
-#   --yes            확인 프롬프트 생략 (비대화 실행용). 없으면 터미널에서 'restore'를 입력해야 한다.
+#   --yes            확인 프롬프트 생략 (비대화 실행용). 없으면 이 컴퓨터 이름·복원 대상·DB 이름을 보여 주고 터미널에서
+#                    'restore'를 입력하게 한다. --clean이면 'restore' 대신 보여 준 DB 이름을 입력해야 한다.
 #
 # DB 복원은 한 트랜잭션이라 도중에 실패하면 DB가 바뀌지 않는다. 복원 전에 파일 전체를 한 번 복호화해 무결성을 확인한다.
-# 복원하는 동안 app·worker는 멈춰 둔다: docker compose stop app worker
+# docker 모드에서 app 또는 worker가 실행 중이면 거부한다(먼저 docker compose stop app worker).
 #
 # 환경변수
 #   BACKUP_MODE          docker(기본) | local(시험용). backup.sh와 같다.
@@ -61,14 +62,22 @@ if [ "$clean" = 1 ]; then pgflags+=(--clean --if-exists); fi
 
 case "$BACKUP_MODE" in
   docker)
-    target="docker compose의 db 컨테이너 (POSTGRES_DB)"
-    files_target="docker compose의 app 컨테이너 /data/files"
+    # 실행 중인 app·worker가 DB를 쓰는 동안 복원하면 안 된다. 먼저 멈추게 한다.
+    running=$(docker compose ps --status running -q app worker < /dev/null) || die "docker compose ps 실패."
+    [ -z "$running" ] || die "app 또는 worker가 실행 중입니다. 먼저 멈추세요: docker compose stop app worker"
+    db_name=$(docker compose exec -T db sh -c 'printf %s "$POSTGRES_DB"' < /dev/null) || die "db 컨테이너에 접속할 수 없습니다."
+    project=$(printf %s "${COMPOSE_PROJECT_NAME:-$(basename "$ROOT_DIR")}" | tr 'A-Z' 'a-z' | tr -cd 'a-z0-9_-')
+    target="docker compose 프로젝트 '$project'의 db 컨테이너"
+    files_target="docker compose 프로젝트 '$project'의 app 볼륨 /data/files"
     restore_db() { docker compose exec -T db sh -c 'exec pg_restore -U "$POSTGRES_USER" -d "$POSTGRES_DB" "$@"' sh "${pgflags[@]}"; }
     restore_files() { docker compose run --rm -T --no-deps app tar -C /data/files -xf -; }
     ;;
   local)
     [ -n "${RESTORE_DATABASE_URL:-}" ] || die "local 모드에는 RESTORE_DATABASE_URL이 필요합니다."
-    target="RESTORE_DATABASE_URL"
+    db_name=${RESTORE_DATABASE_URL##*/}
+    db_name=${db_name%%\?*}
+    target="RESTORE_DATABASE_URL 호스트 ${RESTORE_DATABASE_URL#*@}"
+    target=${target%%/*}
     files_target="${RESTORE_FILES_DIR:-}"
     if [ -n "$files_backup" ]; then [ -n "$files_target" ] || die "local 모드에서 --files에는 RESTORE_FILES_DIR이 필요합니다."; fi
     restore_db() { pg_restore --dbname "$RESTORE_DATABASE_URL" "${pgflags[@]}"; }
@@ -76,15 +85,21 @@ case "$BACKUP_MODE" in
     ;;
   *) die "BACKUP_MODE는 docker 또는 local이어야 합니다: $BACKUP_MODE" ;;
 esac
+[ -n "$db_name" ] || die "대상 DB 이름을 알 수 없습니다."
 
-log "복원 대상 DB: $target"
+log "이 컴퓨터: $(hostname)"
+log "복원 대상: $target"
+log "대상 DB 이름: $db_name"
 log "DB 백업: $db_backup ($([ "$clean" = 1 ] && echo '--clean: 백업에 있는 객체를 먼저 삭제' || echo '--clean 없음: 객체가 이미 있으면 실패'))"
 if [ -n "$files_backup" ]; then log "파일 백업: $files_backup -> $files_target (덮어쓰기만, 삭제 없음)"; fi
 
 if [ "$assume_yes" != 1 ]; then
   [ -t 0 ] || die "대화형 터미널이 아닙니다. 확인을 생략하려면 --yes를 지정하세요."
-  read -r -p "[restore] 계속하려면 restore 를 입력: " answer
-  [ "$answer" = "restore" ] || die "취소했습니다."
+  # --clean은 기존 객체를 지우므로 'restore' 대신 위에 보인 DB 이름을 직접 입력하게 해, 잘못된 서버에 붙여 넣은 경우를 막는다.
+  expected=restore
+  if [ "$clean" = 1 ]; then expected=$db_name; fi
+  read -r -p "[restore] 계속하려면 '$expected' 를 입력: " answer
+  [ "$answer" = "$expected" ] || die "취소했습니다."
 fi
 
 # 잘린 파일·틀린 비밀키는 DB를 건드리기 전에 여기서 멈춘다. 평문은 /dev/null로 버린다.
