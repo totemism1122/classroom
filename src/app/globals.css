@@ -25,3 +25,9 @@
     font-size: 1rem;
   }
 }
+
+/* 인쇄용 코드 쪽지(ADR 0016): A4 세로, 여백 10mm → 쪽지 2열 × 5행이 한 장에 들어간다 */
+@page {
+  size: A4 portrait;
+  margin: 10mm;
+}

@@ -36,10 +36,10 @@ export async function createStudent(course: "remember" | "no-remember" = "rememb
   }
 }
 
-export type TestTeacher = { email: string; password: string; totpSecret: string | null };
+export type TestTeacher = { id: string; email: string; password: string; totpSecret: string | null };
 
 /** 두 뷰포트 프로젝트가 병렬로 돌아도 같은 TOTP step 코드를 재사용하지 않도록 계정은 시험마다 따로 만든다. */
-export async function createTeacherAccount(kind: "active" | "invited"): Promise<TestTeacher> {
+export async function createTeacherAccount(kind: "active" | "invited", role: "teacher" | "owner" = "teacher"): Promise<TestTeacher> {
   const email = `e2e-ui-${kind}-${crypto.randomUUID().slice(0, 8)}@example.test`;
   const password = kind === "active" ? "e2e-Teacher-Password-1" : "e2e-Temp-Password-9";
   const id = crypto.randomUUID();
@@ -51,7 +51,7 @@ export async function createTeacherAccount(kind: "active" | "invited"): Promise<
         id,
         email,
         passwordHash: await hashPassword(password),
-        role: "teacher",
+        role,
         ...(kind === "active"
           ? { totpSecretEnc: encryptSecret(totpSecret!, id), totpEnabledAt: new Date() }
           : { mustChangePassword: true, tempPasswordExpiresAt: new Date(Date.now() + 7 * 24 * 3600_000) }),
@@ -60,5 +60,53 @@ export async function createTeacherAccount(kind: "active" | "invited"): Promise<
   } finally {
     await db.$disconnect();
   }
-  return { email, password, totpSecret };
+  return { id, email, password, totpSecret };
+}
+
+/** 화면 시험용 학년도. 같은 연도를 병렬 시험이 함께 쓰므로 있으면 그대로 쓴다. readOnly는 처음 만들 때만 정해진다. */
+export async function ensureSchoolYear(year: number, readOnly = false): Promise<string> {
+  const db = createTestDb();
+  try {
+    const found = await db.schoolYear.findUnique({ where: { year } });
+    if (found) return found.id;
+    try {
+      return (await db.schoolYear.create({ data: { year, startsOn: new Date(`${year}-03-02`), endsOn: new Date(`${year + 1}-02-28`), readOnly } })).id;
+    } catch {
+      return (await db.schoolYear.findUniqueOrThrow({ where: { year } })).id; // 다른 워커가 먼저 만들었다
+    }
+  } finally {
+    await db.$disconnect();
+  }
+}
+
+export type TestCourse = { id: string; subject: string; grade: number; classNo: number };
+
+/** 교사의 강좌(DB에 직접). 과목명을 시험마다 달리해 화면에서 구분한다. */
+export async function createCourseFor(teacherId: string, schoolYearId: string, options: { subject?: string; classNo?: number } = {}): Promise<TestCourse> {
+  const subject = options.subject ?? `시험과목${crypto.randomUUID().slice(0, 6)}`;
+  const classNo = options.classNo ?? 1;
+  const db = createTestDb();
+  try {
+    const course = await db.course.create({ data: { schoolYearId, teacherId, subject, grade: 1, classNo, rememberEnabled: false } });
+    return { id: course.id, subject, grade: 1, classNo };
+  } finally {
+    await db.$disconnect();
+  }
+}
+
+/** 강좌에 번호·이름·코드가 있는 학생을 직접 넣는다(코드 평문은 시험이 쥔다). */
+export async function addStudentsTo(courseId: string, numbers: number[]): Promise<{ number: number; name: string; code: string }[]> {
+  const db = createTestDb();
+  try {
+    const made: { number: number; name: string; code: string }[] = [];
+    for (const number of numbers) {
+      const code = generateCode();
+      const name = `학생${number}`;
+      await db.student.create({ data: { courseId, number, name, codeHash: await hashCode(code), codeIssuedAt: new Date() } });
+      made.push({ number, name, code });
+    }
+    return made;
+  } finally {
+    await db.$disconnect();
+  }
 }

@@ -8,10 +8,15 @@ const redirect = vi.fn((to: string): never => {
   throw new Error(`NEXT_REDIRECT:${to}`);
 });
 
-vi.mock("@/modules/auth/guards", () => ({ requireStudent, requireTeacher }));
-vi.mock("next/navigation", () => ({ redirect }));
+const requireOwner = vi.fn();
+const forbidden = vi.fn((): never => {
+  throw new Error("NEXT_FORBIDDEN");
+});
 
-const { redirectSignedInStudent, requireStudentPage, requireTeacherPage } = await import("@/modules/auth/page-guards");
+vi.mock("@/modules/auth/guards", () => ({ requireStudent, requireTeacher, requireOwner }));
+vi.mock("next/navigation", () => ({ redirect, forbidden }));
+
+const { redirectSignedInStudent, requireCoursePage, requireOwnerPage, requireStudentPage, requireTeacherPage } = await import("@/modules/auth/page-guards");
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -70,6 +75,60 @@ describe("requireTeacherPage", () => {
     const boom = new Error("db down");
     requireTeacher.mockRejectedValue(boom);
     await expect(requireTeacherPage()).rejects.toBe(boom);
+  });
+});
+
+describe.each([
+  { name: "requireCoursePage", call: () => requireCoursePage("c1"), guard: requireTeacher },
+  { name: "requireOwnerPage", call: () => requireOwnerPage(), guard: requireOwner },
+])("$name (ADR 0016)", ({ call, guard }) => {
+  const ctx = { teacherId: "t1", role: "owner", sessionId: "x" };
+  const teacherSession = { teacherId: "t1", role: "teacher", sessionId: "x" };
+  // 먼저 requireTeacherPage()의 requireTeacher()는 통과하고, 이 화면의 가드만 error로 거부한다.
+  const passSessionThenReject = (error: unknown) => {
+    requireTeacher.mockReset();
+    requireOwner.mockReset();
+    if (guard === requireTeacher) requireTeacher.mockResolvedValueOnce(teacherSession).mockRejectedValue(error);
+    else {
+      requireTeacher.mockResolvedValue(teacherSession);
+      requireOwner.mockRejectedValue(error);
+    }
+  };
+
+  it("교사 세션이 있고 권한도 있으면 가드의 반환값을 돌려준다", async () => {
+    requireTeacher.mockResolvedValue(ctx);
+    requireOwner.mockResolvedValue(ctx);
+    await expect(call()).resolves.toBe(ctx);
+    expect(redirect).not.toHaveBeenCalled();
+    expect(forbidden).not.toHaveBeenCalled();
+  });
+
+  it("교사 세션이 아니면(401·403) 403 화면이 아니라 교사 로그인으로 보낸다", async () => {
+    for (const status of [401, 403] as const) {
+      requireTeacher.mockReset().mockRejectedValue(new HttpError(status, "거부"));
+      requireOwner.mockReset().mockRejectedValue(new HttpError(status, "거부"));
+      await expect(call()).rejects.toThrow("NEXT_REDIRECT:/admin/login");
+    }
+    expect(forbidden).not.toHaveBeenCalled();
+  });
+
+  it("교사 세션은 있는데 이 화면의 가드만 403이면 403 화면이다(로그인으로 보내지 않는다)", async () => {
+    passSessionThenReject(new HttpError(403, "거부"));
+    await expect(call()).rejects.toThrow("NEXT_FORBIDDEN");
+    expect(redirect).not.toHaveBeenCalled();
+  });
+
+  it("두 호출 사이에 세션이 끝나면(401) 로그인으로 보낸다", async () => {
+    passSessionThenReject(new HttpError(401, "거부"));
+    await expect(call()).rejects.toThrow("NEXT_REDIRECT:/admin/login");
+  });
+
+  it("503 등은 숨기지 않고 그대로 던진다", async () => {
+    const busy = new HttpError(503, "busy");
+    passSessionThenReject(busy);
+    await expect(call()).rejects.toBe(busy);
+    expect(forbidden).not.toHaveBeenCalled();
+    expect(redirect).not.toHaveBeenCalled();
   });
 });
 

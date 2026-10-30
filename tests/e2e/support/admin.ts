@@ -1,0 +1,81 @@
+import { request as httpsRequest, Agent } from "node:https";
+import { expect, type Browser, type Page } from "@playwright/test";
+import { generateSync } from "otplib";
+import type { TestTeacher } from "./fixtures";
+
+// 관리자 화면 시험이 함께 쓰는 도구.
+
+/** 이메일·비밀번호 → TOTP로 실제 로그인한다(쿠키는 로그인 응답의 Set-Cookie만, addCookies 없음). */
+export async function loginAsTeacher(page: Page, teacher: TestTeacher): Promise<void> {
+  await page.goto("/admin/login");
+  await page.getByLabel("이메일").fill(teacher.email);
+  await page.getByLabel("비밀번호").fill(teacher.password);
+  await page.getByRole("button", { name: "다음" }).click();
+  await page.getByLabel(/인증 코드/).fill(generateSync({ secret: teacher.totpSecret! }));
+  await page.getByRole("button", { name: "로그인" }).click();
+  await page.waitForURL(/\/admin$/);
+}
+
+/** 새 기기(새 브라우저 컨텍스트)에서 코드로 학생 로그인을 시도한다. 성공하면 강좌 홈 페이지를 돌려준다. */
+export async function tryStudentLogin(browser: Browser, baseURL: string, code: string): Promise<{ ok: boolean; page: Page; close: () => Promise<void> }> {
+  const context = await browser.newContext({ baseURL, ignoreHTTPSErrors: true });
+  const page = await context.newPage();
+  await page.goto("/login");
+  await page.getByLabel("개별 코드").fill(code); // 8자가 되면 자동 제출된다
+  const outcome = await Promise.race([
+    page.waitForURL(/\/courses\//).then(() => "ok" as const),
+    page.locator("#login-error").filter({ hasText: /\S/ }).waitFor().then(() => "fail" as const),
+  ]);
+  return { ok: outcome === "ok", page, close: () => context.close() };
+}
+
+/** 쪽지 한 장(번호로 찾는다) */
+export const slipOf = (page: Page, number: number) => page.locator(`[data-testid="code-slip"][data-number="${number}"]`);
+export const slipCodeOf = async (page: Page, number: number) => (await slipOf(page, number).getByTestId("slip-code").textContent())!.trim();
+export const allSlipCodes = async (page: Page) => (await page.getByTestId("slip-code").allTextContents()).map((t) => t.trim());
+
+export const CODE_PATTERN = /^[A-HJKMNP-Z2-9]{8}$/;
+
+/** 저장소(local·session)·쿠키·주소·본문 표에 코드가 하나도 없음을 확인한다(절대 규칙 5). */
+export async function expectNoCodeLeak(page: Page, codes: string[]): Promise<void> {
+  const stored = await page.evaluate(() => JSON.stringify({ local: { ...localStorage }, session: { ...sessionStorage }, cookie: document.cookie }));
+  const idb = await page.evaluate(async () => {
+    const dbs = (await indexedDB.databases?.()) ?? [];
+    return dbs.map((d) => d.name);
+  });
+  const cookies = JSON.stringify(await page.context().cookies());
+  const tableText = (await page.locator("table").allTextContents()).join(" ");
+  for (const code of codes) {
+    expect(stored).not.toContain(code);
+    expect(cookies).not.toContain(code);
+    expect(page.url()).not.toContain(code);
+    expect(tableText).not.toContain(code);
+  }
+  expect(idb).toEqual([]);
+}
+
+/**
+ * 프록시를 거쳐 앱에 JSON POST를 보낸다. x-e2e-client-ip로 접속 IP를 정하고(프록시가 X-Forwarded-For로 바꾼다), 쿠키는 보내지 않는다.
+ * 기기 키(did) 쿠키가 없는 "처음 쓰는 기기"처럼 요청한다.
+ */
+const agent = new Agent({ keepAlive: true, rejectUnauthorized: false, maxSockets: 16 });
+export function postFromIp(baseURL: string, path: string, body: unknown, ip: string): Promise<{ status: number; retryAfter: string | null }> {
+  const url = new URL(path, baseURL);
+  const payload = JSON.stringify(body);
+  return new Promise((resolve, reject) => {
+    const req = httpsRequest(
+      url,
+      {
+        method: "POST",
+        agent,
+        headers: { "content-type": "application/json", "content-length": Buffer.byteLength(payload), "x-e2e-client-ip": ip },
+      },
+      (res) => {
+        res.resume();
+        res.on("end", () => resolve({ status: res.statusCode ?? 0, retryAfter: (res.headers["retry-after"] as string | undefined) ?? null }));
+      },
+    );
+    req.on("error", reject);
+    req.end(payload);
+  });
+}
