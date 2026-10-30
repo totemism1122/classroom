@@ -84,7 +84,8 @@ model Course {
   students      Student[]
   notifications Notification[]
 
-  @@unique([schoolYearId, subject, grade, classNo])
+  /// ADR 0014: 두 교사가 같은 반에 같은 과목명 강좌를 열 수 있도록 교사를 포함한다.
+  @@unique([schoolYearId, teacherId, subject, grade, classNo], map: "courses_year_teacher_subject_grade_class_key")
   @@index([teacherId])
   @@map("courses")
 }

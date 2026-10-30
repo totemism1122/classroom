@@ -67,6 +67,13 @@ describe("readAuthJson", () => {
     expect(await readAuthJson(req({ body: JSON.stringify({ pad: "z".repeat(3000) }) }))).toEqual({ pad: "z".repeat(3000) });
   });
 
+  it("maxBytes를 주면 그 한도로 읽는다 (4KB를 넘는 본문 허용, 새 한도를 넘으면 413)", async () => {
+    const big = JSON.stringify({ text: "가".repeat(3000) }); // 9KB 안팎
+    expect(await failure(readAuthJson(req({ body: big })))).toEqual({ status: 413, code: "payload_too_large" });
+    expect(await readAuthJson(req({ body: big }), { maxBytes: 16 * 1024 })).toEqual({ text: "가".repeat(3000) });
+    expect(await failure(readAuthJson(req({ body: big }), { maxBytes: 1024 }))).toEqual({ status: 413, code: "payload_too_large" });
+  });
+
   it("JSON 객체가 아니면 400 invalid_request (깨진 JSON·null·배열·숫자·문자열·빈 본문)", async () => {
     for (const body of ["not json", "null", "[]", '["ABCD2345"]', "12", '"x"', ""]) {
       expect(await failure(readAuthJson(req({ body }))), JSON.stringify(body)).toEqual({ status: 400, code: "invalid_request" });

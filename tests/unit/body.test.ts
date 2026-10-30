@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { readLimitedText } from "@/lib/body";
+import { readLimitedBytes, readLimitedText } from "@/lib/body";
 import { HttpError } from "@/lib/errors";
 
 const post = (init: RequestInit & { duplex?: "half" }) => new Request("https://school.test/x", { method: "POST", ...init });
@@ -49,5 +49,17 @@ describe("readLimitedText", () => {
     const { req } = chunked(100, 1024);
     req.headers.set("content-length", "abc");
     await expect(readLimitedText(req, 4096)).rejects.toMatchObject({ status: 413 });
+  });
+});
+
+describe("readLimitedBytes", () => {
+  it("바이너리를 그대로 돌려주고, 한도를 넘으면 413", async () => {
+    const bytes = new Uint8Array([0, 255, 128, 10, 80, 75]);
+    expect([...(await readLimitedBytes(post({ body: bytes }), 6))]).toEqual([...bytes]);
+    await expect(readLimitedBytes(post({ body: bytes }), 5)).rejects.toMatchObject({ status: 413 });
+  });
+
+  it("본문이 없으면 빈 버퍼", async () => {
+    expect((await readLimitedBytes(new Request("https://school.test/x", { method: "POST" }), 10)).length).toBe(0);
   });
 });
