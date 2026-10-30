@@ -20,6 +20,12 @@ export default async function globalSetup() {
     const student = await db.student.create({
       data: { courseId: course.id, number: 7, name: "시험학생", codeHash: await hashCode(code), codeIssuedAt: new Date() },
     });
+    // 기기 기억을 쓰지 않는 강좌(화면의 "이 강좌는 기기 기억을 쓰지 않습니다" 안내 확인용). 학생은 시험마다 support/fixtures.ts가 만든다.
+    const noRememberCourse = await db.course.create({
+      data: { schoolYearId: year.id, teacherId: teacher.id, subject: "수학", grade: 1, classNo: 2, rememberEnabled: false },
+    });
+    process.env.E2E_COURSE_ID = course.id;
+    process.env.E2E_NO_REMEMBER_COURSE_ID = noRememberCourse.id;
     process.env.E2E_STUDENT_ID = student.id;
     process.env.E2E_STUDENT_CODE = code;
   } finally {

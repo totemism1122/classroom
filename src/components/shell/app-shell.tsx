@@ -1,0 +1,251 @@
+"use client";
+
+import {
+  BookOpen,
+  ClipboardCheck,
+  GraduationCap,
+  House,
+  LogOut,
+  Menu,
+  NotebookPen,
+  PanelLeftClose,
+  PanelLeftOpen,
+  PencilLine,
+  ScrollText,
+  Users,
+  X,
+  type LucideIcon,
+} from "lucide-react";
+import Link from "next/link";
+import { usePathname, useRouter } from "next/navigation";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { postJson } from "@/lib/api-client";
+import { readSidebarPref, subscribeSidebarPref, writeSidebarPref } from "@/lib/sidebar-state";
+
+// 학생·교사 화면이 함께 쓰는 껍데기(디자인 제안서 1·2절, ARCHITECTURE 6절).
+// 펼침 240px · 접힘 64px 레일. 선택은 기기에 기억한다. 선택이 없으면 폭으로 정한다: 1024px 이상 펼침, 768~1023px 접힘.
+// 767px 이하는 사이드바를 숨기고 상단 바의 햄버거로 서랍을 연다. 768~1023px에서 펼치면 본문을 밀지 않고 덮는다.
+// 서버 렌더와 첫 화면이 같도록, 선택이 없을 때의 폭 차이는 JS가 아니라 CSS 분기점(md·lg)이 정한다.
+
+const ICONS = {
+  home: House,
+  materials: BookOpen,
+  problems: PencilLine,
+  portfolio: NotebookPen,
+  assessment: ClipboardCheck,
+  courses: GraduationCap,
+  teachers: Users,
+  audit: ScrollText,
+} satisfies Record<string, LucideIcon>;
+
+export type NavIcon = keyof typeof ICONS;
+/** href가 없으면 아직 없는 메뉴(자리표시)다. */
+export type NavItem = { key: string; label: string; icon: NavIcon; href?: string };
+export type ShellAccount = { primary: string; secondary?: string };
+
+type Props = {
+  /** 상단 바 제목 (강좌명 등) */
+  title: string;
+  nav: NavItem[];
+  account: ShellAccount;
+  /** 로그아웃 뒤 이동할 로그인 화면 */
+  logoutTo: string;
+  children: React.ReactNode;
+};
+
+function useMediaQuery(query: string): boolean {
+  const subscribe = useCallback(
+    (onChange: () => void) => {
+      const mql = window.matchMedia(query);
+      mql.addEventListener("change", onChange);
+      return () => mql.removeEventListener("change", onChange);
+    },
+    [query],
+  );
+  return useSyncExternalStore(subscribe, () => window.matchMedia(query).matches, () => false);
+}
+
+// 이벤트 시점의 실제 상태(선택이 없으면 화면 폭)를 뒤집는다.
+function toggleSidebar() {
+  const pref = readSidebarPref();
+  const expanded = pref ? pref === "expanded" : window.matchMedia("(min-width: 1024px)").matches;
+  writeSidebarPref(expanded ? "collapsed" : "expanded");
+}
+
+const isTypingTarget = (target: EventTarget | null) =>
+  target instanceof HTMLElement && (target.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName));
+
+export function AppShell({ title, nav, account, logoutTo, children }: Props) {
+  const router = useRouter();
+  const pathname = usePathname();
+  const pref = useSyncExternalStore(subscribeSidebarPref, readSidebarPref, () => null);
+  const isLarge = useMediaQuery("(min-width: 1024px)");
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [logoutPending, setLogoutPending] = useState(false);
+  const [logoutError, setLogoutError] = useState(false);
+  const hamburgerRef = useRef<HTMLButtonElement>(null);
+  const closeRef = useRef<HTMLButtonElement>(null);
+  const wasOpen = useRef(false);
+
+  const expanded = pref ? pref === "expanded" : isLarge;
+
+  // 서랍이 열리면 닫기 버튼으로, 닫히면 햄버거로 초점을 옮긴다.
+  useEffect(() => {
+    if (drawerOpen) closeRef.current?.focus();
+    else if (wasOpen.current) hamburgerRef.current?.focus();
+    wasOpen.current = drawerOpen;
+  }, [drawerOpen]);
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setDrawerOpen(false);
+      // 키보드로 접기·펼치기: [ (768px 이상에서만. 입력 중에는 글자로 쓴다)
+      if (event.key === "[" && !event.ctrlKey && !event.metaKey && !event.altKey && !isTypingTarget(event.target)) {
+        if (window.matchMedia("(min-width: 768px)").matches) toggleSidebar();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+
+  const logout = async () => {
+    setLogoutPending(true);
+    setLogoutError(false);
+    const result = await postJson("/api/auth/logout");
+    if (!result.ok) {
+      setLogoutPending(false);
+      setLogoutError(true);
+      return;
+    }
+    router.replace(logoutTo);
+    router.refresh();
+  };
+
+  // 접힌 레일에서는 글자를 시각적으로만 숨긴다(sr-only): 스크린리더에는 이름이 남는다.
+  const labelHide = pref === "expanded" ? "" : pref === "collapsed" ? "md:sr-only" : "md:sr-only lg:not-sr-only";
+  const railCenter = pref === "expanded" ? "" : pref === "collapsed" ? "md:justify-center" : "md:justify-center lg:justify-start";
+  const asideWidth = pref === "expanded" ? "md:w-60" : pref === "collapsed" ? "md:w-16" : "md:w-16 lg:w-60";
+  const spacerWidth = pref === "collapsed" ? "md:w-16" : "md:w-16 lg:w-60";
+  const overlayShadow = pref === "expanded" ? "md:shadow-lg lg:shadow-none" : ""; // 768~1023px에서 펼친 사이드바는 본문 위에 뜬다
+
+  return (
+    <div className="flex min-h-dvh">
+      <a
+        href="#main-content"
+        className="sr-only z-50 rounded bg-bg px-4 py-2 text-accent focus:not-sr-only focus:fixed focus:left-2 focus:top-2"
+      >
+        본문으로 건너뛰기
+      </a>
+
+      <div aria-hidden className={`hidden shrink-0 transition-[width] duration-150 motion-reduce:transition-none md:block ${spacerWidth}`} />
+
+      {drawerOpen && <button type="button" tabIndex={-1} aria-label="메뉴 닫기" className="fixed inset-0 z-30 bg-fg/40 md:hidden" onClick={() => setDrawerOpen(false)} />}
+
+      <aside
+        id="app-sidebar"
+        aria-label="사이드바"
+        className={`fixed inset-y-0 left-0 z-40 flex w-60 flex-col border-r border-line bg-bg-subtle transition-[width,transform] duration-150 motion-reduce:transition-none md:translate-x-0 md:visible ${asideWidth} ${overlayShadow} ${
+          drawerOpen ? "visible translate-x-0 shadow-lg" : "invisible -translate-x-full"
+        }`}
+      >
+        <div className="flex h-12 shrink-0 items-center justify-between gap-2 px-2">
+          <span className={`px-2 font-semibold text-accent ${labelHide}`}>classroom</span>
+          <button
+            type="button"
+            onClick={toggleSidebar}
+            aria-controls="app-sidebar"
+            aria-expanded={expanded}
+            aria-label={expanded ? "사이드바 접기" : "사이드바 펼치기"}
+            title={expanded ? "사이드바 접기 ( [ )" : "사이드바 펼치기 ( [ )"}
+            className="hidden min-h-touch min-w-touch items-center justify-center rounded text-fg hover:bg-accent-soft md:inline-flex"
+          >
+            {expanded ? <PanelLeftClose aria-hidden className="size-5" /> : <PanelLeftOpen aria-hidden className="size-5" />}
+          </button>
+          <button
+            ref={closeRef}
+            type="button"
+            onClick={() => setDrawerOpen(false)}
+            className="inline-flex min-h-touch items-center gap-2 rounded px-3 text-fg hover:bg-accent-soft md:hidden"
+          >
+            <X aria-hidden className="size-5" />
+            닫기
+          </button>
+        </div>
+
+        <nav aria-label="주 메뉴" className="min-h-0 flex-1 overflow-y-auto px-2 py-2">
+          <ul className="flex flex-col gap-1">
+            {nav.map((item) => {
+              const Icon = ICONS[item.icon];
+              const active = item.href !== undefined && pathname === item.href;
+              const base = `flex min-h-touch items-center gap-3 rounded border-l-4 px-3 ${railCenter}`;
+              return (
+                <li key={item.key}>
+                  {item.href === undefined ? (
+                    <span aria-disabled="true" title="준비 중" className={`${base} cursor-not-allowed border-transparent text-fg-muted`}>
+                      <Icon aria-hidden className="size-5 shrink-0" />
+                      <span className={labelHide}>
+                        {item.label}
+                        <span className="ml-2 text-head font-normal">준비 중</span>
+                      </span>
+                    </span>
+                  ) : (
+                    <Link
+                      href={item.href}
+                      aria-current={active ? "page" : undefined}
+                      title={item.label}
+                      onClick={() => setDrawerOpen(false)}
+                      className={`${base} ${active ? "border-accent bg-accent-soft font-semibold text-accent" : "border-transparent text-fg hover:bg-accent-soft"}`}
+                    >
+                      <Icon aria-hidden className="size-5 shrink-0" />
+                      <span className={labelHide}>{item.label}</span>
+                    </Link>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        </nav>
+
+        <div className="shrink-0 border-t border-line p-2">
+          <p className={`px-3 py-1 ${labelHide}`}>
+            <span className="block truncate text-cell font-semibold">{account.primary}</span>
+            {account.secondary && <span className="block truncate text-head font-normal text-fg-muted">{account.secondary}</span>}
+          </p>
+          <button
+            type="button"
+            onClick={logout}
+            disabled={logoutPending}
+            title="로그아웃"
+            className={`flex min-h-touch w-full items-center gap-3 rounded border-l-4 border-transparent px-3 text-fg hover:bg-accent-soft disabled:text-fg-muted ${railCenter}`}
+          >
+            <LogOut aria-hidden className="size-5 shrink-0" />
+            <span className={labelHide}>로그아웃</span>
+          </button>
+          <p role="alert" className={`px-3 text-head font-normal text-danger ${logoutError ? "" : "sr-only"}`}>
+            {logoutError ? "로그아웃하지 못했습니다. 다시 시도해 주세요." : ""}
+          </p>
+        </div>
+      </aside>
+
+      <div className="flex min-w-0 flex-1 flex-col">
+        <header className="sticky top-0 z-20 flex h-12 shrink-0 items-center gap-2 border-b border-line bg-bg px-4">
+          <button
+            ref={hamburgerRef}
+            type="button"
+            onClick={() => setDrawerOpen(true)}
+            aria-controls="app-sidebar"
+            aria-expanded={drawerOpen}
+            className="-ml-3 inline-flex min-h-touch items-center gap-2 rounded px-3 text-fg hover:bg-accent-soft md:hidden"
+          >
+            <Menu aria-hidden className="size-5" />
+            메뉴
+          </button>
+          <p className="truncate font-semibold">{title}</p>
+        </header>
+        <main id="main-content" tabIndex={-1} className="mx-auto w-full max-w-reading flex-1 px-4 py-6 outline-none md:px-6 lg:max-w-page">
+          {children}
+        </main>
+      </div>
+    </div>
+  );
+}

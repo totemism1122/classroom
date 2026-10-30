@@ -1,0 +1,104 @@
+import { expect, test, type Page } from "@playwright/test";
+import { createStudent } from "./support/fixtures";
+
+// 공통 레이아웃 껍데기(이슈 #8): 접이식 사이드바 240/64px, 상태 기억, 767px 이하 햄버거 서랍.
+
+// 로그인(Argon2id)부터 시작하는 시험이 많아, 부하가 큰 PC의 WebKit에서는 기본 30초가 빠듯하다.
+test.describe.configure({ timeout: 60_000 });
+
+const sidebar = (page: Page) => page.locator("#app-sidebar");
+
+async function openCourseHome(page: Page) {
+  const student = await createStudent();
+  await page.goto("/login");
+  await page.getByLabel("개별 코드").fill(student.code);
+  await page.getByRole("button", { name: "들어가기" }).click();
+  await page.waitForURL(/\/courses\//);
+  await expect(sidebar(page)).toBeVisible();
+  return student;
+}
+
+test("사이드바는 펼치면 240px, 접으면 64px 레일이고 새로고침해도 유지된다", async ({ page }) => {
+  await openCourseHome(page);
+  // 두 프로젝트 모두 1024px 이상이라 기본은 펼침이다
+  await expect(sidebar(page)).toHaveCSS("width", "240px");
+  await expect(page.getByRole("link", { name: "강좌 홈" })).toHaveAttribute("aria-current", "page");
+
+  await page.getByRole("button", { name: "사이드바 접기" }).click();
+  await expect(sidebar(page)).toHaveCSS("width", "64px");
+  await expect(page.getByRole("button", { name: "사이드바 펼치기" })).toHaveAttribute("aria-expanded", "false");
+  // 레일에서도 메뉴 이름은 접근성 이름으로 남는다(아이콘만 있는 버튼이 아니다)
+  await expect(page.getByRole("link", { name: "강좌 홈" })).toBeVisible();
+
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await expect(sidebar(page)).toHaveCSS("width", "64px");
+  expect(await page.evaluate(() => localStorage.getItem("classroom.sidebar"))).toBe("collapsed");
+
+  await page.getByRole("button", { name: "사이드바 펼치기" }).click();
+  await expect(sidebar(page)).toHaveCSS("width", "240px");
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await expect(sidebar(page)).toHaveCSS("width", "240px");
+  expect(await page.evaluate(() => localStorage.getItem("classroom.sidebar"))).toBe("expanded");
+});
+
+test("[ 키로 접고 펼친다", async ({ page }) => {
+  await openCourseHome(page);
+  await page.locator("body").press("[");
+  await expect(sidebar(page)).toHaveCSS("width", "64px");
+  await page.locator("body").press("[");
+  await expect(sidebar(page)).toHaveCSS("width", "240px");
+});
+
+test("저장소를 쓸 수 없어도 접기·펼치기는 동작한다", async ({ page }) => {
+  await page.addInitScript(() => {
+    const blocked = () => {
+      throw new DOMException("blocked", "SecurityError");
+    };
+    Object.defineProperty(window, "localStorage", { get: blocked, configurable: true });
+  });
+  await openCourseHome(page);
+  await page.getByRole("button", { name: "사이드바 접기" }).click();
+  await expect(sidebar(page)).toHaveCSS("width", "64px");
+});
+
+test("768px 미만에서는 사이드바가 숨고 햄버거로 서랍이 열린다", async ({ page }) => {
+  await openCourseHome(page);
+  await page.setViewportSize({ width: 375, height: 812 });
+  await expect(sidebar(page)).toBeHidden();
+
+  await page.getByRole("button", { name: "메뉴", exact: true }).click();
+  await expect(sidebar(page)).toBeVisible();
+  await expect(sidebar(page)).toHaveCSS("width", "240px");
+  await expect(page.getByRole("button", { name: "로그아웃" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "닫기", exact: true })).toBeFocused();
+
+  await page.keyboard.press("Escape");
+  await expect(sidebar(page)).toBeHidden();
+  await expect(page.getByRole("button", { name: "메뉴", exact: true })).toBeFocused();
+
+  // 바깥(어두운 배경)을 눌러도 닫힌다
+  await page.getByRole("button", { name: "메뉴", exact: true }).click();
+  await expect(sidebar(page)).toBeVisible();
+  await page.mouse.click(350, 400);
+  await expect(sidebar(page)).toBeHidden();
+});
+
+test("768~1023px는 접힌 레일이 기본이고, 펼치면 본문 위에 뜬다", async ({ page }) => {
+  await openCourseHome(page);
+  await page.setViewportSize({ width: 800, height: 768 });
+  await expect(sidebar(page)).toHaveCSS("width", "64px");
+  const mainBefore = await page.locator("main").boundingBox();
+
+  await page.getByRole("button", { name: "사이드바 펼치기" }).click();
+  await expect(sidebar(page)).toHaveCSS("width", "240px");
+  const mainAfter = await page.locator("main").boundingBox();
+  expect(mainAfter!.x).toBe(mainBefore!.x); // 본문을 밀지 않는다
+});
+
+test("다른 메뉴는 자리표시이고 링크가 아니다", async ({ page }) => {
+  await openCourseHome(page);
+  for (const label of ["수업자료", "연습문제", "포트폴리오", "수행평가"]) {
+    await expect(page.getByRole("link", { name: label })).toHaveCount(0);
+    await expect(sidebar(page).getByText(label)).toBeVisible();
+  }
+});

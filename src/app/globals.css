@@ -12,4 +12,16 @@
   body {
     @apply bg-bg font-sans text-body text-fg;
   }
+
+  /* 키보드 포커스는 항상 보인다(접근성). 마우스·터치 클릭에는 나타나지 않는다. */
+  :focus-visible {
+    @apply outline-2 outline-offset-2 outline-accent;
+  }
+
+  /* iPad Safari는 16px 미만 입력창에 초점이 가면 화면을 확대한다 */
+  input,
+  select,
+  textarea {
+    font-size: 1rem;
+  }
 }

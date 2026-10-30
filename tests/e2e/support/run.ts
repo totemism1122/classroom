@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { cpSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { testDbUrl } from "../../support/test-db-url";
 import { TEST_CODE_PEPPER, TEST_SESSION_SECRET, TEST_TOTP_ENC_KEY } from "../../support/test-secrets";
@@ -12,7 +13,8 @@ const nodeBin = (...parts: string[]) => join(root, "node_modules", ...parts);
 // 준비 제한 시간. 각 시계는 그 서비스를 띄운 시점에 시작한다(이전 단계가 오래 걸려도 다음 단계의 몫이 줄지 않는다).
 const DB_READY_MS = 300_000; // 실측: initdb만 48초, 마이그레이션까지 약 65초. 빌드와 CPU를 나눠 쓰면 몇 배가 된다.
 const BUILD_MS = 600_000; // prisma generate, next build 각각. 보통 2~3분이며, 멈춤을 끝내기 위한 상한이다.
-const SERVICE_READY_MS = 60_000; // 앱(next start 콜드 스타트 실측 약 7초)과 프록시(tsx 기동 + 인증서 생성) 공통
+const SERVICE_READY_MS = 60_000; // 프록시(tsx 기동 + 인증서 생성)
+const APP_READY_MS = 180_000; // 앱(standalone server.js). 빌드 직후 새로 만들어진 파일의 첫 로드는 실측 12초이지만, 백신이 새 파일을 검사하는 Windows에서 60초를 넘긴 적이 있다.
 
 async function runToEnd(harness: Harness, name: string, args: string[]): Promise<void> {
   const proc = harness.spawn(name, process.execPath, args);
@@ -22,6 +24,17 @@ async function runToEnd(harness: Harness, name: string, args: string[]): Promise
   const code = await proc.exited;
   clearTimeout(timer);
   if (code !== 0) throw new Error(`${name}이(가) 실패했습니다(종료 코드 ${code}).\n${proc.output().trim()}`);
+}
+
+// 운영 이미지(Dockerfile)와 같은 standalone 런타임을 준비한다: next build가 만든 .next/standalone에 static과 public을 복사한다(빌드가 복사해 주지 않는다).
+// 이렇게 해야 파일 추적(output file tracing)이 놓친 파일이나 정적 자산 경로 문제가 운영이 아니라 E2E에서 드러난다.
+function prepareStandalone(): string {
+  const standalone = join(root, ".next", "standalone");
+  const server = join(standalone, "server.js");
+  if (!existsSync(server)) throw new Error(".next/standalone/server.js가 없습니다. next.config의 output: standalone을 확인하세요.");
+  cpSync(join(root, ".next", "static"), join(standalone, ".next", "static"), { recursive: true });
+  if (existsSync(join(root, "public"))) cpSync(join(root, "public"), join(standalone, "public"), { recursive: true });
+  return server;
 }
 
 // 시험이 실패했을 때 서버 쪽 로그(앱 오류, 프록시의 느린 응답·upstream 오류)를 함께 보여 준다.
@@ -70,13 +83,14 @@ export async function runE2e(playwrightArgs: string[]): Promise<number> {
 
     // 앱: /api/health는 DB 쿼리까지 확인하므로 DB가 먼저 떠 있어야 하고(위), 200이면 앱과 DB의 배선이 끝난 것이다.
     // 앱 포트는 빌드가 끝난 지금, 띄우기 직전에 고른다(빌드 동안 포트를 쥐고 있지 않으므로 틈이 짧다).
-    // 앱 자체의 "이번 실행의 것"임은 확인 수단을 앱에 넣지 않는다(앱에 시험 전용 라우트 금지). 대신 포트를 누가 가로챘다면 우리 next start가
+    // 앱 자체의 "이번 실행의 것"임은 확인 수단을 앱에 넣지 않는다(앱에 시험 전용 라우트 금지). 대신 포트를 누가 가로챘다면 우리 서버가
     // EADDRINUSE로 곧바로 죽으므로, 준비 판정 중과 판정 후에 우리 프로세스가 살아 있는지를 본다(아래). 프록시는 시험 코드라서 토큰으로 확인한다.
     const databaseUrl = testDbUrl(dbPort);
     const appPort = await choose("E2E_APP_PORT");
-    const app = harness.spawn("app", process.execPath, [nodeBin("next", "dist", "bin", "next"), "start", "-p", String(appPort), "-H", "127.0.0.1"], {
+    const app = harness.spawn("app", process.execPath, [prepareStandalone()], {
       env: {
         PORT: String(appPort),
+        HOSTNAME: "127.0.0.1",
         DATABASE_URL: databaseUrl,
         SESSION_SECRET: TEST_SESSION_SECRET,
         CODE_PEPPER: TEST_CODE_PEPPER,
@@ -84,7 +98,7 @@ export async function runE2e(playwrightArgs: string[]): Promise<number> {
       },
     });
     await harness.waitReady("app", app, async () => (await httpProbe(`http://127.0.0.1:${appPort}/api/health`)).status === 200, {
-      timeoutMs: SERVICE_READY_MS,
+      timeoutMs: APP_READY_MS,
     });
 
     // 프록시: 포트가 열렸는지가 아니라 브라우저가 쓰는 경로(https://localhost, 프록시, 앱, DB) 전체가 200인지로 판정한다.

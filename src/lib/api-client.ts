@@ -1,0 +1,41 @@
+// 브라우저에서 /api를 부르는 얇은 도구. 쿠키는 브라우저가 알아서 싣고 받는다(같은 출처).
+// 인증 POST는 Content-Type: application/json이 필수다(서버가 415로 거부한다).
+
+export type ApiSuccess<T> = { ok: true; status: number; data: T };
+export type ApiFailure = {
+  ok: false;
+  /** 0이면 응답을 받지 못한 것(네트워크 오류) */
+  status: number;
+  code: string | null;
+  message: string | null;
+  /** Retry-After 헤더(초) */
+  retryAfter: number | null;
+};
+export type ApiResult<T> = ApiSuccess<T> | ApiFailure;
+
+export async function postJson<T = unknown>(path: string, body: unknown = {}): Promise<ApiResult<T>> {
+  let res: Response;
+  try {
+    res = await fetch(path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+  } catch {
+    return { ok: false, status: 0, code: "network", message: null, retryAfter: null };
+  }
+  const text = await res.text().catch(() => "");
+  let json: unknown = null;
+  try {
+    json = text === "" ? null : JSON.parse(text);
+  } catch {
+    json = null;
+  }
+  if (res.ok) return { ok: true, status: res.status, data: json as T };
+
+  const error = (json as { error?: { code?: unknown; message?: unknown } } | null)?.error;
+  const retry = Number(res.headers.get("Retry-After"));
+  return {
+    ok: false,
+    status: res.status,
+    code: typeof error?.code === "string" ? error.code : null,
+    message: typeof error?.message === "string" ? error.message : null,
+    retryAfter: Number.isFinite(retry) && retry > 0 ? retry : null,
+  };
+}
