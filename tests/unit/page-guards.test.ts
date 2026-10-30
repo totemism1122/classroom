@@ -76,7 +76,7 @@ describe("requireTeacherPage", () => {
 describe("redirectSignedInStudent", () => {
   it("유효한 학생 세션이면 자기 강좌 홈으로 보낸다(강좌 id 없이 가드를 부른다)", async () => {
     requireStudent.mockResolvedValue({ studentId: "s1", courseId: "c-1", sessionId: "x" });
-    await expect(redirectSignedInStudent()).rejects.toThrow("NEXT_REDIRECT:/courses/c-1");
+    await expect(redirectSignedInStudent()).rejects.toThrow("NEXT_REDIRECT:/courses/c-1?notice=signed-in");
     expect(requireStudent).toHaveBeenCalledWith();
   });
 

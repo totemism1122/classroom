@@ -6,7 +6,13 @@ import { useState } from "react";
 import { postJson } from "@/lib/api-client";
 import type { NoticeKind } from "@/lib/notice-kinds";
 
-// 로그인 직후 강좌 홈 위에 한 번 보여 주는 안내(종류는 src/lib/notice-kinds.ts). 자동 로그인에는 "내가 아니에요"를 둔다(ADR 0013).
+// 로그인 직후 강좌 홈 위에 한 번 보여 주는 안내(종류는 src/lib/notice-kinds.ts). 자동 로그인·이미 로그인된 기기에는 "내가 아니에요"를 둔다(ADR 0013).
+
+const MESSAGES: Record<NoticeKind, (studentNumber: number) => string> = {
+  "auto-login": (n) => `${n}번 학생으로 들어왔습니다.`,
+  "signed-in": (n) => `${n}번 학생으로 로그인되어 있습니다.`,
+  "remember-off": () => "이 강좌는 기기 기억을 쓰지 않습니다. 다음에 들어올 때 코드를 다시 입력해 주세요.",
+};
 
 export function LoginNotice({ kind, studentNumber }: { kind: NoticeKind; studentNumber: number }) {
   const router = useRouter();
@@ -42,11 +48,11 @@ export function LoginNotice({ kind, studentNumber }: { kind: NoticeKind; student
       <div role="status" className="flex items-start gap-3">
         <Info aria-hidden className="mt-1 size-5 shrink-0 text-accent" />
         <p>
-          {kind === "auto-login" ? `${studentNumber}번 학생으로 들어왔습니다.` : "이 강좌는 기기 기억을 쓰지 않습니다. 다음에 들어올 때 코드를 다시 입력해 주세요."}
+          {MESSAGES[kind](studentNumber)}
         </p>
       </div>
       <div className="flex flex-wrap items-center gap-2">
-        {kind === "auto-login" && (
+        {kind !== "remember-off" && (
           <button
             type="button"
             onClick={notMe}
@@ -57,7 +63,7 @@ export function LoginNotice({ kind, studentNumber }: { kind: NoticeKind; student
           </button>
         )}
         <button type="button" onClick={dismiss} className="min-h-touch rounded px-4 text-fg hover:bg-bg">
-          {kind === "auto-login" ? "맞아요" : "확인"}
+          {kind === "remember-off" ? "확인" : "맞아요"}
         </button>
       </div>
       <p role="alert" className={error ? "text-danger" : "sr-only"}>

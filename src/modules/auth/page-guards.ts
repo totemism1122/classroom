@@ -32,7 +32,7 @@ export async function requireTeacherPage() {
 }
 
 /**
- * 학생 로그인 화면용: 이미 유효한 학생 세션이 있으면 자기 강좌 홈으로 보낸다. 세션이 없거나 학생이 아니면(교사 세션 포함) 그대로 둔다.
+ * 학생 로그인 화면용: 이미 유효한 학생 세션이 있으면 자기 강좌 홈으로 보낸다(`?notice=signed-in`: 공용 기기에서 앞 학생이 남긴 세션일 수 있어 강좌 홈이 "내가 아니에요"를 보여 준다). 세션이 없거나 학생이 아니면(교사 세션 포함) 그대로 둔다.
  * 새 API 없이 requireStudent()(강좌 id 없이 역할·세션만 검사)를 그대로 쓴다.
  */
 export async function redirectSignedInStudent(): Promise<void> {
@@ -43,5 +43,5 @@ export async function redirectSignedInStudent(): Promise<void> {
     if (isAuthDenied(error)) return;
     throw error;
   }
-  redirect(`/courses/${encodeURIComponent(courseId)}`);
+  redirect(`/courses/${encodeURIComponent(courseId)}?notice=signed-in`);
 }

@@ -6,6 +6,7 @@ import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { postJson, type ApiResult } from "@/lib/api-client";
 import { studentLoginFailureMessage } from "@/lib/auth-messages";
+import { CODE_LENGTH } from "@/modules/auth/code-format";
 import { codeEntryProblem, formatCodeInput, nextAutoSubmit } from "@/lib/code-input";
 
 type RememberResult = ApiResult<{ courseId: string }>;
@@ -83,7 +84,7 @@ export function StudentLoginForm() {
     const decision = nextAutoSubmit(next, armed.current);
     armed.current = decision.armed;
     if (decision.submit) void send(next);
-    else if (next.length < 8) setError(null); // 고치는 중이므로 지난 오류를 치운다
+    else if (next.length < CODE_LENGTH) setError(null); // 고치는 중이므로 지난 오류를 치운다
     else {
       const problem = codeEntryProblem(next);
       if (problem) setError(problem); // 형식이 틀린 8자는 보내지 않고 화면에서만 알린다

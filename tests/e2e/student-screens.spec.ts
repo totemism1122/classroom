@@ -171,16 +171,24 @@ test("로그인하지 않았거나 다른 강좌면 보호 페이지에서 로�
   const student = await createStudent("remember");
   await loginThroughForm(page, student);
   await page.goto(`/courses/${process.env.E2E_NO_REMEMBER_COURSE_ID}`);
-  await page.waitForURL(`**/courses/${student.courseId}`);
+  await page.waitForURL(`**/courses/${student.courseId}?notice=signed-in`);
   await expect(page.getByRole("heading", { name: "수학 1학년 1반" })).toBeVisible();
 });
 
-test("이미 로그인한 학생이 로그인 화면을 열면 자기 강좌 홈으로 간다", async ({ page }) => {
+test("이미 로그인한 학생이 로그인 화면을 열면 자기 강좌 홈으로 가고, 내가 아니에요로 로그아웃할 수 있다", async ({ page }) => {
   const student = await createStudent();
-  await loginThroughForm(page, student);
+  await loginThroughForm(page, student, { remember: true });
   await page.goto("/login");
-  await page.waitForURL(`**/courses/${student.courseId}`);
+  await page.waitForURL(`**/courses/${student.courseId}?notice=signed-in`);
+  // 공용 기기: 앞 학생이 탭만 닫고 떠났을 수 있으므로 안내와 되돌리기가 뜬다
+  await expect(page.getByText(`${student.number}번 학생으로 로그인되어 있습니다.`)).toBeVisible();
   expect((await pageFetch(page, "/api/me")).status).toBe(200);
+
+  await page.getByRole("button", { name: "내가 아니에요" }).click();
+  await page.waitForURL(/\/login$/);
+  await expect(codeInput(page)).toBeVisible(); // 다시 강좌 홈으로 보내지지 않는다
+  expect((await pageFetch(page, "/api/me")).status).toBe(401);
+  expect(await cookieNames(page)).not.toContain(REMEMBER); // remember도 폐기
 });
 
 test("공용 기기: remember로 자동 로그인되면 안내가 뜨고, 내가 아니에요를 누르면 remember가 폐기된다", async ({ page, context }) => {
