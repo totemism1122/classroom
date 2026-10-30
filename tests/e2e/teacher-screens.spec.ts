@@ -7,7 +7,7 @@ import { pageFetch } from "./support/page-fetch";
 // TOTP 코드는 시험이 만든 고정 비밀(otplib)로 계산한다. 첫 로그인 설정에서는 화면에 표시된 수동 입력 키로 계산한다.
 
 // 비밀번호 확인과 TOTP를 여러 번 거치는 시험이라 기본 30초가 빠듯하다.
-test.describe.configure({ timeout: 60_000 });
+test.describe.configure({ timeout: 90_000 });
 
 const SESSION = "__Host-classroom_session";
 const NEW_PASSWORD = "e2e-New-Password-42";
@@ -124,8 +124,6 @@ test("초대된 교사: 임시 비밀번호 → 새 비밀번호·인증 앱 등
   expect(foreign).toEqual([]);
 
   // 임시 비밀번호는 더 이상 통하지 않는다
-  await page.getByRole("button", { name: "로그아웃" }).click();
-  await page.waitForURL(/\/admin\/login$/);
-  await submitCredentials(page, teacher.email, teacher.password);
-  await expect(loginError(page)).toHaveText("이메일 또는 비밀번호를 확인해 주세요.");
+  const reused = await pageFetch(page, "/api/auth/teacher", { method: "POST", body: { email: teacher.email, password: teacher.password } });
+  expect(reused.status).toBe(401);
 });

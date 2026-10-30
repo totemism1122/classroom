@@ -81,6 +81,8 @@ export function AppShell({ title, nav, account, logoutTo, children }: Props) {
   const pref = useSyncExternalStore(subscribeSidebarPref, readSidebarPref, () => null);
   const isLarge = useMediaQuery("(min-width: 1024px)");
   const [drawerOpen, setDrawerOpen] = useState(false);
+  // 전환 애니메이션은 사용자가 직접 접기·펼치기·서랍을 조작한 뒤에만 켠다. 저장된 선택이 첫 화면에서 적용될 때 펼친 모양에서 접히며 번쩍이지 않게 한다.
+  const [animate, setAnimate] = useState(false);
   const [logoutPending, setLogoutPending] = useState(false);
   const [logoutError, setLogoutError] = useState(false);
   const hamburgerRef = useRef<HTMLButtonElement>(null);
@@ -101,7 +103,10 @@ export function AppShell({ title, nav, account, logoutTo, children }: Props) {
       if (event.key === "Escape") setDrawerOpen(false);
       // 키보드로 접기·펼치기: [ (768px 이상에서만. 입력 중에는 글자로 쓴다)
       if (event.key === "[" && !event.ctrlKey && !event.metaKey && !event.altKey && !isTypingTarget(event.target)) {
-        if (window.matchMedia("(min-width: 768px)").matches) toggleSidebar();
+        if (window.matchMedia("(min-width: 768px)").matches) {
+          setAnimate(true);
+          toggleSidebar();
+        }
       }
     };
     window.addEventListener("keydown", onKeyDown);
@@ -126,6 +131,7 @@ export function AppShell({ title, nav, account, logoutTo, children }: Props) {
   const railCenter = pref === "expanded" ? "" : pref === "collapsed" ? "md:justify-center" : "md:justify-center lg:justify-start";
   const asideWidth = pref === "expanded" ? "md:w-60" : pref === "collapsed" ? "md:w-16" : "md:w-16 lg:w-60";
   const spacerWidth = pref === "collapsed" ? "md:w-16" : "md:w-16 lg:w-60";
+  const motion = animate ? "transition-[width,transform] duration-150 motion-reduce:transition-none" : "";
   const overlayShadow = pref === "expanded" ? "md:shadow-lg lg:shadow-none" : ""; // 768~1023px에서 펼친 사이드바는 본문 위에 뜬다
 
   return (
@@ -137,14 +143,14 @@ export function AppShell({ title, nav, account, logoutTo, children }: Props) {
         본문으로 건너뛰기
       </a>
 
-      <div aria-hidden className={`hidden shrink-0 transition-[width] duration-150 motion-reduce:transition-none md:block ${spacerWidth}`} />
+      <div aria-hidden className={`hidden shrink-0 md:block ${animate ? "transition-[width] duration-150 motion-reduce:transition-none" : ""} ${spacerWidth}`} />
 
       {drawerOpen && <button type="button" tabIndex={-1} aria-label="메뉴 닫기" className="fixed inset-0 z-30 bg-fg/40 md:hidden" onClick={() => setDrawerOpen(false)} />}
 
       <aside
         id="app-sidebar"
         aria-label="사이드바"
-        className={`fixed inset-y-0 left-0 z-40 flex w-60 flex-col border-r border-line bg-bg-subtle transition-[width,transform] duration-150 motion-reduce:transition-none md:translate-x-0 md:visible ${asideWidth} ${overlayShadow} ${
+        className={`fixed inset-y-0 left-0 z-40 flex w-60 flex-col border-r border-line bg-bg-subtle ${motion} md:translate-x-0 md:visible ${asideWidth} ${overlayShadow} ${
           drawerOpen ? "visible translate-x-0 shadow-lg" : "invisible -translate-x-full"
         }`}
       >
@@ -152,7 +158,10 @@ export function AppShell({ title, nav, account, logoutTo, children }: Props) {
           <span className={`px-2 font-semibold text-accent ${labelHide}`}>classroom</span>
           <button
             type="button"
-            onClick={toggleSidebar}
+            onClick={() => {
+              setAnimate(true);
+              toggleSidebar();
+            }}
             aria-controls="app-sidebar"
             aria-expanded={expanded}
             aria-label={expanded ? "사이드바 접기" : "사이드바 펼치기"}
@@ -232,7 +241,10 @@ export function AppShell({ title, nav, account, logoutTo, children }: Props) {
           <button
             ref={hamburgerRef}
             type="button"
-            onClick={() => setDrawerOpen(true)}
+            onClick={() => {
+              setAnimate(true);
+              setDrawerOpen(true);
+            }}
             aria-controls="app-sidebar"
             aria-expanded={drawerOpen}
             className="-ml-3 inline-flex min-h-touch items-center gap-2 rounded px-3 text-fg hover:bg-accent-soft md:hidden"
