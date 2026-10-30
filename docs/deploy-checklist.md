@@ -1,0 +1,92 @@
+# 배포 점검과 백업·복구 절차
+
+운영 서버(VPS)에 올릴 때와 학기마다 확인하는 절차. 보안 점검표는 ARCHITECTURE.md 7절, 운영 원칙은 기획서 탭 4("백업은 자동, 복구는 학기마다 한 번 연습").
+
+## 1. 외부에 열린 것 확인 (DB 포트 비노출)
+compose에서 호스트로 포트를 여는 서비스는 caddy(80, 443)뿐이다. `tests/unit/compose-ports.test.ts`가 이를 지킨다. 서버에서는 실제로도 확인한다.
+- 서버에서: `docker compose ps` 의 PORTS 열에 caddy 외에는 `0.0.0.0:`이 없어야 한다. `ss -ltnp` 에 5432·3000이 없어야 한다.
+- 서버 밖(교사 PC)에서: `nc -zv <서버 IP> 5432` 와 `nc -zv <서버 IP> 3000` 이 모두 실패해야 한다.
+- 방화벽(ufw 등)은 22, 80, 443만 연다. 이것은 compose 설정과 별개의 두 번째 방어선이다.
+
+## 2. 보안 헤더 확인
+Caddyfile의 `(security_headers)` snippet이 두 `handle` 블록(`/api/auth/*`, 그 밖)에 걸려 있다. 헤더 정의는 `tests/unit/caddyfile.test.ts`가, 문법은 CI의 `caddy validate`가 확인한다. 서버에서는 실제 응답을 본다.
+```
+curl -sI https://<도메인>/ | grep -iE 'strict-transport|x-content-type|referrer-policy|content-security|permissions-policy|^server'
+curl -si -X POST https://<도메인>/api/auth/student -H 'content-type: application/json' -d '{}' | grep -iE 'strict-transport|x-content-type|referrer-policy|content-security|permissions-policy|^server'
+```
+둘 다 HSTS(`max-age=86400; includeSubDomains`), `nosniff`, `strict-origin-when-cross-origin`, `frame-ancestors 'none'`, Permissions-Policy가 한 번씩 보이고, `Server` 헤더는 없어야 한다.
+CSP는 지금 `frame-ancestors`만 있다. 본문 정책(script-src 등)은 PDF.js·KaTeX·유튜브 임베드가 들어오는 2단계에서 정한다.
+- [ ] Caddy가 직접 만든 오류 응답에도 헤더가 붙는지 본다. 앱을 잠깐 멈추고(`docker compose stop app`) 같은 `curl -sI https://<도메인>/`로 502 응답의 헤더를 확인한 뒤 `docker compose start app`. 본문이 한도(8KB)를 넘는 로그인 요청의 413 응답도 같은 방식으로 본다. 붙지 않으면 알려서 Caddyfile 구조를 고친다.
+- [ ] **HSTS를 1년으로 올린다.** HSTS는 한 번 받으면 브라우저가 그 기간 동안 HTTPS만 쓴다. 개통 초기에는 하루(`max-age=86400`)로 두고, 인증서 갱신과 두 학급의 실제 접속까지 문제가 없는 것을 확인한 뒤(1~2주) Caddyfile의 값을 `max-age=31536000; includeSubDomains`로 올리고 `tests/unit/caddyfile.test.ts`의 기대값도 맞춘다. 도메인이 바뀔 가능성이 있으면 올리지 않는다.
+
+## 3. Caddy가 실제 접속 IP를 보는지 확인 (ADR 0012)
+학생 로그인의 IP 상한(15분 200회)은 Caddy가 붙인 `X-Forwarded-For` 맨 오른쪽 값으로 센다. Docker 경로에서 모든 접속이 브리지 게이트웨이 주소(예: 172.18.0.1) 하나로 보이면 IP 상한이 사이트 전체 상한이 되어, 한 반이 오타를 내는 것만으로 전교가 15분 잠길 수 있다. 서버를 처음 올릴 때와 Docker·OS를 업그레이드한 뒤, IPv6를 켜거나 끌 때마다 확인한다.
+
+**절차** (학교 와이파이와 LTE에서 각각)
+1. 비교 기준: 서버에서 `docker compose exec db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "select left(key,10) as key, fail_count, window_started_at from login_attempts order by window_started_at desc"'` 를 실행해 행 수와 fail_count를 적어 둔다. 키는 HMAC이라 IP를 알아볼 수 없다. 행 하나가 키 하나다.
+2. 학교 와이파이에 연결된 기기에서 쿠키가 없는 새 브라우저 창(시크릿 창)으로 틀린 코드를 한 번 입력한다.
+3. LTE(와이파이 끄고 데이터망)에 연결된 휴대폰에서 같은 방식으로 한 번 입력한다.
+4. 1번을 다시 실행한다. **행이 두 개 늘고 각각 fail_count가 1**이면 정상이다(쿠키 없는 첫 요청은 기기 행을 만들지 않고 IP 행만 만든다). 행이 하나만 늘고 fail_count가 2면 두 접속이 같은 주소로 보이는 것이므로 실패다.
+5. 헤더 위조가 무시되는지도 본다. 같은 기기에서 `curl -s -X POST https://<도메인>/api/auth/student -H 'content-type: application/json' -H 'X-Forwarded-For: 203.0.113.7' -d '{"code":"AAAAAAAA"}'` 를 `203.0.113.8`로 바꿔 한 번 더 보낸 뒤 1번을 실행했을 때, 행이 새로 늘지 않고 기존 행의 fail_count만 올라가야 한다. 위조 값마다 행이 생기면 클라이언트가 보낸 값을 믿고 있는 것이다.
+6. 결과(날짜, 확인한 망, 정상/실패)를 운영 노트에 남긴다.
+
+**실패하면 (브리지 게이트웨이 주소로 뭉개지는 경우)**
+- 원인 1, docker-proxy(userland proxy): IPv6로 들어온 연결이나 같은 호스트 안에서 들어온 연결은 docker-proxy를 거치며 원래 주소를 잃는다. IPv4 외부 연결은 보통 iptables DNAT라서 원래 주소가 유지된다.
+- 원인 2, IPv6: Docker 기본 설정에서 IPv6 포트 게시는 docker-proxy가 받아 브리지 게이트웨이 주소로 다시 연결한다. 학교망이 IPv6를 주면 이 경로로 뭉개질 수 있다.
+- 조치, 순서대로 시도하고 매번 위 절차로 다시 확인한다.
+  1. `/etc/docker/daemon.json`에 `{"userland-proxy": false}`를 넣고 Docker를 재시작한다(`systemctl restart docker`, 모든 컨테이너가 재시작되므로 수업 없는 시간에).
+  2. IPv6를 쓰려면 daemon.json에 `"ipv6": true, "ip6tables": true`와 IPv6 서브넷을 설정한다. 확인이 끝나기 전까지는 DNS에 AAAA 레코드를 넣지 않는다(IPv4만 공개).
+  3. 위로 해결되지 않으면 학생 로그인을 열기 전에 중단하고 보고한다. Caddy 앞에 Cloudflare 같은 프록시를 두면 접속 IP가 프록시 주소가 되므로 `trusted_proxies`와 IP 추출(ADR 0012)을 함께 바꿔야 한다.
+
+## 4. 백업 준비 (최초 1회)
+백업은 age로 암호화한다. 서버에는 공개키만 둔다. 비밀키가 서버에 없으므로 서버가 뚫려도 백업 파일은 읽히지 않는다.
+1. 교사 PC(서버가 아닌 곳)에서 키를 만든다. `age-keygen -o classroom-backup-key.txt` 출력의 `Public key: age1...` 가 공개키다.
+2. **비밀키 파일은 두 곳 이상에 따로 보관한다**(비밀번호 관리자 + 오프라인 USB 등). 잃으면 모든 백업이 복구 불가이고, 저장소와 서버에는 절대 두지 않는다.
+3. 서버 `.env`의 `BACKUP_AGE_RECIPIENT`에 공개키를 넣는다. cron에는 `.env`가 없으므로 backup.sh가 `.env`에서 해당 줄을 직접 읽는다(환경변수가 있으면 그것이 우선). 필요하면 아래 값도 넣는다.
+   - `BACKUP_DIR`: 저장 폴더 (기본 `./backups`)
+   - `BACKUP_KEEP`: DB 백업 보관 개수 (기본 30, 매일 1회면 30일치)
+   - `BACKUP_KEEP_FILES`: 파일 볼륨 백업 보관 개수 (기본 7). 파일 백업은 한 벌이 크다(업로드가 쌓일수록 커진다). 80GB 디스크에 30벌은 감당이 안 되므로 DB와 따로 센다.
+   - `BACKUP_OFFSITE_HOOK`: 서버 밖 복사 훅의 **절대경로** (7번). 상대경로나 PATH 이름은 거부한다.
+   - `.env`와 훅 파일은 소유자만 쓸 수 있게 한다(`chmod 600 .env`, `chmod 700 /srv/classroom/offsite.sh`). 그룹·기타 사용자가 쓸 수 있으면 backup.sh가 거부한다. 다른 사용자가 이 파일을 고치면 cron 사용자 권한으로 코드를 실행시킬 수 있기 때문이다.
+   - **cron을 root로 돌리지 않는다.** root로 돌리면 훅이나 `.env`의 변조가 곧 서버 전체의 권한 상승이 된다. docker 그룹에 속한 일반 사용자(예: 배포 계정)의 crontab에 건다.
+4. 서버에 age를 설치한다(`apt install age`). 서버 시간대를 Asia/Seoul로 맞춘다(`timedatectl set-timezone Asia/Seoul`, 확인은 `timedatectl`). 스크립트의 파일 이름 시각은 시간대와 상관없이 서울 기준이지만, cron 시각은 시스템 시간대를 따른다.
+5. 첫 실행으로 확인한다(`ssh -t` 터미널에서 직접 실행해도 된다). `./scripts/backup.sh` 후 `backups/`에 `db-날짜-시각.dump.age`, `files-날짜-시각.tar.age`가 생기고, `head -c 21 backups/db-*.age`가 `age-encryption.org/v1`이면 된다. 스크립트는 실행 권한이 있어야 한다(`ls -l scripts/*.sh`의 `x`).
+6. 매일 새벽 실행하도록 cron에 건다(`crontab -e`, 스크립트를 쓸 수 있는 사용자로). 로그는 그 사용자가 쓸 수 있는 곳에 남긴다(`/var/log`는 일반 사용자가 쓸 수 없다).
+   ```
+   30 3 * * * cd /srv/classroom && ./scripts/backup.sh >> "$HOME/classroom-backup.log" 2>&1
+   ```
+   서버 밖 복사까지 이 한 번의 실행에서 끝나므로 복사용 cron을 따로 만들지 않는다(진행 중인 `.partial` 파일을 복사할 위험이 있다).
+7. **서버 밖으로 복사한다.** 서버 디스크가 망가지면 같은 서버의 백업도 같이 사라지므로 `BACKUP_OFFSITE_HOOK`에 복사 스크립트(실행 파일)를 지정한다. backup.sh는 최종 백업 파일이 모두 만들어진 직후 훅에 그 파일들의 경로를 인자로 넘기고(`.partial`은 넘기지 않는다), 훅이 실패하면 오래된 백업 정리를 하지 않고 실패로 끝난다. 훅을 지정하지 않으면 경고 한 줄만 남기고 계속한다. rclone 예시(`/srv/classroom/offsite.sh`, `chmod +x`):
+   ```
+   #!/usr/bin/env bash
+   set -euo pipefail
+   # 인자로 받은 백업이 들어 있는 폴더를 통째로 copy한다. sync가 아니다: 서버에서 정리된 파일을 외부에서 지우지 않는다.
+   # 폴더 단위라서 훅이 실패한 날의 파일도 다음 실행 때 자연히 따라잡는다. 이미 올라간 파일은 건너뛰고(--immutable은 같은 이름이
+   # 다른 내용이면 덮어쓰지 않고 오류), 진행 중인 .partial은 include 패턴에 맞지 않아 복사되지 않는다.
+   rclone copy --immutable --include 'db-*.age' --include 'files-*.age' "$(dirname "$1")" remote:classroom-backups
+   ```
+   - **외부 저장소의 키는 삭제 권한이 없는 것을 쓴다**(쓰기·업로드 전용 키 또는 B2 같은 object lock·버전 보존). 서버가 뚫려도 공격자가 외부 백업까지 지우지 못하게 하려는 것이다. 외부 저장소의 보관 기간 정리는 저장소 쪽 수명 규칙으로 한다.
+   - 암호문이라 외부에 둬도 되지만, **비밀키**는 외부 저장소에도 두지 않는다.
+   - **훅이 계속 실패하면 오래된 백업 정리(prune)가 멈춰 서버 디스크가 찬다.** 실패한 날에 오래된 백업까지 잃지 않으려는 의도적인 동작이지만, 방치하면 디스크 15% 미만 경고(기획서 탭 4)에 이른다. cron 로그에 `서버 밖 복사 훅 실패`가 이틀 연속 보이면 원인(외부 저장소 키 만료·용량·네트워크)을 바로 고친다. 고친 뒤 첫 실행은 폴더 단위 copy라 밀린 파일을 한꺼번에 올리고, 이어서 정리가 재개된다.
+   - [ ] 실제로 복사됐는지 확인한다. 첫 실행 후 외부 저장소에 오늘 날짜의 `db-*.dump.age`와 `files-*.tar.age`가 있고 크기가 서버의 파일과 같은지 본다. 훅이 실패하면 cron 로그에 `서버 밖 복사 훅 실패`가 남는다.
+8. **`.env`도 별도로 보관한다.** 백업에는 `.env`가 들어 있지 않다. `CODE_PEPPER`·`TOTP_ENC_KEY`·`SESSION_SECRET`을 잃으면 DB를 복원해도 학생 코드 로그인과 교사 TOTP가 모두 동작하지 않는다. 비밀 관리 방식(교사 PC의 비밀번호 관리자)으로 `.env` 사본을 비밀키와 같은 수준으로 보관한다.
+
+월별 점검: 외부 저장소에 어제 날짜 백업이 있는지, 서버의 `backups/` 크기가 보관 개수에 맞게 유지되는지(정리가 멈추지 않았는지) 본다. 이 점검이 빠지면 실패한 cron을 모른 채 지나간다.
+
+## 5. 복구 리허설 (학기 1회, 30분)
+복구해 보지 않은 백업은 없는 것과 같다. 빈 환경(교사 PC의 Docker 또는 임시 VPS)에서 한다. 운영 서버를 건드리지 않는다.
+1. 저장소를 받고 `.env`를 준비한다(운영 `.env` 사본. 4절의 8번). `docker compose build`.
+2. 외부 저장소에서 가장 최근의 `db-*.dump.age`, `files-*.tar.age`와 같은 시각의 쌍을 가져온다. 비밀키 파일도 가져온다.
+3. `docker compose up -d db` 로 DB만 올린다.
+4. 복원한다. 리허설은 새 환경의 빈 DB에 하므로 **`--clean`을 쓰지 않는다**. 운영 서버 터미널에 잘못 붙여 넣어도 이미 데이터가 있는 DB에서는 "객체가 이미 있다"는 오류로 안전하게 실패한다. 화면에 이 컴퓨터 이름, 복원 대상, 실제 DB 이름이 나오니 맞는지 읽고 `restore`를 입력한다.
+   ```
+   ./scripts/restore.sh --identity ~/classroom-backup-key.txt \
+     --files backups/files-20270301-033000.tar.age backups/db-20270301-033000.dump.age
+   ```
+   - 비대화 실행은 `--yes`를 붙인다.
+   - docker 모드에서 app 또는 worker가 실행 중이거나 재시작 중(restarting)이면 스크립트가 거부한다. 먼저 `docker compose stop app worker`.
+   - **실제 장애 복구처럼 이미 객체가 있는 DB에 덮어써야 할 때만** `--clean`을 붙인다. 이때는 `restore` 대신 화면에 보인 이 컴퓨터 이름(`hostname`)을 직접 입력해야 한다. 운영과 리허설이 같은 `.env`(같은 DB 이름)를 쓸 수 있어 DB 이름으로는 구분이 되지 않기 때문이다.
+5. `docker compose up -d` 로 전체를 올리고 확인한다: 학생 코드 로그인, 교사 로그인(TOTP), 강좌·명단 열람, 파일이 있으면 내려받기.
+6. 소요 시간과 막힌 곳을 운영 노트에 적는다. 새 서버로 옮기는 실제 장애 복구 목표는 DNS 변경 포함 1시간이다.
+
+복원에 실패하면: DB 복원은 한 트랜잭션이라 DB는 복원 전 상태로 남는다. 복호화 오류면 비밀키 파일과 백업 파일을 확인하고, `age -d -i 키 파일 > /dev/null` 로 따로 시험한다. 비밀키가 맞는데 열리지 않으면 같은 날짜의 다른 백업으로 시도한다.
