@@ -23,5 +23,5 @@ worker는 DB가 떠 있을 때 `pnpm worker`.
 - CLAUDE.md: 에이전트 규칙(절대 규칙 11개)
 - ARCHITECTURE.md: 구성·데이터 모델·API·디자인 토큰·보안 점검표
 - docs/PLAN.md: 6단계 로드맵과 관문
-- docs/decisions/: ADR 0001~0014
+- docs/decisions/: ADR 0001~0017
 - 기획 원문: https://claude.ai/artifact/DsQAdzD4J55TcxKQegP7cg
