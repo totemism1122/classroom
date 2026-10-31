@@ -29,7 +29,7 @@ export default defineConfig({
   use: {
     baseURL: `https://localhost:${httpsPort}`,
     ignoreHTTPSErrors: true, // 프록시 인증서는 실행 때마다 만드는 자체 서명이다
-    trace: "on-first-retry",
+    trace: process.env.CI ? "retain-on-failure" : "on-first-retry", // diag(#24): CI는 실패한 첫 시도의 trace를 남긴다
   },
   projects: [
     {
