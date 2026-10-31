@@ -1,0 +1,309 @@
+"use client";
+
+import { ArrowRightLeft, KeyRound, Power, PowerOff } from "lucide-react";
+import { useCallback, useMemo, useState } from "react";
+import { getJson, patchJson, postEmpty, postJson } from "@/lib/api-client";
+import { courseLabel, formatSeoulDateTime } from "@/lib/format";
+import { useClearOnRestore, useLeaveGuard } from "@/lib/use-leave-guard";
+import { GuardedLink } from "@/components/shell/guarded-link";
+import type { RosterResult } from "@/modules/courses/roster";
+import type { StudentView } from "@/modules/courses/students";
+import { CodeSlips, type Slip } from "./code-slips";
+import { ConfirmDialog } from "./confirm-dialog";
+import { LoginLockCard } from "./login-lock-card";
+import { PanelMessage, type PanelMessageValue } from "./panel-message";
+import { RosterImport } from "./roster-import";
+import { BTN, BTN_PRIMARY, CARD, INPUT, LABEL, TD, TH } from "./ui";
+
+// 명단 화면(이슈 #9, ADR 0007·0016). 서버가 내 강좌의 명단을 처음 한 번 내려주고, 이후에는 API 응답으로 이 상태를 갱신한다.
+// 평문 코드는 발급·재발급·명단 확정 응답을 받아 이 컴포넌트의 상태(codes: 번호 → 코드)에만 둔다(절대 규칙 5).
+// 새로고침하거나 화면을 떠나면 사라진다. router.refresh()를 쓰지 않는 이유도 같다(서버 데이터에는 코드가 없다).
+// 하드 삭제는 없다: 학생을 빼는 방법은 비활성화뿐이다(ARCHITECTURE 5절).
+
+export type TargetCourse = { id: string; label: string };
+export type CourseHeader = { id: string; subject: string; grade: number; classNo: number; year: number; readOnly: boolean };
+
+type Props = { course: CourseHeader; initialStudents: StudentView[]; targets: TargetCourse[] };
+type Pending = { kind: "reissue" | "deactivate" | "move"; student: StudentView } | null;
+
+const LEAVE_MESSAGE = "발급한 코드 쪽지가 사라집니다. 인쇄하지 않았다면 이 화면에 머물러 주세요. 떠날까요?";
+
+export function StudentsPanel({ course, initialStudents, targets }: Props) {
+  const [students, setStudents] = useState(initialStudents);
+  const [codes, setCodes] = useState<Record<number, string>>({});
+  const [message, setMessage] = useState<PanelMessageValue>(null);
+  const [slotCount, setSlotCount] = useState("25");
+  const [busy, setBusy] = useState(false);
+  const [pending, setPending] = useState<Pending>(null);
+  const [moveTarget, setMoveTarget] = useState("");
+
+  const base = `/api/admin/courses/${course.id}/students`;
+  const label = courseLabel(course);
+  const readOnly = course.readOnly;
+  useLeaveGuard(Object.keys(codes).length > 0 ? LEAVE_MESSAGE : null);
+  // 뒤로 가기 캐시에서 되살아나면 메모리의 코드도 비운다
+  useClearOnRestore(useCallback(() => setCodes({}), []));
+
+  const slips: Slip[] = useMemo(
+    () =>
+      Object.entries(codes)
+        .map(([number, code]) => ({ number: Number(number), code, name: students.find((s) => s.number === Number(number))?.name ?? null }))
+        .sort((a, b) => a.number - b.number),
+    [codes, students],
+  );
+
+  const ok = (text: string) => setMessage({ kind: "ok", text });
+  const fail = (text: string) => setMessage({ kind: "error", text });
+  const addCodes = (issued: { number: number; code: string }[]) =>
+    setCodes((current) => ({ ...current, ...Object.fromEntries(issued.map((i) => [i.number, i.code])) }));
+
+  const reload = async () => {
+    const result = await getJson<{ students: StudentView[] }>(base);
+    if (result.ok) setStudents(result.data.students);
+    else fail("명단을 다시 불러오지 못했습니다. 화면을 새로고침하면 발급한 코드 쪽지가 사라지니, 먼저 인쇄해 주세요.");
+  };
+
+  const issueSlots = async (event: React.FormEvent) => {
+    event.preventDefault();
+    const count = Number(slotCount);
+    if (!Number.isInteger(count) || count < 1 || count > 99) {
+      fail("인원 수는 1~99 사이의 정수로 입력해 주세요.");
+      return;
+    }
+    setBusy(true);
+    const result = await postJson<{ created: { number: number; code: string }[]; existing: number[] }>(`${base}/slots`, { count });
+    if (!result.ok) {
+      setBusy(false);
+      fail(result.message ?? "슬롯을 발급하지 못했습니다. 다시 시도해 주세요.");
+      return;
+    }
+    addCodes(result.data.created);
+    await reload();
+    setBusy(false);
+    ok(
+      result.data.created.length === 0
+        ? `1~${count}번이 모두 이미 있어 새로 발급하지 않았습니다.`
+        : `${result.data.created.length}개를 발급했습니다.${result.data.existing.length > 0 ? ` 이미 있는 ${result.data.existing.length}개 번호는 그대로 두었습니다.` : ""}`,
+    );
+  };
+
+  const rosterApplied = async (result: RosterResult) => {
+    addCodes(result.added);
+    await reload();
+    ok(
+      `명단을 반영했습니다. 새 번호 ${result.added.length}명, 이름 붙임·변경 ${result.renamed.length}명, 변경 없음 ${result.unchanged}명.` +
+        (result.missing.length > 0 ? ` 명단에 없는 번호 ${result.missing.length}개는 그대로 두었습니다.` : ""),
+    );
+  };
+
+  const confirmPending = async () => {
+    if (!pending) return;
+    const { kind, student } = pending;
+    setBusy(true);
+    if (kind === "reissue") {
+      const result = await postEmpty<{ student: StudentView; code: string }>(`${base}/${student.id}/reissue`);
+      if (result.ok) {
+        addCodes([{ number: result.data.student.number, code: result.data.code }]);
+        setStudents((rows) => rows.map((s) => (s.id === student.id ? result.data.student : s)));
+        ok(`${student.number}번의 코드를 재발급했습니다. 이전 코드는 쓸 수 없고 로그인된 기기는 로그아웃됩니다.`);
+      } else fail(result.message ?? "재발급하지 못했습니다. 다시 시도해 주세요.");
+    } else if (kind === "deactivate") {
+      const result = await patchJson<{ student: StudentView }>(`${base}/${student.id}`, { status: "inactive" });
+      if (result.ok) {
+        setStudents((rows) => rows.map((s) => (s.id === student.id ? result.data.student : s)));
+        ok(`${student.number}번을 비활성화했습니다. 로그인된 기기는 로그아웃됩니다.`);
+      } else fail(result.message ?? "비활성화하지 못했습니다. 다시 시도해 주세요.");
+    } else {
+      const result = await postJson<{ student: StudentView }>(`${base}/${student.id}/move`, { targetCourseId: moveTarget });
+      if (result.ok) {
+        setStudents((rows) => rows.filter((s) => s.id !== student.id));
+        setCodes((current) => Object.fromEntries(Object.entries(current).filter(([number]) => Number(number) !== student.number)));
+        ok(`${student.number}번을 ${targets.find((t) => t.id === moveTarget)?.label ?? "다른 강좌"}로 옮겼습니다. 코드는 그대로이고, 새 강좌에서 다시 로그인해야 합니다.`);
+      } else fail(result.message ?? "옮기지 못했습니다. 다시 시도해 주세요.");
+    }
+    setBusy(false);
+    setPending(null);
+  };
+
+  const activate = async (student: StudentView) => {
+    setBusy(true);
+    const result = await patchJson<{ student: StudentView }>(`${base}/${student.id}`, { status: "active" });
+    setBusy(false);
+    if (result.ok) {
+      setStudents((rows) => rows.map((s) => (s.id === student.id ? result.data.student : s)));
+      ok(`${student.number}번을 다시 활성화했습니다.`);
+    } else fail(result.message ?? "활성화하지 못했습니다. 다시 시도해 주세요.");
+  };
+
+  return (
+    <>
+      <div className="print:hidden">
+        <p className="text-fg-muted">
+          <GuardedLink href="/admin/courses" className="inline-flex min-h-touch items-center text-accent underline">
+            강좌 목록
+          </GuardedLink>
+        </p>
+        <h1 className="mt-1 text-2xl font-semibold">{label} 명단</h1>
+        <p className="mt-1 text-fg-muted">
+          {course.year}학년도 · 학생 {students.length}명
+        </p>
+
+        {readOnly && (
+          <p role="status" className="mt-4 rounded border border-warning bg-bg-subtle p-3">
+            읽기 전용 학년도입니다. 비활성화와 코드 재발급만 할 수 있습니다.
+          </p>
+        )}
+
+        <PanelMessage message={message} />
+
+        <div className="mt-6 grid gap-4 lg:grid-cols-2">
+          <section aria-labelledby="slots-heading" className={CARD}>
+            <h2 id="slots-heading" className="text-xl font-semibold">
+              인원 수로 번호 발급
+            </h2>
+            <p className="mt-1 text-fg-muted">출석부가 나오기 전에 1번부터 N번까지 코드를 먼저 발급합니다. 이미 있는 번호는 그대로 둡니다.</p>
+            <form onSubmit={issueSlots} className="mt-3 flex flex-wrap items-end gap-2">
+              <label className="flex flex-col gap-1">
+                <span className={LABEL}>인원 수</span>
+                <input
+                  type="number"
+                  inputMode="numeric"
+                  min={1}
+                  max={99}
+                  value={slotCount}
+                  disabled={readOnly || busy}
+                  onChange={(event) => setSlotCount(event.target.value)}
+                  className={`${INPUT} w-28`}
+                />
+              </label>
+              <button type="submit" disabled={readOnly || busy} className={BTN_PRIMARY}>
+                코드 발급
+              </button>
+            </form>
+          </section>
+
+          <RosterImport courseId={course.id} disabled={readOnly || busy} onApplied={rosterApplied} />
+        </div>
+
+        <div className="mt-6 overflow-x-auto">
+          <table className="w-full border-collapse text-cell">
+            <caption className="sr-only">{label} 명단</caption>
+            <thead>
+              <tr>
+                <th scope="col" className={TH}>번호</th>
+                <th scope="col" className={TH}>이름</th>
+                <th scope="col" className={TH}>상태</th>
+                <th scope="col" className={TH}>코드 발급 일시</th>
+                <th scope="col" className={TH}>작업</th>
+              </tr>
+            </thead>
+            <tbody>
+              {students.length === 0 && (
+                <tr>
+                  <td colSpan={5} className={`${TD} text-fg-muted`}>
+                    아직 학생이 없습니다. 인원 수로 번호를 발급하거나 명단을 올려 주세요.
+                  </td>
+                </tr>
+              )}
+              {students.map((student) => (
+                <tr key={student.id} data-testid="student-row">
+                  <td className={`${TD} font-mono`}>{student.number}</td>
+                  <td className={TD}>{student.name ?? <span className="text-fg-muted">(이름 없음)</span>}</td>
+                  <td className={TD}>{student.status === "active" ? "활성" : "비활성"}</td>
+                  <td className={TD}>{formatSeoulDateTime(student.codeIssuedAt)}</td>
+                  <td className={TD}>
+                    <div className="flex flex-wrap gap-2">
+                      <button type="button" disabled={busy} onClick={() => setPending({ kind: "reissue", student })} className={BTN} aria-label={`${student.number}번 재발급`}>
+                        <KeyRound aria-hidden className="size-5" />
+                        재발급
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busy || readOnly || targets.length === 0}
+                        title={targets.length === 0 ? "옮길 수 있는 다른 내 강좌가 없습니다" : undefined}
+                        onClick={() => {
+                          setMoveTarget(targets[0]?.id ?? "");
+                          setPending({ kind: "move", student });
+                        }}
+                        className={BTN}
+                        aria-label={`${student.number}번 강좌 이동`}
+                      >
+                        <ArrowRightLeft aria-hidden className="size-5" />
+                        이동
+                      </button>
+                      {student.status === "active" ? (
+                        <button type="button" disabled={busy} onClick={() => setPending({ kind: "deactivate", student })} className={BTN} aria-label={`${student.number}번 비활성화`}>
+                          <PowerOff aria-hidden className="size-5" />
+                          비활성화
+                        </button>
+                      ) : (
+                        <button type="button" disabled={busy || readOnly} onClick={() => void activate(student)} className={BTN} aria-label={`${student.number}번 활성화`}>
+                          <Power aria-hidden className="size-5" />
+                          활성화
+                        </button>
+                      )}
+                    </div>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+        <p className="mt-2 text-head font-normal text-fg-muted">코드는 발급·재발급한 그 순간에만 보입니다. 이 표에는 뒷자리도 표시하지 않습니다.</p>
+
+        <div className="mt-6">
+          <LoginLockCard courseId={course.id} />
+        </div>
+      </div>
+
+      <CodeSlips courseLabel={label} slips={slips} onClear={() => setCodes({})} />
+
+      <ConfirmDialog
+        open={pending?.kind === "reissue"}
+        title={`${pending?.student.number}번 코드를 재발급할까요?`}
+        confirmLabel="재발급"
+        danger
+        pending={busy}
+        onConfirm={confirmPending}
+        onCancel={() => setPending(null)}
+      >
+        <p>이전 코드는 바로 쓸 수 없게 되고, 이 학생이 로그인한 기기는 모두 로그아웃됩니다.</p>
+        <p>새 코드는 이 화면에만 표시됩니다. 인쇄하기 전에 새로고침하거나 떠나지 마세요.</p>
+      </ConfirmDialog>
+
+      <ConfirmDialog
+        open={pending?.kind === "deactivate"}
+        title={`${pending?.student.number}번을 비활성화할까요?`}
+        confirmLabel="비활성화"
+        danger
+        pending={busy}
+        onConfirm={confirmPending}
+        onCancel={() => setPending(null)}
+      >
+        <p>이 학생은 로그인할 수 없게 되고, 로그인된 기기는 모두 로그아웃됩니다. 학생 데이터는 지워지지 않습니다.</p>
+      </ConfirmDialog>
+
+      <ConfirmDialog
+        open={pending?.kind === "move"}
+        title={`${pending?.student.number}번을 다른 강좌로 옮길까요?`}
+        confirmLabel="옮기기"
+        pending={busy}
+        confirmDisabled={moveTarget === ""}
+        onConfirm={confirmPending}
+        onCancel={() => setPending(null)}
+      >
+        <label className="flex flex-col gap-1">
+          <span className={LABEL}>옮길 강좌 (내 강좌만)</span>
+          <select value={moveTarget} onChange={(event) => setMoveTarget(event.target.value)} className={INPUT}>
+            {targets.map((t) => (
+              <option key={t.id} value={t.id}>
+                {t.label}
+              </option>
+            ))}
+          </select>
+        </label>
+        <p>코드는 그대로입니다. 로그인된 기기는 로그아웃되어 새 강좌에서 다시 로그인해야 합니다. 같은 번호가 이미 있으면 옮길 수 없습니다.</p>
+      </ConfirmDialog>
+    </>
+  );
+}

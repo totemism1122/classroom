@@ -5,6 +5,8 @@
 export const MIN_STUDENT_NUMBER = 1;
 export const MAX_STUDENT_NUMBER = 99;
 export const MAX_NAME_LENGTH = 30;
+/** 명단 요청 본문(붙여넣기 JSON·xlsx 바이트)의 상한. 서버가 막고, 화면도 올리기 전에 안내한다. */
+export const ROSTER_MAX_BYTES = 1024 * 1024;
 /** 한 번에 읽는 데이터 줄 수(빈 줄·머리글 제외, 오류 줄 포함). 번호가 1~99이므로 이를 넘으면 중복이 있거나 잘못된 파일이다. */
 export const MAX_ROSTER_ROWS = 200;
 

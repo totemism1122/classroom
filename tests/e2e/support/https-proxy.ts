@@ -41,6 +41,8 @@ const pems = await generate([{ name: "commonName", value: "localhost" }], {
   ],
 });
 
+const clientIpOverride = (value: string | string[] | undefined) => (typeof value === "string" && value !== "" ? value : undefined);
+
 const server = createHttpsServer({ key: pems.private, cert: pems.cert }, (req, res) => {
   const startedAt = performance.now();
   const elapsed = () => Math.round(performance.now() - startedAt);
@@ -49,11 +51,13 @@ const server = createHttpsServer({ key: pems.private, cert: pems.cert }, (req, r
   let upstreamMs = -1; // upstream이 응답 헤더를 준 시각
 
   // Host는 브라우저가 보낸 값(localhost:포트) 그대로 두고, 원 요청이 https였음을 알린다.
+  const { "x-e2e-client-ip": e2eClientIp, ...forwarded } = req.headers;
   const headers = {
-    ...req.headers,
+    ...forwarded,
     "x-forwarded-proto": "https",
     "x-forwarded-host": req.headers.host ?? `localhost:${listenPort}`,
-    "x-forwarded-for": req.socket.remoteAddress ?? "",
+    // 시험이 접속 IP를 정해야 할 때(IP 잠금 시험, ADR 0016)만 x-e2e-client-ip로 바꾼다. 운영의 Caddy는 이런 헤더를 읽지 않는다.
+    "x-forwarded-for": clientIpOverride(e2eClientIp) ?? req.socket.remoteAddress ?? "",
   };
   const upstream = httpRequest(
     { host: targetHost, port: targetPort, method: req.method, path: req.url, headers },

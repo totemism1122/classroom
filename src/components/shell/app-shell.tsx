@@ -16,10 +16,11 @@ import {
   X,
   type LucideIcon,
 } from "lucide-react";
-import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { postJson } from "@/lib/api-client";
+import { confirmLeave } from "@/lib/leave-guard";
+import { GuardedLink } from "./guarded-link";
 import { readSidebarPref, subscribeSidebarPref, writeSidebarPref } from "@/lib/sidebar-state";
 
 // 학생·교사 화면이 함께 쓰는 껍데기(디자인 제안서 1·2절, ARCHITECTURE 6절).
@@ -39,8 +40,8 @@ const ICONS = {
 } satisfies Record<string, LucideIcon>;
 
 export type NavIcon = keyof typeof ICONS;
-/** href가 없으면 아직 없는 메뉴(자리표시)다. */
-export type NavItem = { key: string; label: string; icon: NavIcon; href?: string };
+/** href가 없으면 아직 없는 메뉴(자리표시)다. prefix면 href 아래의 모든 화면에서 선택 표시를 한다(예: 강좌 목록과 그 명단). */
+export type NavItem = { key: string; label: string; icon: NavIcon; href?: string; prefix?: boolean };
 export type ShellAccount = { primary: string; secondary?: string };
 
 type Props = {
@@ -133,6 +134,7 @@ export function AppShell({ title, nav, account, logoutTo, children }: Props) {
   }, []);
 
   const logout = async () => {
+    if (!confirmLeave()) return; // 사라지는 값(코드 쪽지 등)이 화면에 있으면 먼저 묻는다
     setLogoutPending(true);
     setLogoutError(false);
     const result = await postJson("/api/auth/logout");
@@ -158,14 +160,14 @@ export function AppShell({ title, nav, account, logoutTo, children }: Props) {
       <a
         href="#main-content"
         inert={modal || undefined}
-        className="sr-only z-50 rounded bg-bg px-4 py-2 text-accent focus:not-sr-only focus:fixed focus:left-2 focus:top-2"
+        className="sr-only z-50 print:hidden rounded bg-bg px-4 py-2 text-accent focus:not-sr-only focus:fixed focus:left-2 focus:top-2"
       >
         본문으로 건너뛰기
       </a>
 
-      <div aria-hidden className={`hidden shrink-0 md:block ${animate ? "transition-[width] duration-150 motion-reduce:transition-none" : ""} ${spacerWidth}`} />
+      <div aria-hidden className={`hidden shrink-0 md:block print:hidden ${animate ? "transition-[width] duration-150 motion-reduce:transition-none" : ""} ${spacerWidth}`} />
 
-      {drawerOpen && <button type="button" tabIndex={-1} aria-label="메뉴 닫기" className="fixed inset-0 z-30 bg-fg/40 md:hidden" onClick={() => setDrawerOpen(false)} />}
+      {drawerOpen && <button type="button" tabIndex={-1} aria-label="메뉴 닫기" className="fixed inset-0 z-30 bg-fg/40 md:hidden print:hidden" onClick={() => setDrawerOpen(false)} />}
 
       <aside
         ref={asideRef}
@@ -174,7 +176,7 @@ export function AppShell({ title, nav, account, logoutTo, children }: Props) {
         role={modal ? "dialog" : undefined}
         aria-modal={modal || undefined}
         onKeyDown={trapFocus}
-        className={`fixed inset-y-0 left-0 z-40 flex w-60 flex-col border-r border-line bg-bg-subtle ${motion} md:translate-x-0 md:visible ${asideWidth} ${overlayShadow} ${
+        className={`fixed inset-y-0 left-0 z-40 flex w-60 flex-col print:hidden border-r border-line bg-bg-subtle ${motion} md:translate-x-0 md:visible ${asideWidth} ${overlayShadow} ${
           drawerOpen ? "visible translate-x-0 shadow-lg" : "invisible -translate-x-full"
         }`}
       >
@@ -209,7 +211,7 @@ export function AppShell({ title, nav, account, logoutTo, children }: Props) {
           <ul className="flex flex-col gap-1">
             {nav.map((item) => {
               const Icon = ICONS[item.icon];
-              const active = item.href !== undefined && pathname === item.href;
+              const active = item.href !== undefined && (pathname === item.href || (item.prefix === true && pathname.startsWith(`${item.href}/`)));
               const base = `flex min-h-touch items-center gap-3 rounded border-l-4 px-3 ${railCenter}`;
               return (
                 <li key={item.key}>
@@ -222,7 +224,7 @@ export function AppShell({ title, nav, account, logoutTo, children }: Props) {
                       </span>
                     </span>
                   ) : (
-                    <Link
+                    <GuardedLink
                       href={item.href}
                       aria-current={active ? "page" : undefined}
                       title={item.label}
@@ -231,7 +233,7 @@ export function AppShell({ title, nav, account, logoutTo, children }: Props) {
                     >
                       <Icon aria-hidden className="size-5 shrink-0" />
                       <span className={labelHide}>{item.label}</span>
-                    </Link>
+                    </GuardedLink>
                   )}
                 </li>
               );
@@ -261,7 +263,7 @@ export function AppShell({ title, nav, account, logoutTo, children }: Props) {
       </aside>
 
       <div inert={modal || undefined} className="flex min-w-0 flex-1 flex-col">
-        <header className="sticky top-0 z-20 flex h-12 shrink-0 items-center gap-2 border-b border-line bg-bg px-4">
+        <header className="sticky top-0 z-20 flex h-12 print:hidden shrink-0 items-center gap-2 border-b border-line bg-bg px-4">
           <button
             ref={hamburgerRef}
             type="button"
@@ -278,7 +280,7 @@ export function AppShell({ title, nav, account, logoutTo, children }: Props) {
           </button>
           <p className="truncate font-semibold">{title}</p>
         </header>
-        <main id="main-content" tabIndex={-1} className="mx-auto w-full max-w-reading flex-1 px-4 py-6 outline-none md:px-6 lg:max-w-page">
+        <main id="main-content" tabIndex={-1} className="mx-auto w-full max-w-reading flex-1 px-4 py-6 outline-none md:px-6 lg:max-w-page print:max-w-none print:p-0">
           {children}
         </main>
       </div>

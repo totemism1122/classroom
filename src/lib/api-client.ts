@@ -13,10 +13,17 @@ export type ApiFailure = {
 };
 export type ApiResult<T> = ApiSuccess<T> | ApiFailure;
 
-export async function postJson<T = unknown>(path: string, body: unknown = {}): Promise<ApiResult<T>> {
+type Method = "GET" | "POST" | "PATCH";
+
+async function send<T>(method: Method, path: string, init: { body?: BodyInit; contentType?: string }): Promise<ApiResult<T>> {
   let res: Response;
   try {
-    res = await fetch(path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+    res = await fetch(path, {
+      method,
+      headers: init.contentType ? { "content-type": init.contentType } : undefined,
+      body: init.body,
+      cache: "no-store",
+    });
   } catch {
     return { ok: false, status: 0, code: "network", message: null, retryAfter: null };
   }
@@ -38,4 +45,26 @@ export async function postJson<T = unknown>(path: string, body: unknown = {}): P
     message: typeof error?.message === "string" ? error.message : null,
     retryAfter: Number.isFinite(retry) && retry > 0 ? retry : null,
   };
+}
+
+export function postJson<T = unknown>(path: string, body: unknown = {}): Promise<ApiResult<T>> {
+  return send<T>("POST", path, { body: JSON.stringify(body), contentType: "application/json" });
+}
+
+export function patchJson<T = unknown>(path: string, body: unknown): Promise<ApiResult<T>> {
+  return send<T>("PATCH", path, { body: JSON.stringify(body), contentType: "application/json" });
+}
+
+export function getJson<T = unknown>(path: string): Promise<ApiResult<T>> {
+  return send<T>("GET", path, {});
+}
+
+/** 본문이 없는 POST(예: 잠금 해제). 서버가 같은 사이트 요청인지 Origin으로 확인한다. */
+export function postEmpty<T = unknown>(path: string): Promise<ApiResult<T>> {
+  return send<T>("POST", path, {});
+}
+
+/** 파일 바이트를 그대로 보내는 POST(명단 xlsx). */
+export function postBytes<T = unknown>(path: string, bytes: ArrayBuffer, contentType: string): Promise<ApiResult<T>> {
+  return send<T>("POST", path, { body: bytes, contentType });
 }

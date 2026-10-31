@@ -23,7 +23,8 @@ const SCOPES: Scope[] = [
   },
   {
     dir: join(appDir, "admin", "(panel)"),
-    guards: { requireTeacherPage: PAGE_GUARD_MODULE, getTeacherContext: "./teacher-context" },
+    // requireCoursePage·requireOwnerPage: 교사 세션이 아니면 로그인으로, 내 강좌가 아니거나 owner가 아니면 403 화면(ADR 0016)
+    guards: { requireTeacherPage: PAGE_GUARD_MODULE, requireCoursePage: PAGE_GUARD_MODULE, requireOwnerPage: PAGE_GUARD_MODULE, getTeacherContext: "./teacher-context" },
     contextFile: "teacher-context.ts",
   },
 ];
@@ -176,6 +177,20 @@ describe("화면 가드 정적 검사 (ADR 0015)", () => {
         guards,
       );
       expect(aliased).not.toEqual([]);
+    });
+
+    it("강좌·owner 화면 가드(ADR 0016)도 첫 await이면 통과하고, 다른 모듈에서 import했으면 위반", () => {
+      const adminGuards = SCOPES[1].guards;
+      const imp = `import { requireCoursePage, requireOwnerPage } from "${PAGE_GUARD_MODULE}";
+import { db } from "@/lib/db";
+`;
+      const page = (body: string) => checkPageSource("x.tsx", `${imp}${body}`, adminGuards);
+      expect(page(`export default async function P({ params }) { const { courseId } = await params; await requireCoursePage(courseId); return null; }`)).toEqual([]);
+      expect(page(`export default async function P() { await requireOwnerPage(); await db.x(); return null; }`)).toEqual([]);
+      expect(page(`export default async function P() { await db.x(); await requireOwnerPage(); return null; }`)).not.toEqual([]);
+      const fake = checkPageSource("x.tsx", `import { requireOwnerPage } from "./fake";
+export default async function P() { await requireOwnerPage(); return null; }`, adminGuards);
+      expect(fake).not.toEqual([]);
     });
 
     it("context 함수는 requireXPage가 첫 await여야 한다", () => {

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { postJson } from "@/lib/api-client";
+import { getJson, patchJson, postBytes, postEmpty, postJson } from "@/lib/api-client";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -41,5 +41,37 @@ describe("postJson", () => {
   it("네트워크 오류는 status 0", async () => {
     stubFetch(new TypeError("Failed to fetch"));
     expect(await postJson("/x")).toEqual({ ok: false, status: 0, code: "network", message: null, retryAfter: null });
+  });
+});
+
+describe("getJson·patchJson·postEmpty·postBytes", () => {
+  it("GET은 본문·Content-Type 없이 보내고 같은 결과 모양을 돌려준다", async () => {
+    const fetchMock = stubFetch(Response.json({ students: [] }));
+    expect(await getJson("/api/admin/courses/c1/students")).toEqual({ ok: true, status: 200, data: { students: [] } });
+    expect(fetchMock).toHaveBeenCalledWith("/api/admin/courses/c1/students", expect.objectContaining({ method: "GET", headers: undefined, body: undefined }));
+  });
+
+  it("PATCH는 JSON으로 보낸다", async () => {
+    const fetchMock = stubFetch(Response.json({ student: {} }));
+    await patchJson("/x", { status: "inactive" });
+    expect(fetchMock).toHaveBeenCalledWith("/x", expect.objectContaining({ method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ status: "inactive" }) }));
+  });
+
+  it("본문 없는 POST는 Content-Type도 보내지 않는다", async () => {
+    const fetchMock = stubFetch(Response.json({ released: true }));
+    expect(await postEmpty("/x/release")).toEqual({ ok: true, status: 200, data: { released: true } });
+    expect(fetchMock).toHaveBeenCalledWith("/x/release", expect.objectContaining({ method: "POST", headers: undefined, body: undefined }));
+  });
+
+  it("바이트 POST는 주어진 Content-Type으로 그대로 보낸다", async () => {
+    const fetchMock = stubFetch(Response.json({ mode: "preview" }));
+    const bytes = new Uint8Array([1, 2, 3]).buffer;
+    await postBytes("/x?mode=preview", bytes, "application/octet-stream");
+    expect(fetchMock).toHaveBeenCalledWith("/x?mode=preview", expect.objectContaining({ method: "POST", headers: { "content-type": "application/octet-stream" }, body: bytes }));
+  });
+
+  it("오류 응답은 실패 모양으로 돌려준다", async () => {
+    stubFetch(Response.json({ error: { code: "read_only", message: "읽기 전용" } }, { status: 409 }));
+    expect(await patchJson("/x", {})).toEqual({ ok: false, status: 409, code: "read_only", message: "읽기 전용", retryAfter: null });
   });
 });
