@@ -4,13 +4,13 @@ ARCHITECTURE.md 7절의 항목마다 그것을 확인하는 시험을 적고 판
 
 판정: `통과`는 1단계 관문에서 검증을 마친 것, `[n]단계에서 검증`은 기능이 생기는 n단계 관문(docs/PLAN.md)에서 검증하는 것이다. `통과 / [n]단계에서 검증`은 1단계에 있는 부분은 통과했고 나머지가 뒤 단계에 있다는 뜻이다.
 
-요약: 통과 16개 · 일부 통과 1개 · 뒤 단계 4개 (전체 21개)
+요약: 통과 15개 · 일부 통과 2개 · 뒤 단계 4개 (전체 21개)
 
 ## 1. 7절 점검표
 
 | # | 7절 항목 | 판정 | 검증 위치 | 비고 |
 | - | - | - | - | - |
-| 1 | 타 학생 데이터 403 | 통과 | `tests/db/me-routes.test.ts::세션마다 자기 자신만 본다`<br>`tests/db/me-routes.test.ts::무세션 401, 교사 세션 403, 비활성 학생 403`<br>`tests/db/guards.test.ts::비활성 학생은 세션이 있어도 403`<br>`tests/e2e/security.spec.ts::다른 학생·다른 강좌` | 1단계에는 학생 id를 받는 학생용 API가 없다(`/api/me`는 세션 주인만 돌려준다). 학생 데이터 API가 생기면 같은 규칙(`where student_id`)으로 시험을 더한다. |
+| 1 | 타 학생 데이터 403(열람 기록 [2]·엔트리 [3]·AI [4]) | 통과 / [2]·[3]·[4]단계에서 검증 | `tests/db/me-routes.test.ts::세션마다 자기 자신만 본다`<br>`tests/db/me-routes.test.ts::무세션 401, 교사 세션 403, 비활성 학생 403`<br>`tests/db/courses-api.test.ts::없는 학생·다른 강좌 학생·형식 오류는 404`<br>`tests/db/courses-api.test.ts::내 강좌 경로에 남의 학생 id를 넣으면 404`<br>`tests/e2e/security.spec.ts::다른 학생·다른 강좌`<br>`docs/PLAN.md::학생 간 403` | 1단계분: 학생용 API는 `/api/me`뿐이고 세션 주인만 돌려준다. 교사용 API에서 남의 강좌 학생 id를 넣으면 존재를 드러내지 않으려고 의도적으로 404다(403이 아니다). 학생 id·엔트리 id를 받는 학생 API가 생기는 단계에서 같은 규칙으로 다시 본다: 열람 기록 `problems/:id/view` [2], 엔트리·첨부 [3], `ai/threads/mine` [4]. |
 | 2 | 타 강좌 403 | 통과 | `tests/db/guards.test.ts::타 강좌 학생은 403`<br>`tests/db/guards.test.ts::담당이 아닌 강좌는 403, 없는 강좌와 구별되지 않는다`<br>`tests/e2e/student-screens.spec.ts::로그인하지 않았거나 다른 강좌면 보호 페이지에서 로그인 화면으로 간다`<br>`tests/e2e/security.spec.ts::다른 학생·다른 강좌` |  |
 | 3 | 교사 B가 교사 A의 강좌 URL을 열면 로그인이 아닌 403 화면(화면 가드, ADR 0016) | 통과 | `tests/e2e/admin-courses.spec.ts::교사 B에게는 교사 A의 강좌가 목록에 없고`<br>`tests/e2e/security.spec.ts::교사 B가 교사 A의 강좌 화면 URL을 열면 403 화면이고`<br>`tests/e2e/admin-teachers.spec.ts::teacher 역할에게는 교사 계정 메뉴가 없고`<br>`tests/unit/page-guards-static.test.ts::모든 page·layout의 첫 await가 화면 가드다` |  |
 | 4 | 학생 로그인 IP 잠금 해제는 교사별 시간당 3번 상한(넘으면 429, ADR 0016) | 통과 | `tests/db/login-lock.test.ts::교사 한 명은 1시간에`<br>`tests/db/login-lock.test.ts::다른 교사의 상한은 독립이다`<br>`tests/e2e/admin-login-lock.spec.ts::학생 한 명이 일부러 IP를 잠가도` |  |
@@ -27,7 +27,7 @@ ARCHITECTURE.md 7절의 항목마다 그것을 확인하는 시험을 적고 판
 | 15 | 마크다운 sanitize [2] | [2]단계에서 검증 | `docs/PLAN.md::업로드·마크다운 sanitize` | 마크다운 입력은 2단계. |
 | 16 | 비밀은 .env만(gitleaks) | 통과 | `.github/workflows/ci.yml::gitleaks/gitleaks-action`<br>`.gitignore::.env` | gitleaks CI 잡 결과는 이 PR의 CI에서 확인한다. |
 | 17 | DB 포트 비노출 | 통과 | `tests/unit/compose-ports.test.ts::외부 포트는 caddy의 80·443뿐이다` | 서버 실측 절차: docs/deploy-checklist.md 1절. |
-| 18 | 백업 암호화·서버 밖 복사 | 통과 | `tests/db/backup-restore.test.ts::백업 파일은 age 암호문이고 평문 SQL·시드 값이 보이지 않는다`<br>`tests/db/backup-restore.test.ts::files 백업 암호문에 원본 파일 이름·내용 바이트가 들어 있지 않다`<br>`tests/unit/backup-scripts.test.ts::성공한 최종 파일 경로들만 인자로 한 번 호출하고`<br>`tests/unit/backup-scripts.test.ts::훅이 실패하면 0이 아닌 코드로 끝나고 오래된 백업을 정리하지 않는다` | 복구 리허설은 5단계(PLAN.md). 절차: docs/deploy-checklist.md. |
+| 18 | 백업 암호화·서버 밖 복사 | 통과 | `tests/db/backup-restore.test.ts::백업 파일은 age 암호문이고 평문 SQL·시드 값이 보이지 않는다`<br>`tests/db/backup-restore.test.ts::files 백업 암호문에 원본 파일 이름·내용 바이트가 들어 있지 않다`<br>`tests/unit/backup-scripts.test.ts::성공한 최종 파일 경로들만 인자로 한 번 호출하고`<br>`tests/unit/backup-scripts.test.ts::훅이 실패하면 0이 아닌 코드로 끝나고 오래된 백업을 정리하지 않는다` | 복구 리허설은 5단계(PLAN.md). 실제 외부 복사는 docs/deploy-checklist.md 7번 수동 확인. |
 | 19 | 감사 로그 | 통과 | `tests/db/audit.test.ts::행위자·강좌·행위·대상·meta를 기록하고`<br>`tests/db/audit.test.ts::비밀 키가 들어간 meta는 거부하고`<br>`tests/db/student-login.test.ts::실패는 하나씩 남기지 않고, 잠금이 걸리는 순간 한 번만`<br>`tests/db/courses-api.test.ts::audit에는 번호와 개수만 있고 이름·코드는 없다` | 기록하는 쪽만 1단계다. 조회 API(`GET admin/audit`)와 교사 간 감사 기록 격리는 4단계(5번 항목, 3절). |
 | 20 | npm audit | 통과 | `.github/workflows/ci.yml::pnpm audit --prod --audit-level=high` | CI audit 잡 결과는 이 PR의 CI에서 확인한다. |
 | 21 | 개인정보 컬럼 최소 | 통과 | `tests/db/schema.test.ts::students 열은 허용 목록과 정확히 같다`<br>`tests/db/audit.test.ts::IP를 저장하는 열이 없다` |  |
@@ -45,10 +45,10 @@ ARCHITECTURE.md 7절의 항목마다 그것을 확인하는 시험을 적고 판
 | 로그인 잠금 확인·해제 | 통과 | `tests/db/login-lock.test.ts::무세션 401, 남의 강좌 403`<br>`tests/e2e/admin-courses.spec.ts::교사 B에게는 교사 A의 강좌가 목록에 없고`<br>`tests/e2e/security.spec.ts::교사 간 격리: 교사 B가 교사 A의 강좌 화면 URL을 열면` |
 | 목록 API(강좌 목록·내 정보)에 다른 교사의 데이터가 섞이지 않음 | 통과 | `tests/db/courses-api.test.ts::목록에는 내 강좌만 나오고 다른 교사의 강좌는 섞이지 않는다`<br>`tests/db/me-routes.test.ts::다른 교사의 강좌는 보이지 않는다`<br>`tests/e2e/security.spec.ts::교사 간 격리: 목록 API` |
 | 화면: 교사 B 세션으로 A의 강좌 화면 URL을 열면 403 | 통과 | `tests/e2e/admin-courses.spec.ts::교사 B에게는 교사 A의 강좌가 목록에 없고`<br>`tests/e2e/security.spec.ts::교사 간 격리: 교사 B가 교사 A의 강좌 화면 URL을 열면` |
-| 알림 | [4]단계에서 검증 | `tests/db/student-login.test.ts::같은 학생의 활성 세션이 2개가 되면 담당 교사에게 duplicate_session 알림 1건` |
+| 알림 | [4]단계에서 검증 | `tests/db/student-login.test.ts::같은 학생의 활성 세션이 2개가 되면 담당 교사에게 duplicate_session 알림 1건`<br>`docs/PLAN.md::교사 간 알림 403·목록 혼입 없음` |
 | 감사 로그 조회 | [4]단계에서 검증 | `docs/PLAN.md::교사 간 시간표·AI·감사 기록 403` |
 
-알림: 1단계에는 알림을 쌓는 쪽만 있고 조회 API가 없다(담당 교사에게만 쌓이는 것은 위 시험이 확인한다). 조회 API가 생기는 단계의 관문에서 B → A 403과 목록 혼입을 다시 확인한다(단계 미배정, 현재는 [4]로 표시). 감사 로그 조회(`GET admin/audit`)는 4단계에서 조회 범위 ADR을 먼저 정한 뒤 만든다.
+알림: 1단계에는 알림을 쌓는 쪽만 있고 조회 API가 없다(담당 교사에게만 쌓이는 것은 위 시험이 확인한다). 조회·읽음 처리 API(`GET admin/notifications`)는 4단계 산출물로 배정했고(조회 조건 `teacherId` + `course: { teacherId }`), 교사 간 알림 403·목록 혼입 없음은 4단계 관문에서 검증한다. 감사 로그 조회(`GET admin/audit`)도 4단계이고, 두 조회 범위는 같은 ADR에서 착수 전에 정한다.
 
 ## 3. 뒤 단계에서 검증하는 교사 간 격리 항목
 

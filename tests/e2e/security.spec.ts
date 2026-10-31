@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
 import { createTestDb } from "../db/helpers";
@@ -49,9 +49,11 @@ async function studentIdOf(courseId: string, number: number): Promise<string> {
 // ---------------------------------------------------------------------------------------------
 test("쿠키 속성: 학생·교사 세션과 기기 키 쿠키는 __Host-·HttpOnly·Secure·Path=/이고 만료가 정해진 길이다", async ({ browser, baseURL, browserName }, testInfo) => {
   const student = await createStudent();
-  const guest = await newGuestContext(browser, baseURL!, workerClientIp(testInfo));
+  const guest = await newGuestContext(browser, baseURL!, testInfo, workerClientIp(testInfo));
   try {
     const page = await guest.newPage();
+    // 직접 만든 컨텍스트도 프로젝트의 화면 크기를 따른다(관문 규칙: iPad 1024×768, 크롬북 1366×768)
+    expect(page.viewportSize()).toEqual(testInfo.project.name === "ipad" ? { width: 1024, height: 768 } : { width: 1366, height: 768 });
     await page.goto("/");
     const before = Date.now() / 1000;
     expect((await loginStudent(page, student.code)).status).toBe(200);
@@ -74,7 +76,7 @@ test("쿠키 속성: 학생·교사 세션과 기기 키 쿠키는 __Host-·Http
 
   // 교사 세션
   const teacher = await createTeacherAccount("active");
-  const context = await newGuestContext(browser, baseURL!, workerClientIp(testInfo, 2));
+  const context = await newGuestContext(browser, baseURL!, testInfo, workerClientIp(testInfo, 2));
   try {
     const page = await context.newPage();
     const started = Date.now() / 1000;
@@ -94,29 +96,34 @@ test("쿠키 속성: 학생·교사 세션과 기기 키 쿠키는 __Host-·Http
 });
 
 // ---------------------------------------------------------------------------------------------
-// 관리자 API 라우트를 파일에서 모은다: 새 라우트가 생기면 이 시험이 자동으로 같은 기준을 적용한다.
+// 관리자 라우트 핸들러를 파일에서 모은다(src/app/api/admin과 화면 폴더 src/app/admin 아래의 route 파일, 후자는 지금 0개).
+// 새 라우트가 생기면 이 시험이 자동으로 같은 기준을 적용한다. (group) 폴더는 주소에 나타나지 않는다.
 type AdminRoute = { method: string; path: string };
 function adminRoutes(uuid: string): AdminRoute[] {
-  const base = join(root, "src", "app", "api", "admin");
+  const app = join(root, "src", "app");
   const files = (dir: string): string[] =>
-    readdirSync(dir).flatMap((name) => {
-      const path = join(dir, name);
-      if (statSync(path).isDirectory()) return files(path);
-      return name === "route.ts" ? [path] : [];
-    });
-  return files(base).flatMap((file) => {
-    const url = "/api/admin/" + file.slice(base.length + 1).replace(/\\/g, "/").replace(/\/?route\.ts$/, "");
-    const path = url.replace(/\/$/, "").replace(/\[[A-Za-z]+\]/g, uuid);
-    const methods = [...readFileSync(file, "utf8").matchAll(/export const (GET|POST|PUT|PATCH|DELETE)\b/g)].map((m) => m[1]);
-    return methods.map((method) => ({ method, path }));
-  });
+    existsSync(dir)
+      ? readdirSync(dir).flatMap((name) => {
+          const path = join(dir, name);
+          if (statSync(path).isDirectory()) return files(path);
+          return /^route\.(ts|tsx|js|jsx|mjs)$/.test(name) ? [path] : [];
+        })
+      : [];
+  return ["api/admin", "admin"].flatMap((top) =>
+    files(join(app, top)).flatMap((file) => {
+      const segments = file.slice(app.length + 1).split(/[\\/]/).slice(0, -1).filter((segment) => !/^\(.*\)$/.test(segment));
+      const path = "/" + segments.join("/").replace(/\[[A-Za-z]+\]/g, uuid);
+      const methods = [...readFileSync(file, "utf8").matchAll(/export const (GET|POST|PUT|PATCH|DELETE)\b/g)].map((m) => m[1]);
+      return methods.map((method) => ({ method, path }));
+    }),
+  );
 }
 
 test("admin 라우트: 세션이 없으면 401, 학생 세션이면 403이다 (모든 관리자 API 라우트와 메서드)", async ({ browser, baseURL }, testInfo) => {
   const routes = adminRoutes(crypto.randomUUID());
   expect(routes.length, "route 파일을 찾지 못했다").toBeGreaterThanOrEqual(20);
   const student = await createStudent();
-  const guest = await newGuestContext(browser, baseURL!, workerClientIp(testInfo));
+  const guest = await newGuestContext(browser, baseURL!, testInfo, workerClientIp(testInfo));
   try {
     const page = await guest.newPage();
     await page.goto("/");
@@ -144,7 +151,7 @@ test("다른 학생·다른 강좌: 학생 세션은 자기 정보만 보고, �
   const one = await createStudent("remember");
   const two = await createStudent("no-remember");
   expect(one.courseId).not.toBe(two.courseId);
-  const contexts = await Promise.all([newGuestContext(browser, baseURL!, workerClientIp(testInfo)), newGuestContext(browser, baseURL!, workerClientIp(testInfo))]);
+  const contexts = await Promise.all([newGuestContext(browser, baseURL!, testInfo, workerClientIp(testInfo)), newGuestContext(browser, baseURL!, testInfo, workerClientIp(testInfo))]);
   try {
     const [pageOne, pageTwo] = await Promise.all(contexts.map((c) => c.newPage()));
     await Promise.all([pageOne.goto("/"), pageTwo.goto("/")]);
@@ -181,8 +188,8 @@ test("다른 학생·다른 강좌: 학생 세션은 자기 정보만 보고, �
 test("코드 연속 실패: 처음 쓰는 기기는 실패 6번 뒤 7번째 시도가 429이고 올바른 코드도 막히지만, 다른 기기는 들어간다 (ADR 0012)", async ({ browser, baseURL }, testInfo) => {
   const student = await createStudent();
   const ip = workerClientIp(testInfo); // 같은 IP의 다른 기기는 영향이 없음을 보려고 IP는 둘이 같다
-  const device = await newGuestContext(browser, baseURL!, ip);
-  const other = await newGuestContext(browser, baseURL!, ip);
+  const device = await newGuestContext(browser, baseURL!, testInfo, ip);
+  const other = await newGuestContext(browser, baseURL!, testInfo, ip);
   try {
     const page = await device.newPage();
     await page.goto("/");
@@ -220,7 +227,7 @@ test("재발급 후 구 코드 불가: 구 코드는 로그인되지 않고 열�
   const course = await createCourseFor(teacher.id, await ensureSchoolYear(YEAR));
   const [issued] = await addStudentsTo(course.id, [1]);
   const ip = workerClientIp(testInfo, 3);
-  const [open, again, fresh] = await Promise.all([0, 1, 2].map(() => newGuestContext(browser, baseURL!, ip)));
+  const [open, again, fresh] = await Promise.all([0, 1, 2].map(() => newGuestContext(browser, baseURL!, testInfo, ip)));
   try {
     const openPage = await open.newPage();
     await openPage.goto("/");

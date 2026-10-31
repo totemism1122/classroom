@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
 // docs/security-checklist.md(이슈 #11)가 ARCHITECTURE.md 7절과 어긋나지 않게 한다:
-// 항목 수·순서·원문이 같고, 판정이 항목의 [n] 표시와 맞으며, 표에 적은 시험 파일과 이름이 실제로 있다.
+// 항목 수·순서·원문이 같고, 판정이 항목의 [n] 표시와 맞으며, 표에 적은 시험이 실제로 돌고, 뒤 단계 판정은 PLAN.md 그 단계에 근거가 있다.
 
 const root = join(import.meta.dirname, "..", "..");
 const read = (path: string) => readFileSync(join(root, path), "utf8").replace(/\r\n/g, "\n");
@@ -20,6 +20,14 @@ function sectionSevenItems(): string[] {
 }
 
 type Row = string[];
+/** 표 한 줄의 칸 나누기. 이스케이프한 `\|`는 칸을 나누지 않고 `|` 글자로 읽는다. */
+function splitCells(line: string): string[] {
+  return line
+    .slice(1, line.lastIndexOf("|"))
+    .split(/(?<!\\)\|/)
+    .map((cell) => cell.replaceAll("\\|", "|").trim());
+}
+
 /** 제목(`## ...`)으로 시작하는 절의 표 본문 행. 머리글·구분선 행은 뺀다. */
 function tableRows(doc: string, heading: string): Row[] {
   const start = doc.indexOf(`\n${heading}\n`);
@@ -29,7 +37,20 @@ function tableRows(doc: string, heading: string): Row[] {
     .split("\n")
     .filter((line) => line.startsWith("|"))
     .slice(2)
-    .map((line) => line.slice(1, line.lastIndexOf("|")).split("|").map((cell) => cell.trim()));
+    .map(splitCells);
+}
+
+/** 건너뛰는 시험(skipIf)을 허용하는 파일: 도구(bash·age·pg_dump)가 없는 환경에서만 건너뛴다. 나머지는 인용한 시험이 반드시 돌아야 한다. */
+const SKIP_IF_ALLOWED = new Set(["tests/db/backup-restore.test.ts", "tests/unit/backup-scripts.test.ts"]);
+const TEST_CALL = /^\s*(?:it|test)((?:\.\w+(?:\([^)]*\))?)*)\(\s*(["'`])(.*)$/;
+
+/** `it`/`test` 호출의 제목 안에 name이 있는 줄들의 수정자(.skip, .only, .skipIf(...) 등). 제목 밖(주석·describe·본문)에 있는 name은 세지 않는다. */
+function testModifiers(source: string, name: string): string[] {
+  return source
+    .split("\n")
+    .map((line) => TEST_CALL.exec(line))
+    .filter((m): m is RegExpExecArray => m !== null && m[3].includes(name))
+    .map((m) => m[1]);
 }
 
 const checklist = read("docs/security-checklist.md");
@@ -81,13 +102,47 @@ describe("보안 점검표 대응표 (docs/security-checklist.md)", () => {
     expect(checklist).toContain(`요약: 통과 ${pass}개 · 일부 통과 ${partial}개 · 뒤 단계 ${deferred}개 (전체 ${items.length}개)`);
   });
 
-  it("문서에 적은 `파일::시험 이름의 일부`가 모두 실제 파일에 있다", () => {
+  it("문서에 적은 `파일::시험 이름의 일부`가 모두 실제로 도는 시험(it/test 제목)이다", () => {
     const entries = [...checklist.matchAll(/`([^`:]+)::([^`]+)`/g)].map((m) => ({ file: m[1], name: m[2] }));
     expect(entries.length).toBeGreaterThan(30);
     for (const { file, name } of entries) {
       expect(existsSync(join(root, file)), `${file}이(가) 없다`).toBe(true);
-      expect(read(file).includes(name), `${file}에 "${name}"이(가) 없다`).toBe(true);
+      if (!/\.(test|spec)\.ts$/.test(file)) {
+        expect(read(file).includes(name), `${file}에 "${name}"이(가) 없다`).toBe(true); // ci.yml·.gitignore·PLAN.md 같은 설정·문서
+        continue;
+      }
+      const found = testModifiers(read(file), name);
+      expect(found.length, `${file}의 it/test 제목에 "${name}"이(가) 없다`).toBeGreaterThan(0);
+      for (const modifier of found) {
+        const skipIf = /^\.skipIf(\(.*\))?$/.test(modifier);
+        expect(!skipIf && /\.(skip|todo|fixme|only|fails)\b/.test(modifier), `${file}의 "${name}"은(는) 돌지 않거나 다른 시험을 가린다(${modifier})`).toBe(false);
+        if (skipIf) expect(SKIP_IF_ALLOWED.has(file), `${file}의 "${name}"은(는) skipIf를 쓴다. 허용 목록(도구가 없는 환경 전용)에 없다`).toBe(true);
+      }
     }
+  });
+
+  it("시험 이름 확인기 자체: 제목 밖의 이름은 세지 않고, skip·only 같은 수정자를 잡는다", () => {
+    const source = [
+      'it("돌아가는 시험", () => {});',
+      'it.skip("건너뛰는 시험", () => {});',
+      'test.only("가리는 시험", async () => {});',
+      'it.skipIf(process.platform === "win32")("조건부 시험", () => {});',
+      "it(`템플릿 제목 ${A}번`, () => {});",
+      '// it("주석 속 시험", () => {});  본문에만 있는 글: 본문 글자',
+      'describe("묶음 이름", () => {});',
+    ].join("\n");
+    expect(testModifiers(source, "돌아가는 시험")).toEqual([""]);
+    expect(testModifiers(source, "건너뛰는 시험")).toEqual([".skip"]);
+    expect(testModifiers(source, "가리는 시험")).toEqual([".only"]);
+    expect(testModifiers(source, "조건부 시험")).toEqual([".skipIf(process.platform === \"win32\")"]);
+    expect(testModifiers(source, "템플릿 제목")).toEqual([""]);
+    expect(testModifiers(source, "주석 속 시험")).toEqual([]);
+    expect(testModifiers(source, "묶음 이름")).toEqual([]);
+    expect(testModifiers(source, "본문 글자")).toEqual([]);
+  });
+
+  it("표 칸 나누기는 이스케이프한 `\\|`를 견딘다", () => {
+    expect(splitCells("| 1 | a \\| b | 통과 |")).toEqual(["1", "a | b", "통과"]);
   });
 
   it("교사 간 격리 대응표에 이슈 #11이 나열한 대상이 모두 있다", () => {
@@ -103,17 +158,32 @@ describe("보안 점검표 대응표 (docs/security-checklist.md)", () => {
     expect(isolation.filter((row) => row[1] === "통과").every((row) => row[2].includes("tests/db/") || row[2].includes("tests/e2e/security.spec.ts")), "통과 대상은 db 시험이나 security.spec이 맡는다").toBe(true);
   });
 
-  it("뒤 단계에서 검증하는 교사 간 격리 항목이 [n]단계 표시와 PLAN.md 행으로 있다", () => {
+  it("뒤 단계에서 검증하는 교사 간 격리 항목은 3절에 [n]단계 표시로 있다", () => {
     expect(later.length).toBeGreaterThanOrEqual(5);
+    for (const row of later) expect(row[1], row[0]).toMatch(/^\[\d\]단계에서 검증$/);
+  });
+
+  it("[n]단계에서 검증으로 표시한 모든 행(1~3절)은 표시한 단계마다 PLAN.md 그 단계 행에 근거 문구가 있다", () => {
     const plan = read("docs/PLAN.md");
-    for (const row of later) {
-      expect(row[1], row[0]).toMatch(/^\[\d\]단계에서 검증$/);
-      const stage = stagesOf(row[1])[0];
-      // PLAN.md 표에서 해당 단계 행의 관문 칸에 있는지
-      const stageRow = plan.split("\n").find((line) => line.startsWith(`| ${stage} |`));
-      expect(stageRow, `PLAN.md의 ${stage}단계 행`).toBeDefined();
-      const name = /`[^`]+::([^`]+)`/.exec(row[2])![1];
-      expect(stageRow, `${row[0]}: PLAN.md의 ${stage}단계 관문에 "${name}"`).toContain(name);
+    const stageRow = (stage: string) => plan.split("\n").find((line) => line.startsWith(`| ${stage} |`));
+    const all = [
+      ...main.map((row) => ({ label: row[1], status: row[2], where: row[3] })),
+      ...isolation.map((row) => ({ label: row[0], status: row[1], where: row[2] })),
+      ...later.map((row) => ({ label: row[0], status: row[1], where: row[2] })),
+    ];
+    const deferred = all.filter((row) => row.status.includes("단계에서 검증"));
+    expect(deferred.length).toBeGreaterThan(8);
+    for (const { label, status, where } of deferred) {
+      const stages = stagesOf(status);
+      const names = [...where.matchAll(/`docs\/PLAN\.md::([^`]+)`/g)].map((m) => m[1]);
+      expect(names.length, `${label}: PLAN.md 근거`).toBeGreaterThan(0);
+      for (const stage of stages) {
+        expect(stageRow(stage), `PLAN.md의 ${stage}단계 행`).toBeDefined();
+        expect(names.some((name) => stageRow(stage)!.includes(name)), `${label}: PLAN.md ${stage}단계 행에 근거 문구가 없다`).toBe(true);
+      }
+      for (const name of names) {
+        expect(stages.some((stage) => stageRow(stage)!.includes(name)), `${label}: "${name}"이(가) 표시한 단계(${stages.join("·")})의 PLAN.md 행에 없다`).toBe(true);
+      }
     }
   });
 });
