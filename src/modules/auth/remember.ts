@@ -106,6 +106,16 @@ export async function revokeAllRememberForStudent(
   return count;
 }
 
+/** 강좌 학생 전체의 유효한 remember 토큰을 폐기한다 (강좌의 자동 로그인 끄기). 이미 열린 세션은 건드리지 않는다. 폐기한 수를 돌려준다. */
+export async function revokeAllRememberForCourse(
+  courseId: string,
+  at: Date = now(),
+  client: Pick<Prisma.TransactionClient, "rememberToken"> = db,
+): Promise<number> {
+  const { count } = await client.rememberToken.updateMany({ where: { student: { courseId }, revokedAt: null }, data: { revokedAt: at } });
+  return count;
+}
+
 /**
  * 쿠키의 토큰(그 기기)만 폐기한다 (로그아웃, 코드 로그인). 현재 또는 직전 validator가 맞을 때만 폐기한다.
  * 이 경로는 도난 판정을 하지 않는다: 틀린 값으로 부르면 아무것도 하지 않는다. 폐기했으면 true.

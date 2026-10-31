@@ -1,7 +1,9 @@
 import { Prisma } from "@/generated/prisma/client";
 import { db } from "@/lib/db";
 import { HttpError } from "@/lib/errors";
+import { now } from "@/lib/time";
 import { record } from "@/modules/audit";
+import { revokeAllRememberForCourse } from "@/modules/auth/remember";
 import { assertWritable, loadOwnCourse } from "./scope";
 
 // 강좌. 모든 조회·쓰기에 teacherId 조건이 붙는다: 내 강좌만 보이고, 만들면 teacher_id는 항상 본인이다(ADR 0014).
@@ -83,8 +85,12 @@ export async function updateCourse(teacherId: string, courseId: string, patch: C
     return await db.$transaction(async (tx) => {
       const { count } = await tx.course.updateMany({ where: { id: courseId, teacherId }, data: patch });
       if (count !== 1) throw new HttpError(403, "접근 권한이 없습니다.");
+      // 끄기는 이 강좌 학생들의 remember 토큰을 같은 트랜잭션에서 폐기한다: 쿠키를 내밀 때만 거부하면 나중에 다시 켰을 때 옛 쿠키가 되살아난다.
+      // 이미 열린 세션은 끊지 않는다(세션 수명 12h 그대로). 읽기 전용 여부와 무관하다.
+      if (patch.rememberEnabled === false) await revokeAllRememberForCourse(courseId, now(), tx);
       const row = await tx.course.findFirstOrThrow({ where: { id: courseId, teacherId }, select: VIEW });
-      await record({ actorType: "teacher", actorId: teacherId, courseId, action: "course.update", target: courseId, meta: { fields: Object.keys(patch) } }, tx);
+      const meta = { fields: Object.keys(patch), ...(patch.rememberEnabled !== undefined && { rememberEnabled: patch.rememberEnabled }) };
+      await record({ actorType: "teacher", actorId: teacherId, courseId, action: "course.update", target: courseId, meta }, tx);
       return toView(row);
     });
   } catch (error) {

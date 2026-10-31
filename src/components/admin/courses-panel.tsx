@@ -324,7 +324,7 @@ export function CoursesPanel({ initialCourses, initialYears, isOwner }: Props) {
         onConfirm={() => rememberOff && void turnOffRemember(rememberOff)}
         onCancel={() => setRememberOff(null)}
       >
-        <p>이 강좌 학생의 저장된 자동 로그인이 모두 거부되어 다음 접속부터 개별 코드를 다시 입력해야 합니다. 읽기 전용 학년도에서는 다시 켤 수 없습니다. 학년도의 읽기 전용을 풀면 켤 수 있습니다.</p>
+        <p>이 강좌 학생들의 저장된 자동 로그인이 모두 폐기됩니다. 이미 열린 화면은 유지되고, 다음 접속부터 개별 코드를 다시 입력해야 합니다. 다시 켜도 폐기된 자동 로그인은 돌아오지 않습니다. 읽기 전용 학년도에서는 다시 켤 수 없고, 학년도의 읽기 전용을 풀면 켤 수 있습니다.</p>
       </ConfirmDialog>
     </>
   );

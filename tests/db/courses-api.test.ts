@@ -818,11 +818,12 @@ describe("읽기 전용 학년도: 로그인 유지 끄기", () => {
     expect(await remembered(cA1.id)).toBe(true);
   });
 
-  it("끄면 이미 발급된 remember 토큰이 거부된다(쿠키도 지워진다)", async () => {
+  it("끄면 이미 발급된 remember 토큰이 거부된다(쿠키도 지워진다). 이미 열린 세션은 그대로다", async () => {
     await db.course.update({ where: { id: cA1.id }, data: { rememberEnabled: true } });
     const { code } = await json<Issued>(await call(studentsCreate, "POST", base(cA1.id), { as: sA, body: { number: 1, name: "가학생" }, params: { courseId: cA1.id } }));
     const login = await loginWith(code, { remember: true });
     expect(login.status).toBe(200);
+    const session = sessionOf(login)!;
     // 대조군: 켜져 있는 동안은 remember로 들어가진다(회전된 새 쿠키를 받는다)
     const used = await useRemember(rememberOf(login)!);
     expect(used.status).toBe(200);
@@ -835,6 +836,56 @@ describe("읽기 전용 학년도: 로그인 유지 끄기", () => {
     const rejected = await useRemember(rotated);
     expect(rejected.status).toBe(401);
     expect(setCookie(rejected, REMEMBER_COOKIE)).toMatch(/Max-Age=0|Expires=Thu, 01 Jan 1970/i);
+    // 이미 열린 학생 세션은 끊지 않는다(세션 수명은 그대로)
+    expect((await meAs(session)).status).toBe(200);
+  });
+
+  it("끄면 토큰이 폐기되어, 끄고 다시 켠 뒤에도 옛 쿠키는 거부된다. 다른 강좌의 토큰은 남는다", async () => {
+    await db.course.updateMany({ where: { id: { in: [cA1.id, cA2.id] } }, data: { rememberEnabled: true } });
+    const enroll = async (courseId: string) => {
+      const { code } = await json<Issued>(await call(studentsCreate, "POST", base(courseId), { as: sA, body: { number: 1, name: "가학생" }, params: { courseId } }));
+      const login = await loginWith(code, { remember: true });
+      expect(login.status).toBe(200);
+      return rememberOf(login)!;
+    };
+    const old1 = await enroll(cA1.id);
+    const other = await enroll(cA2.id);
+
+    // 쓸 수 있는 학년도에서도 끄기는 토큰을 폐기한다(읽기 전용 여부와 무관)
+    expect((await patch({ rememberEnabled: false })).status).toBe(200);
+    expect(await db.rememberToken.count({ where: { student: { courseId: cA1.id }, revokedAt: null } })).toBe(0);
+    expect(await db.rememberToken.count({ where: { student: { courseId: cA1.id }, revokedAt: { not: null } } })).toBe(1);
+    expect(await db.rememberToken.count({ where: { student: { courseId: cA2.id }, revokedAt: null } })).toBe(1);
+
+    // 다시 켜도 옛 쿠키는 되살아나지 않는다
+    expect((await patch({ rememberEnabled: true })).status).toBe(200);
+    expect((await useRemember(old1)).status).toBe(401);
+    // 다른 강좌의 토큰은 그대로 쓸 수 있다
+    expect((await useRemember(other)).status).toBe(200);
+  });
+
+  it("읽기 전용 학년도에서 끈 뒤 읽기 전용을 풀고 다시 켜도 옛 쿠키는 거부된다", async () => {
+    await db.course.update({ where: { id: cA1.id }, data: { rememberEnabled: true } });
+    const { code } = await json<Issued>(await call(studentsCreate, "POST", base(cA1.id), { as: sA, body: { number: 1, name: "가학생" }, params: { courseId: cA1.id } }));
+    const remember = rememberOf(await loginWith(code, { remember: true }))!;
+    await setReadOnly(true);
+    expect((await patch({ rememberEnabled: false })).status).toBe(200);
+    await setReadOnly(false);
+    expect((await patch({ rememberEnabled: true })).status).toBe(200);
+    expect((await useRemember(remember)).status).toBe(401);
+  });
+
+  it("audit(course.update)에 rememberEnabled 값이 남는다", async () => {
+    await db.course.update({ where: { id: cA1.id }, data: { rememberEnabled: true } });
+    expect((await patch({ rememberEnabled: false })).status).toBe(200);
+    expect((await patch({ rememberEnabled: true })).status).toBe(200);
+    expect((await patch({ subject: "과학" })).status).toBe(200);
+    const logs = await db.auditLog.findMany({ where: { action: "course.update", courseId: cA1.id }, orderBy: { createdAt: "asc" } });
+    expect(logs.map((l) => l.meta)).toEqual([
+      { fields: ["rememberEnabled"], rememberEnabled: false },
+      { fields: ["rememberEnabled"], rememberEnabled: true },
+      { fields: ["subject"] },
+    ]);
   });
 });
 
