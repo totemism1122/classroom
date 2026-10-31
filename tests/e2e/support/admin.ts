@@ -1,5 +1,5 @@
 import { request as httpsRequest, Agent } from "node:https";
-import { expect, type Browser, type Page } from "@playwright/test";
+import { expect, type Browser, type BrowserContext, type Page, type TestInfo } from "@playwright/test";
 import { generateSync } from "otplib";
 import type { TestTeacher } from "./fixtures";
 
@@ -17,8 +17,8 @@ export async function loginAsTeacher(page: Page, teacher: TestTeacher): Promise<
 }
 
 /** 새 기기(새 브라우저 컨텍스트)에서 코드로 학생 로그인을 시도한다. 성공하면 강좌 홈 페이지를 돌려준다. */
-export async function tryStudentLogin(browser: Browser, baseURL: string, code: string): Promise<{ ok: boolean; page: Page; close: () => Promise<void> }> {
-  const context = await browser.newContext({ baseURL, ignoreHTTPSErrors: true });
+export async function tryStudentLogin(browser: Browser, baseURL: string, code: string, testInfo: TestInfo): Promise<{ ok: boolean; page: Page; close: () => Promise<void> }> {
+  const context = await newGuestContext(browser, baseURL, testInfo);
   const page = await context.newPage();
   await page.goto("/login");
   await page.getByLabel("개별 코드").fill(code); // 8자가 되면 자동 제출된다
@@ -27,6 +27,26 @@ export async function tryStudentLogin(browser: Browser, baseURL: string, code: s
     page.locator("#login-error").filter({ hasText: /\S/ }).waitFor().then(() => "fail" as const),
   ]);
   return { ok: outcome === "ok", page, close: () => context.close() };
+}
+
+/**
+ * 시험 전용 접속 IP(198.19.0.0/16, RFC 2544). 워커 번호(parallelIndex)로 정해 병렬 워커끼리 겹치지 않고, 무작위가 아니라 실행마다 같다.
+ * admin-login-lock.spec이 잠그는 198.18.x.x와도 겹치지 않는다. slot은 한 워커 안에서 IP를 나눠 써야 할 때 고른다(1~254).
+ */
+export const workerClientIp = (testInfo: TestInfo, slot = 1): string => `198.19.${testInfo.parallelIndex}.${slot}`;
+
+/**
+ * 프로젝트(iPad·크롬북)의 화면·기기 설정. `browser.newContext`는 프로젝트의 use를 물려받지 않아 직접 만든 컨텍스트가 기본 1280×720 데스크톱이 되므로 여기서 넘긴다.
+ * baseURL·ignoreHTTPSErrors 같은 하네스 옵션은 그대로 두고 화면·기기 값만 옮긴다.
+ */
+export function projectDevice(testInfo: TestInfo) {
+  const { viewport, userAgent, isMobile, hasTouch, deviceScaleFactor } = testInfo.project.use;
+  return { viewport, userAgent, isMobile, hasTouch, deviceScaleFactor };
+}
+
+/** 새 기기(새 브라우저 컨텍스트). 프로젝트의 화면·기기 설정을 따른다. ip를 주면 프록시가 그 IP를 접속 IP로 앱에 전한다(x-e2e-client-ip, ADR 0016). */
+export function newGuestContext(browser: Browser, baseURL: string, testInfo: TestInfo, ip?: string): Promise<BrowserContext> {
+  return browser.newContext({ ...projectDevice(testInfo), baseURL, ignoreHTTPSErrors: true, ...(ip ? { extraHTTPHeaders: { "x-e2e-client-ip": ip } } : {}) });
 }
 
 /** 쪽지 한 장(번호로 찾는다) */

@@ -238,6 +238,21 @@ describe("기기 키 rate limit (5회 / 15분)", () => {
     expect(await db.session.count({ where: { studentId: w.studentA1.id } })).toBe(0);
   });
 
+  it("처음 쓰는 기기(쿠키 없음)는 실패 6번 뒤 7번째 시도가 429다: 첫 응답이 기기 키를 내려주므로 첫 실패는 기기 행에 세어지지 않는다 (ADR 0012)", async () => {
+    const first = await attempt(WRONG, { ip: IP });
+    expect(first.status).toBe(401);
+    const did = valueOf(setCookie(first, DID_COOKIE))!; // 브라우저가 이 값을 저장해 다음 요청부터 보낸다
+    expect(parse(did)).toMatchObject({ did });
+    expect(await deviceRow(did)).toBeNull();
+
+    expect(await failTimes(DEVICE_MAX_FAILURES, { did, ip: IP })).toEqual([401, 401, 401, 401, 401]); // 실패 응답 모두 6번
+    const seventh = await attempt(CODE_A1, { did, ip: IP }); // 올바른 코드도 막힌다
+    expect(seventh.status).toBe(429);
+    expect(await errorCode(seventh)).toBe("too_many_attempts");
+    expect(Number(seventh.headers.get("retry-after"))).toBeGreaterThan(0);
+    expect(await db.session.count({ where: { studentId: w.studentA1.id } })).toBe(0);
+  });
+
   it("잠금 15분이 지나면 풀리고, 그 뒤 실패는 새 창에서 센다 (가짜 시계)", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     const start = new Date("2094-04-01T09:00:00+09:00");

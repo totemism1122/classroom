@@ -127,7 +127,7 @@ test("강좌 생성 → 슬롯 25개 발급 → 쪽지 25장 → 인쇄 레이�
   expect(dialogs).not.toContain("confirm");
 });
 
-test("개학 첫 주: 슬롯 발급 → 명단 붙여넣기로 이름 매칭(코드 불변) → 같은 코드로 로그인, 재발급·비활성화·강좌 이동", async ({ page, browser, baseURL }) => {
+test("개학 첫 주: 슬롯 발급 → 명단 붙여넣기로 이름 매칭(코드 불변) → 같은 코드로 로그인, 재발급·비활성화·강좌 이동", async ({ page, browser, baseURL }, testInfo) => {
   test.setTimeout(300_000); // 교사 로그인 1번 + 학생 로그인 9번(Argon2id)과 재발급·명단 반영이 이어진다. 부하가 큰 PC의 WebKit에서는 150초를 넘긴 적이 있다.
   const teacher = await createTeacherAccount("active");
   const yearId = await ensureSchoolYear(YEAR);
@@ -170,11 +170,11 @@ test("개학 첫 주: 슬롯 발급 → 명단 붙여넣기로 이름 매칭(코
   expect(await slipCodeOf(page, 2)).toBe(codeOf2);
 
   // 3) 슬롯 때 받은 코드로 이름이 붙은 뒤에도 로그인된다
-  const login1 = await tryStudentLogin(browser, baseURL!, codeOf1);
+  const login1 = await tryStudentLogin(browser, baseURL!, codeOf1, testInfo);
   expect(login1.ok).toBe(true);
   await expect(login1.page.getByText("1번 김하늘")).toBeVisible();
   await login1.close();
-  const login11 = await tryStudentLogin(browser, baseURL!, await slipCodeOf(page, 11));
+  const login11 = await tryStudentLogin(browser, baseURL!, await slipCodeOf(page, 11), testInfo);
   expect(login11.ok).toBe(true);
   await login11.close();
 
@@ -204,10 +204,10 @@ test("개학 첫 주: 슬롯 발급 → 명단 붙여넣기로 이름 매칭(코
   await expect(page.getByTestId("panel-message")).toContainText("2번의 코드를 재발급했습니다");
   const newCodeOf2 = await slipCodeOf(page, 2);
   expect(newCodeOf2).not.toBe(codeOf2);
-  const oldLogin = await tryStudentLogin(browser, baseURL!, codeOf2);
+  const oldLogin = await tryStudentLogin(browser, baseURL!, codeOf2, testInfo);
   expect(oldLogin.ok).toBe(false);
   await oldLogin.close();
-  const newLogin = await tryStudentLogin(browser, baseURL!, newCodeOf2);
+  const newLogin = await tryStudentLogin(browser, baseURL!, newCodeOf2, testInfo);
   expect(newLogin.ok).toBe(true);
   await newLogin.close();
 
@@ -215,12 +215,12 @@ test("개학 첫 주: 슬롯 발급 → 명단 붙여넣기로 이름 매칭(코
   await page.getByRole("button", { name: "3번 비활성화", exact: true }).click();
   await dialog.getByRole("button", { name: "비활성화" }).click();
   await expect(page.getByRole("row", { name: /^3 박서연 비활성/ })).toBeVisible();
-  const blocked = await tryStudentLogin(browser, baseURL!, codeOf3);
+  const blocked = await tryStudentLogin(browser, baseURL!, codeOf3, testInfo);
   expect(blocked.ok).toBe(false);
   await blocked.close();
   await page.getByRole("button", { name: "3번 활성화", exact: true }).click();
   await expect(page.getByRole("row", { name: /^3 박서연 활성/ })).toBeVisible();
-  const back = await tryStudentLogin(browser, baseURL!, codeOf3);
+  const back = await tryStudentLogin(browser, baseURL!, codeOf3, testInfo);
   expect(back.ok).toBe(true);
   await back.close();
 
@@ -232,7 +232,7 @@ test("개학 첫 주: 슬롯 발급 → 명단 붙여넣기로 이름 매칭(코
   await expect(page.getByTestId("panel-message")).toContainText("4번을");
   await expect(page.getByRole("row", { name: /^4 최지우/ })).toHaveCount(0);
   await expect(slipOf(page, 4)).toHaveCount(0);
-  const moved = await tryStudentLogin(browser, baseURL!, codeOf4);
+  const moved = await tryStudentLogin(browser, baseURL!, codeOf4, testInfo);
   expect(moved.ok).toBe(true);
   await expect(moved.page).toHaveURL(new RegExp(`/courses/${other.id}$`));
   await moved.close();
@@ -244,7 +244,7 @@ test("개학 첫 주: 슬롯 발급 → 명단 붙여넣기로 이름 매칭(코
   await expect(page.getByRole("link", { name: /삭제/ })).toHaveCount(0);
 });
 
-test("읽기 전용 학년도: 생성·이름 변경·명단 반영·이동은 막고, 비활성화·코드 재발급·자동 로그인 끄기는 된다", async ({ page, browser, baseURL }) => {
+test("읽기 전용 학년도: 생성·이름 변경·명단 반영·이동은 막고, 비활성화·코드 재발급·자동 로그인 끄기는 된다", async ({ page, browser, baseURL }, testInfo) => {
   const teacher = await createTeacherAccount("active");
   const yearId = await ensureSchoolYear(READ_ONLY_YEAR, true);
   const course = await createCourseFor(teacher.id, yearId, { classNo: 1, rememberEnabled: true });
@@ -293,14 +293,14 @@ test("읽기 전용 학년도: 생성·이름 변경·명단 반영·이동은 �
   await expect(page.getByTestId("code-slip")).toHaveCount(1);
   const fresh = await slipCodeOf(page, 1);
   expect(fresh).not.toBe(s1.code);
-  expect((await tryStudentLogin(browser, baseURL!, s1.code).then(async (r) => (await r.close(), r.ok)))).toBe(false);
-  expect((await tryStudentLogin(browser, baseURL!, fresh).then(async (r) => (await r.close(), r.ok)))).toBe(true);
+  expect((await tryStudentLogin(browser, baseURL!, s1.code, testInfo).then(async (r) => (await r.close(), r.ok)))).toBe(false);
+  expect((await tryStudentLogin(browser, baseURL!, fresh, testInfo).then(async (r) => (await r.close(), r.ok)))).toBe(true);
 
   // 비활성화는 된다. 다시 활성화하는 것은 막힌다.
   await page.getByRole("button", { name: "2번 비활성화", exact: true }).click();
   await page.getByRole("dialog").getByRole("button", { name: "비활성화" }).click();
   await expect(page.getByRole("row", { name: /^2 학생2 비활성/ })).toBeVisible();
-  expect((await tryStudentLogin(browser, baseURL!, s2.code).then(async (r) => (await r.close(), r.ok)))).toBe(false);
+  expect((await tryStudentLogin(browser, baseURL!, s2.code, testInfo).then(async (r) => (await r.close(), r.ok)))).toBe(false);
   await expect(page.getByRole("button", { name: "2번 활성화", exact: true })).toBeDisabled();
 });
 
