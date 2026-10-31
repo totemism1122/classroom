@@ -6,13 +6,14 @@ import { promoteMfaSession, revokeAllForTeacher, type CreatedSession } from "./s
 import {
   chargeAttempt,
   clearTeacherFailures,
-  issueDeviceMark,
+  decideDeviceCookie,
   isTempPasswordExpired,
   lockTeacherRow,
   needsSetup,
   settleFailedCharge,
   teacherLimitTargets,
 } from "./teacher-login";
+import type { DeviceCookieAction } from "./teacher-device";
 import { buildOtpauthUri, claimTotpStep, generateTotpSecret, isWellFormedTotpCode, verifyTotpCode } from "./totp";
 import { decryptSecret, encryptSecret } from "./totp-secret";
 
@@ -64,13 +65,17 @@ export type SetupFinishInput = {
   newPassword: string;
   code: string;
   ip: string;
+  /** 요청의 신뢰 표시 쿠키 값. 잠금 판정에는 쓰지 않고(설정 전 교사는 늘 이메일 키) 같은 교사의 낡은 표시를 지우는 데만 쓴다. */
+  deviceCookie: string | undefined;
+  /** "이 기기 기억" 체크 여부. 켰을 때만 신뢰 표시를 발급한다. */
+  trustDevice: boolean;
   deviceSummary: string;
   at: Date;
 };
 
 export type SetupFinishResult =
-  /** deviceMark: 응답에 붙일 신뢰 표시 쿠키 값. 발급 상한을 넘었으면 null (로그인은 성공한다). */
-  | { kind: "ok"; session: CreatedSession; deviceMark: string | null }
+  /** deviceAction: 응답의 신뢰 표시 쿠키 처리. 발급 상한을 넘었으면 none (로그인은 성공한다). */
+  | { kind: "ok"; session: CreatedSession; deviceAction: DeviceCookieAction }
   | { kind: "invalid" } // TOTP 불일치·재사용 (실패 횟수에 합산)
   | { kind: "policy"; message: string }
   | { kind: "not_required" }
@@ -127,7 +132,7 @@ export async function finishTeacherSetup(input: SetupFinishInput): Promise<Setup
   const newHash = await hashPassword(input.newPassword);
 
   // 비밀번호 해시·TOTP 확정·임시 상태 해제·세션 승격은 한 트랜잭션이다. 하나라도 실패하면 모두 되돌린다.
-  let done: { session: CreatedSession; deviceMark: string | null };
+  let done: { session: CreatedSession; deviceAction: DeviceCookieAction };
   try {
     done = await db.$transaction(async (tx) => {
       // 교사 행을 잡고 다시 확인한다: 검증한 pending 비밀이 그대로이고, 비활성이 아니고, 아직 설정 전이어야 한다.
@@ -155,8 +160,14 @@ export async function finishTeacherSetup(input: SetupFinishInput): Promise<Setup
       if (!promoted) throw new SetupAbort("stale");
       await record({ actorType: "teacher", actorId: teacher.id, action: "teacher.setup" }, tx);
       await record({ actorType: "teacher", actorId: teacher.id, action: "teacher.login", meta: { ua: input.deviceSummary } }, tx);
-      // 설정을 마친 이 기기에 신뢰 표시를 준다. 방금 등록한 TOTP(totpEnabledAt = at)의 세대에 묶인다.
-      return { session: promoted, deviceMark: await issueDeviceMark(tx, { id: teacher.id, enrolledAt: at }, undefined, at) };
+      // "이 기기 기억"을 켰으면 신뢰 표시를 준다. 방금 등록한 TOTP(totpEnabledAt = at)의 세대에 묶인다.
+      const deviceAction = await decideDeviceCookie(
+        tx,
+        { id: teacher.id, enrolledAt: at },
+        { trust: input.trustDevice, mark: undefined, cookie: input.deviceCookie },
+        at,
+      );
+      return { session: promoted, deviceAction };
     });
   } catch (error) {
     if (!(error instanceof SetupAbort)) throw error;

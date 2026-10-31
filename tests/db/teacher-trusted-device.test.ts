@@ -90,11 +90,22 @@ async function call(handler: Handler, path: string, opts: RequestOptions = {}) {
 }
 const login = (email: string, password: string, opts: RequestOptions = {}) =>
   call(loginRoute, "/api/auth/teacher", { body: { email, password }, ...opts });
-const totp = (session: string, code: string, opts: RequestOptions = {}) =>
-  call(totpRoute, "/api/auth/teacher/totp", { body: { code }, session, ...opts });
+/** trust: 본문의 trustDevice 값 (없으면 필드를 보내지 않는다 = 체크 안 함) */
+type WithTrust = RequestOptions & { trust?: unknown };
+const totp = (session: string, code: string, { trust, ...opts }: WithTrust = {}) =>
+  call(totpRoute, "/api/auth/teacher/totp", { body: trust === undefined ? { code } : { code, trustDevice: trust }, session, ...opts });
 const start = (session: string) => call(setupStart, "/api/auth/teacher/setup/start", { session });
-const finish = (session: string, newPassword: string, code: string, opts: RequestOptions = {}) =>
-  call(setupFinish, "/api/auth/teacher/setup/finish", { body: { newPassword, code }, session, ...opts });
+const finish = (session: string, newPassword: string, code: string, { trust, ...opts }: WithTrust = {}) =>
+  call(setupFinish, "/api/auth/teacher/setup/finish", {
+    body: trust === undefined ? { newPassword, code } : { newPassword, code, trustDevice: trust },
+    session,
+    ...opts,
+  });
+/** Set-Cookie가 tdev를 지우는 형태인가 */
+const clearsDevice = (res: Response) => {
+  const line = setCookie(res, "__Host-classroom_tdev");
+  return line !== undefined && line.startsWith("__Host-classroom_tdev=;") && line.split("; ").includes("Max-Age=0");
+};
 const me = (session: string) => {
   cookie.token = session;
   return adminMe();
@@ -111,13 +122,13 @@ const tally = (statuses: number[]) => statuses.reduce<Record<number, number>>((a
 const nextStep = () => vi.setSystemTime(Date.now() + 30_000);
 const advance = (ms: number) => vi.setSystemTime(Date.now() + ms);
 
-/** 비밀번호 + TOTP까지 정상 로그인. 신뢰 표시 쿠키(device)를 보내면 그 기기로 로그인한 것이다. */
-async function fullLogin(email: string, secret: string, device?: string) {
+/** 비밀번호 + TOTP까지 정상 로그인. 신뢰 표시 쿠키(device)를 보내면 그 기기로 로그인한 것이고, trust는 "이 기기 기억" 체크 여부다(기본 체크). */
+async function fullLogin(email: string, secret: string, device?: string, trust = true) {
   nextStep();
   const first = await login(email, PASSWORD, { device });
   expect(first.status).toBe(200);
   expect(deviceOf(first)).toBeUndefined(); // 비밀번호 단계만으로는 표시를 주지 않는다
-  const second = await totp(sessionOf(first)!, codeFor(secret), { device });
+  const second = await totp(sessionOf(first)!, codeFor(secret), { device, trust: trust ? true : undefined });
   expect(second.status).toBe(200);
   return { session: sessionOf(second)!, device: deviceOf(second), response: second };
 }
@@ -348,7 +359,7 @@ describe("reset·복구 뒤", () => {
     // 첫 로그인 설정을 마치면 정식 세션과 함께 새 표시를 받는다
     const session = sessionOf(pending)!;
     const secret = secretFromUri(((await (await start(session)).json()) as { otpauthUri: string }).otpauthUri);
-    const done = await finish(session, NEW_PASSWORD, codeFor(secret), { device: oldDevice });
+    const done = await finish(session, NEW_PASSWORD, codeFor(secret), { device: oldDevice, trust: true });
     expect(done.status).toBe(200);
     const newDevice = deviceOf(done);
     expect(newDevice).toBeDefined();
@@ -374,7 +385,7 @@ describe("발급", () => {
     expect(setCookie(first, "__Host-classroom_tdev")).toBeUndefined();
     const bad = await totp(sessionOf(first)!, wrongCode(aSecret));
     expect(setCookie(bad, "__Host-classroom_tdev")).toBeUndefined();
-    const ok = await totp(sessionOf(first)!, codeFor(aSecret));
+    const ok = await totp(sessionOf(first)!, codeFor(aSecret), { trust: true });
     const line = setCookie(ok, "__Host-classroom_tdev")!;
     expect(line.split("; ")).toEqual(expect.arrayContaining(["HttpOnly", "Secure", "SameSite=Lax", "Path=/", `Max-Age=${90 * 24 * 3600}`]));
     expect(line).not.toMatch(/Domain/i);
@@ -454,7 +465,7 @@ describe("발급", () => {
     const secret = secretFromUri(((await (await start(pending)).json()) as { otpauthUri: string }).otpauthUri);
     const bad = await finish(pending, NEW_PASSWORD, wrongCode(secret));
     expect(deviceOf(bad)).toBeUndefined();
-    const ok = await finish(pending, NEW_PASSWORD, codeFor(secret));
+    const ok = await finish(pending, NEW_PASSWORD, codeFor(secret), { trust: true });
     expect(ok.status).toBe(200);
     const device = deviceOf(ok)!;
     expect(device.split(".")[1]).toBe((await db.teacher.findUniqueOrThrow({ where: { email: EMAILS.fresh } })).id);
@@ -463,6 +474,119 @@ describe("발급", () => {
     expect((await login(EMAILS.fresh, NEW_PASSWORD)).status).toBe(429);
     nextStep();
     expect((await login(EMAILS.fresh, NEW_PASSWORD, { device })).status).toBe(200);
+  });
+});
+
+describe("이 기기 기억 체크박스 (trustDevice)", () => {
+  it("체크하지 않으면 표시를 주지 않고 발급 수도 세지 않는다 (정식 로그인은 성공)", async () => {
+    const res = await fullLogin(EMAILS.a, aSecret, undefined, false);
+    expect(res.device).toBeUndefined();
+    expect(setCookie(res.response, "__Host-classroom_tdev")).toBeUndefined();
+    expect((await me(res.session)).status).toBe(200);
+    expect(await issueRow(aId)).toBeNull();
+  });
+
+  it("체크하면 발급하고 발급 수를 센다 (false를 명시해도 체크 안 함)", async () => {
+    nextStep();
+    const pending = sessionOf(await login(EMAILS.a, PASSWORD))!;
+    const off = await totp(pending, codeFor(aSecret), { trust: false });
+    expect(off.status).toBe(200);
+    expect(setCookie(off, "__Host-classroom_tdev")).toBeUndefined();
+    expect(await issueRow(aId)).toBeNull();
+    const on = await fullLogin(EMAILS.a, aSecret);
+    expect(on.device).toBeDefined();
+    expect((await issueRow(aId))?.failCount).toBe(1);
+  });
+
+  it("체크하지 않으면 같은 교사의 표시를 지운다: 삭제 Set-Cookie, 발급 수 그대로", async () => {
+    const device = await trustedDeviceOfA();
+    const res = await fullLogin(EMAILS.a, aSecret, device, false);
+    expect(clearsDevice(res.response)).toBe(true);
+    expect(deviceOf(res.response)).toBe("");
+    expect((await issueRow(aId))?.failCount).toBe(1);
+  });
+
+  it("체크하지 않아도 잠금 판정은 그대로다: 이메일 키가 잠겨도 신뢰 기기는 로그인된다", async () => {
+    const device = await trustedDeviceOfA();
+    await failFromUnseen(EMAILS.a);
+    const res = await fullLogin(EMAILS.a, aSecret, device, false);
+    expect((await me(res.session)).status).toBe(200);
+    expect(clearsDevice(res.response)).toBe(true);
+  });
+
+  it("체크하지 않으면 다른 교사의 표시는 건드리지 않는다 (Set-Cookie 없음)", async () => {
+    const { device: deviceOfB } = await fullLogin(EMAILS.b, bSecret);
+    const res = await fullLogin(EMAILS.a, aSecret, deviceOfB, false);
+    expect(setCookie(res.response, "__Host-classroom_tdev")).toBeUndefined();
+    expect((await issueRow(aId))).toBeNull();
+  });
+
+  it("체크하면 다른 교사의 표시를 덮어쓴다", async () => {
+    const { device: deviceOfB } = await fullLogin(EMAILS.b, bSecret);
+    const res = await fullLogin(EMAILS.a, aSecret, deviceOfB, true);
+    expect(res.device).toBeDefined();
+    expect(res.device!.split(".")[1]).toBe(aId);
+    expect(res.device).not.toBe(deviceOfB);
+  });
+
+  it("체크하지 않으면 같은 교사를 가리키는 낡은 표시(유효하지 않아도)도 지운다", async () => {
+    const stale = signTeacherDevice(generateTeacherDeviceId(), aId, seoulEpochDay() - 200, new Date(0));
+    const res = await fullLogin(EMAILS.a, aSecret, stale, false);
+    expect(clearsDevice(res.response)).toBe(true);
+  });
+
+  it("trustDevice가 불리언이 아니면 400이고 시도 횟수도 세지 않으며, 같은 pending 세션으로 다시 보낼 수 있다", async () => {
+    nextStep();
+    const pending = sessionOf(await login(EMAILS.a, PASSWORD))!;
+    const countBefore = (await emailRow(EMAILS.a))?.failCount;
+    for (const trust of ["true", 1, 0, null, {}, []]) {
+      const res = await totp(pending, codeFor(aSecret), { trust });
+      expect(res.status, JSON.stringify(trust)).toBe(400);
+      expect(await errorCode(res)).toBe("invalid_request");
+    }
+    expect((await emailRow(EMAILS.a))?.failCount).toBe(countBefore);
+    expect(await db.session.count({ where: { teacherId: aId, mfaPending: false } })).toBe(0);
+    expect((await totp(pending, codeFor(aSecret), { trust: true })).status).toBe(200);
+  });
+
+  it("첫 로그인 설정(finish)도 같다: 불리언이 아니면 400, 체크 안 함이면 표시·발급 수 없음, 같은 교사의 낡은 표시는 삭제", async () => {
+    await createTeacher({
+      email: EMAILS.fresh,
+      passwordHash: await hashPassword("Tmp-Pass-Abcdefgh2"),
+      role: "teacher",
+      mustChangePassword: true,
+      tempPasswordExpiresAt: new Date(Date.now() + 7 * 24 * 3600_000),
+    });
+    const freshId = (await db.teacher.findUniqueOrThrow({ where: { email: EMAILS.fresh } })).id;
+    const pending = sessionOf(await login(EMAILS.fresh, "Tmp-Pass-Abcdefgh2"))!;
+    const secret = secretFromUri(((await (await start(pending)).json()) as { otpauthUri: string }).otpauthUri);
+    for (const trust of ["true", 1, null]) {
+      const res = await finish(pending, NEW_PASSWORD, codeFor(secret), { trust });
+      expect(res.status, JSON.stringify(trust)).toBe(400);
+      expect(await errorCode(res)).toBe("invalid_request");
+    }
+    const stale = signTeacherDevice(generateTeacherDeviceId(), freshId, seoulEpochDay() - 200, new Date(0));
+    const ok = await finish(pending, NEW_PASSWORD, codeFor(secret), { device: stale });
+    expect(ok.status).toBe(200);
+    expect(clearsDevice(ok)).toBe(true);
+    expect(await issueRow(freshId)).toBeNull();
+    expect((await me(sessionOf(ok)!)).status).toBe(200);
+  });
+
+  it("finish에서 체크 안 함 + 다른 교사의 표시는 건드리지 않는다", async () => {
+    const { device: deviceOfB } = await fullLogin(EMAILS.b, bSecret);
+    await createTeacher({
+      email: EMAILS.fresh,
+      passwordHash: await hashPassword("Tmp-Pass-Abcdefgh2"),
+      role: "teacher",
+      mustChangePassword: true,
+      tempPasswordExpiresAt: new Date(Date.now() + 7 * 24 * 3600_000),
+    });
+    const pending = sessionOf(await login(EMAILS.fresh, "Tmp-Pass-Abcdefgh2"))!;
+    const secret = secretFromUri(((await (await start(pending)).json()) as { otpauthUri: string }).otpauthUri);
+    const ok = await finish(pending, NEW_PASSWORD, codeFor(secret), { device: deviceOfB });
+    expect(ok.status).toBe(200);
+    expect(setCookie(ok, "__Host-classroom_tdev")).toBeUndefined();
   });
 });
 

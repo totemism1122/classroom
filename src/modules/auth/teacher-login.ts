@@ -16,7 +16,14 @@ import {
 } from "./rate-limit";
 import { hashPassword, verifyPassword } from "./password";
 import { createSession, promoteMfaSession, revokeSession, type CreatedSession } from "./session";
-import { generateTeacherDeviceId, parseTeacherDevice, signTeacherDevice, type TeacherDeviceMark } from "./teacher-device";
+import {
+  claimedTeacherId,
+  generateTeacherDeviceId,
+  parseTeacherDevice,
+  signTeacherDevice,
+  type DeviceCookieAction,
+  type TeacherDeviceMark,
+} from "./teacher-device";
 import { claimTotpStep, isWellFormedTotpCode, verifyTotpCode } from "./totp";
 import { decryptSecret } from "./totp-secret";
 
@@ -70,7 +77,22 @@ export function trustedDeviceOf(
 }
 
 /**
- * 정식 세션을 받는 트랜잭션 안에서 이 기기의 신뢰 표시 쿠키 값을 정한다. 줄 수 없으면 null(로그인은 성공한다).
+ * 정식 세션을 받는 트랜잭션 안에서 응답의 신뢰 표시 쿠키를 정한다(ADR 0017). "이 기기 기억"을 켰으면(trust) 표시를 발급하거나 다시 내려준다.
+ * 켜지 않았으면 발급도 발급 수 계산도 하지 않고, 이 브라우저의 쿠키가 같은 교사를 가리킬 때만 지운다(다른 교사의 표시는 건드리지 않는다).
+ */
+export async function decideDeviceCookie(
+  tx: Prisma.TransactionClient,
+  teacher: { id: string; enrolledAt: Date },
+  request: { trust: boolean; mark: TeacherDeviceMark | undefined; cookie: string | undefined },
+  at: Date,
+): Promise<DeviceCookieAction> {
+  if (!request.trust) return claimedTeacherId(request.cookie) === teacher.id ? { kind: "clear" } : { kind: "none" };
+  const value = await issueDeviceMark(tx, teacher, request.mark, at);
+  return value ? { kind: "set", value } : { kind: "none" };
+}
+
+/**
+ * 신뢰 표시 쿠키 값을 정한다. 줄 수 없으면 null(로그인은 성공한다).
  * 이미 유효한 표시가 있으면 발급일을 유지한 같은 값을 돌려주고 발급 수는 세지 않는다(만료 연장 없음).
  * 없으면 TEACHER_TRUST_ISSUE_MAX개까지 새 기기 식별자로 발급한다(센 뒤 한도와 비교하므로 동시 로그인에도 넘지 않는다).
  * 첫 발급부터 센 창 안에서 상한에 닿으면 그 시점부터 90일 동안 새로 주지 않고, 처음 거부될 때 audit(teacher.login.trust_cap)에 남긴다.
@@ -269,13 +291,15 @@ export type TeacherTotpInput = {
   ip: string;
   /** 요청의 신뢰 표시 쿠키 값. 세션의 교사에게 유효한 표시일 때만 신뢰 기기로 센다. */
   deviceCookie: string | undefined;
+  /** "이 기기 기억" 체크 여부. 켰을 때만 신뢰 표시를 발급·재전송한다(잠금 판정에는 영향 없음). */
+  trustDevice: boolean;
   deviceSummary: string;
   at: Date;
 };
 
 export type TeacherTotpResult =
-  /** deviceMark: 응답에 붙일 신뢰 표시 쿠키 값. 발급 상한을 넘었으면 null (로그인은 성공한다). */
-  | { kind: "ok"; session: CreatedSession; deviceMark: string | null }
+  /** deviceAction: 응답의 신뢰 표시 쿠키 처리. 발급 상한을 넘었으면 none (로그인은 성공한다). */
+  | { kind: "ok"; session: CreatedSession; deviceAction: DeviceCookieAction }
   | { kind: "invalid" }
   /** 첫 로그인 설정을 마치지 않은 교사 */
   | { kind: "setup_required" }
@@ -317,7 +341,13 @@ export async function completeTeacherTotp(input: TeacherTotpInput): Promise<Teac
         if (!promoted) return null;
         await record({ actorType: "teacher", actorId: teacher.id, action: "teacher.login", meta: { ua: input.deviceSummary } }, tx);
         // 신뢰 표시는 정식 세션과 함께 정해 같은 트랜잭션에서 발급 수를 센다.
-        return { session: promoted, deviceMark: await issueDeviceMark(tx, { id: teacher.id, enrolledAt }, mark, at) };
+        const deviceAction = await decideDeviceCookie(
+          tx,
+          { id: teacher.id, enrolledAt },
+          { trust: input.trustDevice, mark, cookie: input.deviceCookie },
+          at,
+        );
+        return { session: promoted, deviceAction };
       })
     : null;
 

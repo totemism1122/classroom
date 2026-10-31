@@ -45,6 +45,28 @@ export function parseTeacherDevice(
   return given.length === wanted.length && timingSafeEqual(given, wanted) ? { tdid, issuedDay } : undefined;
 }
 
+/** 쿠키 값이 가리키는 교사 id (서명 확인 없음). 형식이 맞지 않으면 undefined. 낡은·무효한 표시를 지울 때 "같은 교사의 것인가"만 보는 데 쓴다. */
+export function claimedTeacherId(value: string | undefined): string | undefined {
+  if (value === undefined) return undefined;
+  const [tdid, teacherId, day, tag, ...extra] = value.split(".");
+  if (extra.length > 0 || tag === undefined || !isValidDid(tdid) || !UUID.test(teacherId) || !ISSUED_DAY.test(day)) return undefined;
+  return teacherId;
+}
+
+/** 정식 로그인 응답에서 이 기기의 신뢰 표시 쿠키를 어떻게 할지 (ADR 0017) */
+export type DeviceCookieAction = { kind: "set"; value: string } | { kind: "clear" } | { kind: "none" };
+
 export function teacherDeviceCookie(value: string): string {
   return [`${TEACHER_DEVICE_COOKIE}=${value}`, `Max-Age=${TEACHER_DEVICE_MAX_AGE_SECONDS}`, "Path=/", "HttpOnly", "Secure", "SameSite=Lax"].join("; ");
+}
+
+/** 삭제 쿠키: __Host- 접두 규칙에 맞게 Secure·Path=/·Domain 없음으로 같은 이름을 즉시 만료시킨다. */
+export function clearedTeacherDeviceCookie(): string {
+  return [`${TEACHER_DEVICE_COOKIE}=`, "Max-Age=0", "Path=/", "HttpOnly", "Secure", "SameSite=Lax"].join("; ");
+}
+
+/** 응답에 붙일 Set-Cookie 값. 건드리지 않으면 null. */
+export function deviceCookieHeader(action: DeviceCookieAction): string | null {
+  if (action.kind === "set") return teacherDeviceCookie(action.value);
+  return action.kind === "clear" ? clearedTeacherDeviceCookie() : null;
 }

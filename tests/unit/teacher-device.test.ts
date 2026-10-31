@@ -2,6 +2,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TRUST_DAYS, generateDid, signDid } from "@/modules/auth/device";
 import {
   TEACHER_DEVICE_COOKIE,
+  claimedTeacherId,
+  clearedTeacherDeviceCookie,
+  deviceCookieHeader,
   TEACHER_DEVICE_MAX_AGE_SECONDS,
   generateTeacherDeviceId,
   parseTeacherDevice,
@@ -76,6 +79,33 @@ describe("parseTeacherDevice", () => {
     const value = valueFor();
     vi.stubEnv("SESSION_SECRET", "another-session-secret-0123456789abcdef-123");
     expect(parseTeacherDevice(value, expectA, TODAY)).toBeUndefined();
+  });
+});
+
+describe("claimedTeacherId (서명 확인 없이 가리키는 교사만 읽는다)", () => {
+  it("형식이 맞으면 서명이 틀리거나 만료·재등록 전이어도 교사 id를 돌려준다", () => {
+    expect(claimedTeacherId(valueFor())).toBe(TEACHER_A);
+    expect(claimedTeacherId(valueFor({ teacherId: TEACHER_B, enrolledAt: new Date(0), day: 1 }))).toBe(TEACHER_B);
+  });
+
+  it("형식이 틀리면 undefined다 (학생 did 값 포함)", () => {
+    for (const value of [undefined, "", "garbage", signDid(generateDid(), TODAY), `${valueFor()}.extra`]) {
+      expect(claimedTeacherId(value)).toBeUndefined();
+    }
+  });
+});
+
+describe("Set-Cookie 처리", () => {
+  it("삭제 쿠키는 같은 이름·Path=/·Secure·HttpOnly에 Max-Age=0이고 값이 비어 있으며 Domain이 없다", () => {
+    const line = clearedTeacherDeviceCookie();
+    expect(line.split("; ")).toEqual([`${TEACHER_DEVICE_COOKIE}=`, "Max-Age=0", "Path=/", "HttpOnly", "Secure", "SameSite=Lax"]);
+    expect(line).not.toMatch(/Domain/i);
+  });
+
+  it("set은 발급 쿠키, clear는 삭제 쿠키, none은 null", () => {
+    expect(deviceCookieHeader({ kind: "set", value: "v" })).toBe(teacherDeviceCookie("v"));
+    expect(deviceCookieHeader({ kind: "clear" })).toBe(clearedTeacherDeviceCookie());
+    expect(deviceCookieHeader({ kind: "none" })).toBeNull();
   });
 });
 

@@ -3,9 +3,9 @@ import { now } from "@/lib/time";
 import { requireMfaPending } from "@/modules/auth/guards";
 import { readAuthJson } from "@/modules/auth/auth-request";
 import { clientIp, summarizeUserAgent } from "@/modules/auth/request-info";
-import { readSessionToken } from "@/modules/auth/request-session";
+import { parseCookieHeader, readSessionToken } from "@/modules/auth/request-session";
 import { sessionCookie } from "@/modules/auth/session";
-import { teacherDeviceCookie } from "@/modules/auth/teacher-device";
+import { TEACHER_DEVICE_COOKIE, deviceCookieHeader } from "@/modules/auth/teacher-device";
 import { finishTeacherSetup } from "@/modules/auth/teacher-setup";
 
 // 첫 로그인 설정 2단계: 새 비밀번호 + TOTP 6자리. 모두 맞으면 비밀번호·TOTP를 확정하고 정식 세션으로 승격한다.
@@ -14,6 +14,9 @@ export const POST = apiRoute(async (req: Request) => {
   const body = await readAuthJson(req);
   if (typeof body.newPassword !== "string" || typeof body.code !== "string" || body.code === "") {
     throw new HttpError(400, "새 비밀번호와 인증 코드를 입력해 주세요.", "invalid_request");
+  }
+  if (body.trustDevice !== undefined && typeof body.trustDevice !== "boolean") {
+    throw new HttpError(400, "요청 형식이 올바르지 않습니다.", "invalid_request");
   }
   const sessionToken = await readSessionToken();
   if (!sessionToken) throw new HttpError(401, "로그인이 필요합니다.");
@@ -25,6 +28,8 @@ export const POST = apiRoute(async (req: Request) => {
     newPassword: body.newPassword,
     code: body.code,
     ip: clientIp(req.headers.get("x-forwarded-for")),
+    deviceCookie: parseCookieHeader(req.headers.get("cookie")).get(TEACHER_DEVICE_COOKIE)?.value,
+    trustDevice: body.trustDevice === true,
     deviceSummary: summarizeUserAgent(req.headers.get("user-agent")),
     at: now(),
   });
@@ -49,7 +54,8 @@ export const POST = apiRoute(async (req: Request) => {
     case "ok": {
       const res = Response.json({ ok: true }, { headers: { "Cache-Control": "no-store" } });
       res.headers.append("Set-Cookie", sessionCookie(result.session.token, result.session.maxAgeSeconds));
-      if (result.deviceMark) res.headers.append("Set-Cookie", teacherDeviceCookie(result.deviceMark));
+      const deviceHeader = deviceCookieHeader(result.deviceAction);
+      if (deviceHeader) res.headers.append("Set-Cookie", deviceHeader);
       return res;
     }
   }
