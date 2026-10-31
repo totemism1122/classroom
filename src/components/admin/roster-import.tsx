@@ -2,8 +2,8 @@
 
 import { useRef, useState } from "react";
 import { postBytes, postJson, type ApiResult } from "@/lib/api-client";
-import type { RosterPreview, RosterResult } from "@/modules/courses/roster";
 import { useHydrated } from "@/lib/use-hydrated";
+import type { RosterPreview, RosterResult } from "@/modules/courses/roster";
 import { ROSTER_MAX_BYTES } from "@/modules/courses/roster-parse";
 import { BTN, BTN_PRIMARY, CARD, INPUT, LABEL, TD, TH } from "./ui";
 

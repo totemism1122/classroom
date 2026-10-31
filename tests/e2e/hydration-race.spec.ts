@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { loginAsTeacher } from "./support/admin";
+import { createTestDb } from "../db/helpers";
 import { createCourseFor, createStudent, createTeacherAccount, ensureSchoolYear } from "./support/fixtures";
 
 // 이슈 #24 회귀 시험: hydration(React가 서버 렌더 DOM에 이벤트 처리를 붙이는 일)이 끝나기 전의 상호작용이 입력 유실로 이어지지 않는다.
@@ -40,12 +41,12 @@ async function holdScripts(page: Page) {
   return release;
 }
 
-type Mid = { caught: boolean; disabledThen: boolean | null };
+type Mid = { caught: boolean; done: boolean; disabledThen: boolean | null };
 
 /** 게이트를 풀기 전에 걸어 둔다. "React 컨테이너는 있는데 대상 버튼에는 props가 아직 없는" 첫 순간에 버튼이 잠겨 있었는지 기록한다. */
 async function watchMidHydration(page: Page, buttonSelector: string) {
   await page.evaluate((selector) => {
-    const probe: Mid = { caught: false, disabledThen: null };
+    const probe: Mid = { caught: false, done: false, disabledThen: null };
     (window as unknown as { __mid: Mid }).__mid = probe;
     const hasProps = (n: Element) => Object.keys(n).some((k) => k.startsWith("__reactProps$"));
     const hasContainer = () => Object.keys(document).some((k) => k.startsWith("__reactContainer$"));
@@ -53,9 +54,13 @@ async function watchMidHydration(page: Page, buttonSelector: string) {
     const channel = new MessageChannel();
     const started = performance.now();
     channel.port1.onmessage = () => {
-      if (hasProps(button) || performance.now() - started > 20_000) return;
+      if (hasProps(button) || performance.now() - started > 20_000) {
+        probe.done = true; // 순간을 잡지 못하고 끝났다(이미 hydrate됐거나 시간 초과)
+        return;
+      }
       if (hasContainer()) {
         probe.caught = true;
+        probe.done = true;
         probe.disabledThen = button.matches(":disabled");
         return;
       }
@@ -65,8 +70,10 @@ async function watchMidHydration(page: Page, buttonSelector: string) {
   }, buttonSelector);
 }
 
+// 순간을 잡으면 그때 잠겨 있었는지 단언하고, 못 잡으면(빠른 기기에서는 정상) [note]만 남기고 통과한다.
+// 회귀 판정은 "JS가 오기 전" 게이트 시험이 맡고, 이 시험은 그 사이 구간을 덧보는 보조다.
 async function expectMidHydrationLocked(page: Page) {
-  await page.waitForFunction(() => (window as unknown as { __mid: Mid }).__mid.caught, undefined, { timeout: 30_000 }).catch(() => undefined);
+  await page.waitForFunction(() => (window as unknown as { __mid: Mid }).__mid.done, undefined, { timeout: 30_000 });
   const mid = await page.evaluate(() => (window as unknown as { __mid: Mid }).__mid);
   if (!mid.caught) {
     console.log("[note] hydration 도중 순간을 잡지 못했다(게이트 해제 직후 이미 끝남)");
@@ -113,7 +120,20 @@ test("사이드바가 DOM에 붙는 순간 보낸 [ 키가 사이드바를 접�
 
 // ───────── 학년도 만들기 (owner) ─────────
 const NEW_YEAR_FORM = "section[aria-labelledby=new-year-heading] form";
-const yearFor = (project: string, variant: number, repeat: number) => (project === "ipad" ? 2001 : 2021) + variant * 4 + repeat;
+// 연도 충돌 방지: 프로젝트별 대역(ipad 2000~2019, chromebook 2020~2039)을 variant별 10년 하위 대역으로 나누고, 그 안에서 DB에 아직 없는 연도를 무작위로 고른다.
+// 재시도·--repeat-each로 같은 시험이 다시 돌아도 앞서 만든 연도를 건너뛴다. 다른 시험의 대역(admin-courses의 2040~2079)과도 겹치지 않는다.
+async function freeYear(project: string, variant: number): Promise<number> {
+  const low = (project === "ipad" ? 2000 : 2020) + variant * 10;
+  const db = createTestDb();
+  try {
+    const taken = new Set((await db.schoolYear.findMany({ where: { year: { gte: low, lt: low + 10 } }, select: { year: true } })).map((y) => y.year));
+    const free = Array.from({ length: 10 }, (_, i) => low + i).filter((y) => !taken.has(y));
+    if (free.length === 0) throw new Error(`${low}~${low + 9}년이 모두 쓰였습니다. variant 대역을 넓히세요.`);
+    return free[Math.floor(Math.random() * free.length)];
+  } finally {
+    await db.$disconnect();
+  }
+}
 
 async function expectYearCreated(page: Page, year: number) {
   await expect(page.getByTestId("panel-message")).toHaveText("학년도를 만들었습니다.");
@@ -131,7 +151,7 @@ async function fillAndSubmitYear(page: Page, year: number) {
 
 // 막는 것: hydration 전에 폼을 채우고 눌러 네이티브 GET 제출(상태 초기화)이 일어나는 것.
 test("학년도 만들기 폼은 JS가 오기 전에는 잠겨 있어 눌러도 문서 이동이 없고, JS가 오면 정상 동작한다", async ({ page }, testInfo) => {
-  const year = yearFor(testInfo.project.name, 0, testInfo.repeatEachIndex);
+  const year = await freeYear(testInfo.project.name, 0);
   await loginAsTeacher(page, await createTeacherAccount("active", "owner"));
   const release = await holdScripts(page);
   const documents = watchDocuments(page);
@@ -154,7 +174,7 @@ test("학년도 만들기 폼은 JS가 오기 전에는 잠겨 있어 눌러도 
 
 // 막는 것: hydration이 막 시작된 순간(컨테이너는 있고 버튼은 아직 hydrate 전)에도 폼이 잠겨 있어야 한다. 입력 유실로 필수 검증에 걸리는 경로.
 test("학년도 만들기 폼은 hydration 도중에도 잠겨 있고, 끝나면 정상 동작한다", async ({ page }, testInfo) => {
-  const year = yearFor(testInfo.project.name, 1, testInfo.repeatEachIndex);
+  const year = await freeYear(testInfo.project.name, 1);
   await loginAsTeacher(page, await createTeacherAccount("active", "owner"));
   const release = await holdScripts(page);
   try {
