@@ -82,12 +82,12 @@ export async function ensureSchoolYear(year: number, readOnly = false): Promise<
 export type TestCourse = { id: string; subject: string; grade: number; classNo: number };
 
 /** 교사의 강좌(DB에 직접). 과목명을 시험마다 달리해 화면에서 구분한다. */
-export async function createCourseFor(teacherId: string, schoolYearId: string, options: { subject?: string; classNo?: number } = {}): Promise<TestCourse> {
+export async function createCourseFor(teacherId: string, schoolYearId: string, options: { subject?: string; classNo?: number; rememberEnabled?: boolean } = {}): Promise<TestCourse> {
   const subject = options.subject ?? `시험과목${crypto.randomUUID().slice(0, 6)}`;
   const classNo = options.classNo ?? 1;
   const db = createTestDb();
   try {
-    const course = await db.course.create({ data: { schoolYearId, teacherId, subject, grade: 1, classNo, rememberEnabled: false } });
+    const course = await db.course.create({ data: { schoolYearId, teacherId, subject, grade: 1, classNo, rememberEnabled: options.rememberEnabled ?? false } });
     return { id: course.id, subject, grade: 1, classNo };
   } finally {
     await db.$disconnect();
