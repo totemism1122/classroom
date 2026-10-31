@@ -258,6 +258,16 @@ describe("라우트 첫 문장 가드 (정적 검사, ADR 0010)", () => {
     // 라우트가 늘수록 TypeScript 파싱 시간이 늘어난다. 느린 환경에서 기본 5초를 넘기지 않게 한다.
   }, 60_000);
 
+  it("예외 라우트도 핸들러는 `export const <METHOD> = apiRoute(...)` 형태다 (ADR 0010)", () => {
+    for (const route of ALLOWED_ROUTES) {
+      const f = files.find((x) => x.route === route);
+      expect(f, route).toBeDefined();
+      const src = readFileSync(f!.file, "utf8");
+      expect(src, route).toMatch(/^export const (GET|POST|PATCH|PUT|DELETE) = apiRoute\(/m);
+      expect(src, route).not.toMatch(/^export (async )?function (GET|POST|PATCH|PUT|DELETE)\b/m);
+    }
+  });
+
   it("MFA 경로(totp·setup)는 허용 목록 없이 일반 규칙으로 검사받고, 가드는 requireMfaPending이다", () => {
     const mfaRoutes = ["api/auth/teacher/totp", "api/auth/teacher/setup/start", "api/auth/teacher/setup/finish"];
     for (const route of mfaRoutes) {

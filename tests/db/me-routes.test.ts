@@ -93,6 +93,19 @@ describe("GET /api/health", () => {
   it("세션 없이도 DB 연결을 확인해 200을 돌려준다", async () => {
     const res = await health();
     expect(res.status).toBe(200);
+    expect(res.headers.get("Cache-Control")).toBe("no-store");
     expect(await res.json()).toEqual({ status: "ok" });
+  });
+
+  it("DB에 닿지 못하면 내부 정보 없이 503을 돌려준다", async () => {
+    const spy = vi.spyOn(db, "$queryRaw").mockRejectedValueOnce(new Error("connect ECONNREFUSED 10.0.0.1:5432"));
+    try {
+      const res = await health();
+      expect(res.status).toBe(503);
+      expect(res.headers.get("Cache-Control")).toBe("no-store");
+      expect(await res.json()).toEqual({ error: { code: "unavailable", message: "데이터베이스에 연결할 수 없습니다." } });
+    } finally {
+      spy.mockRestore();
+    }
   });
 });
