@@ -1,4 +1,4 @@
-import { expect, test } from "./support/diag"; // diag(#24)
+import { expect, test } from "@playwright/test";
 import ExcelJS from "exceljs";
 import { CODE_PATTERN, allSlipCodes, expectNoCodeLeak, loginAsTeacher, slipCodeOf, slipOf, tryStudentLogin } from "./support/admin";
 import { addStudentsTo, createCourseFor, createTeacherAccount, createStudent, ensureSchoolYear } from "./support/fixtures";
