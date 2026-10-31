@@ -791,11 +791,11 @@ describe("읽기 전용 학년도: 로그인 유지 끄기", () => {
     expect(await db.course.findUniqueOrThrow({ where: { id: cA1.id } })).toMatchObject({ subject: "수학", grade: 1, classNo: 1, rememberEnabled: true });
     expect(await db.auditLog.count({ where: { action: "course.update", courseId: cA1.id } })).toBe(0);
 
-    // 끄기는 된다. 한 번 더 끄는 것도 된다(멱등).
+    // 끄기는 된다. 한 번 더 끄는 것도 된다(멱등). 바뀐 것이 없으면 audit을 남기지 않는다.
     expect((await patch({ rememberEnabled: false })).status).toBe(200);
     expect(await remembered(cA1.id)).toBe(false);
     expect((await patch({ rememberEnabled: false })).status).toBe(200);
-    expect(await db.auditLog.count({ where: { action: "course.update", courseId: cA1.id } })).toBe(2);
+    expect(await db.auditLog.count({ where: { action: "course.update", courseId: cA1.id } })).toBe(1);
 
     // 켜기는 읽기 전용 학년도에서 막힌다
     const on = await patch({ rememberEnabled: true });
@@ -880,11 +880,16 @@ describe("읽기 전용 학년도: 로그인 유지 끄기", () => {
     expect((await patch({ rememberEnabled: false })).status).toBe(200);
     expect((await patch({ rememberEnabled: true })).status).toBe(200);
     expect((await patch({ subject: "과학" })).status).toBe(200);
+    // 실제로 바뀐 값만 남는다: 같은 값을 다시 보내는 요청은 기록이 없고, 섞인 요청은 바뀐 필드만 fields에 든다
+    expect((await patch({ rememberEnabled: true })).status).toBe(200);
+    expect((await patch({ subject: "과학" })).status).toBe(200);
+    expect((await patch({ subject: "과학", classNo: 7, rememberEnabled: true })).status).toBe(200);
     const logs = await db.auditLog.findMany({ where: { action: "course.update", courseId: cA1.id }, orderBy: { createdAt: "asc" } });
     expect(logs.map((l) => l.meta)).toEqual([
       { fields: ["rememberEnabled"], rememberEnabled: false },
       { fields: ["rememberEnabled"], rememberEnabled: true },
       { fields: ["subject"] },
+      { fields: ["classNo"] },
     ]);
   });
 });

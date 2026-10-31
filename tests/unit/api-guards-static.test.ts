@@ -68,17 +68,21 @@ function guardCallOf(stmt: ts.Statement | undefined): ts.CallExpression | undefi
 const COURSE_PARAM = "courseId";
 const COURSE_SEGMENT = `[${COURSE_PARAM}]`;
 const COURSE_GUARDS = new Set(["requireTeacher", "requireStudent"]);
-// 경로별 가드 종류: api/admin/** 는 교사 전용, 그 밖(학생 화면의 API)은 학생 전용이다.
-const ADMIN_ROUTE_PREFIX = "api/admin/";
-
+// 경로별 가드 종류: api/admin/** 와 admin/** (화면 폴더 아래의 route handler, 예: 다운로드)는 교사 전용, 그 밖(학생 화면의 API)은 학생 전용이다.
 // route는 src/app 기준 디렉터리 경로(예: "api/admin/courses/[courseId]/students").
-const isCourseRoute = (route: string) => route.split("/").includes(COURSE_SEGMENT);
-const courseGuardFor = (route: string) => (route.startsWith(ADMIN_ROUTE_PREFIX) ? "requireTeacher" : "requireStudent");
+// route group `(x)`와 parallel route `@x`는 URL에 나타나지 않는 폴더이므로 판정 전에 걷어 낸다.
+const urlSegments = (route: string) => route.split("/").filter((seg) => !/^\(.*\)$/.test(seg) && !seg.startsWith("@"));
+const isAdminRoute = (route: string) => {
+  const [first, second] = urlSegments(route);
+  return first === "admin" || (first === "api" && second === "admin");
+};
+const isCourseRoute = (route: string) => urlSegments(route).includes(COURSE_SEGMENT);
+const courseGuardFor = (route: string) => (isAdminRoute(route) ? "requireTeacher" : "requireStudent");
 
 // 강좌 id를 받는 동적 세그먼트는 [courseId]여야 한다. 아니면 isCourseRoute가 그 라우트를 못 알아봐서 규칙을 피해 간다.
 // 'courses' 바로 뒤의 동적 세그먼트([id]·[cid]·[...x]도 포함)와, 이름에 course가 든 동적 세그먼트가 대상이다.
 function courseSegmentViolations(route: string): string[] {
-  const segments = route.split("/");
+  const segments = urlSegments(route);
   return segments.flatMap((seg, i) => {
     const dynamic = seg.startsWith("[");
     if (dynamic && /course/i.test(seg) && seg !== COURSE_SEGMENT) return [`${seg}: 강좌 id 세그먼트 이름은 ${COURSE_SEGMENT}여야 함`];
@@ -115,7 +119,7 @@ function awaitedCourseId(arg: ts.Expression): ts.Node | undefined {
 function courseArgViolation(route: string, fn: FnLike, call: ts.CallExpression): string | undefined {
   const name = (call.expression as ts.Identifier).text;
   if (!COURSE_GUARDS.has(name)) return `${name}는 [courseId] 라우트의 가드가 아님. requireTeacher/requireStudent((await params).courseId)여야 함`;
-  if (name !== courseGuardFor(route)) return `${name}는 이 경로의 가드가 아님. ${ADMIN_ROUTE_PREFIX} 아래는 requireTeacher, 그 밖은 requireStudent만 허용`;
+  if (name !== courseGuardFor(route)) return `${name}는 이 경로의 가드가 아님. api/admin·admin 아래는 requireTeacher, 그 밖은 requireStudent만 허용`;
   const awaited = call.arguments[0] && awaitedCourseId(call.arguments[0]);
   const source = paramsExprOf(fn.parameters[1]);
   const matches =
@@ -139,7 +143,7 @@ function isGenuineImport(spec: ts.ImportSpecifier): boolean {
   return decl.moduleSpecifier.text === expected;
 }
 
-function findViolations(fileName: string, source: string, route = ""): string[] {
+function findViolations(fileName: string, source: string, route: string): string[] {
   const sf = ts.createSourceFile(fileName, source, ts.ScriptTarget.Latest, true);
   const violations: string[] = [];
   const imported = new Set<string>();
@@ -370,6 +374,7 @@ export const POST = apiRoute(async () => { await requireMfaPending(); return new
   ];
 
   // [courseId] 아래 라우트: 가드는 requireTeacher/requireStudent이고, 인자는 이 라우트의 params에서 꺼낸 courseId여야 한다.
+  const PLAIN_ROUTE = "api/x"; // [courseId]가 없는 경로
   const COURSE_ROUTE = "api/admin/courses/[courseId]/students";
   const STUDENT_COURSE_ROUTE = "api/courses/[courseId]/progress";
   const okCourse: [string, string][] = [
@@ -427,6 +432,28 @@ export const DELETE = apiRoute(async (_r: Request, { params }: Ctx) => { await r
     expect(findViolations("route.ts", teacher, COURSE_ROUTE)).toEqual([]);
   });
 
+  it("가드 종류 판정은 route group·parallel 폴더를 걷어 내고, admin 화면 폴더 아래 route handler도 관리자 경로다", () => {
+    const teacher = withHead(`export const GET = apiRoute(async (_r: Request, { params }: Ctx) => { await requireTeacher((await params).courseId); return new Response(); });`);
+    const student = withHead(`export const GET = apiRoute(async (_r: Request, { params }: Ctx) => { await requireStudent((await params).courseId); return new Response(); });`);
+    for (const route of [
+      "(admin)/api/admin/courses/[courseId]/students", // 오탐 방지: 그룹 폴더가 앞에 있어도 관리자 경로
+      "api/(g)/admin/courses/[courseId]/export",
+      "api/@slot/admin/courses/[courseId]/export",
+      "admin/(panel)/courses/[courseId]/export", // 화면 폴더 아래 다운로드 등
+      "admin/courses/[courseId]/export",
+    ]) {
+      expect(findViolations("route.ts", teacher, route), route).toEqual([]);
+      expect(findViolations("route.ts", student, route).length, route).toBeGreaterThan(0);
+    }
+    for (const route of ["(student)/api/courses/[courseId]/progress", "api/courses/(g)/[courseId]/progress"]) {
+      expect(findViolations("route.ts", student, route), route).toEqual([]);
+      expect(findViolations("route.ts", teacher, route).length, route).toBeGreaterThan(0);
+    }
+    // [courseId]는 group 폴더 뒤에 있어도 알아본다 (상수 인자는 위반)
+    const constant = withHead(`export const GET = apiRoute(async () => { await requireTeacher("c"); return new Response(); });`);
+    expect(findViolations("route.ts", constant, "api/admin/courses/(g)/[courseId]/x").length).toBeGreaterThan(0);
+  });
+
   it("강좌 세그먼트 이름 검사: courses 뒤의 [id]·[cid]·catch-all은 위반, 다른 리소스의 [id]는 통과", () => {
     for (const route of [
       "api/admin/courses/[id]",
@@ -437,6 +464,9 @@ export const DELETE = apiRoute(async (_r: Request, { params }: Ctx) => { await r
       "api/courses/[id]/progress",
       "api/admin/[course]/x",
       "api/admin/[myCourseId]/x",
+      "api/admin/courses/(g)/[id]", // route group은 URL에 없다
+      "api/admin/courses/@slot/[id]", // parallel route도 마찬가지
+      "api/admin/(g)/courses/(h)/[cid]/students",
     ]) {
       expect(courseSegmentViolations(route).length, route).toBeGreaterThan(0);
     }
@@ -447,6 +477,8 @@ export const DELETE = apiRoute(async (_r: Request, { params }: Ctx) => { await r
       "api/admin/courses/[courseId]/students/[id]/move",
       "api/admin/school-years/[id]",
       "api/admin/teachers/[id]/disable",
+      "api/admin/(g)/courses/(h)/[courseId]/students",
+      "api/admin/courses/@slot/[courseId]",
     ]) {
       expect(courseSegmentViolations(route), route).toEqual([]);
     }
@@ -460,19 +492,19 @@ export const DELETE = apiRoute(async (_r: Request, { params }: Ctx) => { await r
   });
 
   it.each(ok)("통과: %s", (_name, body) => {
-    expect(findViolations("route.ts", withHead(body))).toEqual([]);
+    expect(findViolations("route.ts", withHead(body), PLAIN_ROUTE)).toEqual([]);
   });
 
   it.each(bad)("위반을 잡는다: %s", (_name, source) => {
-    expect(findViolations("route.ts", source).length).toBeGreaterThan(0);
+    expect(findViolations("route.ts", source, PLAIN_ROUTE).length).toBeGreaterThan(0);
   });
 
   it("route.js·route.tsx 확장자의 파일도 같은 규칙으로 검사한다", () => {
     const good = withHead(`export const GET = apiRoute(async () => { await requireStudent(); return new Response(); });`);
     const evil = withHead(`export async function GET() { return new Response(); }`);
     for (const name of ["route.js", "route.jsx", "route.tsx"]) {
-      expect(findViolations(name, good), name).toEqual([]);
-      expect(findViolations(name, evil).length, name).toBeGreaterThan(0);
+      expect(findViolations(name, good, PLAIN_ROUTE), name).toEqual([]);
+      expect(findViolations(name, evil, PLAIN_ROUTE).length, name).toBeGreaterThan(0);
     }
   });
 });

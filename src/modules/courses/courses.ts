@@ -4,7 +4,7 @@ import { HttpError } from "@/lib/errors";
 import { now } from "@/lib/time";
 import { record } from "@/modules/audit";
 import { revokeAllRememberForCourse } from "@/modules/auth/remember";
-import { assertWritable, loadOwnCourse } from "./scope";
+import { assertWritable, loadOwnCourse, lockCourse, lockCourseStudents } from "./scope";
 
 // 강좌. 모든 조회·쓰기에 teacherId 조건이 붙는다: 내 강좌만 보이고, 만들면 teacher_id는 항상 본인이다(ADR 0014).
 // 호출하는 라우트가 requireTeacher()(강좌 id가 있으면 requireTeacher(courseId))를 통과한 뒤에만 부른다.
@@ -79,18 +79,29 @@ const onlyTurnsRememberOff = (patch: CoursePatch) => {
 };
 
 export async function updateCourse(teacherId: string, courseId: string, patch: CoursePatch): Promise<CourseView> {
-  const course = await loadOwnCourse(teacherId, courseId);
-  if (!onlyTurnsRememberOff(patch)) assertWritable(course);
   try {
     return await db.$transaction(async (tx) => {
-      const { count } = await tx.course.updateMany({ where: { id: courseId, teacherId }, data: patch });
-      if (count !== 1) throw new HttpError(403, "접근 권한이 없습니다.");
+      // 강좌 행을 먼저 잠그고 그 안에서 현재 값을 읽는다: 읽기 전용 판정과 "실제로 바뀐 필드" 계산이 같은 스냅숏을 본다.
+      await lockCourse(tx, courseId);
+      const before = await loadOwnCourse(teacherId, courseId, tx);
+      if (!onlyTurnsRememberOff(patch)) assertWritable(before);
+      const changed = (Object.keys(patch) as (keyof CoursePatch)[]).filter((key) => patch[key] !== undefined && patch[key] !== before[key]);
+      if (changed.length > 0) {
+        const { count } = await tx.course.updateMany({ where: { id: courseId, teacherId }, data: patch });
+        if (count !== 1) throw new HttpError(403, "접근 권한이 없습니다.");
+      }
       // 끄기는 이 강좌 학생들의 remember 토큰을 같은 트랜잭션에서 폐기한다: 쿠키를 내밀 때만 거부하면 나중에 다시 켰을 때 옛 쿠키가 되살아난다.
-      // 이미 열린 세션은 끊지 않는다(세션 수명 12h 그대로). 읽기 전용 여부와 무관하다.
-      if (patch.rememberEnabled === false) await revokeAllRememberForCourse(courseId, now(), tx);
+      // 이미 열린 세션은 끊지 않는다(세션 수명 12h 그대로). 읽기 전용 여부와 무관하다. 이미 꺼진 강좌에 다시 보내도 폐기는 한다(변경 없음, 감사 기록 없음).
+      // 폐기 전에 학생 행을 잠가, 학생 행을 잡은 채 토큰을 INSERT하는 진행 중의 로그인이 커밋된 뒤의 스냅숏으로 폐기한다.
+      if (patch.rememberEnabled === false) {
+        await lockCourseStudents(tx, courseId);
+        await revokeAllRememberForCourse(courseId, now(), tx);
+      }
       const row = await tx.course.findFirstOrThrow({ where: { id: courseId, teacherId }, select: VIEW });
-      const meta = { fields: Object.keys(patch), ...(patch.rememberEnabled !== undefined && { rememberEnabled: patch.rememberEnabled }) };
-      await record({ actorType: "teacher", actorId: teacherId, courseId, action: "course.update", target: courseId, meta }, tx);
+      if (changed.length > 0) {
+        const meta = { fields: changed, ...(changed.includes("rememberEnabled") && { rememberEnabled: patch.rememberEnabled }) };
+        await record({ actorType: "teacher", actorId: teacherId, courseId, action: "course.update", target: courseId, meta }, tx);
+      }
       return toView(row);
     });
   } catch (error) {
