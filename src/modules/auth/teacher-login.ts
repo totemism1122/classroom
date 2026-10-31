@@ -72,7 +72,8 @@ export function trustedDeviceOf(
 /**
  * 정식 세션을 받는 트랜잭션 안에서 이 기기의 신뢰 표시 쿠키 값을 정한다. 줄 수 없으면 null(로그인은 성공한다).
  * 이미 유효한 표시가 있으면 발급일을 유지한 같은 값을 돌려주고 발급 수는 세지 않는다(만료 연장 없음).
- * 없으면 교사당 90일에 TEACHER_TRUST_ISSUE_MAX개까지 새 기기 식별자로 발급한다(센 뒤 한도와 비교하므로 동시 로그인에도 넘지 않는다).
+ * 없으면 TEACHER_TRUST_ISSUE_MAX개까지 새 기기 식별자로 발급한다(센 뒤 한도와 비교하므로 동시 로그인에도 넘지 않는다).
+ * 첫 발급부터 센 창 안에서 상한에 닿으면 그 시점부터 90일 동안 새로 주지 않고, 처음 거부될 때 audit(teacher.login.trust_cap)에 남긴다.
  */
 export async function issueDeviceMark(
   tx: Prisma.TransactionClient,
@@ -82,7 +83,13 @@ export async function issueDeviceMark(
 ): Promise<string | null> {
   if (existing) return signTeacherDevice(existing.tdid, teacher.id, existing.issuedDay, teacher.enrolledAt);
   const [issued] = await recordFailure([limitTarget("teacher:trust-issue", teacher.id, TEACHER_TRUST_ISSUE_RULE, "trust-issue")], at, tx);
-  if (issued.failCount > TEACHER_TRUST_ISSUE_MAX) return null;
+  if (issued.failCount > TEACHER_TRUST_ISSUE_MAX) {
+    // 발급이 처음 거부되는 순간만 남긴다(동시 로그인에도 센 값이 모두 달라 한 번뿐). 입력값 없이 어느 교사인지만 적는다.
+    if (issued.failCount === TEACHER_TRUST_ISSUE_MAX + 1) {
+      await record({ actorType: "system", actorId: null, action: "teacher.login.trust_cap", target: teacher.id }, tx);
+    }
+    return null;
+  }
   return signTeacherDevice(generateTeacherDeviceId(), teacher.id, seoulEpochDay(at), teacher.enrolledAt);
 }
 

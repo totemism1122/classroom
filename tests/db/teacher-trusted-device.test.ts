@@ -103,6 +103,8 @@ const emailRow = (email: string) => db.loginAttempt.findUnique({ where: { key: l
 const deviceKey = (teacherId: string, value: string) => limitKey("teacher:device", `${teacherId}:${value.split(".")[0]}`);
 const deviceRow = (teacherId: string, value: string) => db.loginAttempt.findUnique({ where: { key: deviceKey(teacherId, value) } });
 const issueRow = (teacherId: string) => db.loginAttempt.findUnique({ where: { key: limitKey("teacher:trust-issue", teacherId) } });
+const trustCapRows = () =>
+  db.auditLog.findMany({ where: { action: "teacher.login.trust_cap" }, select: { actorType: true, actorId: true, target: true, meta: true } });
 const tally = (statuses: number[]) => statuses.reduce<Record<number, number>>((acc, s) => ({ ...acc, [s]: (acc[s] ?? 0) + 1 }), {});
 
 /** 시계를 다음 TOTP step으로 넘긴다 (잠금 창 15분에 비해 아주 짧다) */
@@ -412,15 +414,24 @@ describe("발급", () => {
     await seed(TEACHER_TRUST_ISSUE_MAX - 1);
     const last = (await fullLogin(EMAILS.a, aSecret)).device; // 10번째
     expect(last).toBeDefined();
-    expect((await issueRow(aId))?.failCount).toBe(TEACHER_TRUST_ISSUE_MAX);
+    const tenth = await issueRow(aId);
+    expect(tenth?.failCount).toBe(TEACHER_TRUST_ISSUE_MAX);
+    // 상한에 닿은 시점(10번째 발급)부터 90일: 첫 발급 기준 창이 아니라 이 시점 기준으로 잠금이 걸린다 (ADR 0017)
+    expect(tenth!.lockedUntil!.getTime() - Date.now()).toBe(90 * 24 * 3600_000);
+    expect(await trustCapRows()).toEqual([]); // 10번째는 아직 발급되었으므로 audit 없음
     const over = await fullLogin(EMAILS.a, aSecret); // 11번째: 로그인은 성공, 표시는 없다
     expect(over.device).toBeUndefined();
     expect((await me(over.session)).status).toBe(200);
     expect((await issueRow(aId))?.failCount).toBe(TEACHER_TRUST_ISSUE_MAX + 1);
+    // 처음 거부되는 순간에만 audit을 남긴다 (actor system, meta 없음, 대상은 교사 id)
+    expect(await trustCapRows()).toEqual([{ actorType: "system", actorId: null, target: aId, meta: null }]);
+    expect((await fullLogin(EMAILS.a, aSecret)).device).toBeUndefined(); // 12번째 거부: 더 쌓지 않는다
+    expect(await trustCapRows()).toHaveLength(1);
     // 한도를 넘어도 이미 가진 표시는 계속 쓸 수 있고 발급 수를 올리지 않는다
     const again = await fullLogin(EMAILS.a, aSecret, last);
     expect(again.device).toBe(last);
-    expect((await issueRow(aId))?.failCount).toBe(TEACHER_TRUST_ISSUE_MAX + 1);
+    expect((await issueRow(aId))?.failCount).toBe(TEACHER_TRUST_ISSUE_MAX + 2);
+    expect(await trustCapRows()).toHaveLength(1);
   });
 
   it("다른 교사의 발급 수는 서로 영향이 없다", async () => {
