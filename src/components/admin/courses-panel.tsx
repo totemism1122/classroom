@@ -12,7 +12,7 @@ import { PanelMessage, type PanelMessageValue } from "./panel-message";
 import { BTN, BTN_PRIMARY, CARD, INPUT, LABEL, TD, TH } from "./ui";
 
 // 강좌 목록(이슈 #9, ADR 0016): 내 강좌만 보인다(서버가 teacherId 조건으로 내려준다). 생성·수정은 기존 /api/admin/courses를 부른다.
-// 읽기 전용 학년도의 강좌는 생성·이름 변경을 막는다(서버도 409, ARCHITECTURE 4절). 학년도 생성·읽기 전용 전환은 owner에게만 보인다(서버도 owner 전용).
+// 읽기 전용 학년도의 강좌는 생성·이름 변경을 막되, 접근을 끊는 "자동 로그인 끄기"는 허용한다(서버도 같다, ARCHITECTURE 4절). 학년도 생성·읽기 전용 전환은 owner에게만 보인다(서버도 owner 전용).
 
 type Props = { initialCourses: CourseView[]; initialYears: SchoolYearView[]; isOwner: boolean };
 type Edit = { id: string; subject: string; grade: string; classNo: string; rememberEnabled: boolean };
@@ -25,6 +25,8 @@ export function CoursesPanel({ initialCourses, initialYears, isOwner }: Props) {
   const [edit, setEdit] = useState<Edit | null>(null);
   // 읽기 전용 전환·해제 모두 확인 대화상자를 거친다
   const [readOnlyChange, setReadOnlyChange] = useState<{ year: SchoolYearView; readOnly: boolean } | null>(null);
+  // 읽기 전용 학년도에서는 켜기를 되돌릴 수 없으므로 끄기도 확인을 거친다
+  const [rememberOff, setRememberOff] = useState<CourseView | null>(null);
 
   const writableYears = years.filter((y) => !y.readOnly);
   const [create, setCreate] = useState({ schoolYearId: "", subject: "", grade: "1", classNo: "1" });
@@ -74,6 +76,17 @@ export function CoursesPanel({ initialCourses, initialYears, isOwner }: Props) {
       await reload();
       ok("강좌를 고쳤습니다.");
     } else fail(result.message ?? "강좌를 고치지 못했습니다. 다시 시도해 주세요.");
+    setBusy(false);
+  };
+
+  const turnOffRemember = async (course: CourseView) => {
+    setBusy(true);
+    const result = await patchJson(`/api/admin/courses/${course.id}`, { rememberEnabled: false });
+    setRememberOff(null);
+    if (result.ok) {
+      await reload();
+      ok(`${courseLabel(course)}의 자동 로그인을 껐습니다.`);
+    } else fail(result.message ?? "자동 로그인을 끄지 못했습니다. 다시 시도해 주세요.");
     setBusy(false);
   };
 
@@ -243,6 +256,12 @@ export function CoursesPanel({ initialCourses, initialYears, isOwner }: Props) {
                               <Pencil aria-hidden className="size-5" />
                               수정
                             </button>
+                            {year.readOnly && course.rememberEnabled && (
+                              <button type="button" disabled={busy} onClick={() => setRememberOff(course)} className={BTN} aria-label={`${courseLabel(course)} 자동 로그인 끄기`}>
+                                <Lock aria-hidden className="size-5" />
+                                자동 로그인 끄기
+                              </button>
+                            )}
                           </div>
                         </td>
                       </tr>
@@ -290,10 +309,22 @@ export function CoursesPanel({ initialCourses, initialYears, isOwner }: Props) {
         onCancel={() => setReadOnlyChange(null)}
       >
         {readOnlyChange?.readOnly ? (
-          <p>이 학년도의 모든 교사의 강좌에서 강좌 생성·이름 변경·명단 반영·학생 이동을 할 수 없게 됩니다. 비활성화와 코드 재발급은 계속 할 수 있습니다.</p>
+          <p>이 학년도의 모든 교사의 강좌에서 강좌 생성·이름 변경·명단 반영·학생 이동을 할 수 없게 됩니다. 비활성화, 코드 재발급, 자동 로그인 끄기는 계속 할 수 있습니다.</p>
         ) : (
           <p>이 학년도의 모든 교사의 강좌에서 강좌 생성·이름 변경·명단 반영·학생 이동을 다시 할 수 있게 됩니다.</p>
         )}
+      </ConfirmDialog>
+
+      <ConfirmDialog
+        open={rememberOff !== null}
+        title={rememberOff ? `${courseLabel(rememberOff)}의 자동 로그인을 끌까요?` : ""}
+        confirmLabel="자동 로그인 끄기"
+        danger
+        pending={busy}
+        onConfirm={() => rememberOff && void turnOffRemember(rememberOff)}
+        onCancel={() => setRememberOff(null)}
+      >
+        <p>이 강좌 학생의 저장된 자동 로그인이 모두 거부되어 다음 접속부터 개별 코드를 다시 입력해야 합니다. 읽기 전용 학년도에서는 다시 켤 수 없습니다. 학년도의 읽기 전용을 풀면 켤 수 있습니다.</p>
       </ConfirmDialog>
     </>
   );

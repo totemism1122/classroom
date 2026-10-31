@@ -70,9 +70,15 @@ export async function createCourse(teacherId: string, input: CourseInput): Promi
 
 export type CoursePatch = { subject?: string; grade?: number; classNo?: number; rememberEnabled?: boolean };
 
+/** 이 변경이 `rememberEnabled:false` 하나뿐인가. 접근을 끊는 작업이라 읽기 전용 학년도에서도 허용한다(비활성화·재발급과 같다). 다른 필드가 섞이면 아니다. */
+const onlyTurnsRememberOff = (patch: CoursePatch) => {
+  const fields = Object.entries(patch).filter(([, value]) => value !== undefined);
+  return fields.length === 1 && patch.rememberEnabled === false;
+};
+
 export async function updateCourse(teacherId: string, courseId: string, patch: CoursePatch): Promise<CourseView> {
   const course = await loadOwnCourse(teacherId, courseId);
-  assertWritable(course);
+  if (!onlyTurnsRememberOff(patch)) assertWritable(course);
   try {
     return await db.$transaction(async (tx) => {
       const { count } = await tx.course.updateMany({ where: { id: courseId, teacherId }, data: patch });

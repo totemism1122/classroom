@@ -244,11 +244,11 @@ test("개학 첫 주: 슬롯 발급 → 명단 붙여넣기로 이름 매칭(코
   await expect(page.getByRole("link", { name: /삭제/ })).toHaveCount(0);
 });
 
-test("읽기 전용 학년도: 생성·이름 변경·명단 반영·이동은 막고, 비활성화와 코드 재발급은 된다", async ({ page, browser, baseURL }) => {
+test("읽기 전용 학년도: 생성·이름 변경·명단 반영·이동은 막고, 비활성화·코드 재발급·자동 로그인 끄기는 된다", async ({ page, browser, baseURL }) => {
   const teacher = await createTeacherAccount("active");
   const yearId = await ensureSchoolYear(READ_ONLY_YEAR, true);
-  const course = await createCourseFor(teacher.id, yearId, { classNo: 1 });
-  await createCourseFor(teacher.id, yearId, { classNo: 2 }); // 이동 대상도 읽기 전용 학년도라 목록에 없다
+  const course = await createCourseFor(teacher.id, yearId, { classNo: 1, rememberEnabled: true });
+  const other = await createCourseFor(teacher.id, yearId, { classNo: 2 }); // 이동 대상도 읽기 전용 학년도라 목록에 없다. 자동 로그인은 이미 꺼져 있다.
   const [s1, s2] = await addStudentsTo(course.id, [1, 2]);
   page.on("dialog", (dialog) => void dialog.accept());
   await loginAsTeacher(page, teacher);
@@ -256,6 +256,25 @@ test("읽기 전용 학년도: 생성·이름 변경·명단 반영·이동은 �
   await page.goto("/admin/courses");
   await expect(page.getByRole("region", { name: `${READ_ONLY_YEAR}학년도` }).getByText("읽기 전용")).toBeVisible();
   await expect(page.getByRole("button", { name: `${course.subject} 1학년 1반 수정` })).toBeDisabled();
+  // 자동 로그인 끄기는 접근을 끊는 작업이라 읽기 전용에서도 된다. 이미 꺼진 강좌에는 버튼이 없다. 켜기·다른 필드는 서버가 409.
+  const courseRow = page.getByRole("row", { name: new RegExp(`${course.subject} 1학년 1반`) });
+  await expect(courseRow).toContainText("허용");
+  await expect(page.getByRole("button", { name: `${other.subject} 1학년 2반 자동 로그인 끄기` })).toHaveCount(0);
+  expect((await pageFetch(page, `/api/admin/courses/${course.id}`, { method: "PATCH", body: { rememberEnabled: true } })).status).toBe(409);
+  expect((await pageFetch(page, `/api/admin/courses/${course.id}`, { method: "PATCH", body: { subject: "고침" } })).status).toBe(409);
+  expect((await pageFetch(page, `/api/admin/courses/${course.id}`, { method: "PATCH", body: { rememberEnabled: false, subject: "고침" } })).status).toBe(409);
+  const turnOff = page.getByRole("button", { name: `${course.subject} 1학년 1반 자동 로그인 끄기` });
+  await turnOff.click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog.getByRole("heading", { name: `${course.subject} 1학년 1반의 자동 로그인을 끌까요?` })).toBeVisible();
+  await dialog.getByRole("button", { name: "취소" }).click();
+  await expect(courseRow).toContainText("허용");
+  await expect(courseRow).not.toContainText("허용 안 함");
+  await turnOff.click();
+  await dialog.getByRole("button", { name: "자동 로그인 끄기" }).click();
+  await expect(page.getByTestId("panel-message")).toHaveText(`${course.subject} 1학년 1반의 자동 로그인을 껐습니다.`);
+  await expect(courseRow).toContainText("허용 안 함");
+  await expect(turnOff).toHaveCount(0);
   // 학년도 목록에서 쓸 수 있는 연도만 강좌 생성에 고를 수 있다
   await expect(page.getByRole("region", { name: "강좌 만들기" }).getByLabel("학년도").locator("option", { hasText: `${READ_ONLY_YEAR}학년도` })).toHaveCount(0);
 

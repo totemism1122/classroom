@@ -772,6 +772,72 @@ describe("읽기 전용 학년도: 폐기성 작업만 허용", () => {
   });
 });
 
+describe("읽기 전용 학년도: 로그인 유지 끄기", () => {
+  const patch = (body: unknown, courseId = cA1.id) =>
+    call(coursePatch, "PATCH", `/api/admin/courses/${courseId}`, { as: sA, body, params: { courseId } });
+  const setReadOnly = (readOnly: boolean) => db.schoolYear.update({ where: { id: year.id }, data: { readOnly } });
+  const remembered = async (courseId: string) => (await db.course.findUniqueOrThrow({ where: { id: courseId } })).rememberEnabled;
+
+  it("끄기만 허용하고(접근을 끊는 작업), 켜기와 다른 필드 변경은 409이며, 섞이면 부분 적용 없이 409", async () => {
+    await db.course.update({ where: { id: cA1.id }, data: { rememberEnabled: true } });
+    await setReadOnly(true);
+
+    // 다른 필드, 켜기, 섞기는 모두 409이고 아무것도 바뀌지 않는다
+    for (const body of [{ subject: "과학" }, { classNo: 9 }, { rememberEnabled: false, subject: "과학" }, { rememberEnabled: false, grade: 2 }]) {
+      const res = await patch(body);
+      expect(res.status, JSON.stringify(body)).toBe(409);
+      expect(await errorCode(res)).toBe("read_only");
+    }
+    expect(await db.course.findUniqueOrThrow({ where: { id: cA1.id } })).toMatchObject({ subject: "수학", grade: 1, classNo: 1, rememberEnabled: true });
+    expect(await db.auditLog.count({ where: { action: "course.update", courseId: cA1.id } })).toBe(0);
+
+    // 끄기는 된다. 한 번 더 끄는 것도 된다(멱등).
+    expect((await patch({ rememberEnabled: false })).status).toBe(200);
+    expect(await remembered(cA1.id)).toBe(false);
+    expect((await patch({ rememberEnabled: false })).status).toBe(200);
+    expect(await db.auditLog.count({ where: { action: "course.update", courseId: cA1.id } })).toBe(2);
+
+    // 켜기는 읽기 전용 학년도에서 막힌다
+    const on = await patch({ rememberEnabled: true });
+    expect(on.status).toBe(409);
+    expect(await errorCode(on)).toBe("read_only");
+    expect(await remembered(cA1.id)).toBe(false);
+
+    // 학년도가 쓸 수 있게 되면 켜기도 다시 된다
+    await setReadOnly(false);
+    expect((await patch({ rememberEnabled: true })).status).toBe(200);
+    expect(await remembered(cA1.id)).toBe(true);
+  });
+
+  it("남의 강좌는 읽기 전용이어도 끄지 못하고(403), 서비스 직접 호출도 같다", async () => {
+    await db.course.update({ where: { id: cA1.id }, data: { rememberEnabled: true } });
+    await setReadOnly(true);
+    const other = await call(coursePatch, "PATCH", `/api/admin/courses/${cA1.id}`, { as: sB, body: { rememberEnabled: false }, params: { courseId: cA1.id } });
+    expect(other.status).toBe(403);
+    await expect(updateCourse(tB.id, cA1.id, { rememberEnabled: false })).rejects.toMatchObject({ status: 403 });
+    expect(await remembered(cA1.id)).toBe(true);
+  });
+
+  it("끄면 이미 발급된 remember 토큰이 거부된다(쿠키도 지워진다)", async () => {
+    await db.course.update({ where: { id: cA1.id }, data: { rememberEnabled: true } });
+    const { code } = await json<Issued>(await call(studentsCreate, "POST", base(cA1.id), { as: sA, body: { number: 1, name: "가학생" }, params: { courseId: cA1.id } }));
+    const login = await loginWith(code, { remember: true });
+    expect(login.status).toBe(200);
+    // 대조군: 켜져 있는 동안은 remember로 들어가진다(회전된 새 쿠키를 받는다)
+    const used = await useRemember(rememberOf(login)!);
+    expect(used.status).toBe(200);
+    const rotated = rememberOf(used)!;
+    expect(rotated).toBeTruthy();
+
+    await setReadOnly(true);
+    expect((await patch({ rememberEnabled: false })).status).toBe(200);
+
+    const rejected = await useRemember(rotated);
+    expect(rejected.status).toBe(401);
+    expect(setCookie(rejected, REMEMBER_COOKIE)).toMatch(/Max-Age=0|Expires=Thu, 01 Jan 1970/i);
+  });
+});
+
 describe("학생 하드 삭제는 없다 (ADR 0009)", () => {
   it("학생 라우트에 DELETE 핸들러가 없다", () => {
     expect("DELETE" in studentRoute).toBe(false);
