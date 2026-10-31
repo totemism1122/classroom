@@ -46,17 +46,24 @@ beforeEach(async () => {
   studentId = s.id;
 });
 
-/** 대기 중인 잠금 요청이 n개 이상이 될 때까지 기다린다. */
-async function waitForWaiters(n: number) {
+type Tx = Parameters<Parameters<typeof db.$transaction>[0]>[0];
+const backendPid = async (tx: Tx) => (await tx.$queryRaw<{ pid: number }[]>`SELECT pg_backend_pid() AS pid`)[0].pid;
+
+/**
+ * 백엔드 pid를 가진 트랜잭션에 막혀 있는 다른 백엔드가 n개 이상이 될 때까지 기다리고, 그 pid들을 돌려준다.
+ * 전역 pg_locks를 보지 않으므로 다른 시험이 같이 돌아도 오판하지 않는다.
+ * 같은 행 잠금을 기다리는 여럿 중 첫 대기자만 보유자에게 막히고, 나머지는 앞선 대기자에게 막힌다(PostgreSQL의 튜플 잠금 대기열).
+ */
+async function waitForBlockedBy(pid: number, n: number): Promise<number[]> {
   for (let i = 0; i < 400; i++) {
-    const [{ count }] = await db.$queryRaw<{ count: bigint }[]>`SELECT count(*)::bigint AS count FROM pg_locks WHERE NOT granted`;
-    if (count >= BigInt(n)) return;
+    const rows = await db.$queryRaw<{ pid: number }[]>`SELECT pid FROM pg_stat_activity WHERE ${pid}::int = ANY(pg_blocking_pids(pid))`;
+    if (rows.length >= n) return rows.map((r) => r.pid);
     await new Promise((r) => setTimeout(r, 25));
   }
   throw new Error("잠금 대기가 생기지 않았습니다.");
 }
 const activeTokens = () => db.rememberToken.count({ where: { studentId, revokedAt: null } });
-const lockStudentRow = (tx: Parameters<Parameters<typeof db.$transaction>[0]>[0]) =>
+const lockStudentRow = (tx: Tx) =>
   tx.$queryRaw`SELECT id FROM students WHERE id = ${studentId}::uuid FOR NO KEY UPDATE`;
 
 describe("자동 로그인 끄기 대 코드 로그인(이 기기 기억) 경합", () => {
@@ -65,9 +72,11 @@ describe("자동 로그인 끄기 대 코드 로그인(이 기기 기억) 경합
     const gate = new Promise<void>((r) => (release = r));
     let issued!: () => void;
     const issuedP = new Promise<void>((r) => (issued = r));
+    let loginPid = 0;
     // 로그인 트랜잭션: 학생 행 잠금 -> rememberEnabled=true 읽음 -> 토큰 INSERT -> (커밋 전에 대기)
     const login = db.$transaction(
       async (tx) => {
+        loginPid = await backendPid(tx);
         await lockStudentRow(tx);
         const cookie = await issueRemember(tx, { studentId, deviceLabel: "race", at: new Date() });
         expect(cookie).not.toBeNull();
@@ -80,7 +89,7 @@ describe("자동 로그인 끄기 대 코드 로그인(이 기기 기억) 경합
 
     let finished = false;
     const turnOff = updateCourse(teacherId, courseId, { rememberEnabled: false }).then(() => (finished = true));
-    await waitForWaiters(1); // 끄기가 학생 행 앞에서 기다린다
+    await waitForBlockedBy(loginPid, 1); // 끄기가 로그인이 잡은 학생 행 앞에서 기다린다
     expect(finished).toBe(false);
 
     release();
@@ -97,9 +106,11 @@ describe("자동 로그인 끄기 대 코드 로그인(이 기기 기억) 경합
     const gate = new Promise<void>((r) => (release = r));
     let held!: () => void;
     const heldP = new Promise<void>((r) => (held = r));
-    // 학생 행을 잡고 있는 트랜잭션: 끄기가 이 행 앞에서 멈춘다(강좌 UPDATE는 이미 끝낸 상태).
+    let blockerPid = 0;
+    // 학생 행을 잡고 있는 트랜잭션: 끄기가 이 행 앞에서 멈춘다.
     const blocker = db.$transaction(
       async (tx) => {
+        blockerPid = await backendPid(tx);
         await lockStudentRow(tx);
         held();
         await gate;
@@ -109,15 +120,46 @@ describe("자동 로그인 끄기 대 코드 로그인(이 기기 기억) 경합
     await heldP;
 
     const turnOff = updateCourse(teacherId, courseId, { rememberEnabled: false });
-    await waitForWaiters(1);
-    // 끄기가 학생 행 대기열에서 로그인보다 앞서도록 로그인은 그 뒤에 시작한다
+    const [turnOffPid] = await waitForBlockedBy(blockerPid, 1);
+    // 끄기가 학생 행 대기열에서 로그인보다 앞서도록 로그인은 그 뒤에 시작한다(로그인은 앞선 대기자인 끄기에 막힌다)
     const login = db.$transaction((tx) => issueRemember(tx, { studentId, deviceLabel: "race", at: new Date() }), { timeout: 60_000 });
-    await waitForWaiters(2);
+    await waitForBlockedBy(turnOffPid, 1);
 
     release();
     await blocker;
     await turnOff;
     expect(await login).toBeNull();
     expect(await activeTokens()).toBe(0);
+  });
+
+  // subject·grade·classNo를 바꾸는 강좌 UPDATE는 유니크 인덱스 열을 건드려 행 잠금이 FOR UPDATE로 올라가고, 이 잠금은 FK 검사의 KEY SHARE와 충돌한다.
+  // 끄기가 그 UPDATE를 한 뒤에 학생 행을 기다리면, 학생 행을 쥔 채 강좌 행에 KEY SHARE를 요청하는 트랜잭션(알림 INSERT·remember 회전의 FK 검사)과 순환한다.
+  // 그래서 학생 행 잠금과 폐기는 강좌 UPDATE보다 먼저 한다.
+  it("이름 변경과 끄기가 섞인 요청은, 학생 행을 쥔 채 강좌 행 KEY SHARE를 요청하는 트랜잭션과 교착하지 않는다", async () => {
+    let go!: () => void;
+    const gate = new Promise<void>((r) => (go = r));
+    let held!: () => void;
+    const heldP = new Promise<void>((r) => (held = r));
+    let holderPid = 0;
+    // 학생 행을 잡은 로그인 트랜잭션. 알림 INSERT의 FK 검사처럼 강좌 행에 KEY SHARE를 건다.
+    const holder = db.$transaction(
+      async (tx) => {
+        holderPid = await backendPid(tx);
+        await lockStudentRow(tx);
+        held();
+        await gate;
+        await tx.$queryRaw`SELECT id FROM courses WHERE id = ${courseId}::uuid FOR KEY SHARE`;
+      },
+      { timeout: 60_000 },
+    );
+    await heldP;
+
+    const patch = updateCourse(teacherId, courseId, { subject: "과학", rememberEnabled: false });
+    await waitForBlockedBy(holderPid, 1); // 끄기가 학생 행 앞에서 기다린다
+    go();
+
+    const results = await Promise.allSettled([holder, patch]);
+    expect(results.map((r) => (r.status === "rejected" ? String(r.reason) : "ok"))).toEqual(["ok", "ok"]);
+    expect(await db.course.findUniqueOrThrow({ where: { id: courseId } })).toMatchObject({ subject: "과학", rememberEnabled: false });
   });
 });

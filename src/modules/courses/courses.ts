@@ -85,17 +85,19 @@ export async function updateCourse(teacherId: string, courseId: string, patch: C
       await lockCourse(tx, courseId);
       const before = await loadOwnCourse(teacherId, courseId, tx);
       if (!onlyTurnsRememberOff(patch)) assertWritable(before);
+      // 끄기는 이 강좌 학생들의 remember 토큰을 같은 트랜잭션에서 폐기한다: 쿠키를 내밀 때만 거부하면 나중에 다시 켰을 때 옛 쿠키가 되살아난다.
+      // 이미 열린 세션은 끊지 않는다(세션 수명 12h 그대로). 읽기 전용 여부와 무관하다. 이미 꺼진 강좌에 다시 보내도 폐기는 한다(변경 없음, 감사 기록 없음).
+      // 폐기 전에 학생 행을 잠가, 학생 행을 잡은 채 토큰을 INSERT하는 진행 중의 로그인이 커밋된 뒤의 스냅숏으로 폐기한다.
+      // 반드시 강좌 UPDATE보다 먼저다: subject·grade·classNo를 바꾸는 UPDATE는 강좌 행에 FOR UPDATE를 걸어 FK 검사의 KEY SHARE와 충돌한다.
+      // 그 상태로 학생 행을 기다리면, 학생 행을 쥔 채 강좌 행 KEY SHARE(알림 INSERT, remember 회전)를 요청하는 트랜잭션과 교착한다.
+      if (patch.rememberEnabled === false) {
+        await lockCourseStudents(tx, courseId);
+        await revokeAllRememberForCourse(courseId, now(), tx);
+      }
       const changed = (Object.keys(patch) as (keyof CoursePatch)[]).filter((key) => patch[key] !== undefined && patch[key] !== before[key]);
       if (changed.length > 0) {
         const { count } = await tx.course.updateMany({ where: { id: courseId, teacherId }, data: patch });
         if (count !== 1) throw new HttpError(403, "접근 권한이 없습니다.");
-      }
-      // 끄기는 이 강좌 학생들의 remember 토큰을 같은 트랜잭션에서 폐기한다: 쿠키를 내밀 때만 거부하면 나중에 다시 켰을 때 옛 쿠키가 되살아난다.
-      // 이미 열린 세션은 끊지 않는다(세션 수명 12h 그대로). 읽기 전용 여부와 무관하다. 이미 꺼진 강좌에 다시 보내도 폐기는 한다(변경 없음, 감사 기록 없음).
-      // 폐기 전에 학생 행을 잠가, 학생 행을 잡은 채 토큰을 INSERT하는 진행 중의 로그인이 커밋된 뒤의 스냅숏으로 폐기한다.
-      if (patch.rememberEnabled === false) {
-        await lockCourseStudents(tx, courseId);
-        await revokeAllRememberForCourse(courseId, now(), tx);
       }
       const row = await tx.course.findFirstOrThrow({ where: { id: courseId, teacherId }, select: VIEW });
       if (changed.length > 0) {

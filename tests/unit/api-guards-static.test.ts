@@ -71,7 +71,12 @@ const COURSE_GUARDS = new Set(["requireTeacher", "requireStudent"]);
 // 경로별 가드 종류: api/admin/** 와 admin/** (화면 폴더 아래의 route handler, 예: 다운로드)는 교사 전용, 그 밖(학생 화면의 API)은 학생 전용이다.
 // route는 src/app 기준 디렉터리 경로(예: "api/admin/courses/[courseId]/students").
 // route group `(x)`와 parallel route `@x`는 URL에 나타나지 않는 폴더이므로 판정 전에 걷어 낸다.
-const urlSegments = (route: string) => route.split("/").filter((seg) => !/^\(.*\)$/.test(seg) && !seg.startsWith("@"));
+// intercepting 폴더 `(.)x`·`(..)x`·`(...)x`는 접두만 떼고 x로 본다(courses 앞에 붙어도 courses다).
+const urlSegments = (route: string) =>
+  route
+    .split("/")
+    .map((seg) => seg.replace(/^\(\.{1,3}\)/, ""))
+    .filter((seg) => seg !== "" && !/^\(.*\)$/.test(seg) && !seg.startsWith("@"));
 const isAdminRoute = (route: string) => {
   const [first, second] = urlSegments(route);
   return first === "admin" || (first === "api" && second === "admin");
@@ -467,6 +472,9 @@ export const DELETE = apiRoute(async (_r: Request, { params }: Ctx) => { await r
       "api/admin/courses/(g)/[id]", // route group은 URL에 없다
       "api/admin/courses/@slot/[id]", // parallel route도 마찬가지
       "api/admin/(g)/courses/(h)/[cid]/students",
+      "api/admin/(.)courses/[id]", // intercepting 폴더는 접두만 떼면 courses다
+      "api/admin/(..)courses/[cid]",
+      "api/admin/(...)courses/[id]/students",
     ]) {
       expect(courseSegmentViolations(route).length, route).toBeGreaterThan(0);
     }
@@ -479,6 +487,7 @@ export const DELETE = apiRoute(async (_r: Request, { params }: Ctx) => { await r
       "api/admin/teachers/[id]/disable",
       "api/admin/(g)/courses/(h)/[courseId]/students",
       "api/admin/courses/@slot/[courseId]",
+      "api/admin/(.)courses/[courseId]",
     ]) {
       expect(courseSegmentViolations(route), route).toEqual([]);
     }
