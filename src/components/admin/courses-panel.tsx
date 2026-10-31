@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useState } from "react";
 import { getJson, patchJson, postJson } from "@/lib/api-client";
 import { courseLabel } from "@/lib/format";
+import { useHydrated } from "@/lib/use-hydrated";
 import type { CourseView } from "@/modules/courses/courses";
 import type { SchoolYearView } from "@/modules/courses/school-years";
 import { ConfirmDialog } from "./confirm-dialog";
@@ -22,6 +23,7 @@ export function CoursesPanel({ initialCourses, initialYears, isOwner }: Props) {
   const [years, setYears] = useState(initialYears);
   const [message, setMessage] = useState<PanelMessageValue>(null);
   const [busy, setBusy] = useState(false);
+  const hydrated = useHydrated(); // 생성 폼은 하이드레이션이 끝나야 입력·제출할 수 있다(이슈 #24)
   const [edit, setEdit] = useState<Edit | null>(null);
   // 읽기 전용 전환·해제 모두 확인 대화상자를 거친다
   const [readOnlyChange, setReadOnlyChange] = useState<{ year: SchoolYearView; readOnly: boolean } | null>(null);
@@ -128,31 +130,33 @@ export function CoursesPanel({ initialCourses, initialYears, isOwner }: Props) {
           <p className="mt-2 text-fg-muted">강좌를 만들 수 있는 학년도가 없습니다.{isOwner ? " 아래에서 학년도를 먼저 만들어 주세요." : " 관리 교사에게 학년도 생성을 요청하세요."}</p>
         ) : (
           <form onSubmit={createCourse} className="mt-3 flex flex-wrap items-end gap-3">
-            <label className="flex flex-col gap-1">
-              <span className={LABEL}>학년도</span>
-              <select value={createYearId} onChange={(e) => setCreate({ ...create, schoolYearId: e.target.value })} className={INPUT}>
-                {writableYears.map((y) => (
-                  <option key={y.id} value={y.id}>
-                    {y.year}학년도
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label className="flex flex-col gap-1">
-              <span className={LABEL}>과목</span>
-              <input value={create.subject} required maxLength={30} onChange={(e) => setCreate({ ...create, subject: e.target.value })} className={`${INPUT} w-40`} />
-            </label>
-            <label className="flex flex-col gap-1">
-              <span className={LABEL}>학년</span>
-              <input type="number" inputMode="numeric" min={1} max={6} required value={create.grade} onChange={(e) => setCreate({ ...create, grade: e.target.value })} className={`${INPUT} w-24`} />
-            </label>
-            <label className="flex flex-col gap-1">
-              <span className={LABEL}>반</span>
-              <input type="number" inputMode="numeric" min={1} max={99} required value={create.classNo} onChange={(e) => setCreate({ ...create, classNo: e.target.value })} className={`${INPUT} w-24`} />
-            </label>
-            <button type="submit" disabled={busy} className={BTN_PRIMARY}>
-              강좌 만들기
-            </button>
+            <fieldset disabled={!hydrated} className="contents">
+              <label className="flex flex-col gap-1">
+                <span className={LABEL}>학년도</span>
+                <select value={createYearId} onChange={(e) => setCreate({ ...create, schoolYearId: e.target.value })} className={INPUT}>
+                  {writableYears.map((y) => (
+                    <option key={y.id} value={y.id}>
+                      {y.year}학년도
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="flex flex-col gap-1">
+                <span className={LABEL}>과목</span>
+                <input value={create.subject} required maxLength={30} onChange={(e) => setCreate({ ...create, subject: e.target.value })} className={`${INPUT} w-40`} />
+              </label>
+              <label className="flex flex-col gap-1">
+                <span className={LABEL}>학년</span>
+                <input type="number" inputMode="numeric" min={1} max={6} required value={create.grade} onChange={(e) => setCreate({ ...create, grade: e.target.value })} className={`${INPUT} w-24`} />
+              </label>
+              <label className="flex flex-col gap-1">
+                <span className={LABEL}>반</span>
+                <input type="number" inputMode="numeric" min={1} max={99} required value={create.classNo} onChange={(e) => setCreate({ ...create, classNo: e.target.value })} className={`${INPUT} w-24`} />
+              </label>
+              <button type="submit" disabled={busy} className={BTN_PRIMARY}>
+                강좌 만들기
+              </button>
+            </fieldset>
           </form>
         )}
       </section>
@@ -280,21 +284,23 @@ export function CoursesPanel({ initialCourses, initialYears, isOwner }: Props) {
             학년도 만들기 (관리 교사)
           </h2>
           <form onSubmit={createYear} className="mt-3 flex flex-wrap items-end gap-3">
-            <label className="flex flex-col gap-1">
-              <span className={LABEL}>학년도</span>
-              <input type="number" inputMode="numeric" min={2000} max={2100} required value={newYear.year} onChange={(e) => setNewYear({ ...newYear, year: e.target.value })} className={`${INPUT} w-28`} />
-            </label>
-            <label className="flex flex-col gap-1">
-              <span className={LABEL}>시작일</span>
-              <input type="date" required value={newYear.startsOn} onChange={(e) => setNewYear({ ...newYear, startsOn: e.target.value })} className={INPUT} />
-            </label>
-            <label className="flex flex-col gap-1">
-              <span className={LABEL}>종료일</span>
-              <input type="date" required value={newYear.endsOn} onChange={(e) => setNewYear({ ...newYear, endsOn: e.target.value })} className={INPUT} />
-            </label>
-            <button type="submit" disabled={busy} className={BTN_PRIMARY}>
-              학년도 만들기
-            </button>
+            <fieldset disabled={!hydrated} className="contents">
+              <label className="flex flex-col gap-1">
+                <span className={LABEL}>학년도</span>
+                <input type="number" inputMode="numeric" min={2000} max={2100} required value={newYear.year} onChange={(e) => setNewYear({ ...newYear, year: e.target.value })} className={`${INPUT} w-28`} />
+              </label>
+              <label className="flex flex-col gap-1">
+                <span className={LABEL}>시작일</span>
+                <input type="date" required value={newYear.startsOn} onChange={(e) => setNewYear({ ...newYear, startsOn: e.target.value })} className={INPUT} />
+              </label>
+              <label className="flex flex-col gap-1">
+                <span className={LABEL}>종료일</span>
+                <input type="date" required value={newYear.endsOn} onChange={(e) => setNewYear({ ...newYear, endsOn: e.target.value })} className={INPUT} />
+              </label>
+              <button type="submit" disabled={busy} className={BTN_PRIMARY}>
+                학년도 만들기
+              </button>
+            </fieldset>
           </form>
         </section>
       )}

@@ -3,6 +3,7 @@
 import { useRef, useState } from "react";
 import { postBytes, postJson, type ApiResult } from "@/lib/api-client";
 import type { RosterPreview, RosterResult } from "@/modules/courses/roster";
+import { useHydrated } from "@/lib/use-hydrated";
 import { ROSTER_MAX_BYTES } from "@/modules/courses/roster-parse";
 import { BTN, BTN_PRIMARY, CARD, INPUT, LABEL, TD, TH } from "./ui";
 
@@ -18,7 +19,10 @@ type Props = {
   onApplied: (result: RosterResult) => void;
 };
 
-export function RosterImport({ courseId, disabled, onApplied }: Props) {
+export function RosterImport({ courseId, disabled: parentDisabled, onApplied }: Props) {
+  // 하이드레이션 전에는 붙여넣기·파일 선택이 state에 반영되지 않으므로 잠가 둔다(이슈 #24)
+  const hydrated = useHydrated();
+  const disabled = parentDisabled || !hydrated;
   const [text, setText] = useState("");
   // 고른 xlsx는 고른 순간 바이트로 읽어 두고 미리보기와 확정에 같은 바이트를 보낸다(그 사이 파일이 바뀌어도 미리보기와 확정 내용이 같다).
   const [file, setFile] = useState<{ name: string; bytes: ArrayBuffer } | null>(null);
