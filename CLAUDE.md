@@ -24,6 +24,7 @@ pnpm dev · pnpm test · pnpm e2e · pnpm db:migrate · pnpm lint · docker comp
 
 ## 작업 방식
 - 메인 세션: Opus. 구현은 `implementer`(Sonnet) 서브에이전트, 반복·정리 작업은 `helper`(Haiku) 서브에이전트에 위임. 이슈 하나 = 브랜치 하나 = PR 하나.
+- 서브에이전트는 반드시 implementer·helper·reviewer 중 하나로 호출한다. 이름 없는 범용 서브에이전트와 Explore는 쓰지 않는다. 넓은 코드 탐색은 helper(Haiku)에게 맡기고, 수정할 파일은 implementer(Sonnet)가 직접 읽는다. 메인 세션은 조율·판단만 한다.
 - 단계 순서와 관문: docs/PLAN.md. 관문을 통과하기 전에 다음 단계 착수 금지.
 - 컨텍스트가 커지면 단계 경계에서 /clear. 큰 파일 읽기는 서브에이전트에게.
 
