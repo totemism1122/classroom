@@ -15,6 +15,8 @@ export type RequestOptions = {
   raw?: string;
   /** 세션 쿠키 값 (Cookie 헤더로 실어 보낸다) */
   session?: string;
+  /** 교사 신뢰 표시 쿠키 값 (__Host-classroom_tdev) */
+  device?: string;
   ip?: string;
   origin?: string | null;
   contentType?: string | null;
@@ -25,7 +27,11 @@ export function jsonRequest(path: string, opts: RequestOptions = {}): Request {
   const headers: Record<string, string> = { "user-agent": IPAD_UA };
   if (opts.contentType !== null) headers["content-type"] = opts.contentType ?? "application/json";
   if (opts.secFetchSite) headers["sec-fetch-site"] = opts.secFetchSite;
-  if (opts.session) headers.cookie = `__Host-classroom_session=${opts.session}`;
+  const cookies = [
+    opts.session ? `__Host-classroom_session=${opts.session}` : "",
+    opts.device ? `__Host-classroom_tdev=${opts.device}` : "",
+  ].filter(Boolean);
+  if (cookies.length > 0) headers.cookie = cookies.join("; ");
   if (opts.ip !== undefined) headers["x-forwarded-for"] = opts.ip;
   if (opts.origin !== null) headers.origin = opts.origin ?? SITE;
   return new Request(`${SITE}${path}`, { method: "POST", headers, body: opts.raw ?? JSON.stringify(opts.body ?? {}) });
@@ -34,6 +40,7 @@ export function jsonRequest(path: string, opts: RequestOptions = {}): Request {
 export const setCookie = (res: Response, name: string) => res.headers.getSetCookie().find((c) => c.startsWith(`${name}=`));
 export const sessionOf = (res: Response) =>
   setCookie(res, "__Host-classroom_session")?.split(";")[0].split("=").slice(1).join("=");
+export const deviceOf = (res: Response) => setCookie(res, "__Host-classroom_tdev")?.split(";")[0].split("=").slice(1).join("=");
 export const errorCode = async (res: Response) => ((await res.json()) as { error: { code: string } }).error.code;
 
 export type TeacherSpec = {

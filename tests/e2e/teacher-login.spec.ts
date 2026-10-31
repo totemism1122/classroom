@@ -54,6 +54,8 @@ test("교사: 비밀번호만으로는 admin 불가 → TOTP 후 정식 세션 �
   expect(me.body).toMatchObject({ teacher: { email, role: "owner" } });
   expect(await page.evaluate(() => document.cookie)).toBe("");
   expect((await context.cookies()).map((c) => c.name)).toContain("__Host-classroom_session");
+  // 정식 로그인을 마친 브라우저는 교사 신뢰 표시도 받는다 (__Host- 접두 규칙을 브라우저가 받아들이는지, ADR 0017)
+  expect((await context.cookies()).find((c) => c.name === "__Host-classroom_tdev")).toMatchObject({ httpOnly: true, secure: true, path: "/" });
 
   // 같은 코드를 다시 보내면 거부된다 (새 로그인 → 같은 step의 코드)
   expect((await pageFetch(page, "/api/auth/logout", { method: "POST" })).status).toBe(204);

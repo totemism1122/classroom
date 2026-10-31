@@ -6,6 +6,7 @@ import { promoteMfaSession, revokeAllForTeacher, type CreatedSession } from "./s
 import {
   chargeAttempt,
   clearTeacherFailures,
+  issueDeviceMark,
   isTempPasswordExpired,
   lockTeacherRow,
   needsSetup,
@@ -68,7 +69,8 @@ export type SetupFinishInput = {
 };
 
 export type SetupFinishResult =
-  | { kind: "ok"; session: CreatedSession }
+  /** deviceMark: 응답에 붙일 신뢰 표시 쿠키 값. 발급 상한을 넘었으면 null (로그인은 성공한다). */
+  | { kind: "ok"; session: CreatedSession; deviceMark: string | null }
   | { kind: "invalid" } // TOTP 불일치·재사용 (실패 횟수에 합산)
   | { kind: "policy"; message: string }
   | { kind: "not_required" }
@@ -125,9 +127,9 @@ export async function finishTeacherSetup(input: SetupFinishInput): Promise<Setup
   const newHash = await hashPassword(input.newPassword);
 
   // 비밀번호 해시·TOTP 확정·임시 상태 해제·세션 승격은 한 트랜잭션이다. 하나라도 실패하면 모두 되돌린다.
-  let session: CreatedSession;
+  let done: { session: CreatedSession; deviceMark: string | null };
   try {
-    session = await db.$transaction(async (tx) => {
+    done = await db.$transaction(async (tx) => {
       // 교사 행을 잡고 다시 확인한다: 검증한 pending 비밀이 그대로이고, 비활성이 아니고, 아직 설정 전이어야 한다.
       // (그 사이 start가 다시 불렸거나 reset·비활성화가 커밋됐다면 건드리지 않는다. 잡고 있는 동안 reset·비활성화는 기다린다.)
       const row = await lockTeacherRow(tx, teacher.id);
@@ -153,7 +155,8 @@ export async function finishTeacherSetup(input: SetupFinishInput): Promise<Setup
       if (!promoted) throw new SetupAbort("stale");
       await record({ actorType: "teacher", actorId: teacher.id, action: "teacher.setup" }, tx);
       await record({ actorType: "teacher", actorId: teacher.id, action: "teacher.login", meta: { ua: input.deviceSummary } }, tx);
-      return promoted;
+      // 설정을 마친 이 기기에 신뢰 표시를 준다. 방금 등록한 TOTP(totpEnabledAt = at)의 세대에 묶인다.
+      return { session: promoted, deviceMark: await issueDeviceMark(tx, { id: teacher.id, enrolledAt: at }, undefined, at) };
     });
   } catch (error) {
     if (!(error instanceof SetupAbort)) throw error;
@@ -162,6 +165,6 @@ export async function finishTeacherSetup(input: SetupFinishInput): Promise<Setup
     return { kind: "invalid" };
   }
 
-  await clearTeacherFailures(teacher.email);
-  return { kind: "ok", session };
+  await clearTeacherFailures(targets.attempt);
+  return { kind: "ok", ...done };
 }

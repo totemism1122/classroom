@@ -5,6 +5,7 @@ import { readAuthJson } from "@/modules/auth/auth-request";
 import { clientIp, summarizeUserAgent } from "@/modules/auth/request-info";
 import { readSessionToken } from "@/modules/auth/request-session";
 import { sessionCookie } from "@/modules/auth/session";
+import { teacherDeviceCookie } from "@/modules/auth/teacher-device";
 import { finishTeacherSetup } from "@/modules/auth/teacher-setup";
 
 // 첫 로그인 설정 2단계: 새 비밀번호 + TOTP 6자리. 모두 맞으면 비밀번호·TOTP를 확정하고 정식 세션으로 승격한다.
@@ -48,6 +49,7 @@ export const POST = apiRoute(async (req: Request) => {
     case "ok": {
       const res = Response.json({ ok: true }, { headers: { "Cache-Control": "no-store" } });
       res.headers.append("Set-Cookie", sessionCookie(result.session.token, result.session.maxAgeSeconds));
+      if (result.deviceMark) res.headers.append("Set-Cookie", teacherDeviceCookie(result.deviceMark));
       return res;
     }
   }
