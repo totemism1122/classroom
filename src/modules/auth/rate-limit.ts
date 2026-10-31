@@ -13,6 +13,8 @@ export const TRUSTED_BYPASS_MAX = 10;
 export const TRUSTED_BYPASS_WINDOW_MS = 24 * 3600_000;
 export const TRUST_ISSUE_MAX = 5;
 export const TRUST_ISSUE_WINDOW_MS = TRUST_DAYS * 24 * 3600_000;
+/** 교사 신뢰 표시 발급 상한: 교사당 90일에 10개 (ADR 0017) */
+export const TEACHER_TRUST_ISSUE_MAX = 10;
 /** Argon2id 동시 실행 수와 대기열 길이 (ADR 0008의 메모리 한계) */
 /** 교사의 학생 로그인 IP 잠금 해제 상한: 교사 한 명당 1시간에 3번 (ADR 0016). 넘으면 같은 시간 동안 해제할 수 없다. */
 export const UNLOCK_MAX = 3;
@@ -27,6 +29,7 @@ export const DEVICE_RULE: LimitRule = { max: DEVICE_MAX_FAILURES, windowMs: WIND
 export const IP_RULE: LimitRule = { max: IP_MAX_FAILURES, windowMs: WINDOW_MS, lockMs: LOCK_MS };
 export const TRUSTED_BYPASS_RULE: LimitRule = { max: TRUSTED_BYPASS_MAX, windowMs: TRUSTED_BYPASS_WINDOW_MS, lockMs: TRUSTED_BYPASS_WINDOW_MS };
 export const TRUST_ISSUE_RULE: LimitRule = { max: TRUST_ISSUE_MAX, windowMs: TRUST_ISSUE_WINDOW_MS, lockMs: TRUST_ISSUE_WINDOW_MS };
+export const TEACHER_TRUST_ISSUE_RULE: LimitRule = { max: TEACHER_TRUST_ISSUE_MAX, windowMs: TRUST_ISSUE_WINDOW_MS, lockMs: TRUST_ISSUE_WINDOW_MS };
 export const UNLOCK_RULE: LimitRule = { max: UNLOCK_MAX, windowMs: UNLOCK_WINDOW_MS, lockMs: UNLOCK_WINDOW_MS };
 
 /** 제한 대상 하나: 해시된 키, 규칙, 감사에 남길 범위 이름 */

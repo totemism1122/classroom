@@ -3,6 +3,7 @@ import { now } from "@/lib/time";
 import { readAuthJson } from "@/modules/auth/auth-request";
 import { clientIp } from "@/modules/auth/request-info";
 import { parseCookieHeader, sessionTokenFrom } from "@/modules/auth/request-session";
+import { TEACHER_DEVICE_COOKIE } from "@/modules/auth/teacher-device";
 import { sessionCookie } from "@/modules/auth/session";
 import { loginTeacher, normalizeEmail } from "@/modules/auth/teacher-login";
 
@@ -19,11 +20,13 @@ export const POST = apiRoute(async (req: Request) => {
     throw new HttpError(400, "이메일과 비밀번호를 입력해 주세요.", "invalid_request");
   }
 
+  const cookies = parseCookieHeader(req.headers.get("cookie"));
   const result = await loginTeacher({
     email,
     password: body.password,
     ip: clientIp(req.headers.get("x-forwarded-for")),
-    previousSessionToken: sessionTokenFrom(parseCookieHeader(req.headers.get("cookie"))),
+    deviceCookie: cookies.get(TEACHER_DEVICE_COOKIE)?.value,
+    previousSessionToken: sessionTokenFrom(cookies),
     at: now(),
   });
 

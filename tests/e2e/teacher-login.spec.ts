@@ -47,13 +47,15 @@ test("교사: 비밀번호만으로는 admin 불가 → TOTP 후 정식 세션 �
   expect((await pageFetch(page, "/api/auth/teacher/totp", { method: "POST", body: { code: "000000" } })).status).toBe(401);
 
   const code = generateSync({ secret });
-  const totp = await pageFetch(page, "/api/auth/teacher/totp", { method: "POST", body: { code } });
+  const totp = await pageFetch(page, "/api/auth/teacher/totp", { method: "POST", body: { code, trustDevice: true } });
   expect(totp.status).toBe(200);
   const me = await pageFetch(page, "/api/admin/me");
   expect(me.status).toBe(200);
   expect(me.body).toMatchObject({ teacher: { email, role: "owner" } });
   expect(await page.evaluate(() => document.cookie)).toBe("");
   expect((await context.cookies()).map((c) => c.name)).toContain("__Host-classroom_session");
+  // "이 기기 기억"을 켠 정식 로그인은 교사 신뢰 표시도 받는다 (__Host- 접두 규칙을 브라우저가 받아들이는지, ADR 0017)
+  expect((await context.cookies()).find((c) => c.name === "__Host-classroom_tdev")).toMatchObject({ httpOnly: true, secure: true, path: "/" });
 
   // 같은 코드를 다시 보내면 거부된다 (새 로그인 → 같은 step의 코드)
   expect((await pageFetch(page, "/api/auth/logout", { method: "POST" })).status).toBe(204);

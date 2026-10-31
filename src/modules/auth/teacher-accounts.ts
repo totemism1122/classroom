@@ -79,7 +79,8 @@ async function reissueTemporaryPassword(
     select: PUBLIC_FIELDS,
   });
   await revokeAllForTeacher(teacherId, at, tx);
-  await tx.loginAttempt.deleteMany({ where: { key: limitKey("teacher:email", email) } });
+  // 신뢰 표시는 totp_enabled_at이 바뀌면서 모두 무효가 된다(ADR 0017). 옛 표시를 센 발급 수는 이월하지 않는다.
+  await tx.loginAttempt.deleteMany({ where: { key: { in: [limitKey("teacher:email", email), limitKey("teacher:trust-issue", teacherId)] } } });
   return updated;
 }
 

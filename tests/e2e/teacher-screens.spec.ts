@@ -10,9 +10,23 @@ import { pageFetch } from "./support/page-fetch";
 test.describe.configure({ timeout: 90_000 });
 
 const SESSION = "__Host-classroom_session";
+const TRUST = "__Host-classroom_tdev";
 const NEW_PASSWORD = "e2e-New-Password-42";
 
 const loginError = (page: Page) => page.locator("#login-error");
+
+/** "이 기기 기억" 체크박스는 기본 해제이고 코드 입력란보다 위에 있으며 안내 문구가 있다 (ADR 0017) */
+async function expectTrustCheckboxAboveCode(page: Page, codeLabel: RegExp) {
+  const checkbox = page.getByLabel("이 기기 기억");
+  await expect(checkbox).toBeVisible();
+  await expect(checkbox).not.toBeChecked();
+  await expect(page.getByText("학교 공용 PC에서는 선택하지 마세요.")).toBeVisible();
+  const box = (await checkbox.boundingBox())!;
+  const code = (await page.getByLabel(codeLabel).boundingBox())!;
+  expect(box.y).toBeLessThan(code.y);
+  const target = await checkbox.evaluate((el) => el.closest("label")!.getBoundingClientRect().height);
+  expect(target).toBeGreaterThanOrEqual(44);
+}
 
 async function submitCredentials(page: Page, email: string, password: string) {
   await page.goto("/admin/login");
@@ -35,6 +49,7 @@ test("이메일·비밀번호 다음에 TOTP 6자리를 입력하면 admin 홈�
   await page.getByRole("button", { name: "다음" }).click();
   await expect(page.getByRole("heading", { name: "교사 로그인" })).toBeVisible();
   await expect(page.getByLabel(/인증 코드/)).toBeVisible();
+  await expectTrustCheckboxAboveCode(page, /인증 코드/);
   // 비밀번호만 통과한 세션으로는 아직 admin이 아니다
   expect((await pageFetch(page, "/api/admin/me")).status).toBe(403);
 
@@ -50,6 +65,8 @@ test("이메일·비밀번호 다음에 TOTP 6자리를 입력하면 admin 홈�
   await expect(page.getByRole("heading", { name: "관리자 홈" })).toBeVisible();
   await expect(page.getByText(teacher.email).first()).toBeVisible();
   expect((await context.cookies()).map((c) => c.name)).toContain(SESSION);
+  // "이 기기 기억"을 켜지 않았으므로 신뢰 표시는 없다
+  expect((await context.cookies()).map((c) => c.name)).not.toContain(TRUST);
   expect((await pageFetch(page, "/api/admin/me")).status).toBe(200);
 
   // 로그아웃하면 보호 페이지는 다시 교사 로그인으로 보낸다
@@ -57,6 +74,30 @@ test("이메일·비밀번호 다음에 TOTP 6자리를 입력하면 admin 홈�
   await page.waitForURL(/\/admin\/login$/);
   await page.goto("/admin");
   await page.waitForURL(/\/admin\/login$/);
+});
+
+test("이 기기 기억을 켜고 로그인하면 신뢰 표시 쿠키가 생기고, 다음 로그인에서 켜지 않으면 그 쿠키가 지워진다", async ({ page, context }) => {
+  const teacher = await createTeacherAccount("active");
+  await submitCredentials(page, teacher.email, teacher.password);
+  await page.getByLabel("이 기기 기억").check();
+  await page.getByLabel(/인증 코드/).fill(generateSync({ secret: teacher.totpSecret! }));
+  await page.getByRole("button", { name: "로그인" }).click();
+  await page.waitForURL(/\/admin$/);
+  const mark = (await context.cookies()).find((c) => c.name === TRUST);
+  expect(mark).toMatchObject({ httpOnly: true, secure: true, path: "/" });
+  expect(mark!.value.split(".")[1]).toBeTruthy();
+
+  // 로그아웃은 표시를 지우지 않는다. 같은 브라우저에서 다시 로그인하되 켜지 않으면 같은 교사의 표시를 지운다.
+  await page.getByRole("button", { name: "로그아웃" }).click();
+  await page.waitForURL(/\/admin\/login$/);
+  expect((await context.cookies()).map((c) => c.name)).toContain(TRUST);
+  await submitCredentials(page, teacher.email, teacher.password);
+  await expect(page.getByLabel("이 기기 기억")).not.toBeChecked();
+  // 같은 step의 코드는 다시 쓸 수 없으므로 다음 step의 코드를 쓴다 (서버는 ±1 step을 받는다)
+  await page.getByLabel(/인증 코드/).fill(generateSync({ secret: teacher.totpSecret!, epoch: Math.floor(Date.now() / 1000) + 30 }));
+  await page.getByRole("button", { name: "로그인" }).click();
+  await page.waitForURL(/\/admin$/);
+  expect((await context.cookies()).map((c) => c.name)).not.toContain(TRUST);
 });
 
 test("로그인하지 않았거나 학생·교사 구분이 다르면 보호 페이지에서 로그인으로 간다", async ({ page }) => {
@@ -87,6 +128,7 @@ test("초대된 교사: 임시 비밀번호 → 새 비밀번호·인증 앱 등
   // 첫 로그인 설정 화면: 정책 안내, QR, 수동 입력 키
   await expect(page.getByRole("form", { name: "첫 로그인 설정" })).toBeVisible();
   await expect(page.getByText("12자 이상이어야 하고, 받은 임시 비밀번호와 달라야 합니다.")).toBeVisible();
+  await expectTrustCheckboxAboveCode(page, /인증 앱에 표시된/);
   await expect(page.getByRole("img", { name: "인증 앱 등록용 QR 코드" })).toBeVisible();
   const grouped = (await page.getByTestId("manual-key").textContent()) ?? "";
   const secret = grouped.replace(/\s+/g, "");
@@ -115,11 +157,13 @@ test("초대된 교사: 임시 비밀번호 → 새 비밀번호·인증 앱 등
   await page.getByRole("button", { name: "설정 완료" }).click();
   await expect(loginError(page)).toHaveText("인증 코드를 다시 확인해 주세요.");
 
+  await page.getByLabel("이 기기 기억").check();
   await page.getByLabel(/인증 앱에 표시된/).fill(generateSync({ secret }));
   await page.getByRole("button", { name: "설정 완료" }).click();
   await page.waitForURL(/\/admin$/);
   await expect(page.getByRole("heading", { name: "관리자 홈" })).toBeVisible();
   expect((await context.cookies()).map((c) => c.name)).toContain(SESSION);
+  expect((await context.cookies()).map((c) => c.name)).toContain(TRUST);
   expect((await pageFetch(page, "/api/admin/me")).status).toBe(200);
 
   // TOTP 비밀과 URI는 브라우저 저장소에 남지 않고, 외부 주소로 나간 요청도 없다

@@ -29,6 +29,8 @@ export function TeacherLoginForm() {
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
   const [otpauthUri, setOtpauthUri] = useState<string | null>(null);
+  // "이 기기 기억"(ADR 0017): 기본 해제. 켠 로그인에서만 서버가 이 기기에 신뢰 표시를 준다.
+  const [trustDevice, setTrustDevice] = useState(false);
   const hydrated = useHydrated();
   const formRef = useRef<HTMLFormElement>(null);
   const tempPassword = useRef(""); // 첫 로그인: "임시 비밀번호와 달라야 한다"를 화면에서 먼저 확인하려고 이 컴포넌트 안에서만 쓴다
@@ -98,7 +100,7 @@ export function TeacherLoginForm() {
     }
     setError(null);
     setPending(true);
-    const result = await postJson("/api/auth/teacher/totp", { code });
+    const result = await postJson("/api/auth/teacher/totp", { code, trustDevice });
     if (!result.ok) {
       if (sessionLost(result)) toPassword(totpFailureMessage(result));
       else setError(totpFailureMessage(result));
@@ -121,7 +123,7 @@ export function TeacherLoginForm() {
     if (code.length !== TOTP_LENGTH) return setError(`인증 앱의 ${TOTP_LENGTH}자리 숫자를 입력해 주세요.`);
     setError(null);
     setPending(true);
-    const result = await postJson("/api/auth/teacher/setup/finish", { newPassword, code });
+    const result = await postJson("/api/auth/teacher/setup/finish", { newPassword, code, trustDevice });
     if (!result.ok) {
       if (result.status === 409) {
         // 등록 정보가 바뀌었다(다른 탭에서 설정을 다시 시작했다 등). 새 QR을 받아 다시 등록하게 한다.
@@ -173,6 +175,7 @@ export function TeacherLoginForm() {
   if (step === "totp") {
     return (
       <form ref={formRef} method="post" onSubmit={submitTotp} noValidate className="flex flex-col gap-5">
+        <TrustDeviceField id="trust-device" checked={trustDevice} onChange={setTrustDevice} />
         <div className="flex flex-col gap-2">
           <label htmlFor="totp" className="font-semibold">
             인증 코드 ({TOTP_LENGTH}자리)
@@ -231,6 +234,7 @@ export function TeacherLoginForm() {
 
       <fieldset className="flex flex-col gap-3">
         <legend className="mb-1 font-semibold">3. 인증 코드 확인</legend>
+        <TrustDeviceField id="setup-trust-device" checked={trustDevice} onChange={setTrustDevice} />
         <div className="flex flex-col gap-2">
           <label htmlFor="setup-totp">인증 앱에 표시된 {TOTP_LENGTH}자리 숫자</label>
           <TotpInput id="setup-totp" describedBy="login-error" invalid={error !== null} />
@@ -242,6 +246,21 @@ export function TeacherLoginForm() {
         {pending ? "확인하는 중" : "설정 완료"}
       </button>
     </form>
+  );
+}
+
+// 학생 로그인의 "이 기기 기억"과 같은 모양: 코드 입력란 위에서 먼저 고르게 한다.
+function TrustDeviceField({ id, checked, onChange }: { id: string; checked: boolean; onChange: (value: boolean) => void }) {
+  return (
+    <div className="flex flex-col gap-1">
+      <label htmlFor={id} className="flex min-h-touch items-center gap-3">
+        <input id={id} type="checkbox" checked={checked} onChange={(event) => onChange(event.target.checked)} aria-describedby={`${id}-help`} className="size-6 shrink-0 accent-accent" />
+        이 기기 기억
+      </label>
+      <p id={`${id}-help`} className={HINT}>
+        개인 기기에서만 선택하세요. 학교 공용 PC에서는 선택하지 마세요. 코드를 입력하기 전에 골라 주세요.
+      </p>
+    </div>
   );
 }
 
