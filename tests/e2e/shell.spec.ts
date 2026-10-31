@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Page } from "./support/diag"; // diag(#24)
 import { createStudent } from "./support/fixtures";
 
 // 공통 레이아웃 껍데기(이슈 #8): 접이식 사이드바 240/64px, 상태 기억, 767px 이하 햄버거 서랍.
