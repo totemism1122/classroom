@@ -4,6 +4,7 @@ import { Copy, KeyRound, Power, UserPlus } from "lucide-react";
 import { useCallback, useState } from "react";
 import { getJson, postEmpty, postJson } from "@/lib/api-client";
 import { formatSeoulDateTime } from "@/lib/format";
+import { useHydrated } from "@/lib/use-hydrated";
 import { useClearOnRestore, useLeaveGuard } from "@/lib/use-leave-guard";
 import { ConfirmDialog } from "./confirm-dialog";
 import { PanelMessage, type PanelMessageValue } from "./panel-message";
@@ -40,6 +41,7 @@ export function TeachersPanel({ initialTeachers, selfId }: Props) {
   const [issued, setIssued] = useState<Issued | null>(null);
   const [pending, setPending] = useState<Pending>(null);
   const [busy, setBusy] = useState(false);
+  const hydrated = useHydrated(); // 초대 폼은 하이드레이션이 끝나야 입력·제출할 수 있다(이슈 #24)
   const [message, setMessage] = useState<PanelMessageValue>(null);
   useLeaveGuard(issued ? LEAVE_MESSAGE : null);
   // 뒤로 가기 캐시에서 되살아나면 메모리의 임시 비밀번호도 비운다
@@ -132,14 +134,16 @@ export function TeachersPanel({ initialTeachers, selfId }: Props) {
           동료 교사 초대
         </h2>
         <form onSubmit={invite} className="mt-3 flex flex-wrap items-end gap-3">
-          <label className="flex flex-col gap-1">
-            <span className={LABEL}>이메일</span>
-            <input type="email" required value={email} onChange={(event) => setEmail(event.target.value)} className={`${INPUT} w-72`} />
-          </label>
-          <button type="submit" disabled={busy} className={BTN_PRIMARY}>
-            <UserPlus aria-hidden className="size-5" />
-            초대
-          </button>
+          <fieldset disabled={!hydrated} className="contents">
+            <label className="flex flex-col gap-1">
+              <span className={LABEL}>이메일</span>
+              <input type="email" required value={email} onChange={(event) => setEmail(event.target.value)} className={`${INPUT} w-72`} />
+            </label>
+            <button type="submit" disabled={busy} className={BTN_PRIMARY}>
+              <UserPlus aria-hidden className="size-5" />
+              초대
+            </button>
+          </fieldset>
         </form>
       </section>
 

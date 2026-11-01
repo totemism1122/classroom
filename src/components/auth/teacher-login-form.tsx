@@ -2,11 +2,12 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState } from "react";
 import { QrCode } from "@/components/auth/qr-code";
 import { postJson, type ApiFailure } from "@/lib/api-client";
 import { setupFailureMessage, teacherPasswordFailureMessage, totpFailureMessage } from "@/lib/auth-messages";
 import { TOTP_LENGTH, formatTotpInput } from "@/lib/code-input";
+import { useHydrated } from "@/lib/use-hydrated";
 import { groupSecret, secretFromOtpauthUri } from "@/lib/otpauth";
 
 // 교사 로그인 (이슈 #8, ADR 0014): 이메일·비밀번호 → TOTP 6자리. 초대받은 교사의 첫 로그인(next: "setup")이면
@@ -18,10 +19,6 @@ const INPUT = "min-h-touch w-full rounded border border-line-strong bg-bg px-3";
 const PRIMARY = "min-h-touch w-full rounded bg-accent px-4 font-semibold text-white hover:bg-accent-hover disabled:bg-fg-muted";
 
 type Step = "password" | "totp" | "setup";
-
-const subscribeNothing = () => () => {};
-/** 서버 렌더와 하이드레이션 직전에는 false, 하이드레이션이 끝난 뒤에는 true. */
-const useHydrated = () => useSyncExternalStore(subscribeNothing, () => true, () => false);
 
 export function TeacherLoginForm() {
   const router = useRouter();

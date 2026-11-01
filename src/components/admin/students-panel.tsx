@@ -4,6 +4,7 @@ import { ArrowRightLeft, KeyRound, Power, PowerOff } from "lucide-react";
 import { useCallback, useMemo, useState } from "react";
 import { getJson, patchJson, postEmpty, postJson } from "@/lib/api-client";
 import { courseLabel, formatSeoulDateTime } from "@/lib/format";
+import { useHydrated } from "@/lib/use-hydrated";
 import { useClearOnRestore, useLeaveGuard } from "@/lib/use-leave-guard";
 import { GuardedLink } from "@/components/shell/guarded-link";
 import type { RosterResult } from "@/modules/courses/roster";
@@ -34,6 +35,7 @@ export function StudentsPanel({ course, initialStudents, targets }: Props) {
   const [message, setMessage] = useState<PanelMessageValue>(null);
   const [slotCount, setSlotCount] = useState("25");
   const [busy, setBusy] = useState(false);
+  const hydrated = useHydrated(); // 인원 수 폼은 하이드레이션이 끝나야 입력·제출할 수 있다(이슈 #24)
   const [pending, setPending] = useState<Pending>(null);
   const [moveTarget, setMoveTarget] = useState("");
 
@@ -163,22 +165,24 @@ export function StudentsPanel({ course, initialStudents, targets }: Props) {
             </h2>
             <p className="mt-1 text-fg-muted">출석부가 나오기 전에 1번부터 N번까지 코드를 먼저 발급합니다. 이미 있는 번호는 그대로 둡니다.</p>
             <form onSubmit={issueSlots} className="mt-3 flex flex-wrap items-end gap-2">
-              <label className="flex flex-col gap-1">
-                <span className={LABEL}>인원 수</span>
-                <input
-                  type="number"
-                  inputMode="numeric"
-                  min={1}
-                  max={99}
-                  value={slotCount}
-                  disabled={readOnly || busy}
-                  onChange={(event) => setSlotCount(event.target.value)}
-                  className={`${INPUT} w-28`}
-                />
-              </label>
-              <button type="submit" disabled={readOnly || busy} className={BTN_PRIMARY}>
-                코드 발급
-              </button>
+              <fieldset disabled={!hydrated} className="contents">
+                <label className="flex flex-col gap-1">
+                  <span className={LABEL}>인원 수</span>
+                  <input
+                    type="number"
+                    inputMode="numeric"
+                    min={1}
+                    max={99}
+                    value={slotCount}
+                    disabled={readOnly || busy}
+                    onChange={(event) => setSlotCount(event.target.value)}
+                    className={`${INPUT} w-28`}
+                  />
+                </label>
+                <button type="submit" disabled={readOnly || busy} className={BTN_PRIMARY}>
+                  코드 발급
+                </button>
+              </fieldset>
             </form>
           </section>
 

@@ -17,7 +17,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { usePathname, useRouter } from "next/navigation";
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { postJson } from "@/lib/api-client";
 import { confirmLeave } from "@/lib/leave-guard";
 import { GuardedLink } from "./guarded-link";
@@ -118,7 +118,8 @@ export function AppShell({ title, nav, account, logoutTo, children }: Props) {
     wasOpen.current = drawerOpen;
   }, [drawerOpen]);
 
-  useEffect(() => {
+  // 커밋 단계(useLayoutEffect)에서 등록한다. useEffect로 두면 사이드바가 화면에 붙은 뒤 25~130ms 동안 [ 가 무시된다(이슈 #24).
+  useLayoutEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") setDrawerOpen(false);
       // 키보드로 접기·펼치기: [ (768px 이상에서만. 입력 중에는 글자로 쓴다)
