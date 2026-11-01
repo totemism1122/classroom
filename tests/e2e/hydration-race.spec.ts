@@ -1,7 +1,8 @@
 import { expect, test, type Page } from "@playwright/test";
+import { courseLabel } from "@/lib/format";
 import { loginAsTeacher } from "./support/admin";
 import { createTestDb } from "../db/helpers";
-import { createCourseFor, createStudent, createTeacherAccount, ensureSchoolYear } from "./support/fixtures";
+import { addStudentsTo, createCourseFor, createStudent, createTeacherAccount, ensureSchoolYear } from "./support/fixtures";
 
 // 이슈 #24 회귀 시험: hydration(React가 서버 렌더 DOM에 이벤트 처리를 붙이는 일)이 끝나기 전의 상호작용이 입력 유실로 이어지지 않는다.
 // 자연 발생을 기다리지 않고 JS 청크 응답을 붙잡거나(게이트) 렌더 직후 이벤트를 보내 그 순간을 결정적으로 만든다.
@@ -11,6 +12,8 @@ import { createCourseFor, createStudent, createTeacherAccount, ensureSchoolYear 
 //  2) 관리 폼의 제어 입력: hydration 전에 채운 값은 React state에 반영되지 않는다(기본값으로 제출되거나 필수 검증에 걸린다).
 //  3) 관리 폼의 제출: hydration 전에 누르면 브라우저 기본 동작(GET 이동)이 되어 화면 상태가 초기화된다.
 // 2)·3)은 hydration 전에 폼 입력·버튼을 잠가(useHydrated + fieldset disabled) 막는다.
+//  4) 서버 렌더된 type="button" onClick 버튼(이슈 #42): hydration 전에 누르면 React 처리기가 없어 클릭이 조용히 사라진다.
+//     fieldset 밖의 이런 버튼은 disabled={... || !hydrated}로 잠근다.
 
 test.describe.configure({ timeout: 120_000 });
 
@@ -257,4 +260,179 @@ test("동료 교사 초대 폼은 JS가 오기 전에는 잠겨 있고, JS가 �
   const form = page.getByRole("region", { name: "동료 교사 초대" });
   await expect(form.getByLabel("이메일")).toBeEnabled();
   await expect(form.getByRole("button", { name: "초대" })).toBeEnabled();
+});
+
+// ───────── 서버 렌더 onClick 버튼 (이슈 #42) ─────────
+// 막는 것: 서버가 그려 둔 type="button" onClick 버튼을 hydration 전에 누르면 React 처리기가 없어 클릭이 사라진다(대화상자가 안 열린다 등).
+// 화면마다 JS 청크를 붙잡은 채 대상 버튼이 모두 잠겼는지 보고, 게이트를 풀면 기존 흐름이 동작하는지 본다.
+const uniqueSubject = () => `재현${crypto.randomUUID().slice(0, 6)}`;
+
+test("강좌 목록의 행 버튼은 JS가 오기 전에는 잠겨 있고, JS가 오면 편집 폼과 확인 대화상자가 열린다", async ({ page }) => {
+  const owner = await createTeacherAccount("active", "owner");
+  const writable = await createCourseFor(owner.id, await ensureSchoolYear(2093), { subject: uniqueSubject() });
+  const rememberCourse = await createCourseFor(owner.id, await ensureSchoolYear(2091, true), { subject: uniqueSubject(), rememberEnabled: true });
+  await loginAsTeacher(page, owner);
+  const editButton = page.getByRole("button", { name: `${courseLabel(writable)} 수정`, exact: true });
+  const yearButton = page.getByRole("button", { name: "2093학년도 읽기 전용으로 바꾸기", exact: true });
+  const rememberButton = page.getByRole("button", { name: `${courseLabel(rememberCourse)} 자동 로그인 끄기`, exact: true });
+
+  const release = await holdScripts(page);
+  try {
+    await page.goto("/admin/courses", { waitUntil: "domcontentloaded" });
+    await expect(editButton).toBeDisabled();
+    await expect(yearButton).toBeDisabled();
+    await expect(rememberButton).toBeDisabled();
+  } finally {
+    release();
+  }
+
+  await editButton.click();
+  const form = page.getByRole("form", { name: `${courseLabel(writable)} 수정` });
+  await expect(form).toBeVisible();
+  await form.getByRole("button", { name: "취소" }).click();
+
+  const dialog = page.getByRole("dialog");
+  await yearButton.click();
+  await expect(dialog.getByRole("heading", { name: "2093학년도를 읽기 전용으로 바꿀까요?" })).toBeVisible();
+  await dialog.getByRole("button", { name: "취소" }).click();
+  await expect(dialog).toBeHidden();
+
+  await rememberButton.click();
+  await expect(dialog.getByRole("heading", { name: `${courseLabel(rememberCourse)}의 자동 로그인을 끌까요?` })).toBeVisible();
+  await dialog.getByRole("button", { name: "취소" }).click();
+  await expect(dialog).toBeHidden();
+});
+
+test("명단의 행 버튼과 로그인 잠금 카드의 다시 확인은 JS가 오기 전에는 잠겨 있고, JS가 오면 동작한다", async ({ page }) => {
+  const teacher = await createTeacherAccount("active");
+  const yearId = await ensureSchoolYear(2093);
+  const course = await createCourseFor(teacher.id, yearId, { subject: uniqueSubject() });
+  await createCourseFor(teacher.id, yearId, { subject: course.subject, classNo: 2 }); // 이동 대상이 있어야 이동 버튼이 켜진다
+  await addStudentsTo(course.id, [1, 2]);
+  const db = createTestDb();
+  try {
+    await db.student.updateMany({ where: { courseId: course.id, number: 2 }, data: { status: "inactive" } });
+  } finally {
+    await db.$disconnect();
+  }
+  await loginAsTeacher(page, teacher);
+  let lockChecks = 0;
+  page.on("request", (request) => {
+    if (request.method() === "GET" && request.url().endsWith(`/api/admin/courses/${course.id}/login-lock`)) lockChecks++;
+  });
+  const reissue = page.getByRole("button", { name: "1번 재발급", exact: true });
+  const move = page.getByRole("button", { name: "1번 강좌 이동", exact: true });
+  const deactivate = page.getByRole("button", { name: "1번 비활성화", exact: true });
+  const activate = page.getByRole("button", { name: "2번 활성화", exact: true });
+  const recheck = page.getByRole("button", { name: "다시 확인" });
+
+  const release = await holdScripts(page);
+  try {
+    await page.goto(`/admin/courses/${course.id}/students`, { waitUntil: "domcontentloaded" });
+    for (const button of [reissue, move, deactivate, activate, recheck]) await expect(button).toBeDisabled();
+  } finally {
+    release();
+  }
+
+  const dialog = page.getByRole("dialog");
+  for (const [button, title] of [
+    [reissue, "1번 코드를 재발급할까요?"],
+    [move, "1번을 다른 강좌로 옮길까요?"],
+    [deactivate, "1번을 비활성화할까요?"],
+  ] as const) {
+    await button.click();
+    await expect(dialog.getByRole("heading", { name: title })).toBeVisible();
+    await dialog.getByRole("button", { name: "취소" }).click();
+    await expect(dialog).toBeHidden();
+  }
+
+  await activate.click();
+  await expect(page.getByTestId("panel-message")).toHaveText("2번을 다시 활성화했습니다.");
+
+  await expect(page.getByTestId("lock-status")).not.toHaveText("확인하는 중입니다."); // 마운트 때 한 번 확인한다
+  expect(lockChecks).toBe(1);
+  await recheck.click();
+  await expect.poll(() => lockChecks).toBe(2);
+});
+
+test("교사 목록의 행 버튼은 JS가 오기 전에는 잠겨 있고, JS가 오면 확인 대화상자가 열린다", async ({ page }) => {
+  const other = await createTeacherAccount("active");
+  await loginAsTeacher(page, await createTeacherAccount("active", "owner"));
+  const reset = page.getByRole("button", { name: `${other.email} 임시 비밀번호 재발급`, exact: true });
+  const disable = page.getByRole("button", { name: `${other.email} 비활성화`, exact: true });
+
+  const release = await holdScripts(page);
+  try {
+    await page.goto("/admin/teachers", { waitUntil: "domcontentloaded" });
+    await expect(reset).toBeDisabled();
+    await expect(disable).toBeDisabled();
+  } finally {
+    release();
+  }
+
+  const dialog = page.getByRole("dialog");
+  for (const [button, title] of [
+    [reset, "임시 비밀번호를 다시 발급할까요?"],
+    [disable, "교사 계정을 비활성화할까요?"],
+  ] as const) {
+    await button.click();
+    await expect(dialog.getByRole("heading", { name: title })).toBeVisible();
+    await dialog.getByRole("button", { name: "취소" }).click();
+    await expect(dialog).toBeHidden();
+  }
+});
+
+test("학생 화면의 셸 버튼과 로그인 안내 버튼은 JS가 오기 전에는 잠겨 있고, JS가 오면 동작한다", async ({ page }, testInfo) => {
+  const student = await createStudent();
+  await page.goto("/login");
+  await page.getByLabel("개별 코드").fill(student.code);
+  await page.waitForURL(/\/courses\//);
+  const sidebar = page.locator("#app-sidebar");
+  // 서버 렌더에서는 폭을 몰라 "펼치기"로 그려지고 hydration 뒤 "접기"로 바뀐다
+  const collapse = page.getByRole("button", { name: /^사이드바 (접기|펼치기)$/ });
+  const logout = page.getByRole("button", { name: "로그아웃" });
+  const menu = page.getByRole("button", { name: "메뉴", exact: true, includeHidden: true }); // 768px 이상에서는 감춰진 햄버거
+  const notMe = page.getByRole("button", { name: "내가 아니에요" });
+  const confirm = page.getByRole("button", { name: "맞아요" });
+
+  const release = await holdScripts(page);
+  try {
+    await page.goto(`/courses/${student.courseId}?notice=signed-in`, { waitUntil: "domcontentloaded" });
+    for (const button of [collapse, logout, menu, notMe, confirm]) await expect(button).toBeDisabled();
+  } finally {
+    release();
+  }
+
+  await collapse.click();
+  await expect(sidebar).toHaveCSS("width", "64px");
+
+  await confirm.click();
+  await expect(page.getByRole("region", { name: "안내" })).toBeHidden();
+
+  const viewport = testInfo.project.use.viewport!;
+  await page.setViewportSize({ width: 600, height: 800 });
+  await menu.click();
+  await expect(menu).toHaveAttribute("aria-expanded", "true");
+  await page.keyboard.press("Escape");
+  await expect(menu).toHaveAttribute("aria-expanded", "false");
+  await page.setViewportSize(viewport);
+
+  await logout.click();
+  await page.waitForURL(/\/login/);
+});
+
+test("학생 로그인 화면의 다른 학생으로 로그인은 JS가 오기 전에는 잠겨 있고, JS가 오면 이 기기의 로그인을 폐기한다", async ({ page }) => {
+  const switchStudent = page.getByRole("button", { name: "다른 학생으로 로그인" });
+  const release = await holdScripts(page);
+  try {
+    await page.goto("/login", { waitUntil: "domcontentloaded" });
+    await expect(switchStudent).toBeDisabled();
+  } finally {
+    release();
+  }
+
+  const loggedOut = page.waitForResponse((response) => response.url().endsWith("/api/auth/logout"));
+  await switchStudent.click();
+  expect((await loggedOut).ok()).toBe(true);
+  await expect(page.getByLabel("개별 코드")).toBeVisible();
 });
