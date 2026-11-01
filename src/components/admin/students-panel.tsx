@@ -217,13 +217,13 @@ export function StudentsPanel({ course, initialStudents, targets }: Props) {
                   <td className={TD}>{formatSeoulDateTime(student.codeIssuedAt)}</td>
                   <td className={TD}>
                     <div className="flex flex-wrap gap-2">
-                      <button type="button" disabled={busy} onClick={() => setPending({ kind: "reissue", student })} className={BTN} aria-label={`${student.number}번 재발급`}>
+                      <button type="button" disabled={busy || !hydrated} onClick={() => setPending({ kind: "reissue", student })} className={BTN} aria-label={`${student.number}번 재발급`}>
                         <KeyRound aria-hidden className="size-5" />
                         재발급
                       </button>
                       <button
                         type="button"
-                        disabled={busy || readOnly || targets.length === 0}
+                        disabled={busy || readOnly || targets.length === 0 || !hydrated}
                         title={targets.length === 0 ? "옮길 수 있는 다른 내 강좌가 없습니다" : undefined}
                         onClick={() => {
                           setMoveTarget(targets[0]?.id ?? "");
@@ -236,12 +236,12 @@ export function StudentsPanel({ course, initialStudents, targets }: Props) {
                         이동
                       </button>
                       {student.status === "active" ? (
-                        <button type="button" disabled={busy} onClick={() => setPending({ kind: "deactivate", student })} className={BTN} aria-label={`${student.number}번 비활성화`}>
+                        <button type="button" disabled={busy || !hydrated} onClick={() => setPending({ kind: "deactivate", student })} className={BTN} aria-label={`${student.number}번 비활성화`}>
                           <PowerOff aria-hidden className="size-5" />
                           비활성화
                         </button>
                       ) : (
-                        <button type="button" disabled={busy || readOnly} onClick={() => void activate(student)} className={BTN} aria-label={`${student.number}번 활성화`}>
+                        <button type="button" disabled={busy || readOnly || !hydrated} onClick={() => void activate(student)} className={BTN} aria-label={`${student.number}번 활성화`}>
                           <Power aria-hidden className="size-5" />
                           활성화
                         </button>

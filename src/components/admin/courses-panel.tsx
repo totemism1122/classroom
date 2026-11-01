@@ -178,7 +178,7 @@ export function CoursesPanel({ initialCourses, initialYears, isOwner }: Props) {
               {isOwner && (
                 <button
                   type="button"
-                  disabled={busy}
+                  disabled={busy || !hydrated}
                   onClick={() => setReadOnlyChange({ year, readOnly: !year.readOnly })}
                   className={BTN}
                   aria-label={year.readOnly ? `${year.year}학년도 읽기 전용 풀기` : `${year.year}학년도 읽기 전용으로 바꾸기`}
@@ -249,7 +249,7 @@ export function CoursesPanel({ initialCourses, initialYears, isOwner }: Props) {
                             </Link>
                             <button
                               type="button"
-                              disabled={busy || year.readOnly}
+                              disabled={busy || year.readOnly || !hydrated}
                               title={year.readOnly ? "읽기 전용 학년도라 고칠 수 없습니다" : undefined}
                               onClick={() =>
                                 setEdit({ id: course.id, subject: course.subject, grade: String(course.grade), classNo: String(course.classNo), rememberEnabled: course.rememberEnabled })
@@ -261,7 +261,7 @@ export function CoursesPanel({ initialCourses, initialYears, isOwner }: Props) {
                               수정
                             </button>
                             {year.readOnly && course.rememberEnabled && (
-                              <button type="button" disabled={busy} onClick={() => setRememberOff(course)} className={BTN} aria-label={`${courseLabel(course)} 자동 로그인 끄기`}>
+                              <button type="button" disabled={busy || !hydrated} onClick={() => setRememberOff(course)} className={BTN} aria-label={`${courseLabel(course)} 자동 로그인 끄기`}>
                                 <Lock aria-hidden className="size-5" />
                                 자동 로그인 끄기
                               </button>

@@ -19,6 +19,7 @@ import {
 import { usePathname, useRouter } from "next/navigation";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { postJson } from "@/lib/api-client";
+import { useHydrated } from "@/lib/use-hydrated";
 import { confirmLeave } from "@/lib/leave-guard";
 import { GuardedLink } from "./guarded-link";
 import { readSidebarPref, subscribeSidebarPref, writeSidebarPref } from "@/lib/sidebar-state";
@@ -87,6 +88,7 @@ export function AppShell({ title, nav, account, logoutTo, children }: Props) {
   const [animate, setAnimate] = useState(false);
   const [logoutPending, setLogoutPending] = useState(false);
   const [logoutError, setLogoutError] = useState(false);
+  const hydrated = useHydrated(); // 서버 렌더된 접기·메뉴·로그아웃 버튼은 하이드레이션이 끝나야 누를 수 있다(이슈 #42)
   const hamburgerRef = useRef<HTMLButtonElement>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
   const wasOpen = useRef(false);
@@ -189,6 +191,7 @@ export function AppShell({ title, nav, account, logoutTo, children }: Props) {
               setAnimate(true);
               toggleSidebar();
             }}
+            disabled={!hydrated}
             aria-controls="app-sidebar"
             aria-expanded={expanded}
             aria-label={expanded ? "사이드바 접기" : "사이드바 펼치기"}
@@ -250,7 +253,7 @@ export function AppShell({ title, nav, account, logoutTo, children }: Props) {
           <button
             type="button"
             onClick={logout}
-            disabled={logoutPending}
+            disabled={logoutPending || !hydrated}
             title="로그아웃"
             className={`flex min-h-touch w-full items-center gap-3 rounded border-l-4 border-transparent px-3 text-fg hover:bg-accent-soft disabled:text-fg-muted ${railCenter}`}
           >
@@ -272,6 +275,7 @@ export function AppShell({ title, nav, account, logoutTo, children }: Props) {
               setAnimate(true);
               setDrawerOpen(true);
             }}
+            disabled={!hydrated}
             aria-controls="app-sidebar"
             aria-expanded={drawerOpen}
             className="-ml-3 inline-flex min-h-touch items-center gap-2 rounded px-3 text-fg hover:bg-accent-soft md:hidden"

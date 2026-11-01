@@ -4,6 +4,7 @@ import { Info } from "lucide-react";
 import { usePathname, useRouter } from "next/navigation";
 import { useState } from "react";
 import { postJson } from "@/lib/api-client";
+import { useHydrated } from "@/lib/use-hydrated";
 import type { NoticeKind } from "@/lib/notice-kinds";
 
 // 로그인 직후 강좌 홈 위에 한 번 보여 주는 안내(종류는 src/lib/notice-kinds.ts). 자동 로그인·이미 로그인된 기기에는 "내가 아니에요"를 둔다(ADR 0013).
@@ -20,6 +21,7 @@ export function LoginNotice({ kind, studentNumber }: { kind: NoticeKind; student
   const [visible, setVisible] = useState(true);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState(false);
+  const hydrated = useHydrated(); // 서버 렌더된 버튼은 하이드레이션이 끝나야 누를 수 있다(이슈 #42)
 
   if (!visible) return null;
 
@@ -56,13 +58,13 @@ export function LoginNotice({ kind, studentNumber }: { kind: NoticeKind; student
           <button
             type="button"
             onClick={notMe}
-            disabled={pending}
+            disabled={pending || !hydrated}
             className="min-h-touch rounded border border-accent bg-bg px-4 font-semibold text-accent hover:bg-accent-soft disabled:text-fg-muted"
           >
             내가 아니에요
           </button>
         )}
-        <button type="button" onClick={dismiss} className="min-h-touch rounded px-4 text-fg hover:bg-bg">
+        <button type="button" onClick={dismiss} disabled={!hydrated} className="min-h-touch rounded px-4 text-fg hover:bg-bg disabled:text-fg-muted">
           {kind === "remember-off" ? "확인" : "맞아요"}
         </button>
       </div>

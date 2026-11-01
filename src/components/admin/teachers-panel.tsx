@@ -171,11 +171,11 @@ export function TeachersPanel({ initialTeachers, selfId }: Props) {
                     <span className="text-fg-muted">-</span>
                   ) : (
                     <div className="flex flex-wrap gap-2">
-                      <button type="button" disabled={busy} onClick={() => setPending({ kind: "reset", teacher })} className={BTN} aria-label={`${teacher.email} 임시 비밀번호 재발급`}>
+                      <button type="button" disabled={busy || !hydrated} onClick={() => setPending({ kind: "reset", teacher })} className={BTN} aria-label={`${teacher.email} 임시 비밀번호 재발급`}>
                         <KeyRound aria-hidden className="size-5" />
                         임시 비밀번호 재발급
                       </button>
-                      <button type="button" disabled={busy} onClick={() => setPending({ kind: "disable", teacher })} className={BTN} aria-label={`${teacher.email} 비활성화`}>
+                      <button type="button" disabled={busy || !hydrated} onClick={() => setPending({ kind: "disable", teacher })} className={BTN} aria-label={`${teacher.email} 비활성화`}>
                         <Power aria-hidden className="size-5" />
                         비활성화
                       </button>
