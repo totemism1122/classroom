@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { postJson, type ApiResult } from "@/lib/api-client";
+import { useHydrated } from "@/lib/use-hydrated";
 import { studentLoginFailureMessage } from "@/lib/auth-messages";
 import { CODE_LENGTH } from "@/modules/auth/code-format";
 import { codeEntryProblem, formatCodeInput, nextAutoSubmit } from "@/lib/code-input";
@@ -20,6 +21,7 @@ export function StudentLoginForm() {
   const [remember, setRemember] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
+  const hydrated = useHydrated(); // 서버 렌더된 "다른 학생으로 로그인" 버튼은 하이드레이션이 끝나야 누를 수 있다(이슈 #42)
   const inputRef = useRef<HTMLInputElement>(null);
   const started = useRef(false);
   const cancelled = useRef(false);
@@ -121,7 +123,7 @@ export function StudentLoginForm() {
         <p role="alert" className={error ? "font-semibold text-danger" : "sr-only"}>
           {error ?? ""}
         </p>
-        <SwitchButton onClick={switchStudent} disabled={pending} />
+        <SwitchButton onClick={switchStudent} disabled={pending || !hydrated} />
       </div>
     );
   }
@@ -182,7 +184,7 @@ export function StudentLoginForm() {
       </button>
 
       <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line pt-3">
-        <SwitchButton onClick={switchStudent} disabled={pending} />
+        <SwitchButton onClick={switchStudent} disabled={pending || !hydrated} />
         <Link href="/admin/login" className="inline-flex min-h-touch items-center px-2 text-head font-normal text-fg-muted underline">
           교사 로그인
         </Link>

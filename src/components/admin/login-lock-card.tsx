@@ -3,6 +3,7 @@
 import { LockOpen, RefreshCw } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { getJson, postEmpty } from "@/lib/api-client";
+import { useHydrated } from "@/lib/use-hydrated";
 import { ConfirmDialog } from "./confirm-dialog";
 import { BTN, BTN_PRIMARY, CARD } from "./ui";
 
@@ -18,6 +19,7 @@ export function LoginLockCard({ courseId }: { courseId: string }) {
   const [confirming, setConfirming] = useState(false);
   const [pending, setPending] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
+  const hydrated = useHydrated(); // 서버 렌더된 버튼은 하이드레이션이 끝나야 누를 수 있다(이슈 #42)
 
   const refresh = useCallback(async () => {
     const result = await getJson<{ ip: { locked: boolean; retryAfterSeconds: number | null } }>(base);
@@ -64,7 +66,7 @@ export function LoginLockCard({ courseId }: { courseId: string }) {
         {typeof state === "object" && state !== null && (locked ? `선생님이 지금 접속한 네트워크는 잠겨 있습니다 (약 ${minutes}분 남음)` : "선생님이 지금 접속한 네트워크는 잠겨 있지 않습니다.")}
       </p>
       <div className="mt-3 flex flex-wrap gap-2">
-        <button type="button" onClick={() => void refresh()} className={BTN}>
+        <button type="button" onClick={() => void refresh()} disabled={!hydrated} className={BTN}>
           <RefreshCw aria-hidden className="size-5" />
           다시 확인
         </button>
