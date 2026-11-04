@@ -79,6 +79,8 @@ export type RouteCall = {
   ip?: string;
   /** 추가 헤더 */
   headers?: Record<string, string>;
+  /** 본문도 Content-Type도 없는 POST. 브라우저의 postEmpty(src/lib/api-client.ts)와 같다(잠금 해제 등). */
+  empty?: boolean;
 };
 
 /**
@@ -88,7 +90,7 @@ export type RouteCall = {
 export function routeCaller(setToken: (token: string | undefined) => void) {
   return async function call(handler: RouteHandler, method: string, path: string, opts: RouteCall = {}): Promise<Response> {
     setToken(opts.as);
-    const hasBody = method !== "GET" && method !== "DELETE";
+    const hasBody = method !== "GET" && method !== "DELETE" && !opts.empty;
     const headers = authHeaders({
       session: opts.as,
       origin: opts.origin,

@@ -35,6 +35,11 @@ async function readLayout(client: PrismaClient): Promise<Layout> {
 
 const layoutOf = (client: PrismaClient) => (layout ??= readLayout(client));
 
+/** 마이그레이션 표를 뺀 public 스키마의 앱 표 전부(DB에서 읽는다). 격리 헬퍼의 DB 스냅샷이 쓴다. */
+export async function listAppTables(client: PrismaClient = db): Promise<string[]> {
+  return (await layoutOf(client)).tables;
+}
+
 /**
  * 앱 표 전체를 TRUNCATE … CASCADE로 비운다. 파일 시작(beforeAll)에서 한 번 부른다.
  * 호출 한 번에 0.1초쯤 걸리므로(Windows 임시 PG 실측: 표 9개 약 130ms) 시험마다 부르지 않는다. 시험마다는 resetRows·resetRuntime을 쓴다.
@@ -50,10 +55,15 @@ export async function resetRows(client: PrismaClient = db): Promise<void> {
   for (const name of deleteOrder) await client.$executeRawUnsafe(`DELETE FROM "${name}"`);
 }
 
-// 로그인·세션이 쌓는 표. 월드(교사·강좌·학생)는 그대로 두고 시험 사이에 비울 때 쓴다. 다른 표가 이 표들을 참조하지 않는다.
-const RUNTIME_TABLES = ["audit_log", "login_attempts", "notifications", "remember_tokens", "sessions"];
+// 월드: 파일 시작에서 한 번 만들어 시험 사이에 남기는 표(교사·학년도·강좌·학생). resetRuntime은 이 표들을 뺀 나머지 전부를 지운다.
+// 그래서 로그인 시도·감사·세션 같은 표는 물론 앞으로 생기는 열람 기록 등도 목록 없이 시험 사이에 비워진다.
+// 반대로 월드처럼 파일 시작에 만들어 두고 시험 사이에 남겨야 하는 새 표(공유 템플릿 등)는 여기에 더해야 한다.
+const WORLD_TABLES = new Set(["teachers", "school_years", "courses", "students"]);
 
-/** 월드를 유지한 채 시험이 남긴 로그인 시도·감사·알림·세션·remember 토큰만 지운다(시험마다 호출). */
+/** 월드를 유지한 채 시험이 쌓은 행(월드 표를 뺀 나머지 전부)만 지운다. 월드를 유지하는 파일이 시험마다 호출한다. */
 export async function resetRuntime(client: PrismaClient = db): Promise<void> {
-  for (const name of RUNTIME_TABLES) await client.$executeRawUnsafe(`DELETE FROM "${name}"`);
+  const { tables, deleteOrder } = await layoutOf(client);
+  const missing = [...WORLD_TABLES].filter((name) => !tables.includes(name));
+  if (missing.length > 0) throw new Error(`reset.ts의 WORLD_TABLES가 DB에 없는 표를 가리킵니다: ${missing.join(", ")}`);
+  for (const name of deleteOrder.filter((n) => !WORLD_TABLES.has(n))) await client.$executeRawUnsafe(`DELETE FROM "${name}"`);
 }

@@ -619,18 +619,29 @@ describe("교사 간 격리와 가드", () => {
     call(r.handler, r.method, r.path(courseId, studentId), { body: r.body?.(opts.target ?? cB1.id), params: r.params(courseId, studentId), query: r.query, ...opts });
 
   // 표 한 줄을 소유 강좌·학생·이동 대상이 정해진 요청으로 바꾼다. 같은 표를 아래 시험들이 그대로 쓴다.
-  const rowsFor = (courseId: string, studentId: string, target: string): IsolationRoute[] =>
-    routes.map((r) => ({ name: r.name, handler: r.handler, method: r.method, path: r.path(courseId, studentId), params: r.params(courseId, studentId), query: r.query, body: r.body?.(target) }));
+  // target은 요청한 교사(B)가 이동 대상으로 삼는 자기 강좌, ownerTarget은 소유 교사의 양성 대조가 쓰는 자기 강좌다.
+  const rowsFor = (courseId: string, studentId: string, target: string, ownerTarget: string): IsolationRoute[] =>
+    routes.map((r) => ({
+      name: r.name,
+      handler: r.handler,
+      method: r.method,
+      path: r.path(courseId, studentId),
+      params: r.params(courseId, studentId),
+      query: r.query,
+      body: r.body?.(target),
+      ownerBody: r.body?.(ownerTarget),
+    }));
 
   it("교사 B가 교사 A의 강좌·명단·학생에 하는 모든 요청은 403이고 데이터는 그대로다", async () => {
     const [student] = await seedA();
-    await expectOtherTeacherForbidden(rowsFor(cA1.id, student.id, cB1.id), { call, session: sB, teacherId: tB.id });
+    await expectOtherTeacherForbidden(rowsFor(cA1.id, student.id, cB1.id, cA2.id), { call, session: sB, teacherId: tB.id, ownerSession: sA });
   });
 
   it("교사 A도 교사 B의 강좌에는 똑같이 403이다", async () => {
     await slots(cB1.id, 2, sB);
     const [student] = await db.student.findMany({ where: { courseId: cB1.id } });
-    await expectOtherTeacherForbidden(rowsFor(cB1.id, student.id, cA1.id), { call, session: sA, teacherId: tA.id });
+    const cB2 = await makeCourse({ teacher: tB, year, classNo: 2 });
+    await expectOtherTeacherForbidden(rowsFor(cB1.id, student.id, cA1.id, cB2.id), { call, session: sA, teacherId: tA.id, ownerSession: sB });
   });
 
   it("A의 학생을 B의 강좌로 이동하는 것도 403 (B 강좌 경로로 A의 학생을 건드려도 404)", async () => {

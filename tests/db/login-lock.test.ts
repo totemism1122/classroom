@@ -33,6 +33,7 @@ async function call(handler: RouteHandler, method: "GET" | "POST", courseId: str
     ip: ip ?? undefined,
     headers: opts.headers,
     params: { courseId },
+    empty: method === "POST", // 브라우저의 postEmpty와 같다: 본문도 Content-Type도 없다
   });
 }
 
@@ -106,17 +107,16 @@ describe("권한", () => {
       expect((await call(handler, method, "not-a-uuid", { as: sA })).status).toBe(403);
       expect((await call(handler, method, courseA.id, { as: pending })).status).toBe(403);
     }
-    // 교사 B가 교사 A의 강좌로 연 요청은 403이고, 잠금을 풀지 않으며 B의 기록도 남기지 않는다
+    // 교사 B가 교사 A의 강좌로 연 요청은 403이고, 잠금을 풀지 않으며 B의 기록도 남기지 않는다(DB 전체 스냅샷이 같다)
     await lockRow(ipKey(MY_IP));
     const params = { courseId: courseA.id };
     await expectOtherTeacherForbidden(
       [
         { name: "잠금 상태 조회", handler: lockGet, method: "GET", path: lockPath(courseA.id), params },
-        { name: "잠금 해제", handler: lockRelease, method: "POST", path: `${lockPath(courseA.id)}/release`, params },
+        { name: "잠금 해제", handler: lockRelease, method: "POST", path: `${lockPath(courseA.id)}/release`, params, empty: true },
       ],
-      { call: (handler, method, path, opts) => callRoute(handler, method, path, { ip: MY_IP, ...opts }), session: sB, teacherId: tB.id },
+      { call: (handler, method, path, opts) => callRoute(handler, method, path, { ip: MY_IP, ...opts }), session: sB, teacherId: tB.id, ownerSession: sA },
     );
-    expect(await db.loginAttempt.count({ where: { key: ipKey(MY_IP) } })).toBe(1);
   });
 
   it("owner가 아닌 teacher도 자기 강좌에서는 쓸 수 있다", async () => {
