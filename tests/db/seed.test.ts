@@ -6,6 +6,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { PrismaClient } from "@/generated/prisma/client";
 import { hashCode, isWellFormedCode } from "@/modules/auth/code";
 import { createTestDb } from "./helpers";
+import { resetDb } from "./support/reset";
 
 const root = join(import.meta.dirname, "..", "..");
 const TEST_PEPPER = "test-only-pepper-0000000000000000";
@@ -43,18 +44,12 @@ async function counts() {
   return { teachers, years, courses, students };
 }
 
-beforeAll(() => {
+beforeAll(async () => {
   db = createTestDb();
+  await resetDb(db); // 시드는 빈 DB를 전제로 개수를 센다
   workDir = mkdtempSync(join(tmpdir(), "classroom-seed-"));
 });
 afterAll(async () => {
-  // 시드 데이터를 남기지 않는다: 시드 owner가 남으면 owner 0명을 전제로 하는 다른 db 테스트가 실행 순서에 따라 깨진다.
-  const seeded = await db.teacher.findMany({ where: { email: { in: ["teacher@example.test", "teacher2@example.test"] } }, select: { id: true } });
-  const courseIds = (await db.course.findMany({ where: { teacherId: { in: seeded.map((t) => t.id) } }, select: { id: true } })).map((c) => c.id);
-  await db.student.deleteMany({ where: { courseId: { in: courseIds } } });
-  await db.course.deleteMany({ where: { id: { in: courseIds } } });
-  await db.schoolYear.deleteMany({ where: { year: 2027, courses: { none: {} } } });
-  await db.teacher.deleteMany({ where: { id: { in: seeded.map((t) => t.id) } } });
   await db.$disconnect();
   rmSync(workDir, { recursive: true, force: true });
 });

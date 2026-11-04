@@ -7,12 +7,11 @@ import { loginStudent } from "@/modules/auth/student-login";
 import { lockStudent } from "@/modules/courses/scope";
 import { reissueCode, updateStudent } from "@/modules/courses/students";
 import { TEST_CODE_PEPPER, TEST_SESSION_SECRET } from "../support/test-secrets";
+import { makeCourse, makeTeacher } from "./support/builders";
+import { resetRows } from "./support/reset";
 
 // 로그인이 구 코드로 학생을 조회한 직후 재발급·비활성화가 커밋되면, 그 뒤에 세션과 remember가 새로 생기면 안 된다
 // (ARCHITECTURE 7절 "재발급 후 구 코드 불가"). 로그인 트랜잭션의 첫 문장이 학생 행을 code_hash·status로 다시 확인하며 잠근다.
-
-const EMAIL = "race-t@example.test";
-const YEAR = 2076;
 
 let teacherId: string;
 let courseId: string;
@@ -21,26 +20,14 @@ beforeAll(() => {
   vi.stubEnv("CODE_PEPPER", TEST_CODE_PEPPER);
   vi.stubEnv("SESSION_SECRET", TEST_SESSION_SECRET);
 });
-async function clean() {
-  const courses = await db.course.findMany({ where: { teacher: { email: EMAIL } }, select: { id: true } });
-  const ids = courses.map((c) => c.id);
-  await db.student.deleteMany({ where: { courseId: { in: ids } } });
-  await db.course.deleteMany({ where: { id: { in: ids } } });
-  await db.schoolYear.deleteMany({ where: { year: YEAR } });
-  await db.teacher.deleteMany({ where: { email: EMAIL } });
-  await db.auditLog.deleteMany({ where: { courseId: { in: ids } } });
-  await db.loginAttempt.deleteMany({});
-}
 afterAll(async () => {
-  await clean();
   await db.$disconnect();
   vi.unstubAllEnvs();
 });
 beforeEach(async () => {
-  await clean();
-  const t = await db.teacher.create({ data: { email: EMAIL, passwordHash: "x", role: "teacher" } });
-  const y = await db.schoolYear.create({ data: { year: YEAR, startsOn: new Date(`${YEAR}-03-02`), endsOn: new Date(`${YEAR + 1}-02-28`) } });
-  const c = await db.course.create({ data: { schoolYearId: y.id, teacherId: t.id, subject: "수학", grade: 1, classNo: 1, rememberEnabled: true } });
+  await resetRows();
+  const t = await makeTeacher();
+  const c = await makeCourse({ teacher: t, rememberEnabled: true });
   teacherId = t.id;
   courseId = c.id;
 });

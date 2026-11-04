@@ -6,7 +6,10 @@ import { DEVICE_RULE, IP_MAX_FAILURES, IP_RULE, LOCK_MS, UNLOCK_MAX, UNLOCK_WIND
 import { normalizeIp } from "@/modules/auth/request-info";
 import { createSession } from "@/modules/auth/session";
 import { TEST_SESSION_SECRET } from "../support/test-secrets";
-import { IPAD_UA, SITE } from "./teacher-fixtures";
+import { json, routeCaller, type RouteHandler } from "./support/auth-http";
+import { makeCourse, makeSchoolYear, makeTeacher } from "./support/builders";
+import { expectOtherTeacherForbidden } from "./support/isolation";
+import { resetRows } from "./support/reset";
 
 // ADR 0016: 교사가 자기 접속 IP의 학생 로그인 IP 잠금을 확인·해제한다. 기기 잠금과 다른 IP는 건드리지 않는다.
 
@@ -16,25 +19,22 @@ vi.mock("@/modules/auth/request-session", async (importOriginal) => {
   return { ...actual, readSessionToken: async () => cookie.token };
 });
 
-const TAG = "lck";
-const YEAR = 2087;
 const MY_IP = "203.0.113.10";
 const OTHER_IP = "203.0.113.20";
-const SESSION_COOKIE = "__Host-classroom_session";
 
-type Handler = (req: Request, ctx: never) => Promise<Response>;
-async function call(handler: Handler, method: "GET" | "POST", courseId: string, opts: { as?: string; ip?: string | null; origin?: string; headers?: Record<string, string> } = {}) {
-  cookie.token = opts.as;
-  const headers: Record<string, string> = { "user-agent": IPAD_UA, origin: opts.origin ?? SITE };
-  if (opts.as) headers.cookie = `${SESSION_COOKIE}=${opts.as}`;
+const callRoute = routeCaller((token) => (cookie.token = token));
+const lockPath = (courseId: string) => `/api/admin/courses/${courseId}/login-lock`;
+async function call(handler: RouteHandler, method: "GET" | "POST", courseId: string, opts: { as?: string; ip?: string | null; origin?: string; headers?: Record<string, string> } = {}) {
   const ip = opts.ip === undefined ? MY_IP : opts.ip;
-  if (ip !== null) headers["x-forwarded-for"] = ip;
-  Object.assign(headers, opts.headers);
   const suffix = handler === lockRelease ? "/release" : "";
-  const req = new Request(`${SITE}/api/admin/courses/${courseId}/login-lock${suffix}`, { method, headers });
-  return handler(req, { params: Promise.resolve({ courseId }) } as never);
+  return callRoute(handler, method, `${lockPath(courseId)}${suffix}`, {
+    as: opts.as,
+    origin: opts.origin,
+    ip: ip ?? undefined,
+    headers: opts.headers,
+    params: { courseId },
+  });
 }
-const json = async <T = Record<string, unknown>>(res: Response) => (await res.json()) as T;
 
 let tA: { id: string };
 let tB: { id: string };
@@ -47,34 +47,21 @@ const ipKey = (ip: string) => limitKey("student:ip", normalizeIp(ip));
 const lockRow = (key: string, at = new Date(), count = IP_MAX_FAILURES) =>
   db.loginAttempt.create({ data: { key, failCount: count, windowStartedAt: at, lockedUntil: new Date(at.getTime() + LOCK_MS) } });
 
-async function clean() {
-  const teachers = await db.teacher.findMany({ where: { email: { startsWith: `${TAG}-` } }, select: { id: true } });
-  const ids = teachers.map((t) => t.id);
-  const courses = await db.course.findMany({ where: { teacherId: { in: ids } }, select: { id: true } });
-  await db.session.deleteMany({ where: { teacherId: { in: ids } } });
-  await db.auditLog.deleteMany({ where: { OR: [{ actorId: { in: ids } }, { courseId: { in: courses.map((c) => c.id) } }] } });
-  await db.course.deleteMany({ where: { id: { in: courses.map((c) => c.id) } } });
-  await db.schoolYear.deleteMany({ where: { year: YEAR } });
-  await db.teacher.deleteMany({ where: { id: { in: ids } } });
-  await db.loginAttempt.deleteMany({});
-}
-
 beforeAll(() => {
   vi.stubEnv("SESSION_SECRET", TEST_SESSION_SECRET);
 });
 afterAll(async () => {
-  await clean();
   await db.$disconnect();
   vi.unstubAllEnvs();
 });
 beforeEach(async () => {
-  await clean();
+  await resetRows();
   cookie.token = undefined;
-  tA = await db.teacher.create({ data: { email: `${TAG}-a@example.test`, passwordHash: "x", role: "owner" } });
-  tB = await db.teacher.create({ data: { email: `${TAG}-b@example.test`, passwordHash: "x", role: "teacher" } });
-  const year = await db.schoolYear.create({ data: { year: YEAR, startsOn: new Date(`${YEAR}-03-02`), endsOn: new Date(`${YEAR + 1}-02-28`) } });
-  courseA = await db.course.create({ data: { schoolYearId: year.id, teacherId: tA.id, subject: "수학", grade: 1, classNo: 1 } });
-  courseB = await db.course.create({ data: { schoolYearId: year.id, teacherId: tB.id, subject: "수학", grade: 1, classNo: 2 } });
+  tA = await makeTeacher({ role: "owner" });
+  tB = await makeTeacher({ role: "teacher" });
+  const year = await makeSchoolYear();
+  courseA = await makeCourse({ teacher: tA, year, classNo: 1 });
+  courseB = await makeCourse({ teacher: tB, year, classNo: 2 });
   sA = (await createSession({ teacherId: tA.id, mfaPending: false })).token;
   sB = (await createSession({ teacherId: tB.id, mfaPending: false })).token;
 });
@@ -116,13 +103,19 @@ describe("권한", () => {
       [lockRelease, "POST"],
     ] as const) {
       expect((await call(handler, method, courseA.id)).status).toBe(401);
-      expect((await call(handler, method, courseA.id, { as: sB })).status).toBe(403); // 교사 B가 교사 A의 강좌로 연 요청
       expect((await call(handler, method, "not-a-uuid", { as: sA })).status).toBe(403);
       expect((await call(handler, method, courseA.id, { as: pending })).status).toBe(403);
     }
-    // 남의 강좌 요청은 잠금을 풀지 않는다
+    // 교사 B가 교사 A의 강좌로 연 요청은 403이고, 잠금을 풀지 않으며 B의 기록도 남기지 않는다
     await lockRow(ipKey(MY_IP));
-    await call(lockRelease, "POST", courseA.id, { as: sB });
+    const params = { courseId: courseA.id };
+    await expectOtherTeacherForbidden(
+      [
+        { name: "잠금 상태 조회", handler: lockGet, method: "GET", path: lockPath(courseA.id), params },
+        { name: "잠금 해제", handler: lockRelease, method: "POST", path: `${lockPath(courseA.id)}/release`, params },
+      ],
+      { call: (handler, method, path, opts) => callRoute(handler, method, path, { ip: MY_IP, ...opts }), session: sB, teacherId: tB.id },
+    );
     expect(await db.loginAttempt.count({ where: { key: ipKey(MY_IP) } })).toBe(1);
   });
 

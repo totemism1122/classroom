@@ -13,19 +13,10 @@ import { normalizeIp } from "@/modules/auth/request-info";
 import { resetTeacher } from "@/modules/auth/teacher-accounts";
 import { generateTeacherDeviceId, signTeacherDevice } from "@/modules/auth/teacher-device";
 import { TEST_SESSION_SECRET, TEST_TOTP_ENC_KEY } from "../support/test-secrets";
-import {
-  codeFor,
-  createTeacher,
-  deviceOf,
-  errorCode,
-  jsonRequest,
-  newSecret,
-  secretFromUri,
-  sessionOf,
-  setCookie,
-  wrongCode,
-  type RequestOptions,
-} from "./teacher-fixtures";
+import { deviceOf, errorCode, jsonRequest, sessionOf, setCookie, type RequestOptions } from "./support/auth-http";
+import { makeTeacher, newSecret } from "./support/builders";
+import { resetRows } from "./support/reset";
+import { codeFor, secretFromUri, wrongCode } from "./support/totp";
 
 // ADR 0017: 교사 신뢰 기기. 이메일 키가 잠겨도 같은 교사의 신뢰 기기는 로그인되고, 그 밖의 모든 경우는 이전과 같다.
 vi.mock("@/modules/auth/password", async (importOriginal) => {
@@ -58,12 +49,11 @@ beforeAll(async () => {
   passwordHash = await hashPassword(PASSWORD);
 });
 afterAll(async () => {
-  await clean();
   await db.$disconnect();
   vi.unstubAllEnvs();
 });
 beforeEach(async () => {
-  await clean();
+  await resetRows();
   cookie.token = undefined;
   vi.mocked(verifyPassword).mockClear();
   // 한 시험 안에서 TOTP 로그인을 여러 번 하므로 시계를 step 중간에 고정하고, 로그인마다 한 step씩 넘긴다(같은 step의 코드는 재사용 불가).
@@ -71,17 +61,11 @@ beforeEach(async () => {
   vi.setSystemTime(new Date(Math.floor(Date.now() / 30_000) * 30_000 + 10_000));
   aSecret = newSecret();
   bSecret = newSecret();
-  aId = (await createTeacher({ email: EMAILS.a, passwordHash, role: "teacher", totpSecret: aSecret })).id;
-  bId = (await createTeacher({ email: EMAILS.b, passwordHash, role: "teacher", totpSecret: bSecret })).id;
-  ownerId = (await createTeacher({ email: EMAILS.owner, passwordHash, role: "owner", totpSecret: newSecret() })).id;
+  aId = (await makeTeacher({ email: EMAILS.a, passwordHash, role: "teacher", totpSecret: aSecret })).id;
+  bId = (await makeTeacher({ email: EMAILS.b, passwordHash, role: "teacher", totpSecret: bSecret })).id;
+  ownerId = (await makeTeacher({ email: EMAILS.owner, passwordHash, role: "owner", totpSecret: newSecret() })).id;
 });
 afterEach(() => vi.useRealTimers());
-
-async function clean() {
-  await db.loginAttempt.deleteMany({});
-  await db.auditLog.deleteMany({ where: { action: { startsWith: "teacher." } } });
-  await db.teacher.deleteMany({ where: { email: { in: Object.values(EMAILS) } } });
-}
 
 type Handler = (req: Request) => Promise<Response>;
 async function call(handler: Handler, path: string, opts: RequestOptions = {}) {
@@ -454,7 +438,7 @@ describe("발급", () => {
   });
 
   it("첫 로그인 설정(finish) 성공 때도 신뢰 표시를 준다 (정식 세션과 같은 시점)", async () => {
-    await createTeacher({
+    await makeTeacher({
       email: EMAILS.fresh,
       passwordHash: await hashPassword("Tmp-Pass-Abcdefgh2"),
       role: "teacher",
@@ -550,7 +534,7 @@ describe("이 기기 기억 체크박스 (trustDevice)", () => {
   });
 
   it("첫 로그인 설정(finish)도 같다: 불리언이 아니면 400, 체크 안 함이면 표시·발급 수 없음, 같은 교사의 낡은 표시는 삭제", async () => {
-    await createTeacher({
+    await makeTeacher({
       email: EMAILS.fresh,
       passwordHash: await hashPassword("Tmp-Pass-Abcdefgh2"),
       role: "teacher",
@@ -575,7 +559,7 @@ describe("이 기기 기억 체크박스 (trustDevice)", () => {
 
   it("finish에서 체크 안 함 + 다른 교사의 표시는 건드리지 않는다", async () => {
     const { device: deviceOfB } = await fullLogin(EMAILS.b, bSecret);
-    await createTeacher({
+    await makeTeacher({
       email: EMAILS.fresh,
       passwordHash: await hashPassword("Tmp-Pass-Abcdefgh2"),
       role: "teacher",

@@ -22,9 +22,13 @@ import { applyRoster, previewRoster } from "@/modules/courses/roster";
 import { parseRosterText } from "@/modules/courses/roster-parse";
 import { createStudent, issueSlots, listStudents, moveStudent, reissueCode, updateStudent } from "@/modules/courses/students";
 import { generateCode, hashCode, isWellFormedCode } from "@/modules/auth/code";
+import { REMEMBER_COOKIE } from "@/modules/auth/remember";
 import { createSession } from "@/modules/auth/session";
 import { TEST_CODE_PEPPER, TEST_SESSION_SECRET } from "../support/test-secrets";
-import { IPAD_UA, SITE, setCookie } from "./teacher-fixtures";
+import { errorCode, json, jsonRequest, rememberOf, routeCaller, sessionOf, setCookie, type RouteCall, type RouteHandler } from "./support/auth-http";
+import { makeCourse, makeSchoolYear, makeTeacher } from "./support/builders";
+import { expectOtherTeacherForbidden, type IsolationRoute } from "./support/isolation";
+import { resetRows } from "./support/reset";
 
 // 코드 충돌을 만들어 보려고 실제 구현을 감싼다.
 vi.mock("@/modules/auth/code", async (importOriginal) => {
@@ -43,37 +47,10 @@ vi.mock("@/modules/auth/request-session", async (importOriginal) => {
 });
 
 const XLSX_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
-const TAG = "crs";
 const YEAR = 2089;
 const EXTRA_YEAR = 2088;
-const SESSION_COOKIE = "__Host-classroom_session";
-const REMEMBER_COOKIE = "__Host-classroom_remember";
 
-type Handler = (req: Request, ctx: never) => Promise<Response>;
-type Call = {
-  as?: string;
-  body?: unknown;
-  /** 본문을 그대로 보낸다(xlsx·깨진 JSON) */
-  raw?: BodyInit;
-  type?: string | null;
-  params?: Record<string, string>;
-  query?: string;
-  origin?: string;
-};
-
-async function call(handler: Handler, method: string, path: string, opts: Call = {}): Promise<Response> {
-  cookie.token = opts.as;
-  const headers: Record<string, string> = { "user-agent": IPAD_UA, origin: opts.origin ?? SITE };
-  const hasBody = method !== "GET" && method !== "DELETE";
-  if (hasBody && opts.type !== null) headers["content-type"] = opts.type ?? "application/json";
-  if (opts.as) headers.cookie = `${SESSION_COOKIE}=${opts.as}`;
-  const body = hasBody ? (opts.raw ?? JSON.stringify(opts.body ?? {})) : undefined;
-  const req = new Request(`${SITE}${path}${opts.query ?? ""}`, { method, headers, body });
-  return handler(req, { params: Promise.resolve(opts.params ?? {}) } as never);
-}
-
-const json = async <T = Record<string, unknown>>(res: Response) => (await res.json()) as T;
-const errorCode = async (res: Response) => (await json<{ error: { code: string } }>(res)).error.code;
+const call = routeCaller((token) => (cookie.token = token));
 
 let tA: { id: string };
 let tB: { id: string };
@@ -87,42 +64,24 @@ let sB: string; // 교사 B(teacher) 세션
 const base = (courseId: string) => `/api/admin/courses/${courseId}/students`;
 const asTeacher = async (teacherId: string, mfaPending = false) => (await createSession({ teacherId, mfaPending })).token;
 
-async function clean() {
-  const teachers = await db.teacher.findMany({ where: { email: { startsWith: `${TAG}-` } }, select: { id: true } });
-  const teacherIds = teachers.map((t) => t.id);
-  const courses = await db.course.findMany({ where: { teacherId: { in: teacherIds } }, select: { id: true } });
-  const courseIds = courses.map((c) => c.id);
-  const students = await db.student.findMany({ where: { courseId: { in: courseIds } }, select: { id: true } });
-  await db.session.deleteMany({ where: { OR: [{ teacherId: { in: teacherIds } }, { studentId: { in: students.map((s) => s.id) } }] } });
-  await db.student.deleteMany({ where: { courseId: { in: courseIds } } });
-  await db.course.deleteMany({ where: { id: { in: courseIds } } });
-  await db.schoolYear.deleteMany({ where: { year: { in: [YEAR, EXTRA_YEAR] } } });
-  await db.teacher.deleteMany({ where: { id: { in: teacherIds } } });
-  await db.auditLog.deleteMany({ where: { OR: [{ actorId: { in: teacherIds } }, { courseId: { in: courseIds } }] } });
-  await db.loginAttempt.deleteMany({});
-}
-
 beforeAll(() => {
   vi.stubEnv("CODE_PEPPER", TEST_CODE_PEPPER);
   vi.stubEnv("SESSION_SECRET", TEST_SESSION_SECRET);
 });
 afterAll(async () => {
-  await clean();
   await db.$disconnect();
   vi.unstubAllEnvs();
 });
 beforeEach(async () => {
-  await clean();
+  await resetRows();
   cookie.token = undefined;
-  tA = await db.teacher.create({ data: { email: `${TAG}-a@example.test`, passwordHash: "x", role: "owner" } });
-  tB = await db.teacher.create({ data: { email: `${TAG}-b@example.test`, passwordHash: "x", role: "teacher" } });
-  year = await db.schoolYear.create({ data: { year: YEAR, startsOn: new Date(`${YEAR}-03-02`), endsOn: new Date(`${YEAR + 1}-02-28`) } });
-  const course = (teacherId: string, classNo: number) =>
-    db.course.create({ data: { schoolYearId: year.id, teacherId, subject: "수학", grade: 1, classNo } });
+  tA = await makeTeacher({ role: "owner" });
+  tB = await makeTeacher({ role: "teacher" });
+  year = await makeSchoolYear({ year: YEAR });
   // 두 교사가 같은 학년도·과목·학년·반의 강좌를 연다(ADR 0014): cA1과 cB1은 모두 수학 1학년 1반
-  cA1 = await course(tA.id, 1);
-  cA2 = await course(tA.id, 2);
-  cB1 = await course(tB.id, 1);
+  cA1 = await makeCourse({ teacher: tA, year, classNo: 1 });
+  cA2 = await makeCourse({ teacher: tA, year, classNo: 2 });
+  cB1 = await makeCourse({ teacher: tB, year, classNo: 1 });
   sA = await asTeacher(tA.id);
   sB = await asTeacher(tB.id);
 });
@@ -144,17 +103,8 @@ const studentRow = (courseId: string, number: number) => db.student.findUniqueOr
 
 const loginWith = (code: string, opts: { remember?: boolean } = {}) =>
   call(studentLogin, "POST", "/api/auth/student", { body: { code, ...(opts.remember ? { remember: true } : {}) } });
-const sessionOf = (res: Response) => setCookie(res, SESSION_COOKIE)?.split(";")[0].split("=").slice(1).join("=");
-const rememberOf = (res: Response) => setCookie(res, REMEMBER_COOKIE)?.split(";")[0].split("=").slice(1).join("=");
 
-function useRemember(value: string) {
-  const req = new Request(`${SITE}/api/auth/remember`, {
-    method: "POST",
-    headers: { "content-type": "application/json", origin: SITE, "user-agent": IPAD_UA, cookie: `${REMEMBER_COOKIE}=${value}` },
-    body: "{}",
-  });
-  return rememberRoute(req);
-}
+const useRemember = (value: string) => rememberRoute(jsonRequest("/api/auth/remember", { remember: value }));
 async function meAs(session: string) {
   cookie.token = session;
   return me();
@@ -375,7 +325,7 @@ describe("코드 해시 충돌 판정", () => {
 
 // ---------------------------------------------------------------------------------------------
 describe("명단 반영 (미리보기 → 확정)", () => {
-  const post = (mode: string | null, body: unknown, opts: Partial<Call> = {}, courseId = cA1.id, as = sA) =>
+  const post = (mode: string | null, body: unknown, opts: Partial<RouteCall> = {}, courseId = cA1.id, as = sA) =>
     call(rosterRoute, "POST", `${base(courseId)}/roster`, { as, body, params: { courseId }, query: mode === null ? "" : `?mode=${mode}`, ...opts });
   type Preview = { mode: string; issues: { line: number; message: string }[]; canApply: boolean; renamed: { number: number; from: string | null; to: string }[]; added: { number: number; name: string }[]; unchanged: number; missing: { number: number; name: string | null }[] };
   type Applied = { mode: string; renamed: Preview["renamed"]; added: { number: number; name: string; code: string }[]; unchanged: number; missing: Preview["missing"] };
@@ -644,7 +594,7 @@ describe("재발급·이동·상태 변경", () => {
 
 // ---------------------------------------------------------------------------------------------
 describe("교사 간 격리와 가드", () => {
-  type Route = { name: string; student?: true; handler: Handler; method: string; path: (c: string, s: string) => string; params: (c: string, s: string) => Record<string, string>; body?: (target: string) => unknown; query?: string };
+  type Route = { name: string; student?: true; handler: RouteHandler; method: string; path: (c: string, s: string) => string; params: (c: string, s: string) => Record<string, string>; body?: (target: string) => unknown; query?: string };
   const routes: Route[] = [
     { name: "강좌 조회", handler: courseGet, method: "GET", path: (c) => `/api/admin/courses/${c}`, params: (c) => ({ courseId: c }) },
     { name: "강좌 수정", handler: coursePatch, method: "PATCH", path: (c) => `/api/admin/courses/${c}`, params: (c) => ({ courseId: c }), body: () => ({ subject: "해킹" }) },
@@ -665,30 +615,22 @@ describe("교사 간 격리와 가드", () => {
     await call(rosterRoute, "POST", `${base(cA1.id)}/roster`, { as: sA, body: { text: "1\t가학생\n2\t나학생\n3\t다학생" }, params: { courseId: cA1.id }, query: "?mode=apply" });
     return db.student.findMany({ where: { courseId: cA1.id }, orderBy: { number: "asc" } });
   }
-  const send = (r: Route, courseId: string, studentId: string, opts: Partial<Call> & { target?: string } = {}) =>
+  const send = (r: Route, courseId: string, studentId: string, opts: Partial<RouteCall> & { target?: string } = {}) =>
     call(r.handler, r.method, r.path(courseId, studentId), { body: r.body?.(opts.target ?? cB1.id), params: r.params(courseId, studentId), query: r.query, ...opts });
 
+  // 표 한 줄을 소유 강좌·학생·이동 대상이 정해진 요청으로 바꾼다. 같은 표를 아래 시험들이 그대로 쓴다.
+  const rowsFor = (courseId: string, studentId: string, target: string): IsolationRoute[] =>
+    routes.map((r) => ({ name: r.name, handler: r.handler, method: r.method, path: r.path(courseId, studentId), params: r.params(courseId, studentId), query: r.query, body: r.body?.(target) }));
+
   it("교사 B가 교사 A의 강좌·명단·학생에 하는 모든 요청은 403이고 데이터는 그대로다", async () => {
-    const before = await seedA();
-    const snapshot = JSON.stringify(await db.student.findMany({ orderBy: [{ courseId: "asc" }, { number: "asc" }] }));
-    for (const r of routes) {
-      const res = await send(r, cA1.id, before[0].id, { as: sB });
-      expect(res.status, r.name).toBe(403);
-      expect(await errorCode(res), r.name).toBe("forbidden");
-    }
-    expect(JSON.stringify(await db.student.findMany({ orderBy: [{ courseId: "asc" }, { number: "asc" }] }))).toBe(snapshot);
-    expect(await db.course.count({ where: { id: cA1.id, subject: "수학" } })).toBe(1);
-    expect(await db.auditLog.count({ where: { actorId: tB.id } })).toBe(0);
+    const [student] = await seedA();
+    await expectOtherTeacherForbidden(rowsFor(cA1.id, student.id, cB1.id), { call, session: sB, teacherId: tB.id });
   });
 
   it("교사 A도 교사 B의 강좌에는 똑같이 403이다", async () => {
     await slots(cB1.id, 2, sB);
     const [student] = await db.student.findMany({ where: { courseId: cB1.id } });
-    for (const r of routes) {
-      const res = await send(r, cB1.id, student.id, { as: sA, target: cA1.id });
-      expect(res.status, r.name).toBe(403);
-    }
-    expect(await db.student.count({ where: { courseId: cB1.id } })).toBe(2);
+    await expectOtherTeacherForbidden(rowsFor(cB1.id, student.id, cA1.id), { call, session: sA, teacherId: tA.id });
   });
 
   it("A의 학생을 B의 강좌로 이동하는 것도 403 (B 강좌 경로로 A의 학생을 건드려도 404)", async () => {

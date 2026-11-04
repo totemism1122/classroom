@@ -12,7 +12,10 @@ import { resetTeacher } from "@/modules/auth/teacher-accounts";
 import { EMAIL_RULE } from "@/modules/auth/teacher-login";
 import { encryptSecret } from "@/modules/auth/totp-secret";
 import { TEST_SESSION_SECRET, TEST_TOTP_ENC_KEY } from "../support/test-secrets";
-import { codeFor, createTeacher, errorCode, jsonRequest, newSecret, secretFromUri, sessionOf, wrongCode, type RequestOptions } from "./teacher-fixtures";
+import { errorCode, jsonRequest, sessionOf, type RequestOptions } from "./support/auth-http";
+import { makeTeacher, newSecret } from "./support/builders";
+import { resetRows } from "./support/reset";
+import { codeFor, secretFromUri, wrongCode } from "./support/totp";
 
 // 리뷰 반려 항목(B1 동시 요청 우회, R2 승격 재확인, R3 finish 경합, 임시 비밀번호 만료 재확인)의 재현 테스트.
 // 끼어들기가 필요한 곳은 실제 함수를 감싼 spy에서 일을 하나 더 시켜서 만든다.
@@ -57,31 +60,24 @@ beforeAll(async () => {
   tempHash = await hashPassword(TEMP);
 });
 afterAll(async () => {
-  await clean();
   await db.$disconnect();
   vi.unstubAllEnvs();
 });
 beforeEach(async () => {
-  await clean();
+  await resetRows();
   cookie.token = undefined;
   SECRET = newSecret();
-  readyId = (await createTeacher({ email: EMAILS.ready, passwordHash, role: "teacher", totpSecret: SECRET })).id;
+  readyId = (await makeTeacher({ email: EMAILS.ready, passwordHash, role: "teacher", totpSecret: SECRET })).id;
   freshId = (
-    await createTeacher({ email: EMAILS.fresh, passwordHash: tempHash, role: "teacher", mustChangePassword: true, tempPasswordExpiresAt: new Date(Date.now() + 7 * DAY) })
+    await makeTeacher({ email: EMAILS.fresh, passwordHash: tempHash, role: "teacher", mustChangePassword: true, tempPasswordExpiresAt: new Date(Date.now() + 7 * DAY) })
   ).id;
-  adminId = (await createTeacher({ email: EMAILS.admin, passwordHash, role: "owner", totpSecret: newSecret() })).id;
+  adminId = (await makeTeacher({ email: EMAILS.admin, passwordHash, role: "owner", totpSecret: newSecret() })).id;
 });
 afterEach(() => {
   vi.useRealTimers();
   vi.mocked(record).mockReset(); // 쓰이지 않은 mockImplementationOnce도 지우고 원래 구현으로 되돌린다
   vi.mocked(recordFailure).mockReset();
 });
-
-async function clean() {
-  await db.loginAttempt.deleteMany({});
-  await db.auditLog.deleteMany({ where: { action: { startsWith: "teacher." } } });
-  await db.teacher.deleteMany({ where: { email: { in: Object.values(EMAILS) } } });
-}
 
 type Handler = (req: Request) => Promise<Response>;
 async function call(handler: Handler, path: string, opts: RequestOptions = {}) {

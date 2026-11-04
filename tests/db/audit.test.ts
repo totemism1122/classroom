@@ -1,11 +1,12 @@
-import { afterAll, afterEach, describe, expect, it } from "vitest";
+import { afterAll, beforeEach, describe, expect, it } from "vitest";
 import { db } from "@/lib/db";
 import { record } from "@/modules/audit";
+import { resetRows } from "./support/reset";
 
 const ACTION = "test.audit.";
 
-afterEach(async () => {
-  await db.auditLog.deleteMany({ where: { action: { startsWith: ACTION } } });
+beforeEach(async () => {
+  await resetRows();
 });
 afterAll(async () => {
   await db.$disconnect();

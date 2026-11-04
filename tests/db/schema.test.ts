@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import type { PrismaClient } from "@/generated/prisma/client";
 import { createTestDb } from "./helpers";
+import { resetDb } from "./support/reset";
 
 const root = join(import.meta.dirname, "..", "..");
 const prismaCli = join(root, "node_modules", "prisma", "build", "index.js");
@@ -24,8 +25,9 @@ const STUDENT_COLUMNS = ["code_hash", "code_issued_at", "course_id", "id", "name
 
 let db: PrismaClient;
 
-beforeAll(() => {
+beforeAll(async () => {
   db = createTestDb();
+  await resetDb(db);
 });
 afterAll(async () => {
   await db.$disconnect();
@@ -124,12 +126,6 @@ describe("제약", () => {
   afterEach(async () => {
     await db.session.deleteMany({});
     await db.student.deleteMany({ where: { courseId: ids.courseId } });
-  });
-
-  afterAll(async () => {
-    await db.course.deleteMany({ where: { id: ids.courseId } });
-    await db.schoolYear.deleteMany({ where: { id: ids.yearId } });
-    await db.teacher.deleteMany({ where: { id: ids.teacherId } });
   });
 
   const student = (number: number, codeHash: string) => ({

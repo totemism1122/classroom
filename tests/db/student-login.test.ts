@@ -11,7 +11,9 @@ import { normalizeIp } from "@/modules/auth/request-info";
 import { DEVICE_MAX_FAILURES, HASH_CONCURRENCY, HASH_QUEUE, IP_MAX_FAILURES, TRUSTED_BYPASS_MAX, LOCK_MS, WINDOW_MS, limitKey } from "@/modules/auth/rate-limit";
 import { findActiveSession, SESSION_COOKIE } from "@/modules/auth/session";
 import { TEST_CODE_PEPPER, TEST_SESSION_SECRET } from "../support/test-secrets";
-import { createWorld, destroyWorld, type World } from "./auth-fixtures";
+import { SITE, cookieOf, errorCode, jsonRequest, sessionOf, setCookie, type RequestOptions } from "./support/auth-http";
+import { makeWorld, type World } from "./support/builders";
+import { resetDb, resetRuntime } from "./support/reset";
 
 // 해시 호출 여부를 보려고 실제 구현을 감싼다.
 vi.mock("@/modules/auth/code", async (importOriginal) => {
@@ -35,9 +37,6 @@ const CODE_A2 = "WXYZ6789";
 const CODE_INACTIVE = "KMNP2345";
 const CODE_B1 = "HJKM6789";
 const WRONG = "ZZZZ2222"; // 형식은 맞지만 없는 코드
-const IPAD_UA =
-  "Mozilla/5.0 (iPad; CPU OS 17_4 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Mobile/15E148 Safari/604.1";
-const SITE = "https://school.test";
 const IP = "203.0.113.7";
 
 // 신뢰 기기 쿠키 값(발급일은 호출 시점의 서울 날짜, 가짜 시계 아래에서는 그 시계의 날짜)
@@ -48,7 +47,8 @@ let w: World;
 beforeAll(async () => {
   vi.stubEnv("CODE_PEPPER", TEST_CODE_PEPPER);
   vi.stubEnv("SESSION_SECRET", TEST_SESSION_SECRET);
-  w = await createWorld("login");
+  await resetDb();
+  w = await makeWorld();
   for (const [student, code] of [
     [w.studentA1, CODE_A1],
     [w.studentA2, CODE_A2],
@@ -60,54 +60,18 @@ beforeAll(async () => {
   vi.mocked(hashCode).mockClear();
 });
 afterAll(async () => {
-  await clean();
-  await destroyWorld(w);
   await db.$disconnect();
   vi.unstubAllEnvs();
 });
 beforeEach(async () => {
-  await clean();
+  await resetRuntime();
   cookie.token = undefined;
   vi.mocked(hashCode).mockClear();
 });
 afterEach(() => vi.useRealTimers());
 
-async function clean() {
-  await db.loginAttempt.deleteMany({});
-  await db.auditLog.deleteMany({ where: { action: { startsWith: "student.login" } } });
-  await db.notification.deleteMany({ where: { teacherId: w.teacherA.id } });
-  await db.session.deleteMany({ where: { studentId: { in: [w.studentA1.id, w.studentA2.id, w.studentB1.id, w.inactiveA.id] } } });
-}
-
-type Opts = {
-  /** did 쿠키 값 그대로 (신뢰 기기는 trust(did)) */
-  did?: string;
-  session?: string;
-  ip?: string;
-  ua?: string;
-  origin?: string | null;
-  raw?: string;
-  body?: unknown;
-  contentType?: string | null;
-  secFetchSite?: string;
-  extraHeaders?: Record<string, string>;
-};
-function attempt(code: string, opts: Opts = {}) {
-  const headers: Record<string, string> = { "user-agent": opts.ua ?? IPAD_UA, ...opts.extraHeaders };
-  if (opts.contentType !== null) headers["content-type"] = opts.contentType ?? "application/json";
-  if (opts.secFetchSite) headers["sec-fetch-site"] = opts.secFetchSite;
-  const cookies = [opts.did && `${DID_COOKIE}=${opts.did}`, opts.session && `${SESSION_COOKIE}=${opts.session}`].filter(Boolean);
-  if (cookies.length) headers.cookie = cookies.join("; ");
-  if (opts.ip !== undefined) headers["x-forwarded-for"] = opts.ip;
-  if (opts.origin !== null) headers.origin = opts.origin ?? SITE;
-  const body = opts.raw ?? JSON.stringify(opts.body ?? { code });
-  return login(new Request(`${SITE}/api/auth/student`, { method: "POST", headers, body }));
-}
-
-const setCookie = (res: Response, name: string) => res.headers.getSetCookie().find((c) => c.startsWith(`${name}=`));
-const valueOf = (cookieLine: string | undefined) => cookieLine?.split(";")[0].split("=").slice(1).join("=");
-const sessionOf = (res: Response) => valueOf(setCookie(res, SESSION_COOKIE));
-const errorCode = async (res: Response) => ((await res.json()) as { error: { code: string } }).error.code;
+type Opts = RequestOptions;
+const attempt = (code: string, opts: Opts = {}) => login(jsonRequest("/api/auth/student", { ...opts, body: opts.body ?? { code } }));
 const ipRow = (ip: string) => db.loginAttempt.findUnique({ where: { key: limitKey("student:ip", ip) } });
 const deviceRow = (did: string) => db.loginAttempt.findUnique({ where: { key: limitKey("student:did", did) } });
 
@@ -241,7 +205,7 @@ describe("기기 키 rate limit (5회 / 15분)", () => {
   it("처음 쓰는 기기(쿠키 없음)는 실패 6번 뒤 7번째 시도가 429다: 첫 응답이 기기 키를 내려주므로 첫 실패는 기기 행에 세어지지 않는다 (ADR 0012)", async () => {
     const first = await attempt(WRONG, { ip: IP });
     expect(first.status).toBe(401);
-    const did = valueOf(setCookie(first, DID_COOKIE))!; // 브라우저가 이 값을 저장해 다음 요청부터 보낸다
+    const did = cookieOf(first, DID_COOKIE)!; // 브라우저가 이 값을 저장해 다음 요청부터 보낸다
     expect(parse(did)).toMatchObject({ did });
     expect(await deviceRow(did)).toBeNull();
 
@@ -324,12 +288,12 @@ describe("기기 키 rate limit (5회 / 15분)", () => {
     const res = await attempt(WRONG, { did: "bad did!", ip: IP });
     expect(res.status).toBe(401);
     expect(await db.loginAttempt.count()).toBe(1); // IP 행뿐
-    expect(valueOf(setCookie(res, DID_COOKIE))).toMatch(/^[A-Za-z0-9_-]{22}$/);
+    expect(cookieOf(res, DID_COOKIE)).toMatch(/^[A-Za-z0-9_-]{22}$/);
   });
 
   it("유효한 did는 그대로 다시 준다 (만료 갱신)", async () => {
     const did = generateDid();
-    expect(valueOf(setCookie(await attempt(WRONG, { did }), DID_COOKIE))).toBe(did);
+    expect(cookieOf(await attempt(WRONG, { did }), DID_COOKIE)).toBe(did);
   });
 
   it("동시 실패 10건이 유실 없이 모두 센다", async () => {
@@ -460,11 +424,32 @@ describe("감사 · 알림", () => {
 });
 
 describe("신뢰 기기 (ADR 0012 보강)", () => {
-  const lockIp = (ip = IP) => seedIpFailures(ip, IP_MAX_FAILURES, new Date(Date.now() + 10 * 60_000));
+  const DAY = 24 * 3600_000;
+  const START = new Date("2094-04-01T09:00:00+09:00");
+  const START_DAY = seoulEpochDay(START);
+  const bypassRow = (did: string) => db.loginAttempt.findUnique({ where: { key: limitKey("student:trusted-bypass", did) } });
+  const issueRow = (studentId: string) => db.loginAttempt.findUnique({ where: { key: limitKey("student:trust-issue", studentId) } });
+  const isSigned = (res: Response) => parse(cookieOf(res, DID_COOKIE))?.trusted === true;
+  const lockIp = (until = new Date(Date.now() + 200 * DAY)) => seedIpFailures(IP, IP_MAX_FAILURES, until);
+
+  // 신뢰 did 하나로 [남의 코드 4회 실패 → 자기 코드 1회 성공]을 되풀이한다 (IP는 잠겨 있다).
+  async function cycle(did: string, rounds: number) {
+    const statuses: number[] = [];
+    for (let i = 0; i < rounds; i++) {
+      statuses.push(...(await failTimes(4, { did: trust(did), ip: IP })));
+      statuses.push((await attempt(CODE_A1, { did: trust(did), ip: IP })).status);
+    }
+    return statuses;
+  }
+  // 면제 시도 10회를 채운다. 기기 잠금(5회)에 걸리지 않도록 중간에 성공으로 기기 행을 지운다.
+  async function burnBypass(did: string) {
+    await cycle(did, 2);
+    expect((await bypassRow(did))?.failCount).toBe(TRUSTED_BYPASS_MAX);
+  }
 
   it("성공한 기기는 서명된 did(<did>.<day>.<tag>)를 받는다", async () => {
     const res = await attempt(CODE_A1, { ip: IP });
-    const value = valueOf(setCookie(res, DID_COOKIE))!;
+    const value = cookieOf(res, DID_COOKIE)!;
     const parsed = parse(value);
     expect(parsed?.trusted).toBe(true);
     expect(value).toBe(trust(parsed!.did));
@@ -475,7 +460,7 @@ describe("신뢰 기기 (ADR 0012 보강)", () => {
     await lockIp();
     const res = await attempt(CODE_A1, { did: trust(did), ip: IP });
     expect(res.status).toBe(200);
-    expect(parse(valueOf(setCookie(res, DID_COOKIE)))).toMatchObject({ did, trusted: true });
+    expect(parse(cookieOf(res, DID_COOKIE))).toMatchObject({ did, trusted: true });
   });
 
   it("같은 상태에서 일반 did + 올바른 코드는 429, did 없이도 429", async () => {
@@ -502,14 +487,14 @@ describe("신뢰 기기 (ADR 0012 보강)", () => {
     expect((await deviceRow(did))?.failCount).toBe(DEVICE_MAX_FAILURES);
     const res = await attempt(WRONG, { did: forged, ip: IP });
     expect(res.status).toBe(429);
-    expect(valueOf(setCookie(res, DID_COOKIE))).toBe(did);
+    expect(cookieOf(res, DID_COOKIE)).toBe(did);
   });
 
   it("did 부분이 형식에 맞지 않으면 신뢰하지 않고 새 did를 발급한다", async () => {
     await lockIp();
     const res = await attempt(CODE_A1, { did: "short.tag", ip: IP });
     expect(res.status).toBe(429);
-    expect(valueOf(setCookie(res, DID_COOKIE))).toMatch(/^[A-Za-z0-9_-]{22}$/);
+    expect(cookieOf(res, DID_COOKIE)).toMatch(/^[A-Za-z0-9_-]{22}$/);
   });
 
   it("신뢰 did로 5회 실패하면 기기 잠금 429이고, 같은 did의 일반 쿠키도 같은 기기 행이라 막힌다", async () => {
@@ -534,8 +519,175 @@ describe("신뢰 기기 (ADR 0012 보강)", () => {
 
   it("실패 응답은 신뢰 표시를 유지한다 (신뢰 did는 서명된 채로, 일반 did는 그대로)", async () => {
     const did = generateDid();
-    expect(valueOf(setCookie(await attempt(WRONG, { did: trust(did), ip: IP }), DID_COOKIE))).toBe(trust(did));
-    expect(valueOf(setCookie(await attempt(WRONG, { did, ip: IP }), DID_COOKIE))).toBe(did);
+    expect(cookieOf(await attempt(WRONG, { did: trust(did), ip: IP }), DID_COOKIE)).toBe(trust(did));
+    expect(cookieOf(await attempt(WRONG, { did, ip: IP }), DID_COOKIE)).toBe(did);
+  });
+
+  it("재현: 성공으로 기기 행을 지워 가며 시도해도 면제 시도 10회 뒤에는 429다 (IP가 잠겨 있을 때)", async () => {
+    const did = generateDid();
+    await lockIp();
+
+    expect(await cycle(did, 2)).toEqual([401, 401, 401, 401, 200, 401, 401, 401, 401, 200]);
+    expect(await deviceRow(did)).toBeNull(); // 성공이 기기 행을 지웠다
+    expect((await bypassRow(did))?.failCount).toBe(TRUSTED_BYPASS_MAX); // 면제 카운터는 성공해도 남는다
+
+    for (const code of [CODE_A1, WRONG, CODE_A1]) {
+      const res = await attempt(code, { did: trust(did), ip: IP });
+      expect(res.status, code).toBe(429);
+      expect(Number(res.headers.get("retry-after"))).toBeGreaterThan(0);
+    }
+    const locked = await db.auditLog.findMany({ where: { action: "student.login.locked" } });
+    expect(locked.map((a) => a.meta)).toEqual([{ scope: "trusted-bypass" }]);
+  });
+
+  it("면제 시도를 다 쓴 did는 해시를 부르지 않고 거부된다", async () => {
+    const did = generateDid();
+    await lockIp();
+    await burnBypass(did);
+    vi.mocked(hashCode).mockClear();
+    expect((await attempt(CODE_A1, { did: trust(did), ip: IP })).status).toBe(429);
+    expect(hashCode).not.toHaveBeenCalled();
+  });
+
+  it("동시 30건: 면제 시도는 해시 전에 먼저 세므로 처리되는 것은 최대 10건이고 해시도 최대 10회다", async () => {
+    const did = generateDid();
+    await lockIp();
+    const results = await Promise.all(Array.from({ length: 30 }, () => attempt(WRONG, { did: trust(did), ip: IP })));
+    const processed = results.filter((r) => r.status === 401 || r.status === 503);
+    const refused = results.filter((r) => r.status === 429);
+    expect(processed.length).toBeLessThanOrEqual(TRUSTED_BYPASS_MAX);
+    expect(processed.length + refused.length).toBe(30);
+    expect(refused.length).toBeGreaterThanOrEqual(30 - TRUSTED_BYPASS_MAX);
+    expect(vi.mocked(hashCode).mock.calls.length).toBeLessThanOrEqual(TRUSTED_BYPASS_MAX);
+  });
+
+  it("IP가 잠기지 않았으면 신뢰 did도 면제 카운터를 건드리지 않는다 (일반 IP 카운터가 막는다)", async () => {
+    const did = generateDid();
+    await failTimes(3, { did: trust(did), ip: IP });
+    expect((await attempt(CODE_A1, { did: trust(did), ip: IP })).status).toBe(200);
+    expect(await bypassRow(did)).toBeNull();
+  });
+
+  it("일반 did는 잠긴 IP에서 면제 카운터 없이 429다", async () => {
+    const did = generateDid();
+    await lockIp();
+    expect((await attempt(CODE_A1, { did, ip: IP })).status).toBe(429);
+    expect(await bypassRow(did)).toBeNull();
+  });
+
+  it("89일째 신뢰 표시는 유효하고 91일째는 일반 did로 취급한다 (가짜 시계)", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(START);
+    const did = generateDid();
+    await lockIp(new Date(START.getTime() + 200 * DAY));
+    const cookie = trust(did, START_DAY);
+
+    vi.setSystemTime(new Date(START.getTime() + 89 * DAY));
+    expect((await attempt(CODE_A1, { did: cookie, ip: IP })).status).toBe(200);
+
+    vi.setSystemTime(new Date(START.getTime() + 91 * DAY));
+    const res = await attempt(CODE_A1, { did: cookie, ip: IP });
+    expect(res.status).toBe(429);
+    expect(cookieOf(res, DID_COOKIE)).toBe(did); // 서명 없는 일반 did로 내려간다
+  });
+
+  it("발급일을 위조하면 서명이 맞지 않아 일반 did로 취급한다", async () => {
+    const did = generateDid();
+    await lockIp();
+    const tag = trust(did, START_DAY).split(".")[2];
+    for (const forged of [`${did}.${START_DAY + 80}.${tag}`, `${did}.${START_DAY + 1}.${tag}`, `${did}.${START_DAY}.${trust(generateDid(), START_DAY).split(".")[2]}`]) {
+      expect((await attempt(CODE_A1, { did: forged, ip: IP })).status, forged).toBe(429);
+    }
+    expect(await bypassRow(did)).toBeNull();
+  });
+
+  it("신뢰 did를 다시 내려줄 때는 발급일을 유지하고, 새 기기는 오늘을 발급일로 받는다", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(START);
+    const did = generateDid();
+    const old = trust(did, START_DAY);
+
+    vi.setSystemTime(new Date(START.getTime() + 30 * DAY));
+    const again = await attempt(CODE_A1, { did: old, ip: IP });
+    expect(again.status).toBe(200);
+    expect(cookieOf(again, DID_COOKIE)).toBe(old); // 만료를 연장하지 않는다
+    const fresh = await attempt(CODE_A1, { ip: IP });
+    expect(parse(cookieOf(fresh, DID_COOKIE))?.issuedDay).toBe(START_DAY + 30);
+    // 실패 응답도 발급일을 유지한다
+    const failed = await attempt(WRONG, { did: old, ip: IP });
+    expect(cookieOf(failed, DID_COOKIE)).toBe(old);
+  });
+
+  it("같은 학생이 동시에 7번 로그인하면 서명된 did는 정확히 5개다", async () => {
+    const results = await Promise.all(Array.from({ length: 7 }, () => attempt(CODE_A1, { ip: IP })));
+    expect(results.map((r) => r.status)).toEqual(Array(7).fill(200));
+    expect(results.filter(isSigned)).toHaveLength(5);
+    expect((await issueRow(w.studentA1.id))?.failCount).toBe(7);
+  });
+
+  it("서명 없는 기존 did로 성공해도 발급 한도를 쓴다 (한도를 넘으면 서명 없이 그대로)", async () => {
+    for (let i = 0; i < 5; i++) await attempt(CODE_A1, { ip: IP });
+    const did = generateDid();
+    const res = await attempt(CODE_A1, { did, ip: IP });
+    expect(res.status).toBe(200);
+    expect(cookieOf(res, DID_COOKIE)).toBe(did);
+  });
+
+  it("이미 신뢰 표시가 있는 did를 다시 내려줄 때는 발급 카운트가 늘지 않는다", async () => {
+    const first = await attempt(CODE_A1, { ip: IP });
+    const did = parse(cookieOf(first, DID_COOKIE))!.did;
+    expect((await issueRow(w.studentA1.id))?.failCount).toBe(1);
+    for (let i = 0; i < 8; i++) {
+      const res = await attempt(CODE_A1, { did: trust(did), ip: IP });
+      expect(res.status).toBe(200);
+      expect(cookieOf(res, DID_COOKIE)).toBe(trust(did));
+    }
+    expect((await issueRow(w.studentA1.id))?.failCount).toBe(1);
+    for (let i = 0; i < 4; i++) expect(isSigned(await attempt(CODE_A1, { ip: IP }))).toBe(true);
+    expect(isSigned(await attempt(CODE_A1, { ip: IP }))).toBe(false);
+  });
+
+  it("같은 학생이 새 기기 6번째로 로그인하면 did에 서명이 없고, 다른 학생은 영향이 없다", async () => {
+    const signed: boolean[] = [];
+    for (let i = 0; i < 6; i++) {
+      const res = await attempt(CODE_A1, { ip: IP });
+      expect(res.status).toBe(200);
+      signed.push(isSigned(res));
+    }
+    expect(signed).toEqual([true, true, true, true, true, false]);
+    expect(isSigned(await attempt(CODE_A2, { ip: IP }))).toBe(true);
+  });
+
+  it("24시간이 지나면 면제 카운터가 풀린다 (가짜 시계)", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(START);
+    const did = generateDid();
+    await lockIp(new Date(START.getTime() + 3 * DAY));
+    await burnBypass(did);
+    expect((await attempt(CODE_A1, { did: trust(did), ip: IP })).status).toBe(429);
+
+    vi.setSystemTime(new Date(START.getTime() + DAY - 1000));
+    expect((await attempt(CODE_A1, { did: trust(did), ip: IP })).status).toBe(429);
+
+    vi.setSystemTime(new Date(START.getTime() + DAY + 1000));
+    expect((await attempt(CODE_A1, { did: trust(did), ip: IP })).status).toBe(200);
+    expect((await bypassRow(did))?.failCount).toBe(1); // 새 창에서 다시 센다
+  });
+
+  it("발급 한도는 90일 창이다: 24시간 뒤에도 서명이 없고, 90일이 지나면 다시 발급된다 (가짜 시계)", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(START);
+    for (let i = 0; i < 5; i++) expect(isSigned(await attempt(CODE_A1, { ip: IP }))).toBe(true);
+    expect(isSigned(await attempt(CODE_A1, { ip: IP }))).toBe(false);
+
+    vi.setSystemTime(new Date(START.getTime() + DAY + 1000));
+    expect(isSigned(await attempt(CODE_A1, { ip: IP }))).toBe(false);
+    vi.setSystemTime(new Date(START.getTime() + 90 * DAY - 1000));
+    expect(isSigned(await attempt(CODE_A1, { ip: IP }))).toBe(false);
+
+    vi.setSystemTime(new Date(START.getTime() + 90 * DAY + 1000));
+    expect(isSigned(await attempt(CODE_A1, { ip: IP }))).toBe(true);
+    expect((await issueRow(w.studentA1.id))?.failCount).toBe(1);
   });
 });
 
@@ -553,27 +705,17 @@ describe("요청 검증 (CSRF·본문 크기)", () => {
 });
 
 describe("로그아웃 CSRF", () => {
-  const out = (headers: Record<string, string>) => logout(new Request(`${SITE}/api/auth/logout`, { method: "POST", headers }));
-
-  it("Origin이 다르면 403이고 세션은 폐기되지 않는다", async () => {
+  // 검사 순서와 경계값은 tests/unit/auth-request.test.ts가 고정한다. 여기서는 로그아웃이 공통 출처 검사를 거치는지만 본다.
+  it("스모크: Origin이 다르거나 cross-site면 403이고 세션은 폐기되지 않고, 같은 Origin이면 로그아웃된다", async () => {
     const token = sessionOf(await attempt(CODE_A1))!;
-    const res = await out({ cookie: `${SESSION_COOKIE}=${token}`, origin: "https://evil.example" });
-    expect(res.status).toBe(403);
-    expect(res.headers.getSetCookie()).toEqual([]);
-    expect(await findActiveSession(token)).not.toBeNull();
-  });
-
-  it("Sec-Fetch-Site: cross-site면 403이고 세션은 폐기되지 않는다", async () => {
-    const token = sessionOf(await attempt(CODE_A1))!;
-    const res = await out({ cookie: `${SESSION_COOKIE}=${token}`, "sec-fetch-site": "cross-site" });
-    expect(res.status).toBe(403);
-    expect(await findActiveSession(token)).not.toBeNull();
-  });
-
-  it("같은 Origin이면 로그아웃된다", async () => {
-    const token = sessionOf(await attempt(CODE_A1))!;
-    const res = await out({ cookie: `${SESSION_COOKIE}=${token}`, origin: SITE, "sec-fetch-site": "same-origin" });
-    expect(res.status).toBe(204);
+    const out = (headers: Record<string, string>) => logout(new Request(`${SITE}/api/auth/logout`, { method: "POST", headers: { cookie: `${SESSION_COOKIE}=${token}`, ...headers } }));
+    for (const headers of [{ origin: "https://evil.example" }, { "sec-fetch-site": "cross-site" }] as Record<string, string>[]) {
+      const res = await out(headers);
+      expect(res.status, JSON.stringify(headers)).toBe(403);
+      expect(res.headers.getSetCookie()).toEqual([]);
+      expect(await findActiveSession(token)).not.toBeNull();
+    }
+    expect((await out({ origin: SITE, "sec-fetch-site": "same-origin" })).status).toBe(204);
     expect(await findActiveSession(token)).toBeNull();
   });
 });
@@ -655,197 +797,5 @@ describe("성공 경로의 원자성", () => {
     } finally {
       spy.mockRestore();
     }
-  });
-});
-
-describe("신뢰 기기 예산 (ADR 0012 보강)", () => {
-  const DAY = 24 * 3600_000;
-  const START = new Date("2094-04-01T09:00:00+09:00");
-  const START_DAY = seoulEpochDay(START);
-  const bypassRow = (did: string) => db.loginAttempt.findUnique({ where: { key: limitKey("student:trusted-bypass", did) } });
-  const issueRow = (studentId: string) => db.loginAttempt.findUnique({ where: { key: limitKey("student:trust-issue", studentId) } });
-  const isSigned = (res: Response) => parse(valueOf(setCookie(res, DID_COOKIE)))?.trusted === true;
-  const lockIp = (until = new Date(Date.now() + 200 * DAY)) => seedIpFailures(IP, IP_MAX_FAILURES, until);
-
-  // 신뢰 did 하나로 [남의 코드 4회 실패 → 자기 코드 1회 성공]을 되풀이한다 (IP는 잠겨 있다).
-  async function cycle(did: string, rounds: number) {
-    const statuses: number[] = [];
-    for (let i = 0; i < rounds; i++) {
-      statuses.push(...(await failTimes(4, { did: trust(did), ip: IP })));
-      statuses.push((await attempt(CODE_A1, { did: trust(did), ip: IP })).status);
-    }
-    return statuses;
-  }
-  // 면제 시도 10회를 채운다. 기기 잠금(5회)에 걸리지 않도록 중간에 성공으로 기기 행을 지운다.
-  async function burnBypass(did: string) {
-    await cycle(did, 2);
-    expect((await bypassRow(did))?.failCount).toBe(TRUSTED_BYPASS_MAX);
-  }
-
-  it("재현: 성공으로 기기 행을 지워 가며 시도해도 면제 시도 10회 뒤에는 429다 (IP가 잠겨 있을 때)", async () => {
-    const did = generateDid();
-    await lockIp();
-
-    expect(await cycle(did, 2)).toEqual([401, 401, 401, 401, 200, 401, 401, 401, 401, 200]);
-    expect(await deviceRow(did)).toBeNull(); // 성공이 기기 행을 지웠다
-    expect((await bypassRow(did))?.failCount).toBe(TRUSTED_BYPASS_MAX); // 면제 카운터는 성공해도 남는다
-
-    for (const code of [CODE_A1, WRONG, CODE_A1]) {
-      const res = await attempt(code, { did: trust(did), ip: IP });
-      expect(res.status, code).toBe(429);
-      expect(Number(res.headers.get("retry-after"))).toBeGreaterThan(0);
-    }
-    const locked = await db.auditLog.findMany({ where: { action: "student.login.locked" } });
-    expect(locked.map((a) => a.meta)).toEqual([{ scope: "trusted-bypass" }]);
-  });
-
-  it("면제 시도를 다 쓴 did는 해시를 부르지 않고 거부된다", async () => {
-    const did = generateDid();
-    await lockIp();
-    await burnBypass(did);
-    vi.mocked(hashCode).mockClear();
-    expect((await attempt(CODE_A1, { did: trust(did), ip: IP })).status).toBe(429);
-    expect(hashCode).not.toHaveBeenCalled();
-  });
-
-  it("동시 30건: 면제 시도는 해시 전에 먼저 세므로 처리되는 것은 최대 10건이고 해시도 최대 10회다", async () => {
-    const did = generateDid();
-    await lockIp();
-    const results = await Promise.all(Array.from({ length: 30 }, () => attempt(WRONG, { did: trust(did), ip: IP })));
-    const processed = results.filter((r) => r.status === 401 || r.status === 503);
-    const refused = results.filter((r) => r.status === 429);
-    expect(processed.length).toBeLessThanOrEqual(TRUSTED_BYPASS_MAX);
-    expect(processed.length + refused.length).toBe(30);
-    expect(refused.length).toBeGreaterThanOrEqual(30 - TRUSTED_BYPASS_MAX);
-    expect(vi.mocked(hashCode).mock.calls.length).toBeLessThanOrEqual(TRUSTED_BYPASS_MAX);
-  });
-
-  it("IP가 잠기지 않았으면 신뢰 did도 면제 카운터를 건드리지 않는다 (일반 IP 카운터가 막는다)", async () => {
-    const did = generateDid();
-    await failTimes(3, { did: trust(did), ip: IP });
-    expect((await attempt(CODE_A1, { did: trust(did), ip: IP })).status).toBe(200);
-    expect(await bypassRow(did)).toBeNull();
-  });
-
-  it("일반 did는 잠긴 IP에서 면제 카운터 없이 429다", async () => {
-    const did = generateDid();
-    await lockIp();
-    expect((await attempt(CODE_A1, { did, ip: IP })).status).toBe(429);
-    expect(await bypassRow(did)).toBeNull();
-  });
-
-  it("89일째 신뢰 표시는 유효하고 91일째는 일반 did로 취급한다 (가짜 시계)", async () => {
-    vi.useFakeTimers({ toFake: ["Date"] });
-    vi.setSystemTime(START);
-    const did = generateDid();
-    await lockIp(new Date(START.getTime() + 200 * DAY));
-    const cookie = trust(did, START_DAY);
-
-    vi.setSystemTime(new Date(START.getTime() + 89 * DAY));
-    expect((await attempt(CODE_A1, { did: cookie, ip: IP })).status).toBe(200);
-
-    vi.setSystemTime(new Date(START.getTime() + 91 * DAY));
-    const res = await attempt(CODE_A1, { did: cookie, ip: IP });
-    expect(res.status).toBe(429);
-    expect(valueOf(setCookie(res, DID_COOKIE))).toBe(did); // 서명 없는 일반 did로 내려간다
-  });
-
-  it("발급일을 위조하면 서명이 맞지 않아 일반 did로 취급한다", async () => {
-    const did = generateDid();
-    await lockIp();
-    const tag = trust(did, START_DAY).split(".")[2];
-    for (const forged of [`${did}.${START_DAY + 80}.${tag}`, `${did}.${START_DAY + 1}.${tag}`, `${did}.${START_DAY}.${trust(generateDid(), START_DAY).split(".")[2]}`]) {
-      expect((await attempt(CODE_A1, { did: forged, ip: IP })).status, forged).toBe(429);
-    }
-    expect(await bypassRow(did)).toBeNull();
-  });
-
-  it("신뢰 did를 다시 내려줄 때는 발급일을 유지하고, 새 기기는 오늘을 발급일로 받는다", async () => {
-    vi.useFakeTimers({ toFake: ["Date"] });
-    vi.setSystemTime(START);
-    const did = generateDid();
-    const old = trust(did, START_DAY);
-
-    vi.setSystemTime(new Date(START.getTime() + 30 * DAY));
-    const again = await attempt(CODE_A1, { did: old, ip: IP });
-    expect(again.status).toBe(200);
-    expect(valueOf(setCookie(again, DID_COOKIE))).toBe(old); // 만료를 연장하지 않는다
-    const fresh = await attempt(CODE_A1, { ip: IP });
-    expect(parse(valueOf(setCookie(fresh, DID_COOKIE)))?.issuedDay).toBe(START_DAY + 30);
-    // 실패 응답도 발급일을 유지한다
-    const failed = await attempt(WRONG, { did: old, ip: IP });
-    expect(valueOf(setCookie(failed, DID_COOKIE))).toBe(old);
-  });
-
-  it("같은 학생이 동시에 7번 로그인하면 서명된 did는 정확히 5개다", async () => {
-    const results = await Promise.all(Array.from({ length: 7 }, () => attempt(CODE_A1, { ip: IP })));
-    expect(results.map((r) => r.status)).toEqual(Array(7).fill(200));
-    expect(results.filter(isSigned)).toHaveLength(5);
-    expect((await issueRow(w.studentA1.id))?.failCount).toBe(7);
-  });
-
-  it("서명 없는 기존 did로 성공해도 발급 한도를 쓴다 (한도를 넘으면 서명 없이 그대로)", async () => {
-    for (let i = 0; i < 5; i++) await attempt(CODE_A1, { ip: IP });
-    const did = generateDid();
-    const res = await attempt(CODE_A1, { did, ip: IP });
-    expect(res.status).toBe(200);
-    expect(valueOf(setCookie(res, DID_COOKIE))).toBe(did);
-  });
-
-  it("이미 신뢰 표시가 있는 did를 다시 내려줄 때는 발급 카운트가 늘지 않는다", async () => {
-    const first = await attempt(CODE_A1, { ip: IP });
-    const did = parse(valueOf(setCookie(first, DID_COOKIE)))!.did;
-    expect((await issueRow(w.studentA1.id))?.failCount).toBe(1);
-    for (let i = 0; i < 8; i++) {
-      const res = await attempt(CODE_A1, { did: trust(did), ip: IP });
-      expect(res.status).toBe(200);
-      expect(valueOf(setCookie(res, DID_COOKIE))).toBe(trust(did));
-    }
-    expect((await issueRow(w.studentA1.id))?.failCount).toBe(1);
-    for (let i = 0; i < 4; i++) expect(isSigned(await attempt(CODE_A1, { ip: IP }))).toBe(true);
-    expect(isSigned(await attempt(CODE_A1, { ip: IP }))).toBe(false);
-  });
-
-  it("같은 학생이 새 기기 6번째로 로그인하면 did에 서명이 없고, 다른 학생은 영향이 없다", async () => {
-    const signed: boolean[] = [];
-    for (let i = 0; i < 6; i++) {
-      const res = await attempt(CODE_A1, { ip: IP });
-      expect(res.status).toBe(200);
-      signed.push(isSigned(res));
-    }
-    expect(signed).toEqual([true, true, true, true, true, false]);
-    expect(isSigned(await attempt(CODE_A2, { ip: IP }))).toBe(true);
-  });
-
-  it("24시간이 지나면 면제 카운터가 풀린다 (가짜 시계)", async () => {
-    vi.useFakeTimers({ toFake: ["Date"] });
-    vi.setSystemTime(START);
-    const did = generateDid();
-    await lockIp(new Date(START.getTime() + 3 * DAY));
-    await burnBypass(did);
-    expect((await attempt(CODE_A1, { did: trust(did), ip: IP })).status).toBe(429);
-
-    vi.setSystemTime(new Date(START.getTime() + DAY - 1000));
-    expect((await attempt(CODE_A1, { did: trust(did), ip: IP })).status).toBe(429);
-
-    vi.setSystemTime(new Date(START.getTime() + DAY + 1000));
-    expect((await attempt(CODE_A1, { did: trust(did), ip: IP })).status).toBe(200);
-    expect((await bypassRow(did))?.failCount).toBe(1); // 새 창에서 다시 센다
-  });
-
-  it("발급 한도는 90일 창이다: 24시간 뒤에도 서명이 없고, 90일이 지나면 다시 발급된다 (가짜 시계)", async () => {
-    vi.useFakeTimers({ toFake: ["Date"] });
-    vi.setSystemTime(START);
-    for (let i = 0; i < 5; i++) expect(isSigned(await attempt(CODE_A1, { ip: IP }))).toBe(true);
-    expect(isSigned(await attempt(CODE_A1, { ip: IP }))).toBe(false);
-
-    vi.setSystemTime(new Date(START.getTime() + DAY + 1000));
-    expect(isSigned(await attempt(CODE_A1, { ip: IP }))).toBe(false);
-    vi.setSystemTime(new Date(START.getTime() + 90 * DAY - 1000));
-    expect(isSigned(await attempt(CODE_A1, { ip: IP }))).toBe(false);
-
-    vi.setSystemTime(new Date(START.getTime() + 90 * DAY + 1000));
-    expect(isSigned(await attempt(CODE_A1, { ip: IP }))).toBe(true);
-    expect((await issueRow(w.studentA1.id))?.failCount).toBe(1);
   });
 });

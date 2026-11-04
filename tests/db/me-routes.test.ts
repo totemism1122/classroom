@@ -4,17 +4,18 @@ import { GET as health } from "@/app/api/health/route";
 import { GET as me } from "@/app/api/me/route";
 import { db } from "@/lib/db";
 import { createSession } from "@/modules/auth/session";
-import { createWorld, destroyWorld, type World } from "./auth-fixtures";
+import { makeWorld, type World } from "./support/builders";
+import { resetDb } from "./support/reset";
 
 const cookie = vi.hoisted(() => ({ token: undefined as string | undefined }));
 vi.mock("@/modules/auth/request-session", () => ({ readSessionToken: async () => cookie.token }));
 
 let w: World;
 beforeAll(async () => {
-  w = await createWorld("me");
+  await resetDb();
+  w = await makeWorld();
 });
 afterAll(async () => {
-  await destroyWorld(w);
   await db.$disconnect();
 });
 beforeEach(() => {
