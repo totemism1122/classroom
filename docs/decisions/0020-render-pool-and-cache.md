@@ -15,7 +15,8 @@
 
 ### worker 파일 경로 (dev · build · Docker · 시험)
 `new Worker(new URL("./render-worker.ts", import.meta.url))` 한 형태만 쓴다.
-- `next dev`·`next build`(Turbopack): 이 형태를 알아보고 worker와 그 의존성(unified·KaTeX 등)을 별도 서버 청크(`[worker thread]-…js`)로 묶어 경로를 바꿔 쓴다. 청크는 `.next/server/chunks`에 있고 파일 추적(nft)에 들어 `output: "standalone"`에 함께 복사된다. **Docker 이미지는 Dockerfile 변경이 없다**: 이미 `.next/standalone`을 통째로 복사한다. 빌드 결과에서 `[worker thread]` 청크가 생기는 것과 standalone 서버가 실제로 렌더하는 것을 이 이슈에서 확인했다.
+- `next dev`·`next build`(Turbopack): 이 형태를 알아보고 worker와 그 의존성(unified·KaTeX 등)을 별도 서버 청크(`[worker thread]-…js`)로 묶어 경로를 바꿔 쓴다. 청크는 `.next/server/chunks`에 있고 파일 추적(nft)에 들어 `output: "standalone"`에 함께 복사된다. **Docker 이미지는 Dockerfile 변경이 없다**: 이미 `.next/standalone`을 통째로 복사한다. 빌드 결과에서 `[worker thread]` 청크가 생기는 것, `next dev`와 standalone 서버가 실제로 렌더하는 것, E2E(standalone 런타임)가 미리보기·저장을 통과하는 것을 이 이슈에서 확인했다.
+- worker는 부모의 Node 옵션을 물려받지 않는다(`execArgv: []`): tsx의 로더가 worker마다 붙으면 시작이 느리고 프로세스가 끝나지 못한다. 놀고 있는 worker는 `unref`하고 일하는 중(뜨는 중·작업 실행 중)에만 `ref`해, 시험·스크립트 프로세스가 worker 때문에 끝나지 못하는 일이 없고 요청을 기다리는 동안에는 먼저 끝나지도 않는다.
 - vitest·tsx(번들러 없음): `import.meta.url`이 `.ts` 파일을 가리키고 Node 24가 타입을 지워 직접 실행한다. 그러려면 worker 진입점의 상대 import에 확장자가 있어야 하므로(`./render.ts`) 이 파일만 확장자를 쓴다(tsconfig `allowImportingTsExtensions`). worker가 읽는 `render.ts`는 `@/` 별칭을 쓰지 않는다.
 
 ## 3. 실패 의미
