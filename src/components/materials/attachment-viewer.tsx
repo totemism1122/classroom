@@ -1,5 +1,6 @@
 import { Download, ExternalLink, FileText, Link2, Video } from "lucide-react";
 import { formatFileSize } from "@/lib/format";
+import { KIND_LABELS } from "@/lib/material-kinds";
 import type { StudentFileView } from "@/modules/materials/service";
 import { PdfViewer } from "./pdf-viewer";
 import { VideoEmbed } from "./video-embed";
@@ -19,16 +20,6 @@ type Props = {
 };
 
 const LINK = "inline-flex min-h-touch items-center gap-2 rounded border border-line-strong bg-bg px-4 hover:bg-accent-soft";
-const KIND_LABEL: Record<StudentFileView["kind"], string> = {
-  pdf: "PDF",
-  docx: "워드(docx)",
-  xlsx: "엑셀(xlsx)",
-  hwp: "한글(hwp)",
-  video_link: "영상",
-  video: "영상",
-  gdoc_link: "구글 문서",
-  other: "파일",
-};
 
 export function AttachmentViewer({ file, fileBase, studentId }: Props) {
   const url = `${fileBase}/${file.id}`;
@@ -55,7 +46,7 @@ export function AttachmentViewer({ file, fileBase, studentId }: Props) {
       <h3 className="flex items-center gap-2 text-lg font-semibold">
         {link ? link.provider === "gdoc" ? <Link2 aria-hidden className="size-5 shrink-0" /> : <Video aria-hidden className="size-5 shrink-0" /> : <FileText aria-hidden className="size-5 shrink-0" />}
         <span className="min-w-0 break-words">{file.title}</span>
-        <span className="text-head font-normal text-fg-muted">{KIND_LABEL[file.kind]}</span>
+        <span className="text-head font-normal text-fg-muted">{KIND_LABELS[file.kind]}</span>
       </h3>
 
       <div className="mt-3">
