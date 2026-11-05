@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { expect, test } from "@playwright/test";
 import { createTestDb } from "../db/helpers";
 import { loginAsTeacher } from "./support/admin";
-import { createCourseFor, createTeacherAccount, ensureSchoolYear } from "./support/fixtures";
+import { addStudentsTo, createCourseFor, createTeacherAccount, ensureSchoolYear } from "./support/fixtures";
 
 // 이슈 #47: 업로드·파일 응답이 실제 proxy·프록시(TLS)·앱을 거쳐도 맞는지.
 //  1) Next는 proxy를 지나는 요청 본문을 메모리에 복사하고 10MB에서 자른다. 업로드 경로는 matcher에서 빠져 있어야 하므로 49MiB가 잘리지 않고 도착해야 한다.
@@ -141,4 +141,14 @@ test("문항 그림 업로드·읽기 경로: 성공·오류 응답 모두 CSP�
   const anonymous = await page.request.get(`/api/courses/${course.id}/problems/${problemId}/images/${blobId}`);
   expect(anonymous.status()).toBe(401);
   expect(cspValues(anonymous.headersArray())).toEqual([API_CSP]);
+
+  // 학생 성공 경로(#54): 내 강좌의 공개 문항 그림은 200이고 CSP는 파일용 sandbox 정책 하나다(학생 화면은 이 응답을 fetch로 받아 canvas에 그린다).
+  const [student] = await addStudentsTo(course.id, [5]);
+  const login = await page.request.post("/api/auth/student", { data: { code: student.code }, headers: { origin } });
+  expect(login.status(), await login.text()).toBe(200);
+  const asStudent = await page.request.get(`/api/courses/${course.id}/problems/${problemId}/images/${blobId}`);
+  expect(asStudent.status()).toBe(200);
+  expect(cspValues(asStudent.headersArray()), "학생 그림 응답").toEqual([FILE_CSP]);
+  expect(asStudent.headers()["content-type"]).toBe("image/png");
+  expect(asStudent.headers()["x-content-type-options"]).toBe("nosniff");
 });

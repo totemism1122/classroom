@@ -3,11 +3,11 @@ import { join, relative, sep } from "node:path";
 import { describe, expect, it } from "vitest";
 
 // ADR 0018 7절(#52): 서버가 정화한 HTML을 innerHTML로 넣는 자리는 RenderedHtml 한 곳뿐이다.
-// 다른 곳에서 dangerouslySetInnerHTML(__html)이나 innerHTML·outerHTML·insertAdjacentHTML·createContextualFragment·setHTMLUnsafe·srcdoc·document.write를 쓰면 정화를 거치지 않은 문자열이 들어갈 길이 생긴다.
+// 다른 곳에서 dangerouslySetInnerHTML(__html)이나 innerHTML·outerHTML·insertAdjacentHTML·createContextualFragment·setHTMLUnsafe·srcdoc·document.write·DOMParser(parseFromString: canvas 모드가 쓰는 문서 밖 파싱)를 쓰면 정화를 거치지 않은 문자열이 들어갈 길이 생긴다.
 
 const root = join(import.meta.dirname, "..", "..");
 const ALLOWED = ["src", "components", "problems", "rendered-html.tsx"].join(sep);
-const SINKS = /dangerouslySetInnerHTML|__html|\binnerHTML\b|outerHTML|insertAdjacentHTML|createContextualFragment|setHTMLUnsafe|srcdoc|document\.write/i;
+const SINKS = /dangerouslySetInnerHTML|__html|\binnerHTML\b|outerHTML|insertAdjacentHTML|createContextualFragment|setHTMLUnsafe|srcdoc|document\.write|DOMParser|parseFromString/i;
 
 function sourceFiles(dir: string): string[] {
   return readdirSync(dir).flatMap((name) => {

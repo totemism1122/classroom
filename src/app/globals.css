@@ -74,7 +74,8 @@
   .rendered-md th {
     @apply bg-bg-subtle;
   }
-  .rendered-md img {
+  .rendered-md img,
+  .rendered-md canvas {
     @apply h-auto max-w-full;
   }
   .rendered-md a {
@@ -82,5 +83,17 @@
   }
   .rendered-md .katex-display {
     @apply overflow-x-auto overflow-y-hidden;
+  }
+
+  /* 캡처 억제(ADR 0018 6절): 선택·길게 눌러 복사(iOS)를 막고, 인쇄하면 문항 면이 사라져 빈 페이지가 된다 */
+  .protect-surface {
+    -webkit-user-select: none;
+    user-select: none;
+    -webkit-touch-callout: none;
+  }
+  @media print {
+    .protect-surface {
+      display: none;
+    }
   }
 }
