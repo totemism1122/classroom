@@ -16,7 +16,7 @@ const BUILD_MS = 600_000; // prisma generate, next build 각각. 보통 2~3분�
 const SERVICE_READY_MS = 60_000; // 프록시(tsx 기동 + 인증서 생성)
 const APP_READY_MS = 180_000; // 앱(standalone server.js). 빌드 직후 새로 만들어진 파일의 첫 로드는 실측 12초이지만, 백신이 새 파일을 검사하는 Windows에서 60초를 넘긴 적이 있다.
 
-async function runToEnd(harness: Harness, name: string, args: string[]): Promise<void> {
+export async function runToEnd(harness: Harness, name: string, args: string[]): Promise<void> {
   const proc = harness.spawn(name, process.execPath, args);
   const timer = setTimeout(() => {
     if (proc.exitCode() === undefined && proc.child.pid) killTreeSync(proc.child.pid);
@@ -28,7 +28,7 @@ async function runToEnd(harness: Harness, name: string, args: string[]): Promise
 
 // 운영 이미지(Dockerfile)와 같은 standalone 런타임을 준비한다: next build가 만든 .next/standalone에 static과 public을 복사한다(빌드가 복사해 주지 않는다).
 // 이렇게 해야 파일 추적(output file tracing)이 놓친 파일이나 정적 자산 경로 문제가 운영이 아니라 E2E에서 드러난다.
-function prepareStandalone(): string {
+export function prepareStandalone(): string {
   const standalone = join(root, ".next", "standalone");
   const server = join(standalone, "server.js");
   if (!existsSync(server)) throw new Error(".next/standalone/server.js가 없습니다. next.config의 output: standalone을 확인하세요.");
