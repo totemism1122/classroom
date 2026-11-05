@@ -23,7 +23,7 @@ export function buildCsp({ nonce, dev }: CspOptions): string {
     // 'unsafe-inline': KaTeX가 수식 요소에 인라인 style을 쓴다. 스크립트가 아니라 스타일만 열어 둔다.
     ["style-src", ["'self'", "'unsafe-inline'"]],
     ["img-src", ["'self'", "blob:"]], // data:는 두지 않는다(ADR 0019). 앱 화면에 data: 이미지가 없고(QR은 인라인 SVG), 마크다운의 data: 이미지는 정화 단계에서 지운다
-    ["font-src", ["'self'", "data:"]],
+    ["font-src", ["'self'"]], // data:는 두지 않는다(ADR 0019). KaTeX·Pretendard CSS의 글꼴은 모두 파일 주소(url(fonts/…))다
     ["connect-src", ["'self'"]],
     // PDF.js 워커(같은 출처 파일 또는 blob:).
     ["worker-src", ["'self'", "blob:"]],
