@@ -40,7 +40,7 @@ export function ProtectedSurface({ student, serverOffsetMs, obscured, children }
       <div className={obscured ? "blur-md" : undefined} data-testid="problem-content">
         {children}
       </div>
-      <div ref={slotRef} data-testid="watermark" aria-hidden="true" />
+      <div ref={slotRef} data-testid="watermark" aria-hidden="true" translate="no" />
     </div>
   );
 }

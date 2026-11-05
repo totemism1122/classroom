@@ -16,19 +16,32 @@ export function swapImagesForCanvas(doc: Document): PendingCanvas[] {
   });
 }
 
-/** 서버가 만든 그림 주소(`/api/…`)만 받는다. 그 밖의 주소(다른 출처·`//host`·스킴)는 그리지 않는다. */
-const isApiPath = (src: string) => /^\/api\/[^/]/.test(src);
+/** 서버가 마크다운의 그림을 바꿔 넣는 주소 모양(src/modules/problems/problems.ts의 학생 그림 주소) 하나만 받는다. */
+const UUID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
+const IMAGE_PATH = new RegExp(`^/api/courses/${UUID}/problems/${UUID}/images/${UUID}$`, "i");
+export const isImagePath = (src: string): boolean => IMAGE_PATH.test(src);
 
-/** 그림을 받아 canvas에 그린다. 실패(받지 못함·형식 오류)는 던진다. */
+/** iPad Safari의 canvas 면적 상한은 약 16.7M 픽셀이다. 긴 변을 이 값으로 줄여(비율 유지) 그린다. */
+export const MAX_CANVAS_SIDE = 4096;
+
+export function fitSize(width: number, height: number): { width: number; height: number } {
+  const scale = Math.min(1, MAX_CANVAS_SIDE / Math.max(width, height));
+  return scale === 1 ? { width, height } : { width: Math.max(1, Math.round(width * scale)), height: Math.max(1, Math.round(height * scale)) };
+}
+
+/** 그림을 받아 canvas에 그린다. 실패(허용 밖 주소·받지 못함·형식 오류·canvas를 못 씀)는 던진다. */
 export async function drawIntoCanvas({ canvas, src }: PendingCanvas, signal: AbortSignal): Promise<void> {
-  if (!isApiPath(src)) throw new Error("허용되지 않은 그림 주소");
+  if (!isImagePath(src)) throw new Error("허용되지 않은 그림 주소");
   const response = await fetch(src, { credentials: "same-origin", signal });
   if (!response.ok) throw new Error(`그림 응답 ${response.status}`);
   const bitmap = await createImageBitmap(await response.blob());
   try {
-    canvas.width = bitmap.width;
-    canvas.height = bitmap.height;
-    canvas.getContext("2d")?.drawImage(bitmap, 0, 0);
+    const size = fitSize(bitmap.width, bitmap.height);
+    canvas.width = size.width;
+    canvas.height = size.height;
+    const context = canvas.getContext("2d");
+    if (!context) throw new Error("canvas를 쓸 수 없음");
+    context.drawImage(bitmap, 0, 0, size.width, size.height);
   } finally {
     bitmap.close();
   }

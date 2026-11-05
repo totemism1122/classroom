@@ -97,10 +97,10 @@ describe("권한과 입력 검증", () => {
     expect(await db.problemView.count()).toBe(0);
   });
 
-  it("이 강좌의 미공개 문항은 404이고 행이 생기지 않는다", async () => {
+  it("이 강좌의 미공개 문항도 같은 403이고(존재 여부를 알리지 않는다) 행이 생기지 않는다", async () => {
     const res = await view(courseA, hidden);
-    expect(res.status).toBe(404);
-    expect(await errorCode(res)).toBe("not_found");
+    expect(res.status).toBe(403);
+    expect(await errorCode(res)).toBe("forbidden");
     expect(await db.problemView.count()).toBe(0);
   });
 

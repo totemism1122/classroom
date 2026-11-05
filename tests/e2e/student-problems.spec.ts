@@ -11,6 +11,7 @@ import { addStudentsTo, createCourseFor, createTeacherAccount, ensureSchoolYear 
 test.describe.configure({ timeout: 120_000 });
 
 const IMAGE = { width: 64, height: 32, rgba: [200, 30, 40, 255] as const };
+const WIDE = { width: 5000, height: 20 }; // 5000 > 4096: 긴 변을 4096으로 줄여 그린다(비율 유지: 4096×16)
 
 /** 단색 RGBA PNG(그림이 canvas에 실제로 그려졌는지 픽셀로 확인하려는 것). */
 function solidPng(width: number, height: number, rgba: readonly number[]): Buffer {
@@ -50,19 +51,23 @@ async function seed(page: Page): Promise<Seed> {
     return (await res.json()) as Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
   };
 
-  const upload = await page.request.post(`/api/admin/courses/${course.id}/problem-images?name=${encodeURIComponent("그림.png")}`, {
-    data: solidPng(IMAGE.width, IMAGE.height, IMAGE.rgba),
-    headers: { "content-type": "application/octet-stream", origin },
-  });
-  expect(upload.status(), await upload.text()).toBe(201);
-  const { markdown } = (await upload.json()) as { markdown: string };
+  const uploadImage = async (png: Buffer) => {
+    const upload = await page.request.post(`/api/admin/courses/${course.id}/problem-images?name=${encodeURIComponent("그림.png")}`, {
+      data: png,
+      headers: { "content-type": "application/octet-stream", origin },
+    });
+    expect(upload.status(), await upload.text()).toBe(201);
+    return ((await upload.json()) as { markdown: string }).markdown;
+  };
+  const markdown = await uploadImage(solidPng(IMAGE.width, IMAGE.height, IMAGE.rgba));
+  const wideMarkdown = await uploadImage(solidPng(WIDE.width, WIDE.height, IMAGE.rgba)); // 긴 변이 4096을 넘는 그림
 
   const { unit } = await post(`/api/admin/courses/${course.id}/units`, { chapter: "1. 수와 식", section: "1-1", title: "다항식" });
   const patched = await page.request.patch(`/api/admin/courses/${course.id}/units/${unit.id}`, { data: { solutionVisibleLow: true }, headers: { origin } });
   expect(patched.status(), await patched.text()).toBe(200);
   const problems = `/api/admin/courses/${course.id}/units/${unit.id}/problems`;
   const first = await post(problems, { difficulty: "low", bodyMd: `첫 번째 문항 $x^2+1$\n\n${markdown}`, answerMd: "정답은 $\\frac{1}{2}$", solutionMd: "해설 풀이", published: true });
-  const second = await post(problems, { difficulty: "low", bodyMd: "두 번째 문항", answerMd: "둘째 정답", solutionMd: "둘째 해설", published: true });
+  const second = await post(problems, { difficulty: "low", bodyMd: `두 번째 문항\n\n${wideMarkdown}`, answerMd: "둘째 정답", solutionMd: "둘째 해설", published: true });
   await post(problems, { difficulty: "low", bodyMd: "비공개 문항", published: false });
 
   const [student] = await addStudentsTo(course.id, [7]);
@@ -175,7 +180,11 @@ test("문항 화면: DOM에는 현재 문항 하나, 그림은 canvas(img 없음
   await expect(body).toHaveCount(1);
   await expect(body).toContainText("두 번째 문항");
   await expect(page.getByText("첫 번째 문항")).toHaveCount(0);
-  await expect(body.locator("canvas")).toHaveCount(0);
+  // 큰 그림은 긴 변 4096으로 줄여 그려진다(iPad canvas 면적 상한). 그림이 실제로 그려졌는지 픽셀도 본다.
+  const wide = body.locator("canvas");
+  await expect(wide).toHaveCount(1);
+  await expect.poll(() => wide.evaluate((c: HTMLCanvasElement) => `${c.width}x${c.height}`)).toBe("4096x16");
+  expect(await wide.evaluate((c: HTMLCanvasElement) => Array.from(c.getContext("2d")!.getImageData(100, 8, 1, 1).data))).toEqual([...IMAGE.rgba]);
   await expect(page.getByTestId("problem-counter")).toHaveText("2 / 2");
   await expect(page.getByRole("button", { name: "다음" })).toBeDisabled();
   await expect(page.getByTestId("problem-answer")).toHaveCount(0);
@@ -211,6 +220,28 @@ test("복사·잘라내기·메뉴·끌기·선택·Ctrl+C·P·S를 막고, 탭�
     };
   });
   expect(canceled).toEqual({ copy: true, cut: true, contextmenu: true, dragstart: true, selectstart: true, ctrlC: true, ctrlP: true, ctrlS: true, metaC: true, plainC: false });
+
+  // 입력 칸(input·textarea·contenteditable)에서 일어난 것은 막지 않는다(3단계 AI 질답 입력칸 대비).
+  const inEditable = await page.evaluate(() => {
+    const result: Record<string, boolean> = {};
+    for (const tag of ["input", "textarea"]) {
+      const field = document.body.appendChild(document.createElement(tag));
+      const copy = new Event("copy", { bubbles: true, cancelable: true });
+      field.dispatchEvent(copy);
+      const key = new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key: "c", ctrlKey: true });
+      field.dispatchEvent(key);
+      result[tag] = copy.defaultPrevented || key.defaultPrevented;
+      field.remove();
+    }
+    const editable = document.body.appendChild(document.createElement("div"));
+    editable.contentEditable = "true";
+    const select = new Event("selectstart", { bubbles: true, cancelable: true });
+    editable.dispatchEvent(select);
+    result.contenteditable = select.defaultPrevented;
+    editable.remove();
+    return result;
+  });
+  expect(inEditable).toEqual({ input: false, textarea: false, contenteditable: false });
 
   // 선택·길게 눌러 복사 방지 CSS
   const css = await surface.evaluate((el) => {
@@ -273,6 +304,7 @@ test("워터마크: 내 번호·이름·서울 시각 문구, 10%·pointer-event
   expect(await slot.locator("span").count()).toBeGreaterThan(20); // 대각선으로 반복
   await expect(layer).toHaveCSS("opacity", "0.1");
   await expect(slot).toHaveCSS("pointer-events", "none");
+  await expect(slot).toHaveAttribute("translate", "no");
   expect(await layer.evaluate((el) => getComputedStyle(el).rotate)).toBe("-30deg"); // 대각선(Tailwind는 rotate 속성을 쓴다)
 
   // 서버 시각: 문구의 날짜가 서울의 오늘(전후 하루)이다. 시계를 믿으면 10일 뒤가 된다.
@@ -317,6 +349,19 @@ test("열람 로그: 문항을 바꾸거나 화면을 떠나면 내 열람 기�
     await page.getByRole("link", { name: "강좌 홈" }).click();
     await page.waitForURL(`**/courses/${s.courseId}`);
     await expect.poll(async () => (await rowsOf(s.problemIds[1])).length).toBe(1);
+
+    // 화면을 떠나면 차단도 풀린다(문항 화면이 걸어 둔 document 이벤트가 남지 않는다).
+    await hydrated(page);
+    const afterLeaving = await page.evaluate(() => {
+      const copy = new Event("copy", { bubbles: true, cancelable: true });
+      const menu = new Event("contextmenu", { bubbles: true, cancelable: true });
+      const key = new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key: "c", ctrlKey: true });
+      document.body.dispatchEvent(copy);
+      document.body.dispatchEvent(menu);
+      document.body.dispatchEvent(key);
+      return [copy.defaultPrevented, menu.defaultPrevented, key.defaultPrevented];
+    });
+    expect(afterLeaving).toEqual([false, false, false]);
 
     // 기록은 모두 내 것이다.
     const all = await db.problemView.findMany({ where: { problem: { unit: { courseId: s.courseId } } } });

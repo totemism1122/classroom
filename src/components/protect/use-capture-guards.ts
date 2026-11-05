@@ -10,9 +10,19 @@ const CANCELED_EVENTS = ["copy", "cut", "contextmenu", "dragstart", "selectstart
 /** Ctrl/⌘와 함께 눌렀을 때 막는 글쇠: 복사·인쇄·저장 */
 const BLOCKED_KEYS = new Set(["c", "p", "s"]);
 
-const cancel = (event: Event) => event.preventDefault();
+/** 학생이 글을 쓰는 칸(input·textarea·select·contenteditable): 자기 글의 복사·선택은 막지 않는다(3단계 AI 질답 입력칸 대비). */
+export function isEditableTarget(target: EventTarget | null): boolean {
+  const element = target as { tagName?: unknown; isContentEditable?: unknown } | null;
+  if (!element || typeof element.tagName !== "string") return false;
+  return element.isContentEditable === true || ["INPUT", "TEXTAREA", "SELECT"].includes(element.tagName.toUpperCase());
+}
+
+const cancel = (event: Event) => {
+  if (!isEditableTarget(event.target)) event.preventDefault();
+};
 
 function blockShortcut(event: KeyboardEvent) {
+  if (isEditableTarget(event.target)) return;
   if ((event.ctrlKey || event.metaKey) && BLOCKED_KEYS.has(event.key.toLowerCase())) event.preventDefault();
 }
 

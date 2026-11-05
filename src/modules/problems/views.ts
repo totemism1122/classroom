@@ -31,7 +31,7 @@ async function takeView(studentId: string, at: Date): Promise<void> {
 
 /**
  * 열람 한 건을 기록한다. dwellMs는 0~30분으로 자른 뒤 반올림한다(호출한 라우트가 숫자인지는 이미 확인했다).
- * 순서: 형식 → 분당 한도 → 문항 확인(이 강좌의 문항이 아니거나 없으면 403, 이 강좌의 미공개 문항이면 404) → 합산 또는 새 행.
+ * 순서: 형식 → 분당 한도 → 문항 확인(이 강좌의 공개 문항이 아니면 403) → 합산 또는 새 행.
  * opened_at = 수신 시각(at) − dwellMs: 클라이언트 시계를 믿지 않는다.
  * 같은 학생·문항 쌍은 어드바이저리 잠금으로 직렬화하므로 동시 요청이 행을 둘 만들지 않는다.
  */
@@ -39,9 +39,8 @@ export async function recordProblemView(studentId: string, courseId: string, pro
   if (!UUID.test(problemId)) throw forbidden();
   await takeView(studentId, at);
 
-  const problem = await db.problem.findUnique({ where: { id: problemId }, select: { published: true, unit: { select: { courseId: true } } } });
-  if (!problem || problem.unit.courseId !== courseId) throw forbidden();
-  if (!problem.published) throw new HttpError(404, "문항을 찾을 수 없습니다.");
+  // 이 강좌의 공개 문항이 아니면(타 강좌·미공개·없는 id) 모두 같은 403: 존재 여부를 알리지 않는다(getStudentAnswer와 같다).
+  if (!(await db.problem.findFirst({ where: { id: problemId, published: true, unit: { courseId } }, select: { id: true } }))) throw forbidden();
 
   const dwell = Math.round(Math.min(Math.max(dwellMs, 0), DWELL_MAX_MS));
   const openedAt = new Date(at.getTime() - dwell);

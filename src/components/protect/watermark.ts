@@ -40,6 +40,7 @@ function build(slot: HTMLElement, text: string): void {
   }
   slot.className = SLOT_CLASS;
   slot.removeAttribute("style");
+  slot.setAttribute("translate", "no"); // 번역 도구가 문구(번호·이름·시각)를 바꾸지 못하게
   slot.replaceChildren(layer);
 }
 
