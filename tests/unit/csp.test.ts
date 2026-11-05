@@ -132,18 +132,20 @@ describe("proxy", () => {
 
   const EXCLUDED = [
     `/api/admin/courses/${ID}/files`, // 교수 자료 업로드
+    `/api/admin/courses/${ID}/materials/${ID}/files`, // 자료 첨부 업로드
     `/api/admin/files/${ID}`, // 교사 자료 파일 읽기
     `/api/courses/${ID}/files/${ID}`, // 학생 자료 파일 읽기
   ];
+  const UPLOADS = EXCLUDED.slice(0, 2);
+  const READS = EXCLUDED.slice(2);
 
-  it("matcher는 라우트가 있는 파일 경로 셋만 proxy에서 뺀다", () => {
+  it("matcher는 라우트가 있는 파일 경로만 proxy에서 뺀다", () => {
     for (const path of EXCLUDED) expect(matched(path), path).toBe(false);
   });
 
-  it("라우트가 아직 없는 파일 경로(문항 그림, 자료 첨부 업로드)는 proxy가 잡아 404 HTML에도 CSP가 붙는다", () => {
+  it("라우트가 아직 없는 파일 경로(문항 그림)는 proxy가 잡아 404 HTML에도 CSP가 붙는다", () => {
     for (const path of [
       `/api/admin/courses/${ID}/problem-images`,
-      `/api/admin/courses/${ID}/materials/${ID}/files`,
       `/api/admin/problems/${ID}/images/${ID}`,
       `/api/courses/${ID}/problems/${ID}/images/${ID}`,
     ]) {
@@ -164,6 +166,12 @@ describe("proxy", () => {
       `/api/admin/files/${ID}/extra`,
       `/api/courses/${ID}/files`,
       `/api/courses/${ID}/files/${ID}/extra`,
+      `/api/admin/courses/${ID}/materials`,
+      `/api/admin/courses/${ID}/materials/${ID}`,
+      `/api/admin/courses/${ID}/materials/${ID}/files/extra`,
+      `/api/admin/courses/${ID}/materials/${ID}/files/${ID}`,
+      `/api/admin/courses/${ID}/materials/${ID}/files/${ID}/recheck`,
+      `/api/courses/${ID}/materials`,
       `/api/courses/${ID}/problems/${ID}`,
       `/api/auth/student`,
       `/x/api/admin/courses/${ID}/files`,
@@ -178,11 +186,11 @@ describe("proxy", () => {
   });
 
   it("`.json`·`.rsc` 접미사가 붙은 변형: 제외가 아닌 경로와 업로드 경로는 proxy가 잡고, id 조각으로 끝나는 읽기 경로는 id 조각이 접미사를 삼켜 제외된 채 라우트가 받는다", () => {
-    for (const path of ["/api/health", "/login", "/api/admin/courses", EXCLUDED[0]]) {
+    for (const path of ["/api/health", "/login", "/api/admin/courses", ...UPLOADS]) {
       for (const suffix of [".json", ".rsc"]) expect(matched(`${path}${suffix}`), `${path}${suffix}`).toBe(true); // 업로드 변형은 라우트가 없어 404가 나가므로 CSP가 붙는 쪽이 안전하다
     }
     // 읽기 경로의 `<id>.json`은 라우트가 fileId로 받아 id 형식 오류로 거절한다. 그 오류 응답에는 앱이 API_CSP를 붙인다(tests/db/files.test.ts).
-    for (const path of EXCLUDED.slice(1)) for (const suffix of [".json", ".rsc"]) expect(matched(`${path}${suffix}`), `${path}${suffix}`).toBe(false);
+    for (const path of READS) for (const suffix of [".json", ".rsc"]) expect(matched(`${path}${suffix}`), `${path}${suffix}`).toBe(false);
   });
 });
 

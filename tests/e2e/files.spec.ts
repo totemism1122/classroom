@@ -78,9 +78,9 @@ test("파일 경로 밖의 /api 응답은 proxy의 고정 정책 하나를, 파�
   expect(unauthenticated.status()).toBe(401); // 무세션. 파일 경로는 proxy를 거치지 않으므로 errorResponse가 붙인 값이다
   expect(cspValues(unauthenticated.headersArray())).toEqual([API_CSP]);
 
-  // 라우트가 아직 없는 파일 경로(문항 그림·자료 첨부 업로드)는 proxy가 잡으므로 앱의 404 HTML에도 CSP가 하나 붙는다.
+  // 라우트가 아직 없는 파일 경로(문항 그림)는 proxy가 잡으므로 앱의 404 HTML에도 CSP가 하나 붙는다.
   const id = "00000000-0000-4000-8000-000000000000";
-  for (const path of [`/api/admin/courses/${id}/problem-images`, `/api/admin/courses/${id}/materials/${id}/files`, `/api/courses/${id}/problems/${id}/images/${id}`]) {
+  for (const path of [`/api/admin/courses/${id}/problem-images`, `/api/courses/${id}/problems/${id}/images/${id}`]) {
     const missing = await page.request.get(path);
     expect(missing.status(), path).toBe(404);
     expect(cspValues(missing.headersArray()), path).toEqual([API_CSP]);

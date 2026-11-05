@@ -13,7 +13,7 @@ export type ApiFailure = {
 };
 export type ApiResult<T> = ApiSuccess<T> | ApiFailure;
 
-type Method = "GET" | "POST" | "PATCH";
+type Method = "GET" | "POST" | "PATCH" | "DELETE";
 
 async function send<T>(method: Method, path: string, init: { body?: BodyInit; contentType?: string }): Promise<ApiResult<T>> {
   let res: Response;
@@ -64,7 +64,12 @@ export function postEmpty<T = unknown>(path: string): Promise<ApiResult<T>> {
   return send<T>("POST", path, {});
 }
 
-/** 파일 바이트를 그대로 보내는 POST(명단 xlsx). */
-export function postBytes<T = unknown>(path: string, bytes: ArrayBuffer, contentType: string): Promise<ApiResult<T>> {
+/** 파일 바이트를 그대로 보내는 POST(명단 xlsx, 자료 첨부). 고른 File을 그대로 넘기면 메모리에 따로 복사하지 않는다. */
+export function postBytes<T = unknown>(path: string, bytes: ArrayBuffer | Blob, contentType: string): Promise<ApiResult<T>> {
   return send<T>("POST", path, { body: bytes, contentType });
+}
+
+/** DELETE. 서버가 같은 사이트 요청인지 Origin으로 확인한다. */
+export function deleteRequest<T = unknown>(path: string): Promise<ApiResult<T>> {
+  return send<T>("DELETE", path, {});
 }
