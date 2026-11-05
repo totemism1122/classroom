@@ -15,8 +15,8 @@ const MARKDOWN_KEYS = ["body", "answer", "solution"] as const;
 
 const DIFFICULTY_WORDS: Record<string, ProblemDifficulty> = { 하: "low", 중: "mid", 상: "high", low: "low", mid: "mid", high: "high" };
 
-/** 값으로 읽지 않는 셀: 수식(보이는 값과 저장 값이 어긋난다), 날짜(엑셀이 `3/4`를 날짜로 바꾼다), 오류 값 */
-export type UnsupportedCell = "formula" | "date" | "error";
+/** 글자로 읽지 않는 셀: 수식(보이는 값과 저장 값이 어긋난다), 날짜(엑셀이 `3/4`를 날짜로 바꾼다), 숫자(입력과 값이 달라진다), 참/거짓, 오류 값 */
+export type UnsupportedCell = "formula" | "date" | "number" | "boolean" | "error";
 export type RawCell = { text: string; unsupported?: UnsupportedCell };
 /** 원본 한 줄. line은 사용자가 보는 시트 행 번호다. */
 export type RawProblemLine = { line: number; cells: RawCell[] };
@@ -29,7 +29,14 @@ const UNSUPPORTED_MESSAGE: Record<UnsupportedCell, string> = {
   formula: "수식 셀은 받을 수 없습니다. 수식이 아니라 글자를 그대로 입력하세요.",
   date: "날짜로 바뀐 셀입니다. 칸 서식을 '텍스트'로 바꾼 뒤 다시 입력하세요.",
   error: "오류 값이 든 셀입니다. 내용을 고쳐 주세요.",
+  number: "숫자로 입력된 셀입니다. 칸 서식을 '텍스트'로 바꾼 뒤 다시 입력하세요(숫자 셀은 `1.50`이 `1.5`가 되듯 입력과 달라집니다).",
+  boolean: "참/거짓 값 셀입니다. 칸 서식을 '텍스트'로 바꾼 뒤 다시 입력하세요.",
 };
+
+/** 값으로 읽지 않는 셀인가. 순서 열의 숫자 셀만 읽는다(정수인지는 아래에서 본다). */
+const unusable = (cell: RawCell | undefined, key: Key) => !!cell?.unsupported && !(cell.unsupported === "number" && key === "order");
+/** 셀 안 줄바꿈의 `\r`·`\r\n`을 `\n`으로(마크다운 파서는 `\r` 단독도 줄 끝으로 친다. 검사와 저장이 같은 글을 보게 한다). */
+const normalizeNewlines = (text: string) => text.replace(/\r\n?/g, "\n");
 
 const isBlank = (cell: RawCell) => cell.text.trim() === "" && !cell.unsupported;
 const chars = (value: string) => [...value].length;
@@ -89,11 +96,11 @@ export function parseProblemLines(lines: RawProblemLine[]): ParsedProblemImport 
       const key = keyAt.get(index);
       if (key === undefined) {
         if (!isBlank(cell)) messages.push(`머리글이 없는 ${columnName(index)}열에 값이 있습니다.`);
-      } else if (cell.unsupported) messages.push(`${LABEL[key]}: ${UNSUPPORTED_MESSAGE[cell.unsupported]}`);
+      } else if (unusable(cell, key)) messages.push(`${LABEL[key]}: ${UNSUPPORTED_MESSAGE[cell.unsupported!]}`);
     });
-    // 수식·날짜 셀은 위에서 이미 보고했으므로 값 검사에서는 빈 칸으로 본다(같은 칸을 "비어 있습니다"로 또 보고하지 않는다).
+    // 수식·날짜 같은 셀은 위에서 이미 보고했으므로 값 검사에서는 빈 칸으로 본다(같은 칸을 "비어 있습니다"로 또 보고하지 않는다).
     const cellOf = (key: Key): RawCell | undefined => cells[columnOf.get(key)!];
-    const textOf = (key: Key) => (cellOf(key)?.unsupported ? null : (cellOf(key)?.text ?? ""));
+    const textOf = (key: Key) => (unusable(cellOf(key), key) ? null : normalizeNewlines(cellOf(key)?.text ?? ""));
 
     const difficultyText = textOf("difficulty");
     const difficulty = difficultyText === null ? undefined : DIFFICULTY_WORDS[difficultyText.normalize("NFKC").trim().toLowerCase()];

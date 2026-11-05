@@ -2,7 +2,8 @@ import { apiRoute } from "@/lib/errors";
 import { requireTeacher } from "@/modules/auth/guards";
 import { jsonNoStore } from "@/modules/courses/http";
 import { invalid, pathId } from "@/modules/courses/input";
-import { applyProblemImport, previewProblemImport, readProblemImportRequest } from "@/modules/problems/import";
+import { assertSameSiteRequest } from "@/modules/auth/request-info";
+import { applyProblemImport, assertImportTarget, previewProblemImport, readProblemImportRequest } from "@/modules/problems/import";
 
 type Context = { params: Promise<{ courseId: string; unitId: string }> };
 
@@ -14,9 +15,11 @@ export const POST = apiRoute(async (req: Request, { params }: Context) => {
   const { teacherId } = await requireTeacher((await params).courseId);
   const mode = new URL(req.url).searchParams.get("mode");
   if (mode !== "preview" && mode !== "apply") throw invalid("mode는 preview 또는 apply여야 합니다.");
-  const parsed = await readProblemImportRequest(req);
+  assertSameSiteRequest(req);
   const { courseId, unitId } = await params;
   const unit = pathId(unitId, "소단원");
+  await assertImportTarget(teacherId, courseId, unit); // 파일을 읽기 전에: 남의 소단원 404, 읽기 전용 학년도 409
+  const parsed = await readProblemImportRequest(req);
   return jsonNoStore(
     mode === "preview" ? { mode, ...(await previewProblemImport(teacherId, courseId, unit, parsed)) } : { mode, ...(await applyProblemImport(teacherId, courseId, unit, parsed)) },
   );

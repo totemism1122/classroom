@@ -147,8 +147,8 @@ export function ProblemImport({ course, unit }: { course: ImportCourse; unit: Im
             <div role="alert" className="rounded border border-danger p-3">
               <p className="font-semibold text-danger">고쳐야 할 줄이 있습니다. 고친 뒤 파일을 다시 골라 미리보기를 눌러 주세요.</p>
               <ul data-testid="import-issues" className="mt-1 list-disc pl-5">
-                {preview.issues.map((issue) => (
-                  <li key={`${issue.line}-${issue.message}`}>
+                {preview.issues.map((issue, index) => (
+                  <li key={`${index}-${issue.line}-${issue.message}`}>
                     {issue.line}행: {issue.message}
                   </li>
                 ))}

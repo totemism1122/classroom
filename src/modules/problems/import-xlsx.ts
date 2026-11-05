@@ -1,18 +1,30 @@
 import ExcelJS from "exceljs";
 import { HttpError } from "@/lib/errors";
+import { DEFAULT_XLSX_LIMITS, type XlsxLimits } from "@/lib/xlsx-guard";
 import { loadFirstSheet } from "@/lib/xlsx-load";
 import type { RawCell, RawProblemLine } from "./import-parse";
 
-// 문항 xlsx 읽기와 양식 만들기. 첫 시트만 읽는다. 수식·날짜·오류 셀은 값을 읽지 않고 표시만 해 파서가 오류로 보고한다.
+// 문항 xlsx 읽기와 양식 만들기. 첫 시트만 읽는다. 수식·날짜·숫자·참거짓·오류 셀은 글자로 읽지 않고 종류만 표시해 파서가 오류로 보고한다
+// (숫자는 `1.50`이 `1.5`가 되듯 입력과 값이 달라지고, 날짜는 엑셀이 `3/4`를 바꾼 것이다. 순서 열의 숫자만 파서가 받는다).
 
 export const MAX_IMPORT_SHEET_ROWS = 1000;
 const MAX_IMPORT_COLUMNS = 30;
 const MB = 1024 * 1024;
 /** 압축을 푼 크기 상한. 명단(2MB·8MB)보다 크지만 ExcelJS가 메모리에 올리는 양이라 크게 늘리지 않는다(문항 100개 × 3칸이 수십 KB씩이어도 들어간다). */
-const IMPORT_XLSX_LIMITS = { maxEntries: 50, maxEntryBytes: 4 * MB, maxTotalBytes: 8 * MB };
+const IMPORT_XLSX_LIMITS: XlsxLimits = {
+  ...DEFAULT_XLSX_LIMITS,
+  maxEntryBytes: 4 * MB,
+  maxTotalBytes: 8 * MB,
+  // 병합 셀은 값이 한 칸에만 있어 읽기가 헷갈리므로 받지 않는다. 열은 양식의 다섯 열이면 되고(읽기 쪽 상한과 같다) 그보다 넓은 범위는 거부한다.
+  ranges: { ...DEFAULT_XLSX_LIMITS.ranges, maxColumns: MAX_IMPORT_COLUMNS, rejectMerges: true },
+};
 
 function toRawCell(cell: ExcelJS.Cell): RawCell {
   switch (cell.type) {
+    case ExcelJS.ValueType.Number:
+      return { text: cell.text, unsupported: "number" };
+    case ExcelJS.ValueType.Boolean:
+      return { text: "", unsupported: "boolean" };
     case ExcelJS.ValueType.Formula:
       return { text: "", unsupported: "formula" };
     case ExcelJS.ValueType.Date:
@@ -26,7 +38,7 @@ function toRawCell(cell: ExcelJS.Cell): RawCell {
 
 export async function readProblemLines(bytes: Uint8Array): Promise<RawProblemLine[]> {
   const sheet = await loadFirstSheet(bytes, { maxRows: MAX_IMPORT_SHEET_ROWS, limits: IMPORT_XLSX_LIMITS });
-  if (sheet.columnCount > MAX_IMPORT_COLUMNS) throw new HttpError(400, `열이 너무 많습니다. 양식의 다섯 열만 쓰세요.`, "invalid_request");
+  if (sheet.columnCount > MAX_IMPORT_COLUMNS) throw new HttpError(400, "열이 너무 많습니다. 양식의 다섯 열만 쓰세요.", "invalid_request");
   const lines: RawProblemLine[] = [];
   sheet.eachRow({ includeEmpty: false }, (row, rowNumber) => {
     lines.push({ line: rowNumber, cells: Array.from({ length: sheet.columnCount }, (_, index) => toRawCell(row.getCell(index + 1))) });

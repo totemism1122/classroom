@@ -5,7 +5,6 @@ import { HttpError } from "@/lib/errors";
 import { readLimitedBytes } from "@/lib/body";
 import { XLSX_CONTENT_TYPE } from "@/lib/xlsx-type";
 import { record } from "@/modules/audit";
-import { assertSameSiteRequest } from "@/modules/auth/request-info";
 import { invalid } from "@/modules/courses/input";
 import { assertWritable, loadOwnCourse } from "@/modules/courses/scope";
 import { PROBLEM_IMPORT_MAX_BYTES } from "./import-limits";
@@ -20,9 +19,17 @@ import { findOwnUnit, guardConflict } from "./units";
 
 const unsupportedType = () => new HttpError(415, "xlsx 파일만 올릴 수 있습니다.", "unsupported_media_type");
 
-/** 요청 본문에서 문항을 읽는다: xlsx 바이트(Content-Type이 xlsx) 1MB까지. 읽기 전용 학년도·소단원 소속은 서비스가 본다. */
+/**
+ * 파일을 읽기 전에 부르는 대상 확인: 내 강좌의 소단원이 아니면 404, 읽기 전용 학년도면 409.
+ * 남의 소단원이나 닫힌 학년도에 대해 파일을 읽고 파싱하는 비용을 쓰지 않으려는 것이다(preview·apply가 같은 검사를 다시 한다).
+ */
+export async function assertImportTarget(teacherId: string, courseId: string, unitId: string): Promise<void> {
+  assertWritable(await loadOwnCourse(teacherId, courseId));
+  await findOwnUnit(db, teacherId, courseId, unitId);
+}
+
+/** 요청 본문에서 문항을 읽는다: xlsx 바이트(Content-Type이 xlsx) 1MB까지. 같은 사이트 요청 확인(CSRF)은 라우트가 이 앞에서 한다. */
 export async function readProblemImportRequest(req: Request): Promise<ParsedProblemImport> {
-  assertSameSiteRequest(req);
   if (req.headers.get("content-type")?.split(";")[0].trim().toLowerCase() !== XLSX_CONTENT_TYPE) throw unsupportedType();
   return parseProblemLines(await readProblemLines(await readLimitedBytes(req, PROBLEM_IMPORT_MAX_BYTES)));
 }

@@ -170,19 +170,28 @@ describe("xlsx 읽기", () => {
     expect(lines.map((l) => l.line)).toEqual([1, 2, 3, 4]);
   });
 
-  it("실제 수식 셀·날짜 셀·숫자 셀: 수식과 날짜는 오류, 숫자는 글자로 읽는다", async () => {
+  it("실제 수식·날짜·숫자·참거짓 셀은 오류이고, 숫자 셀은 순서 열에서만 읽는다(정수만)", async () => {
     const bytes = await sheetBytes((ws) => {
       ws.addRow(["난이도", "본문", "정답", "해설", "순서"]);
       ws.addRow(["하", { formula: "1+1", result: 2 }, "a", "b", 1]);
       ws.addRow(["중", "본문", new Date(Date.UTC(2026, 2, 4)), "b", 2]);
       ws.addRow(["상", "본문", 5, "b", 3]);
+      ws.addRow(["상", "본문", "a", true, 1.5]);
+      ws.addRow(["상", "정상", "a", "b", 4]);
     });
     const parsed = parseProblemLines(await readProblemLines(bytes));
     expect(messages(parsed)).toEqual([
-      "2:본문: 수식 셀은 받을 수 없습니다. 수식이 아니라 글자를 그대로 입력하세요.",
-      "3:정답: 날짜로 바뀐 셀입니다. 칸 서식을 '텍스트'로 바꾼 뒤 다시 입력하세요.",
+      expect.stringContaining("2:본문: 수식 셀은 받을 수 없습니다."),
+      expect.stringContaining("3:정답: 날짜로 바뀐 셀입니다. 칸 서식을 '텍스트'로"),
+      expect.stringContaining("4:정답: 숫자로 입력된 셀입니다. 칸 서식을 '텍스트'로"),
+      expect.stringContaining("5:해설: 참/거짓 값 셀입니다. 칸 서식을 '텍스트'로"),
+      "5:순서: 1~10,000 사이의 정수여야 합니다(비워 두면 파일의 행 순서).",
     ]);
-    expect(parsed.rows).toMatchObject([{ line: 4, difficulty: "high", answerMd: "5", order: 3 }]);
+    expect(parsed.rows).toMatchObject([{ line: 6, answerMd: "a", order: 4 }]);
+  });
+
+  it("셀 안의 \\r·\\r\\n 줄바꿈은 \\n으로 바꿔 검사하고 저장한다 (마크다운 파서는 \\r 단독도 줄 끝으로 친다)", () => {
+    expect(parse(row(2, "하", "첫 줄\r둘째 줄\r\n셋째 줄\n넷째 줄", "가\r나")).rows[0]).toMatchObject({ bodyMd: "첫 줄\n둘째 줄\n셋째 줄\n넷째 줄", answerMd: "가\n나" });
   });
 
   it("서식 있는 글(rich text)은 글자만 읽는다", async () => {

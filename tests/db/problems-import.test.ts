@@ -1,4 +1,5 @@
 import ExcelJS from "exceljs";
+import JSZip from "jszip";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { POST as importPost } from "@/app/api/admin/courses/[courseId]/units/[unitId]/problems/import/route";
 import { GET as templateGet } from "@/app/api/admin/courses/[courseId]/units/[unitId]/problems/template.xlsx/route";
@@ -247,6 +248,17 @@ describe("요청 검사", () => {
     expect(await db.problem.count()).toBe(0);
   });
 
+  it("전체 범위 병합·데이터 유효성이 든 작은 파일은 ExcelJS에 가기 전에 400이다(서버가 죽지 않는다)", async () => {
+    const unit = await makeUnit();
+    for (const body of [`<mergeCells count="1"><mergeCell ref="A1:XFD1048576"/></mergeCells>`, `<dataValidations count="1"><dataValidation sqref="A1:XFD1048576"/></dataValidations>`]) {
+      const zip = new JSZip();
+      zip.file("xl/worksheets/sheet1.xml", `<worksheet>${body}</worksheet>`);
+      const bytes = await zip.generateAsync({ type: "nodebuffer" });
+      for (const mode of ["preview", "apply"]) expect((await run(sA, unit.id, mode, bytes)).status).toBe(400);
+    }
+    expect(await db.problem.count()).toBe(0);
+  });
+
   it("다른 사이트의 요청은 403이다(CSRF)", async () => {
     const unit = await makeUnit();
     const bytes = await file(["하", "가", "", "", ""]);
@@ -263,6 +275,21 @@ describe("요청 검사", () => {
       expect((await run(sA, unitB.id, mode, bytes)).status).toBe(404);
     }
     expect(await db.problem.count()).toBe(0);
+  });
+
+  it("소단원 확인(404)과 읽기 전용 확인(409)은 파일을 읽기 전에 한다: 깨진 본문·xlsx가 아닌 Content-Type이어도 그 오류가 먼저다", async () => {
+    const unit = await makeUnit();
+    const unitB = await makeUnit(courseB);
+    const garbage = new Uint8Array([1, 2, 3]);
+    expect((await run(sA, unitB.id, "apply", garbage)).status).toBe(404);
+    expect((await run(sA, crypto.randomUUID(), "preview", garbage, { type: "application/json" })).status).toBe(404);
+    await db.schoolYear.update({ where: { id: world.year.id }, data: { readOnly: true } });
+    try {
+      expect((await run(sA, unit.id, "apply", garbage)).status).toBe(409);
+      expect((await run(sA, unit.id, "preview", garbage, { type: "application/json" })).status).toBe(409);
+    } finally {
+      await db.schoolYear.update({ where: { id: world.year.id }, data: { readOnly: false } });
+    }
   });
 
   it("읽기 전용 학년도는 preview·apply 모두 409다(양식 내려받기는 된다)", async () => {
