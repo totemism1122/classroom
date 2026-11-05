@@ -79,9 +79,25 @@ export async function stripDefinedNames(bytes: Uint8Array): Promise<Uint8Array> 
   return changed ? zip.generateAsync({ type: "nodebuffer" }) : bytes;
 }
 
-/** maxRows는 로드 뒤 행 수 검사에 쓰인다. */
-export async function loadFirstSheet(bytes: Uint8Array, options: { maxRows: number; limits?: XlsxLimits }): Promise<ExcelJS.Worksheet> {
+const MERGE_ELEMENT = /<(?:[\w.-]+:)?mergeCell/i;
+
+/**
+ * 시트 항목에 병합 셀(`<mergeCell`)이 있으면 400. **사용 안내용이지 보안 장치가 아니다**(범위 폭주는 위의 ignoreNodes가 막는다).
+ * 병합 정보를 읽지 않으면 가로 병합(B:D)의 종속 칸 값이 빈 칸이 되어 조용히 사라지므로, 값을 버리는 대신 올리는 사람에게 병합을 풀라고 알린다.
+ * 단순 문자열 검사라 주석 속 글자에도 걸릴 수 있지만 그때도 거부 쪽이라 괜찮다. 항목 이름은 ExcelJS가 시트로 고르는 느슨한 규칙을 따라 `xl/worksheets/` 아래를 모두 본다.
+ */
+async function assertNoMergedCells(bytes: Uint8Array): Promise<void> {
+  const zip = await JSZip.loadAsync(bytes);
+  for (const entry of Object.values(zip.files)) {
+    if (entry.dir || !/^\/?xl\/worksheets\//i.test(entry.name)) continue;
+    if (MERGE_ELEMENT.test(await entry.async("string"))) throw invalid("병합된 칸이 있습니다. 병합을 풀고 다시 올려 주세요.");
+  }
+}
+
+/** maxRows는 로드 뒤 행 수 검사에 쓰인다. rejectMerges: 병합 셀이 있으면 거부한다(문항 일괄 등록. 명단은 병합을 무시하고 읽는다). */
+export async function loadFirstSheet(bytes: Uint8Array, options: { maxRows: number; limits?: XlsxLimits; rejectMerges?: boolean }): Promise<ExcelJS.Worksheet> {
   await assertSafeXlsx(bytes, options.limits); // ExcelJS가 항목을 메모리에 풀기 전에 실제 풀린 크기를 센다
+  if (options.rejectMerges) await assertNoMergedCells(bytes);
   const safe = await stripDefinedNames(bytes);
   const workbook = new ExcelJS.Workbook();
   try {

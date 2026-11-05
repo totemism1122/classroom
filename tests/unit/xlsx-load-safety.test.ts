@@ -5,7 +5,7 @@ import { HttpError } from "@/lib/errors";
 import { stripDefinedNames } from "@/lib/xlsx-load";
 import { readXlsxLines } from "@/modules/courses/roster-xlsx";
 import { parseProblemLines } from "@/modules/problems/import-parse";
-import { readProblemLines } from "@/modules/problems/import-xlsx";
+import { buildProblemTemplate, readProblemLines } from "@/modules/problems/import-xlsx";
 import { conditionalFormat, definedName, FULL, listValidation, mergeCells, plainWorkbook, tamper } from "../support/xlsx-tamper";
 
 // 범위 폭주 방어(ADR 0018 이력 #53 (7)). ExcelJS는 병합·데이터 유효성·정의된 이름의 범위를 로드 중에 셀 단위로 펼치므로
@@ -67,14 +67,11 @@ describe("범위 폭주 입력은 로더를 거치면 빠르고 값은 그대로
     await expectReadsFast(await tamper(plain, { sheet1: mergeCells(["A1:C1000000"]) }));
   });
 
-  it("병합 10만 개(압축 해제 2.5MB)는 명단의 압축 해제 상한(항목당 2MB)에서 먼저 400이고 빠르다 · 문항 가져오기(4MB)는 읽힌다", async () => {
+  it("병합 10만 개(압축 해제 2.5MB)는 명단의 압축 해제 상한(항목당 2MB)에서 먼저 400이고 빠르다", async () => {
     const bytes = await tamper(await plainWorkbook(), { sheet1: mergeCells(Array.from({ length: 100_000 }, () => "A1:B1")) });
     const started = Date.now();
     expect(await status(readXlsxLines(bytes))).toBe(400);
     expect(Date.now() - started).toBeLessThan(FAST_MS);
-    const lines = await readProblemLines(bytes);
-    expect(lines.map((line) => line.cells[1].text)).toEqual(NAMES);
-    expect(Date.now() - started).toBeLessThan(2 * FAST_MS);
   });
 
   it("둘째 시트에 숨겨도 같다(ExcelJS는 모든 시트를 읽는다)", async () => {
@@ -102,43 +99,66 @@ describe("범위 폭주 입력은 로더를 거치면 빠르고 값은 그대로
   });
 });
 
-describe("문항 가져오기: 병합은 읽지 않으므로 종속 칸이 빈 칸이다", () => {
+describe("문항 가져오기: 병합 셀이 있으면 거부한다(값이 조용히 사라지지 않게)", () => {
   const header = ["난이도", "본문", "정답", "해설"];
-  const parse = async (rows: string[][], merged: string[]) => {
-    const bytes = await tamper(await plainWorkbook(rows, header), { sheet1: mergeCells(merged) });
-    return parseProblemLines(await readProblemLines(bytes));
-  };
-
-  it("본문 칸을 두 행에 걸쳐 병합하면 둘째 행은 본문이 비어 있다는 오류이고 값이 복제되지 않는다", async () => {
-    const parsed = await parse([["하", "본문 하나", "", ""], ["", "", "", ""]], ["B2:B3"]);
-    expect(parsed.rows.map((row) => row.bodyMd)).toEqual(["본문 하나"]);
-    expect(parsed.issues).toEqual([]); // 둘째 행은 전부 빈 줄이라 건너뛴다
-    const filled = await parse([["하", "본문 하나", "", ""], ["중", "", "정답", ""]], ["B2:B3"]);
-    expect(filled.rows.map((row) => row.line)).toEqual([2]);
-    expect(filled.issues).toEqual([{ line: 3, message: "본문: 비어 있습니다." }]);
-  });
-
-  it("실제로 병합한 파일(ExcelJS): 옆 칸으로 병합하면 종속 칸이 비어 본문만 남고, 세로 병합의 둘째 행은 본문 오류다", async () => {
+  const MESSAGE = "병합된 칸이 있습니다. 병합을 풀고 다시 올려 주세요.";
+  const merged = async (...ranges: string[]) => {
     const wb = new ExcelJS.Workbook();
     const ws = wb.addWorksheet("문항");
     ws.addRow(header);
-    ws.addRow(["하", "본문", "", ""]);
-    ws.addRow(["중", "세로 병합", "정답", ""]);
-    ws.addRow(["상", "", "정답", ""]);
-    ws.mergeCells("B2:C2");
-    ws.mergeCells("B3:B4");
-    const parsed = parseProblemLines(await readProblemLines(Buffer.from(await wb.xlsx.writeBuffer())));
-    expect(parsed.rows).toMatchObject([
-      { line: 2, bodyMd: "본문", answerMd: "" },
-      { line: 3, bodyMd: "세로 병합", answerMd: "정답" },
-    ]);
-    expect(parsed.issues).toEqual([{ line: 4, message: "본문: 비어 있습니다." }]);
+    ws.addRow(["하", "본문", "정답", "해설"]);
+    ws.addRow(["중", "본문 둘", "정답 둘", "해설 둘"]);
+    ws.addRow(["상", "본문 셋", "", ""]);
+    for (const range of ranges) ws.mergeCells(range);
+    return Buffer.from(await wb.xlsx.writeBuffer());
+  };
+  const rejected = async (bytes: Buffer) => {
+    const error = await readProblemLines(bytes).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(HttpError);
+    expect((error as HttpError).status).toBe(400);
+    expect((error as HttpError).message).toBe(MESSAGE);
+  };
+
+  it("가로 병합(B2:D2)은 400이다: 정답·해설이 빈 칸이 되어 사라지는 것을 막는다", async () => {
+    await rejected(await merged("B2:D2"));
   });
 
-  it("전체 범위 병합·정의된 이름이 든 문항 파일도 빠르게 읽힌다", async () => {
+  it("세로 병합(B3:B4)도 400이다", async () => {
+    await rejected(await merged("B3:B4"));
+  });
+
+  it("병합이 없는 파일은 통과한다(양식 포함)", async () => {
+    expect((await readProblemLines(await merged())).map((line) => line.line)).toEqual([1, 2, 3, 4]);
+    expect((await readProblemLines(await buildProblemTemplate())).length).toBe(4);
+  });
+
+  it("접두어가 붙은 요소·대소문자가 다른 요소·둘째 시트·시트로 읽히는 변종 항목의 병합도 400이다", async () => {
+    const plain = await plainWorkbook([["하", "본문", "", ""]], header);
+    for (const edits of [
+      { sheet1: `<x:mergeCells><x:mergeCell ref="B2:D2"/></x:mergeCells>` },
+      { sheet1: `<MERGECELLS><MERGECELL ref="B2:D2"/></MERGECELLS>` },
+      { sheet2: mergeCells(["A1:B1"]) },
+      { extraEntries: { "xl/worksheets/sheet7.xml.bak": `<worksheet>${mergeCells(["A1:B1"])}</worksheet>` } },
+    ]) {
+      await rejected(await tamper(plain, edits));
+    }
+  });
+
+  it("전체 범위 병합은 400이고(빠르게), 정의된 이름만 있는 문항 파일은 빠르게 읽힌다", async () => {
     const started = Date.now();
-    const bytes = await tamper(await plainWorkbook([["하", "본문", "", ""]], header), { sheet1: mergeCells([FULL]), workbookAfterSheets: definedName(`'s'!$A$1:$XFD$1048576`) });
-    expect(parseProblemLines(await readProblemLines(bytes)).rows).toHaveLength(1);
+    await rejected(await tamper(await plainWorkbook([["하", "본문", "", ""]], header), { sheet1: mergeCells([FULL]) }));
+    const named = await tamper(await plainWorkbook([["하", "본문", "", ""]], header), { workbookAfterSheets: definedName(`'s'!$A$1:$XFD$1048576`) });
+    expect(parseProblemLines(await readProblemLines(named)).rows).toHaveLength(1);
     expect(Date.now() - started).toBeLessThan(FAST_MS);
+  });
+
+  it("명단은 병합을 무시하고 값을 읽는다(세로 병합이 있어도 번호·이름은 그대로)", async () => {
+    const wb = new ExcelJS.Workbook();
+    const ws = wb.addWorksheet("s");
+    ws.addRow([1, "김하늘"]);
+    ws.addRow([2, "이도윤"]);
+    ws.addRow([3, "박서연"]);
+    ws.mergeCells("D1:E3");
+    expect((await readXlsxLines(Buffer.from(await wb.xlsx.writeBuffer()))).map((line) => line.cells[1])).toEqual(["김하늘", "이도윤", "박서연"]);
   });
 });

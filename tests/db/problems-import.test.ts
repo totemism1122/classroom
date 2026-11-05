@@ -248,10 +248,10 @@ describe("요청 검사", () => {
     expect(await db.problem.count()).toBe(0);
   });
 
-  it("전체 범위 병합·데이터 유효성·정의된 이름이 든 작은 파일도 서버가 죽지 않고 빠르게 읽힌다(값만 읽는다)", async () => {
+  it("전체 범위 데이터 유효성·정의된 이름이 든 작은 파일도 서버가 죽지 않고 빠르게 읽힌다(값만 읽는다)", async () => {
     const unit = await makeUnit();
     const bytes = await tamper(await plainWorkbook([["하", "범위 폭주 파일", "", ""]], ["난이도", "본문", "정답", "해설"]), {
-      sheet1: mergeCells([FULL]) + listValidation(FULL),
+      sheet1: listValidation(FULL),
       workbookAfterSheets: definedName(`'s'!$A$1:$XFD$1048576`),
     });
     const started = Date.now();
@@ -259,6 +259,17 @@ describe("요청 검사", () => {
     expect((await apply(unit.id, bytes)).status).toBe(200);
     expect(Date.now() - started).toBeLessThan(10_000);
     expect((await problemsOf(unit.id)).map((p) => p.bodyMd)).toEqual(["범위 폭주 파일"]);
+  });
+
+  it("병합된 칸이 있으면 preview·apply 모두 400이고(안내 문구), 아무것도 만들지 않는다", async () => {
+    const unit = await makeUnit();
+    const bytes = await tamper(await plainWorkbook([["하", "본문", "정답", "해설"]], ["난이도", "본문", "정답", "해설"]), { sheet1: mergeCells(["B2:D2"]) });
+    for (const mode of ["preview", "apply"]) {
+      const res = await run(sA, unit.id, mode, bytes);
+      expect(res.status).toBe(400);
+      expect(((await json(res)) as Json).error.message).toBe("병합된 칸이 있습니다. 병합을 풀고 다시 올려 주세요.");
+    }
+    expect(await db.problem.count()).toBe(0);
   });
 
   it("다른 사이트의 요청은 403이다(CSRF)", async () => {

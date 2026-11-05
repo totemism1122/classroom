@@ -6,7 +6,7 @@ import type { RawCell, RawProblemLine } from "./import-parse";
 
 // 문항 xlsx 읽기와 양식 만들기. 첫 시트만 읽는다. 수식·날짜·숫자·참거짓·오류 셀은 글자로 읽지 않고 종류만 표시해 파서가 오류로 보고한다
 // (숫자는 `1.50`이 `1.5`가 되듯 입력과 값이 달라지고, 날짜는 엑셀이 `3/4`를 바꾼 것이다. 순서 열의 숫자만 파서가 받는다).
-// 병합 셀은 xlsx-load가 병합 정보를 읽지 않으므로 종속 칸이 빈 칸이다(값이 복제되지 않고, 본문이 비면 파서가 그 줄을 오류로 잡는다).
+// 병합 셀은 거부한다(rejectMerges): xlsx-load가 병합 정보를 읽지 않아 종속 칸이 빈 칸이 되는데, 가로 병합(B:D)이면 정답·해설이 조용히 사라지기 때문이다.
 
 export const MAX_IMPORT_SHEET_ROWS = 1000;
 const MAX_IMPORT_COLUMNS = 30;
@@ -32,7 +32,7 @@ function toRawCell(cell: ExcelJS.Cell): RawCell {
 }
 
 export async function readProblemLines(bytes: Uint8Array): Promise<RawProblemLine[]> {
-  const sheet = await loadFirstSheet(bytes, { maxRows: MAX_IMPORT_SHEET_ROWS, limits: IMPORT_XLSX_LIMITS });
+  const sheet = await loadFirstSheet(bytes, { maxRows: MAX_IMPORT_SHEET_ROWS, limits: IMPORT_XLSX_LIMITS, rejectMerges: true });
   if (sheet.columnCount > MAX_IMPORT_COLUMNS) throw new HttpError(400, "열이 너무 많습니다. 양식의 다섯 열만 쓰세요.", "invalid_request");
   const lines: RawProblemLine[] = [];
   sheet.eachRow({ includeEmpty: false }, (row, rowNumber) => {
