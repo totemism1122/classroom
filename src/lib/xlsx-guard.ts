@@ -12,12 +12,12 @@ export const XLSX_MAX_TOTAL_BYTES = 8 * 1024 * 1024;
 
 const invalid = (message: string) => new HttpError(400, message, "invalid_request");
 
-type Limits = { maxEntries: number; maxEntryBytes: number; maxTotalBytes: number };
+export type XlsxLimits = { maxEntries: number; maxEntryBytes: number; maxTotalBytes: number };
 
 /** 안전하지 않거나 zip이 아니면 HttpError(400). 통과해도 내용이 xlsx로 올바른지는 호출한 쪽(ExcelJS)이 판단한다. */
 export async function assertSafeXlsx(
   bytes: Uint8Array,
-  limits: Limits = { maxEntries: XLSX_MAX_ENTRIES, maxEntryBytes: XLSX_MAX_ENTRY_BYTES, maxTotalBytes: XLSX_MAX_TOTAL_BYTES },
+  limits: XlsxLimits = { maxEntries: XLSX_MAX_ENTRIES, maxEntryBytes: XLSX_MAX_ENTRY_BYTES, maxTotalBytes: XLSX_MAX_TOTAL_BYTES },
 ): Promise<void> {
   let zip: JSZip;
   try {

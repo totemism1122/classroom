@@ -90,7 +90,7 @@ async function toTeacherView(row: TeacherRow): Promise<TeacherProblemView> {
 type Tx = Prisma.TransactionClient;
 
 /** 소단원 행 잠금: 같은 소단원의 문항 추가·이동·순서 변경이 한 줄로 선다. 모든 문항 쓰기가 가장 먼저 부른다(잠금 순서: 소단원 → 문항 → blob). */
-async function lockUnit(tx: Tx, courseId: string, unitId: string): Promise<void> {
+export async function lockUnit(tx: Tx, courseId: string, unitId: string): Promise<void> {
   await tx.$queryRaw`SELECT id FROM units WHERE id = ${unitId}::uuid AND course_id = ${courseId}::uuid FOR NO KEY UPDATE`; // 강좌 조건: 남의 소단원은 잠그지도 않는다(소유 확인은 바로 뒤 findOwnUnit)
 }
 

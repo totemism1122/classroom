@@ -110,3 +110,16 @@ export async function addStudentsTo(courseId: string, numbers: number[]): Promis
     await db.$disconnect();
   }
 }
+
+export type TestUnit = { id: string; chapter: string; section: string; title: string };
+
+/** 강좌의 소단원(DB에 직접). 문항 화면 시험이 쓴다. */
+export async function createUnitFor(courseId: string, title = `소단원${crypto.randomUUID().slice(0, 6)}`): Promise<TestUnit> {
+  const db = createTestDb();
+  try {
+    const unit = await db.unit.create({ data: { courseId, chapter: "1. 수와 식", section: "1-1", title, sort: 1 } });
+    return { id: unit.id, chapter: unit.chapter, section: unit.section, title };
+  } finally {
+    await db.$disconnect();
+  }
+}
