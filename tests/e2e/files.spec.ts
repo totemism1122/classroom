@@ -1,4 +1,6 @@
 import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { expect, test } from "@playwright/test";
 import { createTestDb } from "../db/helpers";
 import { loginAsTeacher } from "./support/admin";
@@ -78,11 +80,53 @@ test("파일 경로 밖의 /api 응답은 proxy의 고정 정책 하나를, 파�
   expect(unauthenticated.status()).toBe(401); // 무세션. 파일 경로는 proxy를 거치지 않으므로 errorResponse가 붙인 값이다
   expect(cspValues(unauthenticated.headersArray())).toEqual([API_CSP]);
 
-  // 라우트가 아직 없는 파일 경로(문항 그림)는 proxy가 잡으므로 앱의 404 HTML에도 CSP가 하나 붙는다.
-  const id = "00000000-0000-4000-8000-000000000000";
-  for (const path of [`/api/admin/courses/${id}/problem-images`, `/api/courses/${id}/problems/${id}/images/${id}`]) {
-    const missing = await page.request.get(path);
-    expect(missing.status(), path).toBe(404);
-    expect(cspValues(missing.headersArray()), path).toEqual([API_CSP]);
-  }
+  // 파일 경로는 모두 라우트가 있다(문항 그림·자료 첨부 포함). 각 경로의 CSP는 tests/e2e/admin-materials.spec.ts와 아래 문항 그림 시험이 본다.
+});
+
+// 이슈 #51: 문항 그림 업로드·교사 읽기·학생 읽기 경로도 proxy matcher에서 빠져 있다. 실제 proxy를 거쳐도 성공·오류 응답의 CSP가 각각 정확히 하나여야 한다.
+test("문항 그림 업로드·읽기 경로: 성공·오류 응답 모두 CSP가 하나다(그림 응답은 sandbox, 나머지는 API 정책)", async ({ page }) => {
+  const teacher = await createTeacherAccount("active");
+  const course = await createCourseFor(teacher.id, await ensureSchoolYear(2093));
+  await loginAsTeacher(page, teacher);
+  const origin = new URL(page.url()).origin;
+  const png = readFileSync(join(import.meta.dirname, "..", "fixtures", "files", "sample.png"));
+
+  const upload = await page.request.post(`/api/admin/courses/${course.id}/problem-images?name=${encodeURIComponent("그림.png")}`, {
+    data: png,
+    headers: { "content-type": "application/octet-stream", origin },
+  });
+  expect(upload.status(), await upload.text()).toBe(201);
+  expect(cspValues(upload.headersArray()), "업로드 성공 응답").toEqual([API_CSP]);
+  const { blobId, markdown } = (await upload.json()) as { blobId: string; markdown: string };
+  expect(markdown).toBe(`![그림](blob:${blobId})`);
+
+  const rejected = await page.request.post(`/api/admin/courses/${course.id}/problem-images?name=a.pdf`, { data: "%PDF-", headers: { origin } });
+  expect(rejected.status()).toBe(415);
+  expect(cspValues(rejected.headersArray()), "업로드 오류 응답").toEqual([API_CSP]);
+
+  const unit = (await (await page.request.post(`/api/admin/courses/${course.id}/units`, { data: { chapter: "1", section: "1-1", title: "단원" }, headers: { origin } })).json()) as { unit: { id: string } };
+  const created = await page.request.post(`/api/admin/courses/${course.id}/units/${unit.unit.id}/problems`, {
+    data: { difficulty: "low", bodyMd: markdown, published: true },
+    headers: { origin },
+  });
+  expect(created.status(), await created.text()).toBe(201);
+  const problemId = ((await created.json()) as { problem: { id: string } }).problem.id;
+
+  const read = await page.request.get(`/api/admin/problems/${problemId}/images/${blobId}`);
+  expect(read.status()).toBe(200);
+  expect(cspValues(read.headersArray()), "교사 그림 응답").toEqual([FILE_CSP]);
+  expect(read.headers()["content-type"]).toBe("image/png");
+  expect(read.headers()["x-content-type-options"]).toBe("nosniff");
+  const missing = await page.request.get(`/api/admin/problems/${problemId}/images/00000000-0000-4000-8000-000000000000`);
+  expect(missing.status()).toBe(404);
+  expect(cspValues(missing.headersArray()), "교사 그림 오류 응답").toEqual([API_CSP]);
+
+  // 학생 경로: 교사 세션으로는 403, 로그아웃(쿠키 없음)하면 401. 둘 다 앱이 붙인 정책 하나.
+  const asTeacher = await page.request.get(`/api/courses/${course.id}/problems/${problemId}/images/${blobId}`);
+  expect(asTeacher.status()).toBe(403);
+  expect(cspValues(asTeacher.headersArray())).toEqual([API_CSP]);
+  await page.context().clearCookies();
+  const anonymous = await page.request.get(`/api/courses/${course.id}/problems/${problemId}/images/${blobId}`);
+  expect(anonymous.status()).toBe(401);
+  expect(cspValues(anonymous.headersArray())).toEqual([API_CSP]);
 });

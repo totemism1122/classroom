@@ -74,11 +74,15 @@ async function requestConversion(blobId: string): Promise<void> {
   }
 }
 
-export async function storeUpload(teacherId: string, req: Request, rawName: string | null): Promise<UploadedBlob> {
+/** 이 업로드 경로가 받는 형식을 좁힌다(예: 문항 그림은 image만). 밖이면 본문을 읽기 전에 415. */
+export type UploadRestriction = { kinds: readonly UploadKind[]; message: string };
+
+export async function storeUpload(teacherId: string, req: Request, rawName: string | null, restriction?: UploadRestriction): Promise<UploadedBlob> {
   if (!rawName || rawName.trim() === "") throw new HttpError(400, "파일 이름(name)이 필요합니다.");
   const name = sanitizeFileName(rawName);
   const format = formatForExtension(name);
   if (!format) throw unsupported("올릴 수 없는 파일 형식입니다. pdf·docx·xlsx·hwp·hwpx·png·jpg·webp만 받습니다.");
+  if (restriction && !restriction.kinds.includes(format.kind)) throw unsupported(restriction.message);
   if (Number(req.headers.get("content-length")) > format.maxBytes) throw tooLarge();
   if (!req.body) throw new HttpError(400, "빈 파일은 올릴 수 없습니다.");
 
