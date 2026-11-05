@@ -1,6 +1,7 @@
 import { db } from "@/lib/db";
 import { HttpError } from "@/lib/errors";
 import { record } from "@/modules/audit";
+import { compareBlobIds } from "@/modules/files/refs";
 import { assertWritable, loadOwnCourse } from "@/modules/courses/scope";
 import { LIBRARY_COURSE_SELECT, toLibraryItem, type LibraryItem } from "@/modules/courses/library-origin";
 import { RENDER_VERSION } from "@/modules/problems/render";
@@ -13,7 +14,7 @@ import { FILE_ORDER, FILE_SELECT, toFileView, type FileView } from "./service";
 // 파일은 복제하지 않는다: 첨부 행을 새로 만들어 같은 blob을 가리키면 그것이 참조 수 +1이다(ADR 0018 "blob 참조·삭제").
 // 렌더 캐시(ADR 0020)는 원본 값을 그대로 쓴다. 자료 본문에는 그림이 없어 자리표시자가 없고, render_version이 현재가 아니면 원본처럼 읽을 때 채운다.
 
-const notFound = () => new HttpError(404, "자료을(를) 찾을 수 없습니다.");
+const notFound = () => new HttpError(404, "자료를 찾을 수 없습니다.");
 
 export async function listLibraryMaterials(): Promise<LibraryItem[]> {
   const rows = await db.material.findMany({
@@ -61,7 +62,7 @@ export async function copyMaterial(teacherId: string, courseId: string, sourceId
       if (!source) throw notFound();
       const { files, ...fields } = source;
       const copy = await tx.material.create({ data: { courseId, copiedFromId: sourceId, ...fields }, select: { id: true } }); // pinned·published는 기본값(false)
-      const byBlob = [...files].sort((a, b) => (a.blobId ?? "").localeCompare(b.blobId ?? ""));
+      const byBlob = [...files].sort((a, b) => compareBlobIds(a.blobId ?? "", b.blobId ?? ""));
       await tx.materialFile.createMany({ data: byBlob.map((file) => ({ materialId: copy.id, ...file })) });
       await record({ actorType: "teacher", actorId: teacherId, courseId, action: "library.copy", target: copy.id, meta: { kind: "material", sourceId, files: files.length } }, tx);
       return { id: copy.id, files: files.length };

@@ -3,6 +3,7 @@ import type { ProblemDifficulty } from "@/generated/prisma/enums";
 import { db } from "@/lib/db";
 import { HttpError } from "@/lib/errors";
 import { record } from "@/modules/audit";
+import { compareBlobIds } from "@/modules/files/refs";
 import { assertWritable, loadOwnCourse, lockCourse } from "@/modules/courses/scope";
 import { LIBRARY_COURSE_SELECT, toLibraryItem, type LibraryItem } from "@/modules/courses/library-origin";
 import { fillImageUrls } from "./render";
@@ -97,7 +98,7 @@ const problemData = (row: CopyRow, id: string, unitId: string, sort: number): Pr
 const imageData = (rows: { id: string; row: CopyRow }[]): Prisma.ProblemImageCreateManyInput[] =>
   rows
     .flatMap(({ id, row }) => row.images.map((image) => ({ problemId: id, field: image.field, blobId: image.blobId })))
-    .sort((a, b) => a.blobId.localeCompare(b.blobId));
+    .sort((a, b) => compareBlobIds(a.blobId, b.blobId));
 
 /** 원본 문항 행을 공유로 잠근다(소단원·문항 쓰기가 같은 행을 FOR UPDATE로 잠그므로 본문과 그림 참조가 어긋난 채 읽히지 않는다). 소단원 → 문항 → blob 잠금 순서를 지킨다. */
 async function shareLockProblems(tx: Prisma.TransactionClient, where: { unitId: string } | { problemId: string }): Promise<void> {

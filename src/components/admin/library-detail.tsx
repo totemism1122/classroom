@@ -5,10 +5,10 @@ import Link from "next/link";
 import { RenderedHtml } from "@/components/problems/rendered-html";
 import { DIFFICULTY_LABEL } from "@/lib/difficulty";
 import { formatSeoulDateTime } from "@/lib/format";
+import { KIND_LABELS } from "@/lib/material-kinds";
 import type { LibraryMaterialDetail } from "@/modules/materials/library";
 import type { LibraryUnitDetail } from "@/modules/problems/library";
 import { LibraryCopyForm, type CopyTarget } from "./library-copy";
-import { KIND_LABELS } from "./material-editor";
 import { BTN, CARD } from "./ui";
 
 // 공유 라이브러리 미리보기(이슈 #55, ADR 0014): 다른 교사의 자료·소단원을 읽기만 하고 "내 강좌로 복사"한다. 수정·삭제 버튼은 없다(원본은 소유 교사만).

@@ -16,6 +16,7 @@ import { GET as libraryMaterialGet } from "@/app/api/admin/library/materials/[id
 import { GET as libraryUnitGet } from "@/app/api/admin/library/units/[id]/route";
 import { GET as studentImageGet } from "@/app/api/courses/[courseId]/problems/[problemId]/images/[blobId]/route";
 import { GET as studentProblemsGet } from "@/app/api/courses/[courseId]/units/[unitId]/problems/route";
+import type { Prisma } from "@/generated/prisma/client";
 import { db } from "@/lib/db";
 import { createSession } from "@/modules/auth/session";
 import { releaseBlob } from "@/modules/files/refs";
@@ -84,6 +85,23 @@ beforeEach(async () => {
 });
 
 // ---- 호출 도우미 ----
+/** 트랜잭션 안에서 자기 백엔드 pid를 알아 둔다(잠금을 쥔 쪽을 DB가 알려 주는 상태로 가려내기 위해). */
+const backendPid = async (tx: Prisma.TransactionClient): Promise<number> => (await tx.$queryRaw<{ pid: number }[]>`SELECT pg_backend_pid()::int AS pid`)[0].pid;
+
+/**
+ * pid의 트랜잭션이 쥔 잠금을 기다리는 연결이 생길 때까지 기다린다(고정 대기 대신 DB가 알려 주는 상태를 본다). 워커 풀 시동 같은 지연에 시험이 흔들리지 않고,
+ * 앞 시험이 남긴 대기와도 섞이지 않는다.
+ */
+async function waitUntilBlockedBy(pid: number, timeoutMs = 15_000): Promise<void> {
+  const until = Date.now() + timeoutMs;
+  for (;;) {
+    const [{ waiting }] = await db.$queryRaw<{ waiting: number }[]>`SELECT count(*)::int AS waiting FROM pg_stat_activity WHERE ${pid}::int = ANY(pg_blocking_pids(pid))`;
+    if (waiting > 0) return;
+    if (Date.now() > until) throw new Error("잠금을 기다리는 연결이 생기지 않았다");
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+}
+
 const list = (as: string | undefined, query = "?kind=materials") => call(libraryGet, "GET", "/api/admin/library", { as, query });
 const materialDetail = (as: string | undefined, id: string) => call(libraryMaterialGet, "GET", `/api/admin/library/materials/${id}`, { as, params: { id } });
 const unitDetail = (as: string | undefined, id: string) => call(libraryUnitGet, "GET", `/api/admin/library/units/${id}`, { as, params: { id } });
@@ -288,7 +306,9 @@ describe("자료 복사", () => {
     const gate = new Promise<void>((resolve) => (commit = resolve));
     let deleted!: () => void;
     const deletedInTx = new Promise<void>((resolve) => (deleted = resolve));
+    let deleterPid = 0;
     const deleter = db.$transaction(async (tx) => {
+      deleterPid = await backendPid(tx);
       await tx.materialFile.deleteMany({ where: { materialId: source.id } });
       await tx.material.delete({ where: { id: source.id } });
       await releaseBlob(tx, source.blobId); // blob 행을 잠그고 지운다(커밋 전)
@@ -297,7 +317,7 @@ describe("자료 복사", () => {
     });
     await deletedInTx;
     const pending = copy(sB, courseB, { kind: "material", id: source.id }); // 아직 보이는 원본을 읽고 참조를 걸려다 기다린다
-    await new Promise((resolve) => setTimeout(resolve, 300));
+    await waitUntilBlockedBy(deleterPid); // 복사가 지우는 쪽의 잠금을 기다리는 자리까지 갔다
     commit();
     await deleter;
     const res = await pending;
@@ -305,6 +325,83 @@ describe("자료 복사", () => {
     expect(await errorCode(res)).toBe("conflict");
     expect(await db.material.count({ where: { courseId: courseB } })).toBe(0);
     expect(await db.materialFile.count()).toBe(0);
+  });
+});
+
+// blob 잠금 순서(ADR 0018 이력 #55 (3)): blob을 잠그거나 참조를 걸어 KEY SHARE를 일으키는 코드는 모두 blob id 순서를 쓴다. 한쪽이 높은 id → 낮은 id로 돌면 반대쪽과 교착한다(40P01).
+// 두 시험 모두 게시판 요청이 [높은 id, 낮은 id] 순으로 다루는 그림을 갖고, 게이트를 쥔 다른 트랜잭션이 낮은 id → 높은 id 순으로 blob에 손댄다. 정렬이 없으면 둘 중 하나가 교착으로 중단된다.
+describe("경합: blob 잠금 순서", () => {
+  const LOW = "00000000-0000-4000-8000-000000000001";
+  const HIGH = "ffffffff-ffff-4fff-8fff-ffffffffffff";
+  const makeBlobs = () =>
+    Promise.all([LOW, HIGH].map((id) => db.fileBlob.create({ data: { id, storageKey: `race/${id}`, originalName: "x.png", mime: "image/png", size: 1, sha256: "0".repeat(64), createdByTeacherId: world.teacherA.id } })));
+
+  /** 게이트를 쥔 트랜잭션: first를 먼저 처리하고 알린 뒤, commit()이 불리면 second를 처리하고 끝낸다. */
+  function holder(first: (tx: Prisma.TransactionClient) => Promise<unknown>, second: (tx: Prisma.TransactionClient) => Promise<unknown>) {
+    let commit!: () => void;
+    const gate = new Promise<void>((resolve) => (commit = resolve));
+    let started!: () => void;
+    const firstDone = new Promise<void>((resolve) => (started = resolve));
+    let pid = 0;
+    const done = db.$transaction(async (tx) => {
+      pid = await backendPid(tx);
+      await first(tx);
+      started();
+      await gate;
+      await second(tx);
+    });
+    return { firstDone, commit, done, pid: () => pid };
+  }
+
+  it("문항 삭제: 그림이 [높은 id, 낮은 id] 순인 문항을 지우는 동안 다른 요청이 낮은 id → 높은 id 순으로 참조를 걸어도 둘 다 끝난다(500·교착 없음)", async () => {
+    await makeBlobs();
+    const unit = await db.unit.create({ data: { courseId: courseA, chapter: "c", section: "1", title: "t", sort: 1 } });
+    const doomed = await db.problem.create({ data: { unitId: unit.id, difficulty: "low", bodyMd: "지울 문항" } });
+    const other = await db.problem.create({ data: { unitId: unit.id, difficulty: "low", bodyMd: "다른 문항", sort: 2 } });
+    await db.problemImage.create({ data: { problemId: doomed.id, blobId: HIGH, field: "body" } });
+    await db.problemImage.create({ data: { problemId: doomed.id, blobId: LOW, field: "body" } });
+
+    const hold = holder(
+      (tx) => tx.problemImage.create({ data: { problemId: other.id, blobId: LOW, field: "body" } }), // 낮은 id에 KEY SHARE
+      (tx) => tx.problemImage.create({ data: { problemId: other.id, blobId: HIGH, field: "body" } }), // 높은 id에도 KEY SHARE
+    );
+    await hold.firstDone;
+    const deleting = call(problemDelete, "DELETE", `/api/admin/courses/${courseA}/units/${unit.id}/problems/${doomed.id}`, {
+      as: sA,
+      params: { courseId: courseA, unitId: unit.id, problemId: doomed.id },
+    });
+    await waitUntilBlockedBy(hold.pid()); // 삭제가 blob 잠금을 기다리는 자리까지 갔다
+    hold.commit();
+    const [held, deleted] = await Promise.allSettled([hold.done, deleting]);
+    expect(held.status, held.status === "rejected" ? String(held.reason) : "").toBe("fulfilled");
+    expect(deleted.status).toBe("fulfilled");
+    expect((deleted as PromiseFulfilledResult<Response>).value.status, "교착으로 중단되지 않고 지워진다").toBe(204);
+    expect(await db.problem.count({ where: { id: doomed.id } })).toBe(0);
+    expect(await db.problemImage.count({ where: { problemId: other.id } })).toBe(2); // 다른 문항의 참조는 그대로
+    expect(await db.fileBlob.count({ where: { id: { in: [LOW, HIGH] } } })).toBe(2); // 참조가 남아 blob도 남는다
+  });
+
+  it("문항 저장: 본문이 [높은 id, 낮은 id] 순으로 그림을 참조해도, 낮은 id → 높은 id 순으로 blob을 잠그는 요청과 교착하지 않는다", async () => {
+    await makeBlobs();
+    const unit = await db.unit.create({ data: { courseId: courseA, chapter: "c", section: "1", title: "t", sort: 1 } });
+    const hold = holder(
+      (tx) => tx.$queryRaw`SELECT id FROM file_blobs WHERE id = ${LOW}::uuid FOR UPDATE`, // 해제 절차처럼 낮은 id를 먼저 잠근다
+      (tx) => tx.$queryRaw`SELECT id FROM file_blobs WHERE id = ${HIGH}::uuid FOR UPDATE`,
+    );
+    await hold.firstDone;
+    const saving = call(problemsPost, "POST", `/api/admin/courses/${courseA}/units/${unit.id}/problems`, {
+      as: sA,
+      params: { courseId: courseA, unitId: unit.id },
+      body: { difficulty: "low", bodyMd: `![그림](blob:${HIGH}) ![그림](blob:${LOW})` },
+    });
+    await waitUntilBlockedBy(hold.pid()); // 저장이 참조 INSERT의 blob 잠금을 기다리는 자리까지 갔다
+    hold.commit();
+    const [held, saved] = await Promise.allSettled([hold.done, saving]);
+    expect(held.status, held.status === "rejected" ? String(held.reason) : "").toBe("fulfilled");
+    expect(saved.status).toBe("fulfilled");
+    const status = (saved as PromiseFulfilledResult<Response>).value.status;
+    expect(status, "교착으로 중단되지 않고 저장된다").toBe(201); // 낮은 id 잠금이 풀리길 기다렸다가 저장된다
+    expect(await db.problemImage.count()).toBe(2);
   });
 });
 
