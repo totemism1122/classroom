@@ -15,7 +15,7 @@ import { BTN, BTN_PRIMARY, CARD, INPUT, LABEL } from "./ui";
 const DOCUMENT_ACCEPT = ".pdf,.docx,.xlsx,.hwp,.hwpx";
 const DOCUMENT_EXTENSIONS = new Set(["pdf", "docx", "xlsx", "hwp", "hwpx"]);
 const MAX_UPLOAD_BYTES = 50 * 1024 * 1024; // ADR 0018 3절: 문서 50MiB
-const KIND_LABELS: Record<FileView["kind"], string> = {
+export const KIND_LABELS: Record<FileView["kind"], string> = {
   pdf: "PDF",
   hwp: "한글(hwp)",
   docx: "워드(docx)",

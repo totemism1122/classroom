@@ -53,7 +53,7 @@ export type MaterialSummary = {
 };
 export type MaterialDetail = MaterialSummary & { bodyMd: string };
 
-const FILE_SELECT = {
+export const FILE_SELECT = {
   id: true,
   kind: true,
   title: true,
@@ -62,7 +62,7 @@ const FILE_SELECT = {
   linkPublic: true,
   blob: { select: { originalName: true, size: true, mime: true, status: true, previewKey: true } },
 } satisfies Prisma.MaterialFileSelect;
-const FILE_ORDER = [{ sort: "asc" }, { id: "asc" }] satisfies Prisma.MaterialFileOrderByWithRelationInput[];
+export const FILE_ORDER = [{ sort: "asc" }, { id: "asc" }] satisfies Prisma.MaterialFileOrderByWithRelationInput[];
 // 고정 글이 먼저, 그다음 최신순. id는 같은 시각의 순서를 고정한다.
 const MATERIAL_ORDER = [{ pinned: "desc" }, { createdAt: "desc" }, { id: "desc" }] satisfies Prisma.MaterialOrderByWithRelationInput[];
 
@@ -91,7 +91,7 @@ function linkOf(fileId: string, externalUrl: string | null): FileView["link"] {
   }
 }
 
-function toFileView(row: FileRow): FileView {
+export function toFileView(row: FileRow): FileView {
   return {
     id: row.id,
     kind: row.kind,

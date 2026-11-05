@@ -114,7 +114,7 @@ async function lockProblem(tx: Tx, unitId: string, problemId: string): Promise<v
   if (rows.length === 0) throw problemNotFound();
 }
 
-async function nextSort(tx: Tx, unitId: string, difficulty: ProblemDifficulty): Promise<number> {
+export async function nextSort(tx: Tx, unitId: string, difficulty: ProblemDifficulty): Promise<number> {
   const last = await tx.problem.aggregate({ where: { unitId, difficulty }, _max: { sort: true } });
   return (last._max.sort ?? 0) + 1;
 }
