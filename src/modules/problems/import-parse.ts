@@ -1,6 +1,6 @@
 import type { ProblemDifficulty } from "@/generated/prisma/enums";
 import { PROBLEM_IMPORT_MAX_ROWS } from "./import-limits";
-import { inspectMarkdown, PROBLEM_FIELD_MAX_CHARS } from "./render";
+import { inspectMarkdown, normalizeNewlines, PROBLEM_FIELD_MAX_CHARS } from "./render";
 
 // 문항 xlsx 일괄 등록의 파서(ADR 0018 이력 #53). 순수 함수라 DB·HTTP를 모른다. 오류는 던지지 않고 시트 행 번호가 붙은 issues로 돌려준다(미리보기에서 한꺼번에 보여 주려고).
 // 저장 검사는 문항 API와 같다: 필드 길이·NUL, inspectMarkdown의 비용 상한(중첩·표·수식·매크로 정의). 그림은 받지 않는다.
@@ -35,8 +35,6 @@ const UNSUPPORTED_MESSAGE: Record<UnsupportedCell, string> = {
 
 /** 값으로 읽지 않는 셀인가. 순서 열의 숫자 셀만 읽는다(정수인지는 아래에서 본다). */
 const unusable = (cell: RawCell | undefined, key: Key) => !!cell?.unsupported && !(cell.unsupported === "number" && key === "order");
-/** 셀 안 줄바꿈의 `\r`·`\r\n`을 `\n`으로(마크다운 파서는 `\r` 단독도 줄 끝으로 친다. 검사와 저장이 같은 글을 보게 한다). */
-const normalizeNewlines = (text: string) => text.replace(/\r\n?/g, "\n");
 
 const isBlank = (cell: RawCell) => cell.text.trim() === "" && !cell.unsupported;
 const chars = (value: string) => [...value].length;
