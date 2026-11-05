@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { inspectMarkdown, MARKDOWN_LIMITS, MATH_MAX_CHARS, parseBlobRef, renderMarkdown } from "@/modules/problems/render";
+import { fillImageUrls, imagePlaceholder, inspectMarkdown, MARKDOWN_LIMITS, MATH_MAX_CHARS, parseBlobRef, precheckLines, renderMarkdown } from "@/modules/problems/render";
 
-// 마크다운 렌더러(ADR 0018 7절): XSS 벡터 표, KaTeX 표본, 그림 참조 변환.
+// 마크다운 렌더러(ADR 0018 7절): XSS 벡터 표, KaTeX 표본, 그림 참조 변환. 렌더러의 규칙을 같은 스레드에서 시험한다(풀·시간 제한은 render-pool.test.ts, ADR 0020).
+// 비용 시험은 결정적인 단언(폴백 모양·위반 코드·사전 검사 거절 여부)만 쓴다. 벽시계 시간 단언은 CI 부하에서 간헐 실패하므로 두지 않는다(ADR 0020 7절).
 
 const ID = "0f8fad5b-d9cb-469f-a165-70867728950e";
 const OTHER = "7c9e6679-7425-40de-944b-e07fc1f90ae7";
@@ -189,6 +190,49 @@ describe("그림 참조 변환", () => {
   });
 });
 
+describe("그림 자리표시자(ADR 0020 5절): 저장용 HTML은 자리표시자를 쓰고 응답 때 주소로 치환한다", () => {
+  const stored = (md: string, ...allowed: string[]) => renderMarkdown(md, (blobId) => (allowed.includes(blobId) ? imagePlaceholder(blobId) : null));
+
+  it("허용된 blob은 `<img src=\"/blob-ref/<id>\" alt>`로 저장되고, 그 밖의 blob은 지워진다", async () => {
+    const html = await stored(`![그림 설명](blob:${ID}) ![다른](blob:${OTHER})`, ID);
+    expect(html).toContain(`<img src="/blob-ref/${ID}" alt="그림 설명">`);
+    expect(html).not.toContain(OTHER);
+  });
+
+  it("fillImageUrls는 자리표시자를 응답의 주소로 바꾼다(강좌·역할마다 다른 주소)", async () => {
+    const html = await stored(`![a](blob:${ID})\n\n![b](blob:${ID})`, ID);
+    const teacher = fillImageUrls(html, (id) => `/api/admin/problems/P/images/${id}`);
+    const student = fillImageUrls(html, (id) => `/api/courses/C/problems/P/images/${id}`);
+    expect(teacher.match(new RegExp(`src="/api/admin/problems/P/images/${ID}"`, "g"))).toHaveLength(2);
+    expect(student.match(new RegExp(`src="/api/courses/C/problems/P/images/${ID}"`, "g"))).toHaveLength(2);
+    expect(teacher).not.toContain("/blob-ref/");
+    expect(fillImageUrls("<p>그림 없음</p>", () => "x")).toBe("<p>그림 없음</p>");
+  });
+
+  it("사용자 입력은 자리표시자 모양을 만들 수 없다: 글자·코드·alt·링크·수식 어디에 써도 치환되지 않는다", async () => {
+    const forged = `<img src="/blob-ref/${ID}"`;
+    const md = [
+      forged, // 글(<가 &lt;로 나간다)
+      "`" + forged + "`", // 코드
+      "```\n" + forged + "\n```", // 코드 블록
+      `![${forged}](blob:${ID})`, // alt (따옴표가 이스케이프된다)
+      `![x" src="/blob-ref/${OTHER}](blob:${ID})`,
+      `[${forged}](https://example.com/?q=${encodeURIComponent(forged)})`,
+      "$" + forged + "$",
+      `| ${forged} |\n| - |\n| ${forged} |`,
+    ].join("\n\n");
+    const html = await stored(md, ID);
+    // 만들어진 img는 이미지 변환기가 만든 둘뿐(alt에 따옴표를 넣은 것과 원래 것)이고, 나머지는 글자로 이스케이프되어 있다
+    const imgs = html.match(/<img [^>]*>/g) ?? [];
+    expect(imgs).toHaveLength(2);
+    for (const img of imgs) expect(img).toMatch(new RegExp(`^<img src="/blob-ref/${ID}" alt="[^"]*">$`));
+    const filled = fillImageUrls(html, (id) => `/u/${id}`);
+    // 치환은 변환기가 만든 두 요소에서만 일어난다
+    expect(filled.match(/src="\/u\//g)).toHaveLength(2);
+    expect(filled).not.toContain(`/u/${OTHER}`);
+  });
+});
+
 describe("inspectMarkdown: 그림 참조는 렌더가 그리는 이미지와 같은 해석에서 뽑는다", () => {
   const refs = (md: string) => {
     const result = inspectMarkdown(md);
@@ -256,8 +300,8 @@ describe("inspectMarkdown: 그림 참조는 렌더가 그리는 이미지와 같
 });
 
 // 렌더 비용 상한(#64 리뷰): 저장은 파싱만 하므로 렌더가 문항 하나 때문에 서버를 죽이거나 단원 전체를 500으로 만들면 안 된다.
-// 실제 재현은 열 2,500개 표(힙 OOM)·`>` 4,000개(RangeError)·1,999자 수식 10개(1.6초·3MB)다. 여기서는 같은 모양을 작게 줄여 시간·출력 크기로 단언한다.
-describe("렌더 비용 상한: 넘으면 원문을 이스케이프해 보여 주고 던지지 않는다", () => {
+// 실제 재현은 열 2,500개 표(힙 OOM)·`>` 4,000개(RangeError)·1,999자 수식 10개(1.6초·3MB)다. 여기서는 같은 모양을 작게 줄여 폴백 모양·출력 크기로 단언한다.
+describe("렌더 비용 상한: 넘으면 원문을 이스케이프해 보여 주고 던지지 않는다", { timeout: 60_000 }, () => {
   const fallback = (html: string, md: string) => {
     expect(html.startsWith("<pre><code>"), html.slice(0, 60)).toBe(true);
     expect(html).not.toMatch(/<(table|blockquote|span class="katex)/);
@@ -267,9 +311,7 @@ describe("렌더 비용 상한: 넘으면 원문을 이스케이프해 보여 �
   it("(a) 넓은 표: 열 수를 상한으로 거른다(셀이 열 수만큼 채워져 출력이 폭발하던 입력)", async () => {
     const cols = 100;
     const md = `|${"h|".repeat(cols)}\n|${"-|".repeat(cols)}\n${"x\n".repeat(150)}`;
-    const started = Date.now();
     fallback(await render(md), md);
-    expect(Date.now() - started).toBeLessThan(2000);
   });
 
   it("(a') 셀이 너무 많은 표도 거른다(열은 상한 안)", async () => {
@@ -293,9 +335,7 @@ describe("렌더 비용 상한: 넘으면 원문을 이스케이프해 보여 �
 
   it("(c') 수식이 필드 전체로 너무 많으면 거른다(1,999자 수식 10개)", async () => {
     const md = Array.from({ length: 10 }, () => `$${"x+".repeat(999)}x$`).join("\n\n");
-    const started = Date.now();
     fallback(await render(md), md);
-    expect(Date.now() - started).toBeLessThan(1500);
   });
 
   it("상한 안의 입력은 그대로 렌더된다(깊이 상한 근처의 중첩·열 20개 표·수식 여러 개)", async () => {
@@ -307,7 +347,7 @@ describe("렌더 비용 상한: 넘으면 원문을 이스케이프해 보여 �
   });
 
   // 컨테이너(인용·목록·표·펜스)가 많은 글은 remark-parse가 비선형으로 느려진다(5만 자 인용 5,500개가 2~7초). 줄 단위 사전 검사가 파서를 부르기 전에 거른다(#49).
-  it("(d) 컨테이너 표지 합계·전체 줄 상한: 넘으면 파서를 부르지 않고 원문이 나오며(100ms 이하), 저장은 markdown_too_many_blocks다", async () => {
+  it("(d) 컨테이너 표지 합계·전체 줄 상한: 넘으면 사전 검사가 거절해 파서를 부르지 않고 원문이 나오며, 저장은 markdown_too_many_blocks다", async () => {
     const { maxContainerMarkers: M, maxLines } = MARKDOWN_LIMITS;
     for (const md of [
       "> 인용문입니다.\n\n".repeat(5_500), // 지난 2~7초 입력
@@ -322,9 +362,8 @@ describe("렌더 비용 상한: 넘으면 원문을 이스케이프해 보여 �
       "> a\r".repeat(8_000),
       "- a\r\n\r\n".repeat(3_000),
     ]) {
-      const started = performance.now();
+      expect(precheckLines(md)?.code, "파서 전의 사전 검사가 거절한다").toBe("markdown_too_many_blocks");
       fallback(await render(md), md);
-      expect(performance.now() - started).toBeLessThan(100);
       const inspected = inspectMarkdown(md);
       expect(inspected.violation?.code).toBe("markdown_too_many_blocks");
       expect(inspected.refs).toEqual([]);
@@ -372,16 +411,14 @@ describe("수식의 매크로 정의는 쓸 수 없다", () => {
 
   const macroViolation = (md: string) => inspectMarkdown(md).violation?.code;
 
-  it("재현 벡터: 저장 검사가 markdown_math_macro로 막고, 렌더는 던지지 않고 원문을 빨리 돌려준다", async () => {
+  it("재현 벡터: 저장 검사가 markdown_math_macro로 막고, 렌더는 던지지 않고 원문을 돌려준다", async () => {
     for (const math of [expandOnce, nested]) {
       for (const md of [`$${math}$`, `$$\n${math}\n$$`, "```math\n" + math + "\n```"]) {
         expect(macroViolation(md), md.slice(0, 40)).toBe("markdown_math_macro");
-        const started = Date.now();
         const html = await render(md);
         expect(html.startsWith("<pre><code>"), md.slice(0, 40)).toBe(true);
         expect(html).not.toContain("katex");
         expect(html.length).toBeLessThan(md.length * 6 + 100);
-        expect(Date.now() - started).toBeLessThan(500);
       }
     }
     expect(inspectMarkdown(`$${expandOnce}$`).violation?.message).toBe("수식에서 매크로 정의는 쓸 수 없습니다.");

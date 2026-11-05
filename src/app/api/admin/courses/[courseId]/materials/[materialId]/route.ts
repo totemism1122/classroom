@@ -21,7 +21,7 @@ export const PATCH = apiRoute(async (req: Request, { params }: Context) => {
   const { teacherId } = await requireTeacher((await params).courseId);
   const patch = parseMaterialPatch(await readAuthJson(req, { maxBytes: MATERIAL_BODY_MAX_BYTES }));
   const { courseId, materialId } = await params;
-  return jsonNoStore({ material: await updateMaterial(teacherId, courseId, pathId(materialId, "자료"), patch) });
+  return jsonNoStore({ material: await updateMaterial(teacherId, courseId, pathId(materialId, "자료"), patch, req.signal) });
 });
 
 // 자료와 첨부를 지운다(참조가 남지 않은 파일은 함께 지워진다).

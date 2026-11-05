@@ -20,5 +20,5 @@ export const POST = apiRoute(async (req: Request, { params }: Context) => {
     answer: markdownField(body, "answerMd", "정답", PROBLEM_FIELD_MAX_CHARS, false) ?? "",
     solution: markdownField(body, "solutionMd", "해설", PROBLEM_FIELD_MAX_CHARS, false) ?? "",
   };
-  return jsonNoStore(await previewProblem(teacherId, (await params).courseId, md));
+  return jsonNoStore(await previewProblem(teacherId, (await params).courseId, md, req.signal));
 });

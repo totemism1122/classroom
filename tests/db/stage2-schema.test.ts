@@ -55,9 +55,9 @@ const makeProblem = (unitId: string, extra: { copiedFromId?: string; difficulty?
   db.problem.create({ data: { unitId, difficulty: extra.difficulty ?? "low", bodyMd: "$1+1$은?", copiedFromId: extra.copiedFromId } });
 
 describe("열 목록", () => {
-  it("2단계 표 일곱 개의 열이 ADR 0018과 같다 (file_blobs에 ref_count는 없다)", async () => {
+  it("2단계 표 일곱 개의 열이 ADR 0018·0020과 같다 (file_blobs에 ref_count는 없다, materials·problems의 *_html·render_version은 0020)", async () => {
     expect(await columnsOf("materials")).toEqual(
-      ["body_md", "copied_from_id", "course_id", "created_at", "id", "pinned", "published", "title", "updated_at"],
+      ["body_html", "body_md", "copied_from_id", "course_id", "created_at", "id", "pinned", "published", "render_version", "title", "updated_at"],
     );
     expect(await columnsOf("material_files")).toEqual(
       ["blob_id", "external_url", "id", "kind", "link_public", "material_id", "sort", "title"],
@@ -76,7 +76,10 @@ describe("열 목록", () => {
       ],
     );
     expect(await columnsOf("problems")).toEqual(
-      ["answer_md", "body_md", "copied_from_id", "difficulty", "id", "published", "solution_md", "sort", "unit_id"],
+      [
+        "answer_html", "answer_md", "body_html", "body_md", "copied_from_id", "difficulty", "id", "published", "render_version", "solution_html",
+        "solution_md", "sort", "unit_id",
+      ],
     );
     expect(await columnsOf("problem_views")).toEqual(["dwell_ms", "id", "opened_at", "problem_id", "student_id"]);
   });

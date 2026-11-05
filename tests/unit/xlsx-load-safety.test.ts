@@ -6,6 +6,7 @@ import { stripDefinedNames } from "@/lib/xlsx-load";
 import { readXlsxLines } from "@/modules/courses/roster-xlsx";
 import { parseProblemLines } from "@/modules/problems/import-parse";
 import { buildProblemTemplate, readProblemLines } from "@/modules/problems/import-xlsx";
+import { inspectMarkdown } from "@/modules/problems/render";
 import { conditionalFormat, definedName, FULL, listValidation, mergeCells, plainWorkbook, tamper } from "../support/xlsx-tamper";
 
 // 범위 폭주 방어(ADR 0018 이력 #53 (7)). ExcelJS는 병합·데이터 유효성·정의된 이름의 범위를 로드 중에 셀 단위로 펼치므로
@@ -148,7 +149,7 @@ describe("문항 가져오기: 병합 셀이 있으면 거부한다(값이 조�
     const started = Date.now();
     await rejected(await tamper(await plainWorkbook([["하", "본문", "", ""]], header), { sheet1: mergeCells([FULL]) }));
     const named = await tamper(await plainWorkbook([["하", "본문", "", ""]], header), { workbookAfterSheets: definedName(`'s'!$A$1:$XFD$1048576`) });
-    expect(parseProblemLines(await readProblemLines(named)).rows).toHaveLength(1);
+    expect(parseProblemLines(await readProblemLines(named), inspectMarkdown).rows).toHaveLength(1);
     expect(Date.now() - started).toBeLessThan(FAST_MS);
   });
 

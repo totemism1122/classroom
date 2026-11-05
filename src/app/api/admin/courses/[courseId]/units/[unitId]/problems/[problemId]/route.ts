@@ -26,7 +26,7 @@ export const PATCH = apiRoute(async (req: Request, { params }: Context) => {
   const patch = Object.fromEntries(Object.entries(fields).filter(([, value]) => value !== undefined)) as ProblemPatch;
   if (Object.keys(patch).length === 0) throw invalid("바꿀 항목이 없습니다.");
   const { courseId, unitId, problemId } = await params;
-  return jsonNoStore({ problem: await updateProblem(teacherId, courseId, pathId(unitId, "소단원"), pathId(problemId, "문항"), patch) });
+  return jsonNoStore({ problem: await updateProblem(teacherId, courseId, pathId(unitId, "소단원"), pathId(problemId, "문항"), patch, req.signal) });
 });
 
 // 문항 삭제: 열람 기록·그림 참조도 함께 지워지고, 다른 참조가 없는 그림 파일은 삭제된다.

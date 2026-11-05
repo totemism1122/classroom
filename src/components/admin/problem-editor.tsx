@@ -36,6 +36,7 @@ const IMAGE_TYPES = ["image/png", "image/jpeg", "image/webp"];
 const EXTENSION: Record<string, string> = { "image/png": "png", "image/jpeg": "jpg", "image/webp": "webp" };
 /** 입력이 멈추고 이만큼(ms) 지나면 미리보기를 요청한다 */
 const PREVIEW_DELAY_MS = 400;
+const PREVIEW_UNAVAILABLE = "미리보기를 잠시 쓸 수 없습니다. 잠시 뒤 다시 시도해 주세요.";
 const LEAVE_MESSAGE = "저장하지 않은 변경이 있습니다. 떠날까요?";
 
 const keyOf = (md: Markdown) => JSON.stringify([md.bodyMd, md.answerMd, md.solutionMd]);
@@ -70,6 +71,8 @@ export function ProblemEditor({ course, unit, problem, initialDifficulty }: Prop
   const [busy, setBusy] = useState(false);
   const [previewBusy, setPreviewBusy] = useState(false);
   const previewAbort = useRef<AbortController | null>(null);
+  /** 서버가 Retry-After로 기다리라고 한 시각(ms). 그 전에는 미리보기를 다시 보내지 않는다. */
+  const previewNotBefore = useRef(0);
   const [uploading, setUploading] = useState(0);
   const textareas = useRef<Partial<Record<Field, HTMLTextAreaElement | null>>>({});
   const fileInputs = useRef<Partial<Record<Field, HTMLInputElement | null>>>({});
@@ -87,7 +90,7 @@ export function ProblemEditor({ course, unit, problem, initialDifficulty }: Prop
 
   // 미리보기: 입력이 멈춘 뒤 서버에 렌더를 요청한다. 한 번에 한 요청만 보낸다(single-flight): 진행 중이면 새 요청을 보내지 않고,
   // 끝나면 그 사이 바뀐 최신 글로 다시 한 번만 보낸다(서버 렌더는 오래 걸릴 수 있어 버려질 요청까지 끝까지 렌더하게 하지 않는다, ADR 0018 이력 #52).
-  // 서버가 429(이미 처리 중, 예: 다른 탭)를 주면 오류로 보이지 않고 조금 뒤 같은 방식으로 다시 시도한다.
+  // 서버가 429(이미 처리 중, 예: 다른 탭)나 503(렌더 대기열이 가득 참)을 주면 오류로 보이지 않고, 응답의 Retry-After만큼 기다린 뒤 같은 방식으로 다시 시도한다.
   useEffect(() => {
     if (!hydrated || previewBusy || mdKey === shown.source) return;
     const timer = setTimeout(async () => {
@@ -98,13 +101,21 @@ export function ProblemEditor({ course, unit, problem, initialDifficulty }: Prop
       const result = await postJson<ProblemPreview>(`${courseApi}/problems/preview`, { bodyMd, answerMd, solutionMd }, controller.signal);
       if (controller.signal.aborted) return; // 화면을 떠났다
       setPreviewBusy(false);
-      if (result.status === 429) return;
+      // 조용히 다시 시도하는 것은 "이미 처리 중"(429)과 "렌더 대기열이 가득 참"(503 render_busy)뿐이다. 그 밖의 503(render_unavailable: 렌더 worker를 쓸 수 없음)은 교사에게 알린다.
+      if (!result.ok && (result.status === 429 || result.code === "render_busy")) {
+        previewNotBefore.current = Date.now() + (result.retryAfter ?? 1) * 1000;
+        return;
+      }
       setShown((current) =>
         result.ok
           ? { source: mdKey, html: result.data, error: null }
-          : { source: mdKey, html: current.html, error: result.message ?? "미리보기를 불러오지 못했습니다. 잠시 뒤 다시 시도해 주세요." },
+          : {
+              source: mdKey,
+              html: current.html,
+              error: result.code === "render_unavailable" ? PREVIEW_UNAVAILABLE : (result.message ?? "미리보기를 불러오지 못했습니다. 잠시 뒤 다시 시도해 주세요."),
+            },
       );
-    }, PREVIEW_DELAY_MS);
+    }, Math.max(PREVIEW_DELAY_MS, previewNotBefore.current - Date.now()));
     return () => clearTimeout(timer);
   }, [hydrated, previewBusy, mdKey, shown.source, courseApi]);
   useEffect(() => () => previewAbort.current?.abort(), []); // 화면을 떠나면 진행 중인 요청을 끊는다

@@ -1,19 +1,13 @@
-import { HttpError } from "@/lib/errors";
-import { inspectMarkdown, renderMarkdown } from "@/modules/problems/render";
+import { analyzeField } from "@/modules/problems/render-cache";
 
-// 자료 본문의 마크다운(ADR 0018 7절). 문항과 같은 렌더러·같은 비용 상한을 쓴다(src/modules/problems/render.ts).
-//  - 저장 때: inspectMarkdown이 중첩·표·수식 합계·매크로 정의 상한을 넘으면 400(code는 문항과 같다).
-//  - 읽을 때: 학생 응답은 서버가 렌더·정화한 HTML(bodyHtml)만 받는다. 렌더가 상한을 넘거나 실패하면 던지지 않고 원문을 이스케이프해 보여 준다(렌더러가 한다).
-// 자료 본문에는 그림 참조 표(problem_images)가 없어서 그림을 쓸 수 없다: 이미지 변환기에 "아무것도 허용하지 않음"을 넘겨
+// 자료 본문의 마크다운(ADR 0018 7절, 렌더 실행 위치는 ADR 0020). 문항과 같은 렌더러·같은 비용 상한·같은 worker 풀을 쓴다.
+//  - 저장 때: analyzeMaterialBody가 풀에서 검사하고 렌더한다. 중첩·표·수식 합계·매크로 정의 상한을 넘으면 400(code는 문항과 같다), 시간 초과는 400 markdown_too_expensive.
+//    결과(HTML)는 자료 행의 body_html에 함께 저장하고 학생 읽기는 그것을 준다.
+//  - 캐시가 없는 행(마이그레이션 전·렌더러 규칙 변경 뒤)을 읽을 때: render-cache의 renderStaleMaterial이 렌더한다. 상한을 넘거나 시간이 초과되면 던지지 않고 원문을 이스케이프해 보여 준다.
+// 자료 본문에는 그림 참조 표(problem_images)가 없어서 그림을 쓸 수 없다: 이미지 변환기에 "허용하는 그림 없음"을 넘겨
 // `blob:`·`https:`·`data:`·`//host` 등 모든 img를 지운다(문항 쪽 동작은 그대로).
 
-/** 저장 전 검사. 비용 상한을 넘는 본문은 400이다. */
-export function assertValidMaterialBody(bodyMd: string): void {
-  const { violation } = inspectMarkdown(bodyMd);
-  if (violation) throw new HttpError(400, `본문: ${violation.message}`, violation.code);
-}
-
-/** 본문을 정화된 HTML로. 이미지는 모두 지운다. */
-export function renderMaterialBody(bodyMd: string): Promise<string> {
-  return renderMarkdown(bodyMd, () => null);
+/** 저장 전 검사와 렌더. 비용 상한을 넘는 본문은 400이고, 아니면 렌더한 HTML을 돌려준다(이미지는 모두 지운 것). 트랜잭션 밖에서 부른다. */
+export async function analyzeMaterialBody(bodyMd: string, signal?: AbortSignal): Promise<string> {
+  return (await analyzeField(bodyMd, "none", "본문", signal)).html;
 }
