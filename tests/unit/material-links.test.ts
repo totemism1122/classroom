@@ -95,19 +95,46 @@ describe("Vimeo", () => {
     "https://vimeo.com/123456789/",
     "https://vimeo.com/123456789?share=copy",
     "https://player.vimeo.com/video/123456789",
-    "https://player.vimeo.com/video/123456789?h=abcdef1234",
   ])("%s", (input) => {
     const link = parseLink(input);
     expect(link).toMatchObject({ kind: "video_link", provider: "vimeo", videoId: "123456789" });
+    expect(link).not.toHaveProperty("hash");
     expect(link.url).toBe("https://vimeo.com/123456789");
   });
 
-  it("임베드는 player.vimeo.com", () => {
+  it("임베드는 player.vimeo.com, 추적 방지(dnt=1)", () => {
     expect(linkEmbed(parseLink("https://vimeo.com/123456789"))).toEqual({
       provider: "vimeo",
-      embedUrl: "https://player.vimeo.com/video/123456789",
+      embedUrl: "https://player.vimeo.com/video/123456789?dnt=1",
       openUrl: "https://vimeo.com/123456789",
     });
+  });
+
+  // 일부 공개 영상: 해시가 있어야 재생된다(절대 규칙 7). 형식을 검사한 해시만 보관하고 임베드 주소는 서버가 다시 만든다.
+  it.each([
+    "https://vimeo.com/123456789/abcdef1234",
+    "https://vimeo.com/123456789/abcdef1234/",
+    "https://vimeo.com/123456789?h=abcdef1234",
+    "https://player.vimeo.com/video/123456789?h=abcdef1234",
+    "https://player.vimeo.com/video/123456789?h=abcdef1234&title=0&byline=0",
+    "https://vimeo.com/123456789/abcdef1234?h=abcdef1234",
+    "https://vimeo.com/123456789/abcdef",
+    `https://vimeo.com/123456789/${"a1".repeat(10)}`,
+  ])("일부 공개 영상 %s", (input) => {
+    const link = parseLink(input);
+    const hash = /[0-9a-f]{6,20}/.exec(input.replace("123456789", ""))![0];
+    expect(link).toMatchObject({ kind: "video_link", provider: "vimeo", videoId: "123456789", hash });
+    expect(link.url).toBe(`https://vimeo.com/123456789/${hash}`);
+    expect(linkEmbed(link)).toEqual({
+      provider: "vimeo",
+      embedUrl: `https://player.vimeo.com/video/123456789?h=${hash}&dnt=1`,
+      openUrl: `https://vimeo.com/123456789/${hash}`,
+    });
+  });
+
+  it("저장한 해시 주소를 다시 파싱해도 같은 결과다", () => {
+    const first = parseLink("https://player.vimeo.com/video/123456789?h=abcdef1234");
+    expect(parseLink(first.url)).toEqual(first);
   });
 });
 
@@ -177,8 +204,23 @@ describe("지원하지 않는 주소·악성 주소는 모두 400 unsupported_li
     `https://music.youtube.com/watch?v=${YT}`,
     "https://vimeo.com/abc",
     "https://vimeo.com/channels/staffpicks/123456789",
-    "https://vimeo.com/123456789/abcdef1234",
     "https://vimeo.com/1234567890123",
+    // Vimeo 해시 오류·악성 해시
+    "https://vimeo.com/123456789/abcde", // 5자
+    `https://vimeo.com/123456789/${"a".repeat(21)}`, // 21자
+    "https://vimeo.com/123456789/ABCDEF1234", // 대문자
+    "https://vimeo.com/123456789/ghijkl1234",
+    "https://vimeo.com/123456789/abcdef1234/extra",
+    "https://vimeo.com/123456789/abc%2Fdef",
+    "https://vimeo.com/123456789/abcdef12%26x=1",
+    "https://vimeo.com/123456789/..",
+    "https://player.vimeo.com/video/123456789?h=",
+    "https://player.vimeo.com/video/123456789?h=abc",
+    "https://player.vimeo.com/video/123456789?h=abcdef1234%22%3E%3Cscript%3E",
+    "https://player.vimeo.com/video/123456789?h=abcdef1234&h=zzzzzz1234",
+    "https://player.vimeo.com/video/123456789/abcdef1234",
+    "https://vimeo.com/123456789/abcdef1234?h=123456abcd", // 경로와 쿼리의 해시가 다르다
+    "https://vimeo.com/abc/abcdef1234",
     "https://player.vimeo.com/123456789",
     // 공백·제어 문자·길이
     `https://youtu.be/${YT} https://evil.example`,

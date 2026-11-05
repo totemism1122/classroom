@@ -180,6 +180,47 @@ test("지원하지 않는 링크는 안내 문구가 나오고 입력이 남는�
   await expect(editor.getByLabel("영상 (유튜브) 이름")).toBeVisible();
 });
 
+test("공개로 저장하면 첨부가 모두 붙은 뒤에 공개되고, 첨부가 실패하면 비공개로 남는다", async ({ page }) => {
+  const teacher = await createTeacherAccount("active");
+  const course = await createCourseFor(teacher.id, await ensureSchoolYear(YEAR));
+  await loginAsTeacher(page, teacher);
+  await page.goto(`/admin/courses/${course.id}/materials`);
+  const stateOf = async (title: string) => {
+    const db = createTestDb();
+    try {
+      const row = await db.material.findFirst({ where: { courseId: course.id, title }, include: { _count: { select: { files: true } } } });
+      return row && { published: row.published, files: row._count.files };
+    } finally {
+      await db.$disconnect();
+    }
+  };
+
+  // 첨부가 모두 붙으면 공개된다
+  await page.getByRole("button", { name: "새 자료" }).click();
+  let editor = page.getByRole("region", { name: "새 자료" });
+  await editor.getByLabel("제목").fill("바로 공개");
+  await editor.getByLabel("학생에게 공개").check();
+  await editor.getByLabel(/링크 붙이기/).fill(YOUTUBE);
+  await editor.getByRole("button", { name: "링크 붙이기" }).click();
+  await editor.getByRole("button", { name: "저장", exact: true }).click();
+  await expect(page.getByTestId("panel-message")).toHaveText("자료를 저장하고 공개했습니다.");
+  expect(await stateOf("바로 공개")).toEqual({ published: true, files: 1 });
+
+  // 첨부 하나가 실패하면 자료는 비공개로 남고, 실패한 첨부는 대기열에 남아 안내가 나온다
+  await page.getByRole("button", { name: "새 자료" }).click();
+  editor = page.getByRole("region", { name: "새 자료" });
+  await editor.getByLabel("제목").fill("첨부 실패");
+  await editor.getByLabel("학생에게 공개").check();
+  await editor.getByLabel(/링크 붙이기/).fill(YOUTUBE);
+  await editor.getByRole("button", { name: "링크 붙이기" }).click();
+  await editor.getByLabel(/링크 붙이기/).fill("https://example.com/video.mp4");
+  await editor.getByRole("button", { name: "링크 붙이기" }).click();
+  await editor.getByRole("button", { name: "저장", exact: true }).click();
+  await expect(page.getByTestId("editor-error")).toContainText("자료는 비공개로 저장했지만 첨부 일부를 붙이지 못했습니다");
+  await expect(page.getByTestId("queued-attachment")).toHaveCount(1);
+  expect(await stateOf("첨부 실패")).toEqual({ published: false, files: 1 });
+});
+
 test("읽기 전용 학년도의 자료 화면은 쓰기 버튼이 꺼지고 안내가 나온다", async ({ page }) => {
   const teacher = await createTeacherAccount("active");
   const course = await createCourseFor(teacher.id, await ensureSchoolYear(READ_ONLY_YEAR, true));
@@ -262,8 +303,13 @@ test("자료 첨부 업로드는 10MB를 넘어도 잘리지 않고, 성공·오
   const link = await page.request.post(url, { data: { url: YOUTUBE }, headers: { origin } });
   expect(link.status()).toBe(201);
   expect(cspValues(link.headersArray())).toEqual([API_CSP]);
-  // 같은 경로의 하위 경로(첨부 한 건)는 proxy를 거치며 CSP는 역시 하나다
+  // 같은 경로의 PATCH(순서 변경)도 이 경로의 응답이라 라우트가 CSP를 붙인다
   const fileId = ((await link.json()) as { file: { id: string } }).file.id;
+  const pdfId = ((await (await page.request.get(`/api/admin/courses/${course.id}/materials/${materialId}`)).json()) as { material: { files: { id: string; kind: string }[] } }).material.files.find((f) => f.kind === "pdf")!.id;
+  const reordered = await page.request.patch(url, { data: { order: [fileId, pdfId] }, headers: { origin } });
+  expect(reordered.status(), await reordered.text()).toBe(200);
+  expect(cspValues(reordered.headersArray())).toEqual([API_CSP]);
+  // 하위 경로(첨부 한 건)는 proxy를 거치며 CSP는 역시 하나다
   const deleted = await page.request.delete(`${url}/${fileId}`, { headers: { origin } });
   expect(deleted.status()).toBe(200);
   expect(cspValues(deleted.headersArray())).toEqual([API_CSP]);

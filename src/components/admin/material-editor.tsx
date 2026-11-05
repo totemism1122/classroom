@@ -42,7 +42,12 @@ const failureText = (failure: ApiFailure, fallback: string) =>
 /** 첨부 한 줄의 상태 안내(변환 상태·공개 검사 결과). 없으면 null. */
 export function fileNotice(file: FileView): { kind: "warn" | "info"; text: string } | null {
   if (file.kind === "gdoc_link") {
-    if (file.linkPublic === false) return { kind: "warn", text: "문서가 공개되어 있지 않습니다. 학생에게는 로그인 화면이 보입니다. 구글 문서에서 공유 설정을 「링크가 있는 모든 사용자」로 바꾼 뒤 다시 확인해 주세요." };
+    if (file.linkPublic === false) {
+      return {
+        kind: "warn",
+        text: "문서가 공개되어 있지 않습니다. 학생에게는 로그인 화면이 보입니다. 구글 문서에서 공유 설정을 「링크가 있는 모든 사용자」로 바꾼 뒤 다시 확인해 주세요. (학교 계정에만 공유된 문서는 학교 계정으로 로그인한 기기에서는 열립니다.)",
+      };
+    }
     if (file.linkPublic === null) return { kind: "warn", text: "공개 여부를 확인하지 못했습니다. 다시 확인해 주세요." };
     return { kind: "info", text: "공개 문서입니다." };
   }
@@ -53,6 +58,7 @@ export function fileNotice(file: FileView): { kind: "warn" | "info"; text: strin
 }
 
 type QueuedUpload = { key: number; file: File };
+type QueuedLink = { key: number; url: string };
 type Working = { key: string; name: string; state: "uploading" | "error"; message?: string };
 
 type Props = {
@@ -78,7 +84,7 @@ export function MaterialEditor({ courseId, readOnly, initial, onChanged, onDone,
   const [published, setPublished] = useState(initial?.published ?? false);
   const [files, setFiles] = useState<FileView[]>(initial?.files ?? []);
   const [queue, setQueue] = useState<QueuedUpload[]>([]);
-  const [queuedLinks, setQueuedLinks] = useState<string[]>([]);
+  const [queuedLinks, setQueuedLinks] = useState<QueuedLink[]>([]);
   const [linkText, setLinkText] = useState("");
   const [working, setWorking] = useState<Working[]>([]);
   const [titles, setTitles] = useState<Record<string, string>>({});
@@ -165,7 +171,7 @@ export function MaterialEditor({ courseId, readOnly, initial, onChanged, onDone,
     if (url === "") return;
     setError(null);
     if (saved === null) {
-      setQueuedLinks((rows) => [...rows, url]);
+      setQueuedLinks((rows) => [...rows, { key: ++counter.current, url }]);
       setLinkText("");
       return;
     }
@@ -235,22 +241,18 @@ export function MaterialEditor({ courseId, readOnly, initial, onChanged, onDone,
     event.preventDefault();
     setError(null);
     setBusy(true);
-    if (saved) {
-      const result = await patchJson<{ material: MaterialDetail }>(`${base}/${saved.id}`, { title, bodyMd, pinned, published });
-      setBusy(false);
-      if (!result.ok) return setError(failureText(result, "저장하지 못했습니다. 다시 시도해 주세요."));
-      setSaved(result.data.material);
-      await onChanged();
-      onDone("자료를 저장했습니다.");
-      return;
+    const isNew = saved === null;
+    let material = saved;
+    if (!material) {
+      // 새 자료는 늘 비공개로 만든다. 첨부가 모두 붙은 뒤에만 공개한다(첨부가 빠진 채 학생에게 보이지 않게).
+      const created = await postJson<{ material: MaterialDetail }>(base, { title, bodyMd, pinned, published: false });
+      if (!created.ok) {
+        setBusy(false);
+        return setError(failureText(created, "저장하지 못했습니다. 다시 시도해 주세요."));
+      }
+      material = created.data.material;
+      setSaved(material);
     }
-    const created = await postJson<{ material: MaterialDetail }>(base, { title, bodyMd, pinned, published });
-    if (!created.ok) {
-      setBusy(false);
-      return setError(failureText(created, "저장하지 못했습니다. 다시 시도해 주세요."));
-    }
-    const material = created.data.material;
-    setSaved(material);
     // 대기열의 첨부를 차례로 올린다. 실패한 것은 대기열에 남겨 다시 시도할 수 있게 한다.
     const failures: string[] = [];
     const leftFiles: QueuedUpload[] = [];
@@ -261,23 +263,38 @@ export function MaterialEditor({ courseId, readOnly, initial, onChanged, onDone,
         leftFiles.push(item);
       }
     }
-    const leftLinks: string[] = [];
-    for (const url of queuedLinks) {
-      const failure = await attachLinkTo(material.id, url);
+    const leftLinks: QueuedLink[] = [];
+    for (const item of queuedLinks) {
+      const failure = await attachLinkTo(material.id, item.url);
       if (failure) {
-        failures.push(`${url}: ${failure}`);
-        leftLinks.push(url);
+        failures.push(`${item.url}: ${failure}`);
+        leftLinks.push(item);
       }
     }
     setQueue(leftFiles);
     setQueuedLinks(leftLinks);
-    await refresh(material.id);
-    setBusy(false);
     if (failures.length > 0) {
-      setError(`자료는 저장했지만 첨부 일부를 붙이지 못했습니다. ${failures.join(" ")}`);
+      await refresh(material.id);
+      setBusy(false);
+      setError(
+        isNew
+          ? `자료는 비공개로 저장했지만 첨부 일부를 붙이지 못했습니다. 남은 첨부를 확인하고 다시 저장하면 공개됩니다. ${failures.join(" ")}`
+          : `첨부 일부를 붙이지 못해 변경한 내용은 아직 저장하지 않았습니다. ${failures.join(" ")}`,
+      );
       return;
     }
-    onDone(published ? "자료를 저장하고 공개했습니다." : "자료를 저장했습니다. 비공개 상태이니 확인한 뒤 공개해 주세요.");
+    // 첨부가 모두 붙은 뒤에 제목·본문·고정·공개를 저장한다(새 자료는 이미 만들 때 보냈으므로 공개만 바꾼다).
+    if (!isNew || published) {
+      const result = await patchJson<{ material: MaterialDetail }>(`${base}/${material.id}`, { title, bodyMd, pinned, published });
+      if (!result.ok) {
+        await refresh(material.id);
+        setBusy(false);
+        return setError(`${isNew ? "자료는 비공개로 저장했지만 공개하지 못했습니다. " : ""}${failureText(result, "저장하지 못했습니다. 다시 시도해 주세요.")}`);
+      }
+    }
+    await refresh(material.id);
+    setBusy(false);
+    onDone(!isNew ? "자료를 저장했습니다." : published ? "자료를 저장하고 공개했습니다." : "자료를 저장했습니다. 비공개 상태이니 확인한 뒤 공개해 주세요.");
   };
 
   const onDrop = (event: React.DragEvent) => {
@@ -379,12 +396,12 @@ export function MaterialEditor({ courseId, readOnly, initial, onChanged, onDone,
                 </button>
               </li>
             ))}
-            {queuedLinks.map((url) => (
-              <li key={url} data-testid="queued-attachment" className="flex flex-wrap items-center gap-2 rounded border border-dashed border-line-strong bg-bg p-3">
+            {queuedLinks.map((item) => (
+              <li key={item.key} data-testid="queued-attachment" className="flex flex-wrap items-center gap-2 rounded border border-dashed border-line-strong bg-bg p-3">
                 <Link2 aria-hidden className="size-5" />
-                <span className="min-w-0 flex-1 break-all">{url}</span>
+                <span className="min-w-0 flex-1 break-all">{item.url}</span>
                 <span className="text-fg-muted">저장하면 붙습니다</span>
-                <button type="button" disabled={disabled} onClick={() => setQueuedLinks((rows) => rows.filter((r) => r !== url))} className={BTN} aria-label={`${url} 빼기`}>
+                <button type="button" disabled={disabled} onClick={() => setQueuedLinks((rows) => rows.filter((r) => r.key !== item.key))} className={BTN} aria-label={`${item.url} 빼기`}>
                   빼기
                 </button>
               </li>

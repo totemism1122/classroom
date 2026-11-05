@@ -199,6 +199,23 @@ describe("자료 CRUD", () => {
     expect(detail.files[1]).toMatchObject({ blob: null, linkPublic: true, link: { provider: "gdoc", embedUrl: GDOC_PREVIEW, openUrl: GDOC_PREVIEW, url: GDOC_PREVIEW } });
   });
 
+  it("저장된 링크 주소가 손상돼 해석되지 않아도 그 첨부만 link: null이고 목록·한 건·학생 응답은 정상이다 (오류는 기록한다)", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      const m = await seedMaterial(world.courseA.id, { published: true });
+      const good = await seedLinkFile(m.id, { sort: 0 });
+      const bad = await seedLinkFile(m.id, { sort: 1, externalUrl: "https://evil.example/not-a-supported-link" });
+      const teacherList = await json<{ materials: MaterialSummary[] }>(await listReq(sA, world.courseA.id));
+      expect(teacherList.materials[0].files.map((f) => [f.id, f.link === null])).toEqual([[good.id, false], [bad.id, true]]);
+      expect((await material(await detailReq(sA, world.courseA.id, m.id))).files[1]).toMatchObject({ id: bad.id, link: null, kind: "gdoc_link" });
+      const student = (await json<{ material: StudentMaterialDetail }>(await studentDetail(stA, world.courseA.id, m.id))).material;
+      expect(student.files.map((f) => f.link === null)).toEqual([false, true]);
+      expect(error).toHaveBeenCalledWith("저장된 링크를 해석하지 못했습니다", bad.id, expect.anything());
+    } finally {
+      error.mockRestore();
+    }
+  });
+
   it("수정: 보낸 필드만 바뀌고 updatedAt이 갱신된다", async () => {
     const m = await seedMaterial(world.courseA.id, { title: "처음", bodyMd: "본문", published: false });
     const before = (await db.material.findUniqueOrThrow({ where: { id: m.id } })).updatedAt;
@@ -474,8 +491,14 @@ describe("링크 첨부", () => {
     const youtube = await fileOf(await attachReq(sA, world.courseA.id, m.id, { url: YT_URL }));
     expect(youtube).toMatchObject({ kind: "video_link", title: "영상 (유튜브)", linkPublic: null, sort: 0 });
     expect(await db.materialFile.findUniqueOrThrow({ where: { id: youtube.id } })).toMatchObject({ externalUrl: YT_WATCH, blobId: null, linkPublic: null });
-    const vimeo = await fileOf(await attachReq(sA, world.courseA.id, m.id, { url: "https://player.vimeo.com/video/123456789?h=abc" }));
-    expect(vimeo).toMatchObject({ kind: "video_link", sort: 1, link: { provider: "vimeo", embedUrl: "https://player.vimeo.com/video/123456789", url: "https://vimeo.com/123456789" } });
+    const vimeo = await fileOf(await attachReq(sA, world.courseA.id, m.id, { url: "https://player.vimeo.com/video/123456789?h=abcdef1234" }));
+    // 일부 공개 영상: 해시를 함께 저장하고 임베드 주소는 서버가 다시 만든다
+    expect(vimeo).toMatchObject({
+      kind: "video_link",
+      sort: 1,
+      link: { provider: "vimeo", embedUrl: "https://player.vimeo.com/video/123456789?h=abcdef1234&dnt=1", url: "https://vimeo.com/123456789/abcdef1234" },
+    });
+    expect((await attachReq(sA, world.courseA.id, m.id, { url: "https://player.vimeo.com/video/123456789?h=abc" })).status).toBe(400); // 형식이 틀린 해시
     expect(headFetch).not.toHaveBeenCalled();
   });
 
@@ -595,15 +618,37 @@ describe("파일 첨부", () => {
     expect(await db.materialFile.count()).toBe(0);
   });
 
-  it("첨부는 자료 하나에 20개까지: 넘으면 409이고 방금 올린 파일은 정리된다", async () => {
+  it("첨부는 자료 하나에 20개까지: 이미 20개면 본문을 받기 전에 409이다 (저장도 변환 큐 등록도 하지 않는다)", async () => {
     const m = await seedMaterial(world.courseA.id);
     for (let i = 0; i < MAX_FILES_PER_MATERIAL; i++) await seedLinkFile(m.id, { kind: "video_link", externalUrl: YT_WATCH, sort: i });
-    const res = await uploadReq(sA, world.courseA.id, m.id, "a.pdf", fixture("sample.pdf"));
+    const res = await uploadReq(sA, world.courseA.id, m.id, "a.docx", fixture("sample.docx"));
     expect(res.status).toBe(409);
     expect(await errorCode(res)).toBe("too_many_files");
     await noLeftovers();
+    expect(enqueueConvert).not.toHaveBeenCalled(); // 사전 확인에서 걸렸다: storeUpload까지 가지 않았다
     expect((await attachReq(sA, world.courseA.id, m.id, { url: YT_URL })).status).toBe(409);
+    expect(headFetch).not.toHaveBeenCalled();
     expect(await db.materialFile.count()).toBe(MAX_FILES_PER_MATERIAL);
+  });
+
+  it("19개일 때 두 요청이 동시에 오면 하나만 붙고 하나는 409이다 (사전 확인을 둘 다 통과해도 자료 행 잠금 안의 판정이 막는다)", async () => {
+    const m = await seedMaterial(world.courseA.id);
+    for (let i = 0; i < MAX_FILES_PER_MATERIAL - 1; i++) await seedLinkFile(m.id, { kind: "video_link", externalUrl: YT_WATCH, sort: i });
+    const links = await Promise.all([attachReq(sA, world.courseA.id, m.id, { url: YT_URL }), attachReq(sA, world.courseA.id, m.id, { url: "https://youtu.be/aaaaaaaaaaa" })]);
+    expect(links.map((r) => r.status).sort()).toEqual([201, 409]);
+    expect(await db.materialFile.count()).toBe(MAX_FILES_PER_MATERIAL);
+
+    // 업로드 둘: 진 쪽이 방금 저장한 파일은 정리되고 이긴 쪽의 파일만 남는다
+    const m2 = await seedMaterial(world.courseA.id);
+    for (let i = 0; i < MAX_FILES_PER_MATERIAL - 1; i++) await seedLinkFile(m2.id, { kind: "video_link", externalUrl: YT_WATCH, sort: i });
+    const uploads = await Promise.all([
+      uploadReq(sA, world.courseA.id, m2.id, "a.pdf", fixture("sample.pdf")),
+      uploadReq(sA, world.courseA.id, m2.id, "b.pdf", fixture("sample.pdf")),
+    ]);
+    expect(uploads.map((r) => r.status).sort()).toEqual([201, 409]);
+    expect(await db.materialFile.count({ where: { materialId: m2.id } })).toBe(MAX_FILES_PER_MATERIAL);
+    expect(await db.fileBlob.count()).toBe(1);
+    expect(storedFiles()).toHaveLength(1);
   });
 
   it("다른 사이트에서 온 업로드는 403이다", async () => {

@@ -4,7 +4,8 @@ import { HttpError } from "@/lib/errors";
 // 교사 입력은 호스트·경로·쿼리 어디에도 그대로 들어가지 않는다(SSRF·오픈 리다이렉트·iframe 주입 방어).
 //  - 구글 문서: docs.google.com 의 문서·시트·슬라이드 → `https://docs.google.com/<종류>/d/<ID>/preview` (ID는 `^[A-Za-z0-9_-]{25,100}$`)
 //  - 유튜브: watch·youtu.be·shorts·embed → ID 11자 → 저장은 `https://www.youtube.com/watch?v=<ID>`, 임베드는 youtube-nocookie(rel=0)
-//  - Vimeo: vimeo.com/<숫자>, player.vimeo.com/video/<숫자> → 저장은 `https://vimeo.com/<숫자>`
+//  - Vimeo: vimeo.com/<숫자>, player.vimeo.com/video/<숫자> → 저장은 `https://vimeo.com/<숫자>`. 일부 공개 영상은 해시(`vimeo.com/<숫자>/<해시>`, `?h=<해시>`)가 있어야
+//    재생되므로 `^[0-9a-f]{6,20}$`를 통과한 해시를 함께 보관한다(`https://vimeo.com/<숫자>/<해시>`). 임베드는 서버가 `?h=<해시>&dnt=1`로 다시 조립한다.
 // 지원하지 않는 주소는 모두 같은 400(unsupported_link)과 안내 문구다.
 
 export const UNSUPPORTED_LINK_MESSAGE =
@@ -22,6 +23,7 @@ const YOUTUBE_ID = /^[A-Za-z0-9_-]{11}$/;
 const VIMEO_HOSTS = new Set(["vimeo.com", "www.vimeo.com"]);
 const VIMEO_PLAYER_HOST = "player.vimeo.com";
 const VIMEO_ID = /^\d{1,12}$/;
+const VIMEO_HASH = /^[0-9a-f]{6,20}$/;
 
 export type GdocKind = (typeof GDOC_KINDS)[number];
 /** 구글 문서를 가리키는 값: 종류와 ID만. 요청·저장 주소는 이 값으로 만든다. */
@@ -29,7 +31,7 @@ export type GdocRef = { docKind: GdocKind; docId: string };
 
 export type ParsedLink =
   | ({ kind: "gdoc_link"; url: string } & GdocRef)
-  | { kind: "video_link"; url: string; provider: "youtube" | "vimeo"; videoId: string };
+  | { kind: "video_link"; url: string; provider: "youtube" | "vimeo"; videoId: string; /** Vimeo 일부 공개 영상의 해시 */ hash?: string };
 
 /** 구글 문서의 /preview 주소. 저장(external_url)·iframe·공개 검사(HEAD)가 모두 이 한 곳에서 만든 주소를 쓴다. 종류·ID를 다시 검사해 다른 값은 던진다. */
 export function gdocPreviewUrl({ docKind, docId }: GdocRef): string {
@@ -38,7 +40,7 @@ export function gdocPreviewUrl({ docKind, docId }: GdocRef): string {
 }
 
 const youtubeUrl = (id: string) => `https://www.youtube.com/watch?v=${id}`;
-const vimeoUrl = (id: string) => `https://vimeo.com/${id}`;
+const vimeoUrl = (id: string, hash?: string) => `https://vimeo.com/${id}${hash ? `/${hash}` : ""}`;
 
 function parseHttpUrl(raw: unknown): URL | null {
   if (typeof raw !== "string") return null;
@@ -78,11 +80,15 @@ function parseYoutube(url: URL): ParsedLink | null {
 }
 
 function parseVimeo(url: URL): ParsedLink | null {
-  let id: string | undefined;
-  if (VIMEO_HOSTS.has(url.hostname)) id = /^\/(\d+)\/?$/.exec(url.pathname)?.[1];
-  else if (url.hostname === VIMEO_PLAYER_HOST) id = /^\/video\/(\d+)\/?$/.exec(url.pathname)?.[1];
-  if (id === undefined || !VIMEO_ID.test(id)) return null;
-  return { kind: "video_link", provider: "vimeo", videoId: id, url: vimeoUrl(id) };
+  let match: RegExpExecArray | null = null;
+  if (VIMEO_HOSTS.has(url.hostname)) match = /^\/(\d+)(?:\/([^/]+))?\/?$/.exec(url.pathname);
+  else if (url.hostname === VIMEO_PLAYER_HOST) match = /^\/video\/(\d+)\/?$/.exec(url.pathname);
+  if (!match || !VIMEO_ID.test(match[1])) return null;
+  // 해시는 경로(vimeo.com/<id>/<hash>) 또는 쿼리(?h=)에 있다. 있으면 형식을 검사하고, 둘 다 있으면 같아야 한다. 형식이 틀린 해시는 무시하지 않고 거절한다.
+  const hashes = [match[2], ...url.searchParams.getAll("h")].filter((h): h is string => h !== undefined);
+  if (hashes.some((h) => !VIMEO_HASH.test(h)) || new Set(hashes).size > 1) return null;
+  const hash = hashes[0];
+  return { kind: "video_link", provider: "vimeo", videoId: match[1], ...(hash ? { hash } : {}), url: vimeoUrl(match[1], hash) };
 }
 
 /** 교사가 붙인 주소를 해석한다. 지원하지 않는 주소는 400. 반환값의 url이 DB에 저장하는 정규화 주소다. */
@@ -101,5 +107,6 @@ export function linkEmbed(link: ParsedLink): LinkEmbed {
   if (link.provider === "youtube") {
     return { provider: "youtube", embedUrl: `https://www.youtube-nocookie.com/embed/${link.videoId}?rel=0&enablejsapi=1`, openUrl: link.url };
   }
-  return { provider: "vimeo", embedUrl: `https://player.vimeo.com/video/${link.videoId}`, openUrl: link.url };
+  const hash = link.hash ? `h=${link.hash}&` : "";
+  return { provider: "vimeo", embedUrl: `https://player.vimeo.com/video/${link.videoId}?${hash}dnt=1`, openUrl: link.url };
 }

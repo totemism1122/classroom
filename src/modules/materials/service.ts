@@ -76,6 +76,17 @@ const DETAIL_SELECT = { ...SUMMARY_SELECT, bodyMd: true } satisfies Prisma.Mater
 
 type FileRow = Prisma.MaterialFileGetPayload<{ select: typeof FILE_SELECT }>;
 
+/** 저장한 링크 주소에서 임베드 정보를 다시 만든다. 해석하지 못하는 값(손상·옛 형식)은 그 첨부만 link: null로 두고 기록한다. 한 행 때문에 목록 전체가 실패하면 안 된다. */
+function linkOf(fileId: string, externalUrl: string | null): FileView["link"] {
+  if (!externalUrl) return null;
+  try {
+    return { url: externalUrl, ...linkEmbed(parseLink(externalUrl)) };
+  } catch (error) {
+    console.error("저장된 링크를 해석하지 못했습니다", fileId, error);
+    return null;
+  }
+}
+
 function toFileView(row: FileRow): FileView {
   return {
     id: row.id,
@@ -85,7 +96,7 @@ function toFileView(row: FileRow): FileView {
     blob: row.blob
       ? { name: row.blob.originalName, size: row.blob.size, mime: row.blob.mime, status: row.blob.status, preview: row.blob.status === "ready" && row.blob.previewKey !== null }
       : null,
-    link: row.externalUrl ? { url: row.externalUrl, ...linkEmbed(parseLink(row.externalUrl)) } : null,
+    link: linkOf(row.id, row.externalUrl),
     linkPublic: row.linkPublic,
   };
 }
@@ -165,8 +176,16 @@ export async function deleteMaterial(teacherId: string, courseId: string, materi
 
 // ---- 교사: 첨부 ----
 
-async function requireMaterial(courseId: string, materialId: string): Promise<void> {
-  if (!(await db.material.findFirst({ where: { id: materialId, courseId }, select: { id: true } }))) throw notFound();
+const tooManyFiles = () => new HttpError(409, `첨부는 자료 하나에 ${MAX_FILES_PER_MATERIAL}개까지 붙일 수 있습니다.`, "too_many_files");
+
+/**
+ * 첨부를 붙이기 전의 사전 확인: 이 강좌의 자료이고 아직 자리가 있는지. 업로드는 본문(최대 50MB)을 받기 전에 걸러 헛수고를 막는다.
+ * 최종 판정은 insertFile이 자료 행 잠금 안에서 다시 한다(동시 요청이 사전 확인을 함께 통과할 수 있다).
+ */
+async function requireRoomInMaterial(courseId: string, materialId: string): Promise<void> {
+  const material = await db.material.findFirst({ where: { id: materialId, courseId }, select: { _count: { select: { files: true } } } });
+  if (!material) throw notFound();
+  if (material._count.files >= MAX_FILES_PER_MATERIAL) throw tooManyFiles();
 }
 
 type NewFile = { kind: MaterialFileKind; title: string; blobId: string | null; externalUrl: string | null; linkPublic: boolean | null };
@@ -178,7 +197,7 @@ async function insertFile(teacherId: string, courseId: string, materialId: strin
     return await db.$transaction(async (tx) => {
       if (!(await lockMaterial(tx, courseId, materialId))) throw notFound();
       const { _count, _max } = await tx.materialFile.aggregate({ where: { materialId }, _count: true, _max: { sort: true } });
-      if (_count >= MAX_FILES_PER_MATERIAL) throw new HttpError(409, `첨부는 자료 하나에 ${MAX_FILES_PER_MATERIAL}개까지 붙일 수 있습니다.`, "too_many_files");
+      if (_count >= MAX_FILES_PER_MATERIAL) throw tooManyFiles();
       const row = await tx.materialFile.create({ data: { materialId, ...file, sort: (_max.sort ?? -1) + 1 }, select: FILE_SELECT });
       await record({ actorType: "teacher", actorId: teacherId, courseId, action: "material.file_add", target: materialId, meta: { kind: file.kind } }, tx);
       return toFileView(row);
@@ -215,7 +234,7 @@ async function discardBlob(blobId: string): Promise<void> {
  */
 export async function uploadAttachment(teacherId: string, courseId: string, materialId: string, req: Request, rawName: string | null): Promise<FileView> {
   assertWritable(await loadOwnCourse(teacherId, courseId));
-  await requireMaterial(courseId, materialId);
+  await requireRoomInMaterial(courseId, materialId);
   // 그림 확장자는 본문을 받기 전에 거절한다(그 밖의 허용 밖 확장자·위장은 storeUpload가 415로 거절한다).
   if (rawName && formatForExtension(sanitizeFileName(rawName))?.kind === "image") throw new HttpError(415, NOT_A_DOCUMENT, "unsupported_media_type");
   const blob = await storeUpload(teacherId, req, rawName);
@@ -230,7 +249,7 @@ export async function uploadAttachment(teacherId: string, courseId: string, mate
 /** 이미 올린 blob(범용 업로드의 응답)을 자료에 붙인다. 내가 올린 blob만 된다: 남의 파일은 library-copy로만 가져온다(ADR 0018). */
 export async function attachBlob(teacherId: string, courseId: string, materialId: string, blobId: string, title: string | null): Promise<FileView> {
   assertWritable(await loadOwnCourse(teacherId, courseId));
-  await requireMaterial(courseId, materialId);
+  await requireRoomInMaterial(courseId, materialId);
   const blob = await findBlobReferenceableBy(db, teacherId, blobId, "own");
   if (!blob) throw invalid("올린 파일을 찾을 수 없습니다.");
   const kind = documentKindOf(blob.originalName);
@@ -244,7 +263,7 @@ const DEFAULT_LINK_TITLES = { document: "구글 문서", spreadsheets: "구글 �
 export async function attachLink(teacherId: string, courseId: string, materialId: string, rawUrl: string, title: string | null, at: Date): Promise<FileView> {
   assertWritable(await loadOwnCourse(teacherId, courseId));
   const link = parseLink(rawUrl);
-  await requireMaterial(courseId, materialId);
+  await requireRoomInMaterial(courseId, materialId);
   let linkPublic: boolean | null = null;
   if (link.kind === "gdoc_link") {
     // 분당 한도를 넘으면 저장은 하되 검사만 건너뛴다(null). 교사가 "다시 확인"으로 나중에 확인한다.
