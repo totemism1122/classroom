@@ -1,4 +1,4 @@
--- ADR 0018: 2단계 게시판 표(자료·첨부·저장 파일·소단원·문항·열람 기록). 1단계 표는 건드리지 않고 새 표·열거형만 더하므로 빈 DB와 1단계 DB에 같게 적용된다.
+-- ADR 0018: 2단계 게시판 표(자료·첨부·저장 파일·소단원·문항·문항 그림 참조·열람 기록). 1단계 표는 건드리지 않고 새 표·열거형만 더하므로 빈 DB와 1단계 DB에 같게 적용된다.
 
 -- CreateEnum
 CREATE TYPE "material_file_kind" AS ENUM ('pdf', 'hwp', 'docx', 'xlsx', 'video_link', 'gdoc_link', 'video', 'other');
@@ -8,6 +8,9 @@ CREATE TYPE "blob_status" AS ENUM ('none', 'queued', 'ready', 'failed');
 
 -- CreateEnum
 CREATE TYPE "problem_difficulty" AS ENUM ('low', 'mid', 'high');
+
+-- CreateEnum
+CREATE TYPE "problem_image_field" AS ENUM ('body', 'answer', 'solution');
 
 -- CreateTable
 CREATE TABLE "materials" (
@@ -48,7 +51,6 @@ CREATE TABLE "file_blobs" (
     "sha256" TEXT NOT NULL,
     "preview_key" TEXT,
     "status" "blob_status" NOT NULL DEFAULT 'none',
-    "ref_count" INTEGER NOT NULL DEFAULT 0,
     "created_by_teacher_id" UUID NOT NULL,
     "created_at" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
 
@@ -84,6 +86,15 @@ CREATE TABLE "problems" (
     "published" BOOLEAN NOT NULL DEFAULT false,
 
     CONSTRAINT "problems_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "problem_images" (
+    "problem_id" UUID NOT NULL,
+    "blob_id" UUID NOT NULL,
+    "field" "problem_image_field" NOT NULL,
+
+    CONSTRAINT "problem_images_pkey" PRIMARY KEY ("problem_id","blob_id","field")
 );
 
 -- CreateTable
@@ -128,6 +139,9 @@ CREATE INDEX "problems_unit_id_difficulty_sort_idx" ON "problems"("unit_id", "di
 CREATE INDEX "problems_copied_from_id_idx" ON "problems"("copied_from_id");
 
 -- CreateIndex
+CREATE INDEX "problem_images_blob_id_idx" ON "problem_images"("blob_id");
+
+-- CreateIndex
 CREATE INDEX "problem_views_problem_id_opened_at_idx" ON "problem_views"("problem_id", "opened_at");
 
 -- CreateIndex
@@ -161,6 +175,12 @@ ALTER TABLE "problems" ADD CONSTRAINT "problems_unit_id_fkey" FOREIGN KEY ("unit
 ALTER TABLE "problems" ADD CONSTRAINT "problems_copied_from_id_fkey" FOREIGN KEY ("copied_from_id") REFERENCES "problems"("id") ON DELETE SET NULL ON UPDATE CASCADE;
 
 -- AddForeignKey
+ALTER TABLE "problem_images" ADD CONSTRAINT "problem_images_problem_id_fkey" FOREIGN KEY ("problem_id") REFERENCES "problems"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "problem_images" ADD CONSTRAINT "problem_images_blob_id_fkey" FOREIGN KEY ("blob_id") REFERENCES "file_blobs"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
+
+-- AddForeignKey
 ALTER TABLE "problem_views" ADD CONSTRAINT "problem_views_problem_id_fkey" FOREIGN KEY ("problem_id") REFERENCES "problems"("id") ON DELETE CASCADE ON UPDATE CASCADE;
 
 -- AddForeignKey
@@ -178,8 +198,6 @@ ALTER TABLE "material_files" ADD CONSTRAINT "material_files_target_by_kind"
 -- 공개 검사 결과는 구글 문서 링크에만 있다
 ALTER TABLE "material_files" ADD CONSTRAINT "material_files_link_public_gdoc_only"
   CHECK ("link_public" IS NULL OR "kind" = 'gdoc_link');
-ALTER TABLE "file_blobs" ADD CONSTRAINT "file_blobs_ref_count_nonneg"
-  CHECK ("ref_count" >= 0);
 ALTER TABLE "file_blobs" ADD CONSTRAINT "file_blobs_size_positive"
   CHECK ("size" > 0);
 ALTER TABLE "file_blobs" ADD CONSTRAINT "file_blobs_sha256_format"
