@@ -26,6 +26,16 @@
     reverse_proxy app:3000
   }
 
+  # 교수 자료 업로드(ADR 0018 3절): 앱 한도 50MiB(문서)에 맞춰 51MiB. 초과는 앱까지 오지 못하고 Caddy가 413으로 끊는다.
+  # `*`는 한 경로 조각(강좌 id)과 맞는다. 자료 첨부·문항 그림 업로드 경로가 생기면 같은 방식으로 블록을 더한다(그림은 앱이 5MiB로 센다).
+  handle /api/admin/courses/*/files {
+    import security_headers
+    request_body {
+      max_size 51MiB
+    }
+    reverse_proxy app:3000
+  }
+
   handle {
     import security_headers
     request_body {

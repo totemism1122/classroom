@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { db } from "@/lib/db";
+import { releaseBlob } from "@/modules/files/refs";
 import { makeCourse, makeStudent, makeTeacher, makeWorld, type World } from "./support/builders";
 import { resetDb, resetRuntime } from "./support/reset";
 
@@ -42,19 +43,6 @@ const makeBlob = (overrides: Partial<{ status: "none" | "queued" | "ready" | "fa
   });
 
 const imageRef = (problemId: string, blobId: string, field: "body" | "answer" | "solution" = "body") => ({ problemId, blobId, field });
-
-// 참조 행을 지운 같은 트랜잭션에서 부르는 blob 해제 절차(ADR 0018). 지운 행의 저장 키를 돌려준다(참조가 남았으면 빈 배열).
-type RawClient = Pick<typeof db, "$queryRaw">;
-// 1) blob 행을 먼저 잠근다(참조를 추가하는 쪽의 KEY SHARE와 직렬화된다). 2) 별도 문장으로 조건부 삭제한다:
-// READ COMMITTED에서는 두 번째 문장이 새 스냅숏을 받아, 잠금을 기다리는 사이 커밋된 참조를 보고 0행으로 끝난다(오류 없음).
-const releaseBlob = async (client: RawClient, blobId: string) => {
-  await client.$queryRaw`SELECT id FROM file_blobs WHERE id = ${blobId}::uuid FOR UPDATE`;
-  return client.$queryRaw<{ storage_key: string }[]>`
-    DELETE FROM file_blobs f WHERE f.id = ${blobId}::uuid
-      AND NOT EXISTS (SELECT 1 FROM material_files m WHERE m.blob_id = f.id)
-      AND NOT EXISTS (SELECT 1 FROM problem_images p WHERE p.blob_id = f.id)
-    RETURNING f.storage_key`;
-};
 
 const makeMaterial = (courseId = world.courseA.id, extra: { copiedFromId?: string } = {}) =>
   db.material.create({ data: { courseId, title: "1주차 자료", ...extra } });
@@ -323,18 +311,14 @@ describe("problem_images · blob 참조 수는 참조 표의 행 수다 (ADR 001
     await expect(db.problemImage.create({ data: imageRef(problem.id, missing, "answer") })).rejects.toMatchObject({ code: "P2003" });
   });
 
-  it("마지막 참조를 지운 같은 트랜잭션의 조건부 삭제는 blob 행을 지우고 저장 키를 돌려준다", async () => {
+  it("마지막 참조를 지운 같은 트랜잭션의 해제(releaseBlob)는 blob 행을 지우고 저장 키를 돌려준다", async () => {
     const { problem, blobId } = await problemWithImage();
     const blob = await db.fileBlob.findUniqueOrThrow({ where: { id: blobId } });
     const deleted = await db.$transaction(async (tx) => {
       await tx.problem.delete({ where: { id: problem.id } }); // 참조 행은 CASCADE로 함께 사라진다
-      return tx.$queryRaw<{ storage_key: string }[]>`
-        DELETE FROM file_blobs f WHERE f.id = ${blobId}::uuid
-          AND NOT EXISTS (SELECT 1 FROM material_files m WHERE m.blob_id = f.id)
-          AND NOT EXISTS (SELECT 1 FROM problem_images p WHERE p.blob_id = f.id)
-        RETURNING f.storage_key`;
+      return releaseBlob(tx, blobId);
     });
-    expect(deleted).toEqual([{ storage_key: blob.storageKey }]);
+    expect(deleted).toEqual([{ storageKey: blob.storageKey, previewKey: null }]);
     expect(await db.fileBlob.count({ where: { id: blobId } })).toBe(0);
   });
 
@@ -489,7 +473,11 @@ describe("problem_images · blob 참조 수는 참조 표의 행 수다 (ADR 001
     );
     const secondSettled = second.then(() => undefined, () => undefined);
     await firstReleased.opened;
-    await Promise.race([secondSettled, waitUntilSomeoneWaitsForALock()]);
+    // 둘째가 첫째의 커밋을 기다리는 경합이 실제로 만들어졌는지(잠금 대기가 먼저 보이는지) 단언한다. 경합 1·2와 같은 방식.
+    expect(
+      await Promise.race([secondSettled.then(() => false), waitUntilSomeoneWaitsForALock()]),
+      "경합이 만들어지지 않았다(둘째가 잠금 대기 없이 끝났다)",
+    ).toBe(true);
     commitFirst.open();
     const [firstRows, secondRows] = await Promise.all([first, second]);
     expect(firstRows.length + secondRows.length, "blob은 정확히 한 번만 지워진다").toBe(1);
