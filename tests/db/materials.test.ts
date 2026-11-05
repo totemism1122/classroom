@@ -14,6 +14,7 @@ import { GET as studentFileGet } from "@/app/api/courses/[courseId]/files/[fileI
 import { API_CSP } from "@/lib/csp";
 import { db } from "@/lib/db";
 import { createSession } from "@/modules/auth/session";
+import { enqueueConvert } from "@/modules/files/convert-queue";
 import { newStorageKey, pathForKey } from "@/modules/files/storage";
 import { GDOC_CHECK_RULE } from "@/modules/materials/gdoc-check";
 import { MAX_FILES_PER_MATERIAL } from "@/modules/materials/limits";
@@ -26,6 +27,7 @@ import { resetDb, resetRuntime } from "./support/reset";
 
 // 자료 게시판 API(이슈 #49, ADR 0018). 라우트 핸들러를 실제 DB·실제 디스크(임시 폴더)로 부른다. 구글 문서 공개 검사의 fetch는 전역 fetch를 바꿔 끼운다(실제 네트워크 요청 없음).
 const cookie = vi.hoisted(() => ({ token: undefined as string | undefined }));
+vi.mock("@/modules/files/convert-queue", () => ({ enqueueConvert: vi.fn(async () => undefined) })); // 큐 연결 없이 등록 호출만 본다
 vi.mock("@/modules/auth/request-session", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/modules/auth/request-session")>();
   return { ...actual, readSessionToken: async () => cookie.token };
@@ -72,6 +74,7 @@ beforeEach(async () => {
   await resetRuntime();
   rmSync(filesDir, { recursive: true, force: true });
   mkdirSync(filesDir, { recursive: true });
+  vi.mocked(enqueueConvert).mockClear();
   headFetch.mockReset();
   headFetch.mockImplementation(async () => new Response(null, { status: 200 }));
   vi.stubGlobal("fetch", headFetch);
@@ -555,7 +558,9 @@ describe("파일 첨부", () => {
     expect(readFileSync(pathForKey(row.blob!.storageKey)).equals(bytes)).toBe(true);
 
     const docx = await fileOf(await uploadReq(sA, world.courseA.id, m.id, "sample.docx", fixture("sample.docx")));
-    expect(docx).toMatchObject({ kind: "docx", sort: 1, blob: { status: "queued", preview: false } }); // 변환 대기(큐 등록은 worker, #48)
+    expect(docx).toMatchObject({ kind: "docx", sort: 1, blob: { status: "queued", preview: false } }); // 변환 대기
+    const docxBlob = await db.materialFile.findUniqueOrThrow({ where: { id: docx.id }, select: { blobId: true } });
+    expect(vi.mocked(enqueueConvert).mock.calls).toEqual([[docxBlob.blobId]]); // 업로드가 변환 큐에 등록한다(storeUpload, #48). pdf는 등록하지 않는다
     const hwp = await fileOf(await uploadReq(sA, world.courseA.id, m.id, "sample.hwpx", fixture("sample.hwpx")));
     expect(hwp).toMatchObject({ kind: "hwp", sort: 2 });
     expect(await fileOf(await uploadReq(sA, world.courseA.id, m.id, "sample.xlsx", fixture("sample.xlsx")))).toMatchObject({ kind: "xlsx", sort: 3 });

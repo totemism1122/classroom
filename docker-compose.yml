@@ -15,14 +15,25 @@ services:
     restart: unless-stopped
   worker:
     build: { context: ., dockerfile: worker/Dockerfile }
-    env_file: .env
-    environment: { TZ: Asia/Seoul }
+    # .env 전체를 주지 않는다: soffice가 문서 안 링크로 /proc/<pid>/environ을 읽어도 비밀(SESSION_SECRET·API 키 등)이 없도록 필요한 값만 넘긴다(ADR 0018 3절).
+    environment:
+      DATABASE_URL: ${DATABASE_URL:?DATABASE_URL이 필요합니다}
+      FILES_DIR: ${FILES_DIR:-/data/files}
+      TZ: Asia/Seoul
     volumes: ["files:/data/files"]
     depends_on: [db]
+    # soffice 한 건이 수백 MB를 쓴다. app·db와 4GB를 나누므로 상한을 둔다.
+    mem_limit: 1536m
+    # 외부로 나가는 길이 없는 internal 네트워크에만 붙인다(문서 안 외부 링크·이미지 요청 차단). DB는 두 네트워크에 붙어 worker가 닿는다.
+    networks: [worker_net]
     restart: unless-stopped
   db:
     image: postgres:16
     env_file: .env
     volumes: ["pgdata:/var/lib/postgresql/data"]
+    networks: [default, worker_net]
     restart: unless-stopped
+networks:
+  default: {}
+  worker_net: { internal: true }
 volumes: { caddy_data: {}, caddy_config: {}, files: {}, pgdata: {} }
