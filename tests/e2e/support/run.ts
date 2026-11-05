@@ -95,6 +95,7 @@ export async function runE2e(playwrightArgs: string[]): Promise<number> {
         SESSION_SECRET: TEST_SESSION_SECRET,
         CODE_PEPPER: TEST_CODE_PEPPER,
         TOTP_ENC_KEY: TEST_TOTP_ENC_KEY,
+        FILES_DIR: join(harness.runDir, "files"), // 업로드 저장소(실행이 끝나면 실행 폴더째 지워진다)
       },
     });
     await harness.waitReady("app", app, async () => (await httpProbe(`http://127.0.0.1:${appPort}/api/health`)).status === 200, {

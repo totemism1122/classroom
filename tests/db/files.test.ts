@@ -232,6 +232,23 @@ describe("업로드: 권한", () => {
     await noLeftovers();
   });
 
+  it("다른 사이트에서 온 요청(Origin·Sec-Fetch-Site)은 403이다", async () => {
+    const bytes = fixture("sample.pdf");
+    const post = (extra: { origin?: string; headers?: Record<string, string> }) =>
+      call(uploadPost, "POST", `/api/admin/courses/${world.courseA.id}/files`, {
+        as: sA,
+        params: { courseId: world.courseA.id },
+        query: "?name=a.pdf",
+        raw: bytes as BodyInit,
+        type: "application/octet-stream",
+        ...extra,
+      });
+    expect((await post({ origin: "https://evil.example" })).status).toBe(403);
+    expect((await post({ headers: { "sec-fetch-site": "cross-site" } })).status).toBe(403);
+    expect(await db.fileBlob.count()).toBe(0);
+    expect((await post({})).status).toBe(201); // 대조: 같은 사이트 요청은 통과
+  });
+
   it("올린 blob은 올린 교사의 것으로 기록된다", async () => {
     const blob = await uploadOk("sample.pdf", fixture("sample.pdf"), sB, world.courseB.id);
     expect((await db.fileBlob.findUniqueOrThrow({ where: { id: blob.id } })).createdByTeacherId).toBe(world.teacherB.id);

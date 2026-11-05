@@ -1,6 +1,7 @@
 import { NextRequest } from "next/server";
 import { describe, expect, it } from "vitest";
-import { API_CSP, buildCsp, createNonce } from "@/lib/csp";
+import { API_CSP, buildCsp, createNonce, withApiCsp } from "@/lib/csp";
+import { errorResponse } from "@/lib/errors";
 import { config, proxy } from "@/proxy";
 
 // ADR 0019: CSP는 Next의 src/proxy.ts가 요청마다 nonce를 붙여 정한다. 정책 문자열은 src/lib/csp.ts 한 곳에서만 만든다.
@@ -113,5 +114,52 @@ describe("proxy", () => {
     const re = new RegExp(`^${config.matcher[0]}$`);
     for (const path of ["/", "/login", "/admin/login", "/no-such-page", "/api/health", "/api/no-such", "/favicon.ico"]) expect(re.test(path), path).toBe(true);
     for (const path of ["/_next/static/chunks/a.js", "/_next/image"]) expect(re.test(path), path).toBe(false);
+  });
+
+  // Next는 proxy를 지나는 요청 본문을 메모리에 복사하고 10MB에서 자른다(node_modules/next/dist/server/body-streams.js). 50MB 업로드가 깨지지 않도록 업로드 경로만 뺀다.
+  const COURSE = "0b7e1a52-8f6c-4d0e-9a53-2f1c3d4e5f60";
+  const matched = (path: string) => new RegExp(`^${config.matcher[0]}$`).test(path);
+
+  it("matcher는 업로드 경로(교수 자료 files·문항 그림 problem-images·자료 첨부 materials/:id/files)를 proxy에서 뺀다", () => {
+    for (const path of [
+      `/api/admin/courses/${COURSE}/files`,
+      `/api/admin/courses/${COURSE}/problem-images`,
+      `/api/admin/courses/${COURSE}/materials/${COURSE}/files`,
+    ]) {
+      expect(matched(path), path).toBe(false);
+    }
+  });
+
+  it("업로드 경로 밖의 /api는 계속 proxy가 잡는다 (비슷한 경로·하위 경로·파일 읽기 경로 포함)", () => {
+    for (const path of [
+      "/api/health",
+      "/api/admin/courses",
+      `/api/admin/courses/${COURSE}`,
+      `/api/admin/courses/${COURSE}/students`,
+      `/api/admin/courses/${COURSE}/files/extra`,
+      `/api/admin/courses/${COURSE}/files-x`,
+      `/api/admin/courses/${COURSE}/materials/${COURSE}`,
+      `/api/admin/courses/${COURSE}/materials/${COURSE}/files/extra`,
+      `/api/admin/courses/${COURSE}/materials/files`,
+      `/api/admin/files/${COURSE}`,
+      `/api/courses/${COURSE}/files/${COURSE}`,
+      `/api/auth/student`,
+      `/x/api/admin/courses/${COURSE}/files`,
+    ]) {
+      expect(matched(path), path).toBe(true);
+    }
+  });
+});
+
+describe("withApiCsp·errorResponse (proxy를 거치지 않는 업로드 경로용)", () => {
+  it("withApiCsp는 CSP가 없는 응답에 API_CSP를 붙이고, 이미 있으면 덮어쓰지 않는다 (CSP는 언제나 하나)", () => {
+    expect(withApiCsp(Response.json({})).headers.get("content-security-policy")).toBe(API_CSP);
+    const file = new Response("x", { headers: { "content-security-policy": "sandbox; default-src 'none'" } });
+    expect(withApiCsp(file).headers.get("content-security-policy")).toBe("sandbox; default-src 'none'");
+  });
+
+  it("오류 응답에는 기본으로 API_CSP가 붙고, 호출자가 정한 CSP가 있으면 그것이 이긴다", () => {
+    expect(errorResponse(403, "forbidden", "x").headers.get("content-security-policy")).toBe(API_CSP);
+    expect(errorResponse(416, "x", "x", { "Content-Security-Policy": "sandbox" }).headers.get("content-security-policy")).toBe("sandbox");
   });
 });

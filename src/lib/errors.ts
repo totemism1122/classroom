@@ -1,3 +1,5 @@
+import { API_CSP } from "@/lib/csp";
+
 // 모든 API 오류 응답은 {error:{code,message}} (ARCHITECTURE 5절).
 
 export type HttpStatus = 400 | 401 | 403 | 404 | 409 | 413 | 415 | 423 | 429 | 503;
@@ -28,8 +30,9 @@ export class HttpError extends Error {
   }
 }
 
+// CSP는 proxy가 /api 응답에 붙이지만, proxy를 거치지 않는 경로(업로드)의 오류 응답에도 같은 정책이 나가도록 여기서도 붙인다(같은 값이라 하나로 합쳐진다).
 export function errorResponse(status: number, code: string, message: string, headers?: Record<string, string>): Response {
-  return Response.json({ error: { code, message } }, { status, headers: { "Cache-Control": "no-store", ...headers } });
+  return Response.json({ error: { code, message } }, { status, headers: { "Cache-Control": "no-store", "Content-Security-Policy": API_CSP, ...headers } });
 }
 
 export function toErrorResponse(error: unknown): Response {

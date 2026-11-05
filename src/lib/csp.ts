@@ -42,3 +42,12 @@ export function buildCsp({ nonce, dev }: CspOptions): string {
  * 그 응답에도 CSP가 정확히 하나 있어야 하므로 아무것도 실행·로드하지 못하게 막는다(사람이 볼 화면이 아니다).
  */
 export const API_CSP = "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
+
+/**
+ * 응답에 API_CSP를 붙인다. proxy를 거치지 않는 /api 경로(업로드, src/proxy.ts의 matcher 참조)의 라우트가 쓴다.
+ * 이미 CSP를 정한 응답(파일 응답의 sandbox 정책)은 덮어쓰지 않아 CSP는 언제나 하나다.
+ */
+export function withApiCsp(response: Response): Response {
+  if (!response.headers.has("content-security-policy")) response.headers.set("content-security-policy", API_CSP);
+  return response;
+}
