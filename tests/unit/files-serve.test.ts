@@ -19,6 +19,18 @@ describe("파일 이름 정리·Content-Disposition", () => {
     expect(sanitizeFileName("가".repeat(500))).toHaveLength(200);
   });
 
+  it("긴 이름을 자를 때 확장자를 남긴다 (코드 포인트 200자, 서로게이트 쌍을 가르지 않는다)", () => {
+    const long = sanitizeFileName(`${"가".repeat(300)}.pdf`);
+    expect(long.endsWith(".pdf")).toBe(true);
+    expect(Array.from(long)).toHaveLength(200);
+    const emoji = sanitizeFileName(`${"😀".repeat(300)}.docx`);
+    expect(emoji.endsWith(".docx")).toBe(true);
+    expect(Array.from(emoji)).toHaveLength(200);
+    expect(() => contentDisposition(false, emoji)).not.toThrow(); // 한쪽만 잘린 서로게이트가 있으면 URIError
+    expect(sanitizeFileName(`${"a".repeat(300)}.${"x".repeat(40)}`)).toHaveLength(200); // 긴 "확장자"는 확장자로 치지 않고 그냥 자른다
+    expect(sanitizeFileName("정상 이름.pdf")).toBe("정상 이름.pdf");
+  });
+
   it("pdf는 inline, 그 밖은 attachment이고 이름은 RFC 5987(filename*)로 인코딩한다", () => {
     expect(contentDisposition(true, "수학 1주차.pdf")).toBe(
       `inline; filename="__ 1__.pdf"; filename*=UTF-8''%EC%88%98%ED%95%99%201%EC%A3%BC%EC%B0%A8.pdf`,

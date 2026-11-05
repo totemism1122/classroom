@@ -10,10 +10,11 @@ import { db } from "@/lib/db";
 import { enqueueConvert } from "@/modules/files/convert-queue";
 import { createSession } from "@/modules/auth/session";
 import { findBlobReferenceableBy, releaseBlob } from "@/modules/files/refs";
+import { API_CSP } from "@/lib/csp";
 import { FILE_CSP } from "@/modules/files/serve";
 import { isStorageKey, newStorageKey, pathForKey, removeStored } from "@/modules/files/storage";
 import { errorCode, json, routeCaller } from "./support/auth-http";
-import { makeWorld, type World } from "./support/builders";
+import { makeCourse, makeSchoolYear, makeWorld, type World } from "./support/builders";
 import { expectOtherTeacherForbidden } from "./support/isolation";
 import { resetDb, resetRuntime } from "./support/reset";
 
@@ -198,6 +199,11 @@ describe("업로드: 거부 (행도 파일도 남지 않는다)", () => {
     ["xlsx-as.docx"],
     ["truncated.pdf"],
     ["truncated.docx"],
+    ["word-as.hwp"], // .doc 모양 OLE
+    ["wrong-header.hwp"],
+    ["ole-magic-only.hwp"],
+    ["epub-as.hwpx"],
+    ["odt-as.hwpx"],
   ])("확장자 위장·손상 %s는 415", async (name) => {
     const res = await upload(sA, world.courseA.id, name, fixture(name));
     expect(res.status).toBe(415);
@@ -263,6 +269,16 @@ describe("업로드: 권한", () => {
       { call, session: sB, teacherId: world.teacherB.id, ownerSession: sA },
     );
     await noLeftovers();
+  });
+
+  it("읽기 전용 학년도의 강좌에는 올릴 수 없다 (409, 본문을 저장하지 않는다)", async () => {
+    const readOnlyYear = await makeSchoolYear({ year: 2092, readOnly: true });
+    const course = await makeCourse({ teacher: world.teacherA, year: readOnlyYear, classNo: 9 });
+    const res = await upload(sA, course.id, "a.pdf", fixture("sample.pdf"));
+    expect(res.status).toBe(409);
+    expect(await errorCode(res)).toBe("read_only");
+    await noLeftovers();
+    expect((await upload(sA, world.courseA.id, "a.pdf", fixture("sample.pdf"))).status).toBe(201); // 대조: 쓸 수 있는 학년도는 통과
   });
 
   it("다른 사이트에서 온 요청(Origin·Sec-Fetch-Site)은 403이다", async () => {
@@ -357,6 +373,17 @@ describe("학생 읽기: GET /api/courses/:courseId/files/:fileId", () => {
       const res = await studentGet(stA, world.courseA.id, id);
       expect(res.status, id).toBe(403);
       expect(await errorCode(res), id).toBe("forbidden");
+    }
+  });
+
+  it("proxy를 거치지 않는 경로라 오류 응답에도 앱이 API_CSP를 붙인다 (id 자리에 `.json` 같은 접미사가 와도 마찬가지)", async () => {
+    for (const id of [`${crypto.randomUUID()}.json`, crypto.randomUUID()]) {
+      const student = await studentGet(stA, world.courseA.id, id);
+      expect(student.status).toBe(403);
+      expect(student.headers.get("content-security-policy")).toBe(API_CSP);
+      const teacher = await adminGet(sA, id);
+      expect(teacher.status).toBe(404);
+      expect(teacher.headers.get("content-security-policy")).toBe(API_CSP);
     }
   });
 

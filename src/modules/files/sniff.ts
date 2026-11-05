@@ -1,5 +1,9 @@
 // 업로드 형식 판정(ADR 0018 3절): 확장자와 매직바이트를 둘 다 본다. mime·kind는 서버가 판정한 값이고 업로드 헤더의 Content-Type은 믿지 않는다.
 // docx·xlsx·hwpx는 ZIP 중앙 디렉터리의 항목 이름만 본다(압축을 풀지 않는다. 변환은 worker의 LibreOffice가 한다).
+// hwp는 OLE 안의 FileHeader 스트림 시그니처까지 본다(ole.ts). OLE 매직바이트만으로는 .doc·.xls가 .hwp로 통과한다.
+// hwpx는 Contents/content.hpf(한글 문서 본체 목록)를 필수로 한다. mimetype 항목은 EPUB·ODT에도 있어 판별에 쓰지 않는다.
+
+import { oleStreamHead } from "./ole";
 
 const MiB = 1024 * 1024;
 export const DOCUMENT_MAX_BYTES = 50 * MiB;
@@ -77,17 +81,17 @@ export async function zipEntryNames(source: ByteSource): Promise<string[] | null
   return names;
 }
 
-const zipWith = (...required: string[]) => async (source: ByteSource) => {
-  const names = await zipEntryNames(source);
-  return names !== null && required.some((name) => names.includes(name));
-};
+const zipHas = (required: string) => async (source: ByteSource) => (await zipEntryNames(source))?.includes(required) ?? false;
+
+const HWP_SIGNATURE = "HWP Document File";
+const isHwp = async (source: ByteSource) => (await oleStreamHead(source, "FileHeader", HWP_SIGNATURE.length))?.toString("latin1") === HWP_SIGNATURE;
 
 const SPECS: Spec[] = [
   { ext: "pdf", mime: "application/pdf", kind: "pdf", maxBytes: DOCUMENT_MAX_BYTES, status: "none", check: (s) => startsWith(s, [0x25, 0x50, 0x44, 0x46, 0x2d]) },
-  { ext: "docx", mime: `${OOXML}.wordprocessingml.document`, kind: "docx", maxBytes: DOCUMENT_MAX_BYTES, status: "queued", check: zipWith("word/document.xml") },
-  { ext: "xlsx", mime: `${OOXML}.spreadsheetml.sheet`, kind: "xlsx", maxBytes: DOCUMENT_MAX_BYTES, status: "queued", check: zipWith("xl/workbook.xml") },
-  { ext: "hwp", mime: "application/x-hwp", kind: "hwp", maxBytes: DOCUMENT_MAX_BYTES, status: "none", check: (s) => startsWith(s, [0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]) },
-  { ext: "hwpx", mime: "application/vnd.hancom.hwpx", kind: "hwp", maxBytes: DOCUMENT_MAX_BYTES, status: "none", check: zipWith("Contents/content.hpf", "mimetype") },
+  { ext: "docx", mime: `${OOXML}.wordprocessingml.document`, kind: "docx", maxBytes: DOCUMENT_MAX_BYTES, status: "queued", check: zipHas("word/document.xml") },
+  { ext: "xlsx", mime: `${OOXML}.spreadsheetml.sheet`, kind: "xlsx", maxBytes: DOCUMENT_MAX_BYTES, status: "queued", check: zipHas("xl/workbook.xml") },
+  { ext: "hwp", mime: "application/x-hwp", kind: "hwp", maxBytes: DOCUMENT_MAX_BYTES, status: "none", check: isHwp },
+  { ext: "hwpx", mime: "application/vnd.hancom.hwpx", kind: "hwp", maxBytes: DOCUMENT_MAX_BYTES, status: "none", check: zipHas("Contents/content.hpf") },
   { ext: "png", mime: "image/png", kind: "image", maxBytes: IMAGE_MAX_BYTES, status: "none", check: (s) => startsWith(s, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]) },
   { ext: "jpg", mime: "image/jpeg", kind: "image", maxBytes: IMAGE_MAX_BYTES, status: "none", check: (s) => startsWith(s, [0xff, 0xd8, 0xff]) },
   {
