@@ -107,10 +107,11 @@ test("768~1023px는 접힌 레일이 기본이고, 펼치면 본문 위에 뜬�
   expect(mainAfter!.x).toBe(mainBefore!.x); // 본문을 밀지 않는다
 });
 
-test("다른 메뉴는 자리표시이고 링크가 아니다", async ({ page }) => {
+test("아직 없는 메뉴는 자리표시이고 링크가 아니며, 수업자료는 링크다(#50)", async ({ page }) => {
   await openCourseHome(page);
-  for (const label of ["수업자료", "연습문제", "포트폴리오", "수행평가"]) {
+  for (const label of ["연습문제", "포트폴리오", "수행평가"]) {
     await expect(page.getByRole("link", { name: label })).toHaveCount(0);
     await expect(sidebar(page).getByText(label)).toBeVisible();
   }
+  await expect(sidebar(page).getByRole("link", { name: "수업자료" })).toHaveAttribute("href", /\/courses\/[^/]+\/materials$/);
 });

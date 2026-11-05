@@ -6,7 +6,7 @@ export default async function CourseLayout({ children, params }: { children: Rea
   const me = await getStudentContext(courseId); // 가드: 로그아웃 상태·다른 강좌면 로그인 화면으로
   const nav: NavItem[] = [
     { key: "home", label: "강좌 홈", icon: "home", href: `/courses/${courseId}` },
-    { key: "materials", label: "수업자료", icon: "materials" },
+    { key: "materials", label: "수업자료", icon: "materials", href: `/courses/${courseId}/materials`, prefix: true },
     { key: "problems", label: "연습문제", icon: "problems" },
     { key: "portfolio", label: "포트폴리오", icon: "portfolio" },
     { key: "assessment", label: "수행평가", icon: "assessment" },

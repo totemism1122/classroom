@@ -1,5 +1,21 @@
 import { describe, expect, it } from "vitest";
-import { courseLabel, formatSeoulDateTime } from "@/lib/format";
+import { courseLabel, formatFileSize, formatSeoulDateTime } from "@/lib/format";
+
+describe("formatFileSize", () => {
+  it("1024 단위로 줄이고 10 미만은 소수 한 자리", () => {
+    expect(formatFileSize(0)).toBe("0B");
+    expect(formatFileSize(1023)).toBe("1023B");
+    expect(formatFileSize(1536)).toBe("1.5KB");
+    expect(formatFileSize(25 * 1024)).toBe("25KB");
+    expect(formatFileSize(3 * 1024 * 1024)).toBe("3.0MB");
+    expect(formatFileSize(49 * 1024 * 1024)).toBe("49MB");
+  });
+
+  it("잘못된 값은 -", () => {
+    expect(formatFileSize(-1)).toBe("-");
+    expect(formatFileSize(Number.NaN)).toBe("-");
+  });
+});
 
 describe("formatSeoulDateTime", () => {
   it("UTC 시각을 서울 시각으로 보여 준다(날짜가 넘어가는 경우 포함)", () => {

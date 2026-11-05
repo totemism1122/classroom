@@ -49,6 +49,7 @@
     "micromark-extension-gfm-table": "2.1.2",
     "next": "^16.4.3",
     "otplib": "13.5.0",
+    "pdfjs-dist": "6.4.299",
     "pg-boss": "^12.38.0",
     "pg-connection-string": "2.14.1",
     "prisma": "7.10.1",
