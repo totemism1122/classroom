@@ -1,4 +1,6 @@
-// 개발용 가상 데이터 시드. 가상 학년도 2027의 데이터를 지우고 다시 만들므로 여러 번 실행해도 결과가 같다.
+// 개발용 가상 데이터 시드. 가상 학년도 2027의 데이터를 지우고 다시 만들므로 여러 번 실행해도 결과가 같다(중복이 쌓이지 않고, 코드는 매번 새로 발급된다).
+// 만드는 것: 교사 2명·강좌 4개·가상 학생(학생01…), 교사 1 강좌의 수업자료·소단원·문항, 교사 2 강좌의 라이브러리 복사 시연용 항목(scripts/seed-content.ts).
+// 샘플 파일은 scripts/fixtures/, 링크는 scripts/seed-links.ts(환경변수로 교체). 업로드 파일이 놓이는 FILES_DIR가 필요하다.
 // 실제 명단·코드 발급은 개학 후 운영 단계에서 한다. 학생 이름은 "학생01" 형식의 가상 이름만 쓴다.
 import { randomBytes } from "node:crypto";
 import { writeFileSync } from "node:fs";
@@ -7,6 +9,11 @@ import { parse } from "pg-connection-string";
 import { db } from "@/lib/db";
 import { generateCode, hashCode } from "@/modules/auth/code";
 import { hashPassword } from "@/modules/auth/password";
+import { MIN_SECRET_BYTES } from "@/modules/auth/secret";
+import { releaseBlob, type ReleasedBlob } from "@/modules/files/refs";
+import { removeStored } from "@/modules/files/storage";
+import { seedContent } from "./seed-content";
+import { readSeedLinks } from "./seed-links";
 
 const SEED_YEAR = 2027;
 // 교사 간 격리(ADR 0014)를 손으로 확인할 수 있게 교사를 둘 둔다. 시드 안전 검사는 이 목록으로 판정한다.
@@ -47,6 +54,9 @@ function assertSafeTarget() {
     );
   }
   if (!process.env.CODE_PEPPER) throw new Error("CODE_PEPPER가 설정되어 있지 않습니다.");
+  // 구글 문서 링크 확인의 분당 호출 한도(서비스가 DB에 기록)가 이 비밀로 키를 만든다.
+  if (Buffer.byteLength(process.env.SESSION_SECRET ?? "") < MIN_SECRET_BYTES) throw new Error(`SESSION_SECRET이 ${MIN_SECRET_BYTES}바이트 이상으로 설정되어 있지 않습니다.`);
+  if (!process.env.FILES_DIR) throw new Error("FILES_DIR가 설정되어 있지 않습니다. 샘플 파일을 둘 폴더를 지정하세요(.env.example 참고).");
 }
 
 // 시드는 시드 교사(SEED_EMAILS)의 데이터만 지운다. 그 밖의 교사가 있으면 실제 데이터가 있는 DB로 보고 거부한다.
@@ -80,6 +90,7 @@ async function issueCodes(count: number, taken: Set<string>): Promise<IssuedCode
 async function main() {
   assertSafeTarget();
   await assertOnlySeedTeachers(db);
+  const links = readSeedLinks(); // 링크 환경변수가 잘못됐으면 DB를 건드리기 전에 멈춘다
 
   const codesPath = process.env.SEED_CODES_PATH || join(process.cwd(), ".seed-codes.json");
   const generatedPassword = process.env.SEED_TEACHER_PASSWORD ? null : randomBytes(12).toString("base64url");
@@ -96,16 +107,26 @@ async function main() {
   const passwordHash = await hashPassword(teacherPassword);
   const issuedAt = new Date();
 
-  await db.$transaction(async (tx) => {
+  const { released, courseIds, teachers } = await db.$transaction(async (tx) => {
     await assertOnlySeedTeachers(tx); // 트랜잭션 안에서 다시 확인한다
     const previous = await tx.course.findMany({
       where: { teacher: { email: { in: SEED_EMAILS } }, schoolYear: { year: SEED_YEAR } },
       select: { id: true },
     });
-    const courseIds = previous.map((c) => c.id);
+    const previousIds = previous.map((c) => c.id);
+    // 이전 시드의 수업 내용을 자식부터 지운다(문항을 지우면 그림 참조·열람 기록이 따라 지워진다). 교사는 시드 교사뿐이므로(위 검사) 파일 blob은 모두 시드가 올린 것이다.
+    // blob은 참조 행을 지운 같은 트랜잭션에서 해제 절차(releaseBlob)로 지우고, 저장 파일은 커밋한 뒤에 지운다.
+    await tx.problem.deleteMany({ where: { unit: { courseId: { in: previousIds } } } });
+    await tx.unit.deleteMany({ where: { courseId: { in: previousIds } } });
+    await tx.materialFile.deleteMany({ where: { material: { courseId: { in: previousIds } } } });
+    await tx.material.deleteMany({ where: { courseId: { in: previousIds } } });
+    const released: ReleasedBlob[] = [];
+    for (const blob of await tx.fileBlob.findMany({ where: { createdBy: { email: { in: SEED_EMAILS } } }, select: { id: true }, orderBy: { id: "asc" } })) {
+      released.push(...(await releaseBlob(tx, blob.id)));
+    }
     // students → courses는 RESTRICT이므로 학생을 먼저 지운다.
-    await tx.student.deleteMany({ where: { courseId: { in: courseIds } } });
-    await tx.course.deleteMany({ where: { id: { in: courseIds } } });
+    await tx.student.deleteMany({ where: { courseId: { in: previousIds } } });
+    await tx.course.deleteMany({ where: { id: { in: previousIds } } });
     await tx.schoolYear.deleteMany({ where: { year: SEED_YEAR, courses: { none: {} } } });
 
     const teachers = new Map<string, string>();
@@ -130,8 +151,9 @@ async function main() {
       data: { year: SEED_YEAR, startsOn: new Date("2027-03-02"), endsOn: new Date("2028-02-29") },
     });
 
+    const courseIds: string[] = [];
     for (const [index, def] of COURSES.entries()) {
-      await tx.course.create({
+      const course = await tx.course.create({
         data: {
           schoolYearId: year.id,
           teacherId: teachers.get(def.teacher)!,
@@ -148,8 +170,11 @@ async function main() {
           },
         },
       });
+      courseIds.push(course.id);
     }
+    return { released, courseIds, teachers };
   });
+  await removeStored(released.flatMap((blob) => [blob.storageKey, blob.previewKey]));
 
   const report = {
     year: SEED_YEAR,
@@ -166,9 +191,17 @@ async function main() {
       })),
     })),
   };
-  writeFileSync(codesPath, JSON.stringify(report, null, 2), { mode: 0o600 });
+  writeFileSync(codesPath, JSON.stringify(report, null, 2), { mode: 0o600 }); // 코드는 DB에 들어갔으므로 수업 내용 시드가 실패해도 먼저 남긴다
+
+  // 수업 내용은 교사 1의 1반(공개 자료·소단원·문항)과 교사 2의 1반(라이브러리 복사 시연용)에 만든다.
+  const courseOf = (teacher: string, classNo: number): { teacherId: string; courseId: string } => ({
+    teacherId: teachers.get(teacher)!,
+    courseId: courseIds[COURSES.findIndex((c) => c.teacher === teacher && c.classNo === classNo)],
+  });
+  const content = await seedContent(courseOf(SEED_TEACHERS[0].email, 1), courseOf(SEED_TEACHERS[1].email, 1), links);
 
   console.log(`시드 완료: 학년도 ${SEED_YEAR}, 교사 ${SEED_TEACHERS.length}명, 강좌 ${COURSES.length}개, 학생 ${codes.length}명`);
+  console.log(`수업 내용: 자료 ${content.materials}개(첨부 ${content.files}개), 소단원 ${content.units}개, 문항 ${content.problems}개`);
   console.log(
     `교사 ${SEED_EMAILS.join(", ")} (같은 비밀번호)` +
       (generatedPassword ? ` 비밀번호(생성됨, 이번 한 번만 표시): ${generatedPassword}` : " 비밀번호: SEED_TEACHER_PASSWORD 값"),

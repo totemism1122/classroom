@@ -5,3 +5,6 @@
 *.tsx text eol=lf
 # 업로드 시험용 고정 파일: 바이트가 그대로여야 하므로 줄바꿈 변환을 하지 않는다
 tests/fixtures/files/** -text
+# 시드 샘플 파일: 바이트가 그대로여야 하므로 줄바꿈 변환을 하지 않는다(만드는 스크립트 build.ts는 위 *.ts 규칙을 따른다)
+scripts/fixtures/** -text
+scripts/fixtures/*.ts text eol=lf
