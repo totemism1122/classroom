@@ -15,7 +15,7 @@ curl -sI https://<도메인>/ | grep -iE 'strict-transport|x-content-type|referr
 curl -si -X POST https://<도메인>/api/auth/student -H 'content-type: application/json' -d '{}' | grep -iE 'strict-transport|x-content-type|referrer-policy|content-security|permissions-policy|^server'
 ```
 둘 다 HSTS(`max-age=86400; includeSubDomains`), `nosniff`, `strict-origin-when-cross-origin`, Content-Security-Policy, Permissions-Policy가 한 번씩 보이고, `Server` 헤더는 없어야 한다.
-CSP는 Caddy가 아니라 Next(`src/proxy.ts`, ADR 0019)가 내보내므로 HTML 응답(첫 명령)에만 있고 `/api/*`(두 번째 명령)에는 없는 것이 정상이다. 첫 명령의 CSP는 정확히 한 줄이고 `script-src`에 `nonce-`와 `strict-dynamic`, `frame-ancestors 'none'`가 있어야 하며, 두 번 실행하면 nonce가 달라야 한다. `unsafe-eval`이 보이면 개발 서버 설정이 운영에 섞인 것이다.
+CSP는 Caddy가 아니라 Next(`src/proxy.ts`, ADR 0019)가 내보내므로 두 명령 모두 한 줄씩 보여야 한다. 둘째(`/api/`)는 nonce 없는 `default-src 'none'; frame-ancestors 'none'...` 고정 정책이다. 첫 명령의 CSP는 `script-src`에 `nonce-`와 `strict-dynamic`, `frame-ancestors 'none'`가 있어야 하며, 두 번 실행하면 nonce가 달라야 한다. `unsafe-eval`이 보이면 개발 서버 설정이 운영에 섞인 것이다.
 - [ ] Caddy가 직접 만든 오류 응답에도 헤더가 붙는지 본다. 앱을 잠깐 멈추고(`docker compose stop app`) 같은 `curl -sI https://<도메인>/`로 502 응답의 헤더(CSP는 앱이 내보내므로 없는 것이 정상)를 확인한 뒤 `docker compose start app`. 본문이 한도(8KB)를 넘는 로그인 요청의 413 응답도 같은 방식으로 본다. 붙지 않으면 알려서 Caddyfile 구조를 고친다.
 - [ ] **HSTS를 1년으로 올린다.** HSTS는 한 번 받으면 브라우저가 그 기간 동안 HTTPS만 쓴다. 개통 초기에는 하루(`max-age=86400`)로 두고, 인증서 갱신과 두 학급의 실제 접속까지 문제가 없는 것을 확인한 뒤(1~2주) Caddyfile의 값을 `max-age=31536000; includeSubDomains`로 올리고 `tests/unit/caddyfile.test.ts`의 기대값도 맞춘다. 도메인이 바뀔 가능성이 있으면 올리지 않는다.
 

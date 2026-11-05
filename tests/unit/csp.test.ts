@@ -1,6 +1,6 @@
 import { NextRequest } from "next/server";
 import { describe, expect, it } from "vitest";
-import { buildCsp, createNonce } from "@/lib/csp";
+import { API_CSP, buildCsp, createNonce } from "@/lib/csp";
 import { config, proxy } from "@/proxy";
 
 // ADR 0019: CSP는 Next의 src/proxy.ts가 요청마다 nonce를 붙여 정한다. 정책 문자열은 src/lib/csp.ts 한 곳에서만 만든다.
@@ -89,10 +89,29 @@ describe("proxy", () => {
     expect(res.headers.get("x-middleware-request-content-security-policy")).not.toContain("evil");
   });
 
-  it("matcher는 API·정적 파일을 빼고 페이지를 잡는다", () => {
-    const [first] = config.matcher as { source: string }[];
-    const re = new RegExp(`^${first.source}$`);
-    for (const path of ["/", "/login", "/admin/login", "/courses/abc", "/no-such-page"]) expect(re.test(path), path).toBe(true);
-    for (const path of ["/api/health", "/api/auth/student", "/_next/static/chunks/a.js", "/_next/image", "/favicon.ico"]) expect(re.test(path), path).toBe(false);
+  it("/api/ 요청에는 nonce 없는 고정 정책을 붙이고, 들어온 CSP 헤더는 Next로 넘기지 않는다", () => {
+    for (const path of ["/api/health", "/api/no-such", "/api"]) {
+      const res = proxy(new NextRequest(`https://example.test${path}`, { headers: { "content-security-policy": "script-src 'nonce-evil'" } }));
+      expect(res.headers.get("content-security-policy"), path).toBe(API_CSP);
+      expect(res.headers.get("x-middleware-request-content-security-policy"), path).toBeNull();
+      expect(res.headers.get("x-middleware-override-headers")?.split(",") ?? [], path).not.toContain("content-security-policy");
+    }
+    expect(API_CSP).toBe("default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'");
+  });
+
+  it("/apix 같은 이름은 API가 아니라 페이지 정책을 받는다", () => {
+    expect(proxy(new NextRequest("https://example.test/apix")).headers.get("content-security-policy")).toContain("'strict-dynamic'");
+  });
+
+  it("미리 가져오기 헤더(next-router-prefetch)가 붙은 요청에도 페이지 정책이 붙는다", () => {
+    const res = proxy(new NextRequest("https://example.test/login", { headers: { "next-router-prefetch": "1" } }));
+    expect(res.headers.get("content-security-policy")).toContain("'nonce-");
+  });
+
+  it("matcher는 빌드가 만든 정적 파일만 빼고 API·favicon·없는 경로를 포함해 모두 잡는다", () => {
+    expect(config.matcher).toHaveLength(1);
+    const re = new RegExp(`^${config.matcher[0]}$`);
+    for (const path of ["/", "/login", "/admin/login", "/no-such-page", "/api/health", "/api/no-such", "/favicon.ico"]) expect(re.test(path), path).toBe(true);
+    for (const path of ["/_next/static/chunks/a.js", "/_next/image"]) expect(re.test(path), path).toBe(false);
   });
 });

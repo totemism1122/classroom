@@ -36,3 +36,9 @@ export function buildCsp({ nonce, dev }: CspOptions): string {
   ];
   return directives.map(([name, values]) => `${name} ${values.join(" ")}`).join("; ");
 }
+
+/**
+ * `/api/` 요청에 붙이는 고정 정책(nonce 없음). API는 JSON·파일을 주지만, 없는 경로의 404는 앱의 not-found HTML 페이지가 나간다.
+ * 그 응답에도 CSP가 정확히 하나 있어야 하므로 아무것도 실행·로드하지 못하게 막는다(사람이 볼 화면이 아니다).
+ */
+export const API_CSP = "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
