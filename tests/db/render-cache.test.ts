@@ -14,7 +14,7 @@ import { GET as studentAnswerGet } from "@/app/api/courses/[courseId]/problems/[
 import { GET as studentProblemsGet } from "@/app/api/courses/[courseId]/units/[unitId]/problems/route";
 import { db } from "@/lib/db";
 import { createSession } from "@/modules/auth/session";
-import { RENDER_VERSION } from "@/modules/problems/render";
+import { RENDER_VERSION, TEST_BLOCK_SOURCE } from "@/modules/problems/render";
 import { backfillRenders } from "@/modules/problems/render-backfill";
 import { createProblem } from "@/modules/problems/problems";
 import { renderStaleMaterial, renderStaleProblem } from "@/modules/problems/render-cache";
@@ -300,7 +300,7 @@ describe("그림 주소는 응답 때 치환한다", () => {
 });
 
 describe("시간 초과는 400 markdown_too_expensive로 저장하지 않는다", () => {
-  const EMPHASIS = "*a".repeat(10_000); // 20,000자 필드 하나가 같은 스레드에서 검사 4.6초·렌더 4.7초
+  const EMPHASIS = TEST_BLOCK_SOURCE; // 막히는 작업(시험 전용): 입력의 비용이 아니라 worker가 막혀 풀의 시간 제한(1.5초)에 걸린다(ADR 0020 7절). 실제로는 `*a` × 1만 회 같은 글이 같은 결과를 낸다
 
   it("문항 저장·수정·미리보기, 자료 저장", async () => {
     const unit = await makeUnit();
@@ -458,12 +458,12 @@ describe("백필", () => {
 
   it("너무 비싼 옛 글은 원문 폴백으로 채우고(같은 렌더를 반복하지 않는다) 다른 행은 계속 채운다", async () => {
     const unit = await makeUnit();
-    const heavy = await db.problem.create({ data: { unitId: unit.id, difficulty: "low", bodyMd: "<b>" + "*a".repeat(10_000), sort: 1 } });
+    const heavy = await db.problem.create({ data: { unitId: unit.id, difficulty: "low", bodyMd: TEST_BLOCK_SOURCE, sort: 1 } });
     const fine = await db.problem.create({ data: { unitId: unit.id, difficulty: "low", bodyMd: "정상", sort: 2 } });
     expect(await backfillRenders()).toMatchObject({ problems: 2, failed: 0 });
     const stored = await db.problem.findUniqueOrThrow({ where: { id: heavy.id } });
     expect(stored.renderVersion).toBe(RENDER_VERSION);
-    expect(stored.bodyHtml.startsWith("<pre><code>&#x3C;b&#x3E;")).toBe(true);
+    expect(stored.bodyHtml).toBe(`<pre><code>${TEST_BLOCK_SOURCE}</code></pre>`);
     expect((await db.problem.findUniqueOrThrow({ where: { id: fine.id } })).bodyHtml).toBe("<p>정상</p>");
   }, 60_000);
 });

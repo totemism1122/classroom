@@ -18,6 +18,11 @@ import { unified, type Processor } from "unified";
 
 export const MATERIAL_BODY_MAX_CHARS = 50_000;
 export const PROBLEM_FIELD_MAX_CHARS = 20_000;
+/**
+ * 시험 전용: 이 글을 받은 worker가 NODE_ENV가 "test"일 때만 끝나지 않게 막힌다(render-worker.ts). 시간 초과 시험은 입력의 비용(CI 머신의 속도)에 기대지 않고 이 글로 시간 초과를 만든다(ADR 0020 7절).
+ * 운영·개발 서버에서는 평범한 글자로 처리된다.
+ */
+export const TEST_BLOCK_SOURCE = "__RENDER_WORKER_TEST_BLOCK__";
 /** 수식 하나의 길이 상한(글자). 넘으면 수식으로 그리지 않고 원문을 코드로 보여 준다. */
 export const MATH_MAX_CHARS = 2_000;
 /**

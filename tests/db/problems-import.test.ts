@@ -7,7 +7,7 @@ import { db } from "@/lib/db";
 import { XLSX_CONTENT_TYPE } from "@/lib/xlsx-type";
 import { createSession } from "@/modules/auth/session";
 import { PROBLEM_IMPORT_MAX_BYTES, PROBLEM_IMPORT_MAX_ROWS } from "@/modules/problems/import-limits";
-import { MARKDOWN_LIMITS, PROBLEM_FIELD_MAX_CHARS, RENDER_VERSION } from "@/modules/problems/render";
+import { MARKDOWN_LIMITS, PROBLEM_FIELD_MAX_CHARS, RENDER_VERSION, TEST_BLOCK_SOURCE } from "@/modules/problems/render";
 import { definedName, FULL, listValidation, mergeCells, plainWorkbook, tamper } from "../support/xlsx-tamper";
 import { errorCode, json, routeCaller } from "./support/auth-http";
 import { makeWorld, type World } from "./support/builders";
@@ -273,9 +273,9 @@ describe("저장 검사는 문항 API와 같다 (행별 오류, apply는 전체 
     expect(await db.problem.count({ where: { unitId: unit.id } })).toBe(PROBLEM_IMPORT_MAX_ROWS);
   }, 120_000);
 
-  it("풀의 시간 제한을 넘는 칸(인라인 강조 20,000자)은 그 행의 오류이고 apply는 아무것도 만들지 않는다", async () => {
+  it("풀의 시간 제한을 넘는 칸(막히는 작업)은 그 행의 오류이고 apply는 아무것도 만들지 않는다", async () => {
     const unit = await makeUnit();
-    const bytes = await file(["상", "정상 문항", "", "", ""], ["하", "*a".repeat(10_000), "", "", ""]);
+    const bytes = await file(["상", "정상 문항", "", "", ""], ["하", TEST_BLOCK_SOURCE, "", "", ""]);
     const data = (await json(await preview(unit.id, bytes))) as Json;
     expect(data.canApply).toBe(false);
     expect(data.issues).toEqual([{ line: 3, message: "본문: 글이 너무 복잡해 처리할 수 없습니다." }]);

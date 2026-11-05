@@ -69,11 +69,13 @@ type Slot = {
   running: (Settle & { id: number; timer: NodeJS.Timeout }) | null;
 };
 
-export type RenderPoolOptions = { size?: number; timeoutMs?: number; startTimeoutMs?: number; maxQueue?: number; createWorker?: () => Worker };
+/** timeoutMs는 숫자 하나이거나 요청마다 정하는 함수다(시험이 막히는 글만 짧게, 정상 호출은 넉넉하게 두려고 한다. 운영은 숫자 하나). */
+export type RenderPoolOptions = { size?: number; timeoutMs?: number | ((request: { source: string }) => number); startTimeoutMs?: number; maxQueue?: number; createWorker?: () => Worker };
 
 export function createRenderPool(options: RenderPoolOptions = {}) {
   const size = options.size ?? defaultSize();
-  const timeoutMs = options.timeoutMs ?? RENDER_TIME_LIMIT_MS;
+  const configured = options.timeoutMs ?? RENDER_TIME_LIMIT_MS;
+  const limitOf = typeof configured === "function" ? configured : () => configured;
   const startTimeoutMs = options.startTimeoutMs ?? RENDER_START_TIMEOUT_MS;
   const maxQueue = options.maxQueue ?? RENDER_MAX_QUEUE;
   const createWorker = options.createWorker ?? createRenderWorker;
@@ -168,7 +170,7 @@ export function createRenderPool(options: RenderPoolOptions = {}) {
       if (!slot.ready || slot.running) continue;
       const task = queue.shift()!;
       const id = nextId++;
-      slot.running = { id, resolve: task.resolve, reject: task.reject, timer: setTimeout(() => expire(slot), timeoutMs) };
+      slot.running = { id, resolve: task.resolve, reject: task.reject, timer: setTimeout(() => expire(slot), limitOf(task.body)) };
       slot.running.timer.unref();
       keepAliveWhileBusy(slot);
       slot.worker.postMessage({ ...task.body, id } as WorkerRequest);
