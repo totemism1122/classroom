@@ -7,17 +7,15 @@ import { createSession, findActiveSession } from "@/modules/auth/session";
 import { verifyTotpCode } from "@/modules/auth/totp";
 import { decryptSecret } from "@/modules/auth/totp-secret";
 import { TEST_SESSION_SECRET, TEST_TOTP_ENC_KEY } from "../support/test-secrets";
-import { codeFor, secretFromUri } from "./teacher-fixtures";
 import { createTestDb } from "./helpers";
+import { resetDb } from "./support/reset";
+import { codeFor, secretFromUri } from "./support/totp";
 
 const root = join(import.meta.dirname, "..", "..");
 const EMAIL = "ct-owner@example.test";
 const PASSWORD = "Owner-Password-Long-1";
 
 let db: PrismaClient;
-// 이 테스트의 전제는 "owner 0명"이다. 다른 테스트 파일(시드 등)이 남긴 owner는 잠시 teacher로 내려 두었다가 끝나면 되돌린다.
-let demotedOwnerIds: string[] = [];
-
 function run(args: string[], env: Record<string, string | undefined> = {}) {
   return spawnSync(process.execPath, ["--import", "tsx", "scripts/create-teacher.ts", ...args], {
     cwd: root,
@@ -29,14 +27,10 @@ function run(args: string[], env: Record<string, string | undefined> = {}) {
 beforeAll(async () => {
   vi.stubEnv("TOTP_ENC_KEY", TEST_TOTP_ENC_KEY);
   db = createTestDb();
-  demotedOwnerIds = (await db.teacher.findMany({ where: { role: "owner" }, select: { id: true } })).map((t) => t.id);
-  await db.teacher.updateMany({ where: { id: { in: demotedOwnerIds } }, data: { role: "teacher" } });
+  await resetDb(db); // 이 테스트의 전제는 owner 0명이다
   expect(await db.teacher.count({ where: { role: "owner" } })).toBe(0);
 });
 afterAll(async () => {
-  await db.auditLog.deleteMany({ where: { action: { in: ["teacher.create_owner", "teacher.recover_owner"] } } });
-  await db.teacher.deleteMany({ where: { email: { startsWith: "ct-" } } });
-  await db.teacher.updateMany({ where: { id: { in: demotedOwnerIds } }, data: { role: "owner" } });
   await db.$disconnect();
   vi.unstubAllEnvs();
 });

@@ -16,7 +16,9 @@ import {
 } from "@/modules/auth/remember";
 import { SESSION_COOKIE, findActiveSession, revokeSession } from "@/modules/auth/session";
 import { TEST_CODE_PEPPER, TEST_SESSION_SECRET } from "../support/test-secrets";
-import { createWorld, destroyWorld, type World } from "./auth-fixtures";
+import { IPAD_UA, SITE, authHeaders, cookieValue, errorCode, rememberOf, sessionOf, setCookie, type RequestOptions } from "./support/auth-http";
+import { makeWorld, type World } from "./support/builders";
+import { resetDb, resetRuntime } from "./support/reset";
 
 // 트랜잭션 안 호출 순서(잠금 순서)를 보려고 실제 구현을 감싼다.
 vi.mock("@/modules/auth/session", async (importOriginal) => {
@@ -32,9 +34,6 @@ vi.mock("@/modules/auth/remember", async (importOriginal) => {
 
 const CODE_A1 = "ABCD2345";
 const CODE_A2 = "WXYZ6789";
-const SITE = "https://school.test";
-const IPAD_UA =
-  "Mozilla/5.0 (iPad; CPU OS 17_4 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Mobile/15E148 Safari/604.1";
 const CHROMEBOOK_UA = "Mozilla/5.0 (X11; CrOS x86_64 14541.0.0) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36";
 const T0 = new Date("2094-04-01T09:00:00+09:00");
 const DAY = 24 * 3600_000;
@@ -45,13 +44,12 @@ let w: World;
 beforeAll(async () => {
   vi.stubEnv("CODE_PEPPER", TEST_CODE_PEPPER);
   vi.stubEnv("SESSION_SECRET", TEST_SESSION_SECRET);
-  w = await createWorld("rem");
+  await resetDb();
+  w = await makeWorld();
   await db.student.update({ where: { id: w.studentA1.id }, data: { codeHash: await hashCode(CODE_A1) } });
   await db.student.update({ where: { id: w.studentA2.id }, data: { codeHash: await hashCode(CODE_A2) } });
 });
 afterAll(async () => {
-  await clean();
-  await destroyWorld(w);
   await db.$disconnect();
   vi.unstubAllEnvs();
 });
@@ -63,68 +61,39 @@ beforeEach(async () => {
 });
 afterEach(() => vi.useRealTimers());
 
-const studentIds = () => [w.studentA1.id, w.studentA2.id, w.studentB1.id, w.inactiveA.id];
-
 async function clean() {
-  await db.loginAttempt.deleteMany({});
-  await db.rememberToken.deleteMany({ where: { studentId: { in: studentIds() } } });
-  await db.auditLog.deleteMany({ where: { action: { startsWith: "student." } } });
-  await db.notification.deleteMany({ where: { teacherId: { in: [w.teacherA.id, w.teacherB.id] } } });
-  await db.session.deleteMany({ where: { studentId: { in: studentIds() } } });
+  await resetRuntime();
   await db.student.update({ where: { id: w.studentA1.id }, data: { status: "active" } });
 }
 
 const setRemember = (enabled: boolean) => db.course.update({ where: { id: w.courseA.id }, data: { rememberEnabled: enabled } });
 const at = (ms: number) => vi.setSystemTime(new Date(T0.getTime() + ms));
 
-type ReqOpts = {
-  ua?: string;
-  session?: string;
-  remember?: string;
-  origin?: string | null;
-  secFetchSite?: string;
-  contentType?: string | null;
-  body?: string;
-};
-
-function headersFor(opts: ReqOpts): Record<string, string> {
-  const headers: Record<string, string> = { "user-agent": opts.ua ?? IPAD_UA };
-  if (opts.contentType !== null) headers["content-type"] = opts.contentType ?? "application/json";
-  if (opts.secFetchSite) headers["sec-fetch-site"] = opts.secFetchSite;
-  if (opts.origin !== null) headers.origin = opts.origin ?? SITE;
-  const cookies = [opts.session && `${SESSION_COOKIE}=${opts.session}`, opts.remember && `${REMEMBER_COOKIE}=${opts.remember}`].filter(Boolean);
-  if (cookies.length) headers.cookie = cookies.join("; ");
-  return headers;
-}
+type ReqOpts = Omit<RequestOptions, "body"> & { body?: string };
 
 function loginWith(code: string, remember: unknown, opts: ReqOpts = {}) {
   const body = JSON.stringify(remember === undefined ? { code } : { code, remember });
-  return login(new Request(`${SITE}/api/auth/student`, { method: "POST", headers: headersFor(opts), body }));
+  return login(new Request(`${SITE}/api/auth/student`, { method: "POST", headers: authHeaders(opts), body }));
 }
 
 function use(cookie: string | undefined, opts: ReqOpts = {}) {
   return useRemember(
     new Request(`${SITE}/api/auth/remember`, {
       method: "POST",
-      headers: headersFor({ ...opts, remember: cookie }),
+      headers: authHeaders({ ...opts, remember: cookie }),
       body: opts.body ?? "{}",
     }),
   );
 }
 
 function doLogout(opts: ReqOpts = {}) {
-  return logout(new Request(`${SITE}/api/auth/logout`, { method: "POST", headers: headersFor({ ...opts, contentType: null }) }));
+  return logout(new Request(`${SITE}/api/auth/logout`, { method: "POST", headers: authHeaders({ ...opts, contentType: null }) }));
 }
 
-const setCookie = (res: Response, name: string) => res.headers.getSetCookie().find((c) => c.startsWith(`${name}=`));
-const valueOf = (line: string | undefined) => line?.split(";")[0].split("=").slice(1).join("=");
-const sessionOf = (res: Response) => valueOf(setCookie(res, SESSION_COOKIE));
-const rememberOf = (res: Response) => valueOf(setCookie(res, REMEMBER_COOKIE));
 const split = (cookie: string) => {
   const [selector, validator] = cookie.split(".");
   return { selector, validator };
 };
-const errorCode = async (res: Response) => ((await res.json()) as { error: { code: string } }).error.code;
 
 /** 로그인을 거치지 않고 토큰만 발급한다 (현재 가짜 시계 시각 기준) */
 async function issue(studentId: string, ua = "iPad Safari"): Promise<string> {
@@ -181,7 +150,7 @@ describe("발급 (POST /api/auth/student)", () => {
     );
     expect(line).not.toMatch(/Domain=/i);
 
-    const { selector, validator } = split(valueOf(line)!);
+    const { selector, validator } = split(cookieValue(line)!);
     const [row] = await tokens(w.studentA1.id);
     expect(row).toMatchObject({ selector, validatorHash: sha256(validator), prevValidatorHash: null, deviceLabel: "iPad Safari", lastUsedAt: null, revokedAt: null });
     expect(row.expiresAt).toEqual(new Date(T0.getTime() + REMEMBER_IDLE_MS));

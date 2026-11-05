@@ -12,7 +12,10 @@ import { TEMP_PASSWORD_ALPHABET, hashPassword, verifyPassword } from "@/modules/
 import { createSession, findActiveSession } from "@/modules/auth/session";
 import { limitKey } from "@/modules/auth/rate-limit";
 import { TEST_SESSION_SECRET, TEST_TOTP_ENC_KEY } from "../support/test-secrets";
-import { codeFor, createTeacher, errorCode, jsonRequest, newSecret, secretFromUri, sessionOf, type RequestOptions } from "./teacher-fixtures";
+import { errorCode, jsonRequest, sessionOf, type RequestOptions } from "./support/auth-http";
+import { makeCourse, makeStudent, makeTeacher, newSecret } from "./support/builders";
+import { resetRows } from "./support/reset";
+import { codeFor, secretFromUri } from "./support/totp";
 
 const cookie = vi.hoisted(() => ({ token: undefined as string | undefined }));
 vi.mock("@/modules/auth/request-session", async (importOriginal) => {
@@ -36,26 +39,19 @@ beforeAll(async () => {
   passwordHash = await hashPassword(PASSWORD);
 });
 afterAll(async () => {
-  await clean();
   await db.$disconnect();
   vi.unstubAllEnvs();
 });
 beforeEach(async () => {
-  await clean();
+  await resetRows();
   cookie.token = undefined;
   const ownerSecret = newSecret();
   const teacherSecret = newSecret();
-  owner = { id: (await createTeacher({ email: EMAILS.owner, passwordHash, role: "owner", totpSecret: ownerSecret })).id, secret: ownerSecret };
-  teacher = { id: (await createTeacher({ email: EMAILS.teacher, passwordHash, role: "teacher", totpSecret: teacherSecret })).id, secret: teacherSecret };
-  other = { id: (await createTeacher({ email: EMAILS.other, passwordHash, role: "teacher", totpSecret: newSecret() })).id };
+  owner = { id: (await makeTeacher({ email: EMAILS.owner, passwordHash, role: "owner", totpSecret: ownerSecret })).id, secret: ownerSecret };
+  teacher = { id: (await makeTeacher({ email: EMAILS.teacher, passwordHash, role: "teacher", totpSecret: teacherSecret })).id, secret: teacherSecret };
+  other = { id: (await makeTeacher({ email: EMAILS.other, passwordHash, role: "teacher", totpSecret: newSecret() })).id };
 });
 afterEach(() => vi.useRealTimers());
-
-async function clean() {
-  await db.loginAttempt.deleteMany({});
-  await db.auditLog.deleteMany({ where: { action: { startsWith: "teacher." } } });
-  await db.teacher.deleteMany({ where: { email: { in: Object.values(EMAILS) } } });
-}
 
 const sessionFor = async (teacherId: string, mfaPending = false) => (await createSession({ teacherId, mfaPending })).token;
 type Ctx = { params: Promise<{ id: string }> };
@@ -213,19 +209,11 @@ describe("owner 전용 접근 제어", () => {
   });
 
   it("학생 세션은 403", async () => {
-    const year = await db.schoolYear.create({ data: { year: 2091, startsOn: new Date("2091-03-02"), endsOn: new Date("2092-02-28") } });
-    const course = await db.course.create({ data: { schoolYearId: year.id, teacherId: owner.id, subject: "수학", grade: 1, classNo: 1 } });
-    const student = await db.student.create({ data: { courseId: course.id, number: 1, codeHash: "ta-student-hash", codeIssuedAt: new Date() } });
-    try {
-      const { token } = await createSession({ studentId: student.id });
-      expect((await list(token)).status).toBe(403);
-      expect((await invite(token, { email: EMAILS.invited })).status).toBe(403);
-    } finally {
-      await db.session.deleteMany({ where: { studentId: student.id } });
-      await db.student.delete({ where: { id: student.id } });
-      await db.course.delete({ where: { id: course.id } });
-      await db.schoolYear.delete({ where: { id: year.id } });
-    }
+    const course = await makeCourse({ teacher: owner });
+    const student = await makeStudent({ course });
+    const { token } = await createSession({ studentId: student.id });
+    expect((await list(token)).status).toBe(403);
+    expect((await invite(token, { email: EMAILS.invited })).status).toBe(403);
   });
 
   it("비활성화된 owner의 살아 있는 세션도 403이다 (방어 심층화)", async () => {

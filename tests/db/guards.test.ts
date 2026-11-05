@@ -3,7 +3,8 @@ import { db } from "@/lib/db";
 import { HttpError } from "@/lib/errors";
 import { requireMfaPending, requireOwner, requireStudent, requireTeacher } from "@/modules/auth/guards";
 import { createSession, revokeAllForStudent, revokeSession } from "@/modules/auth/session";
-import { createWorld, destroyWorld, type World } from "./auth-fixtures";
+import { makeWorld, type World } from "./support/builders";
+import { resetDb } from "./support/reset";
 
 // 쿠키 읽기(next/headers)만 대체한다. 가드와 세션 로직은 실제 DB로 시험한다.
 const cookie = vi.hoisted(() => ({ token: undefined as string | undefined }));
@@ -11,10 +12,10 @@ vi.mock("@/modules/auth/request-session", () => ({ readSessionToken: async () =>
 
 let w: World;
 beforeAll(async () => {
-  w = await createWorld("guard");
+  await resetDb();
+  w = await makeWorld();
 });
 afterAll(async () => {
-  await destroyWorld(w);
   await db.$disconnect();
 });
 beforeEach(() => {

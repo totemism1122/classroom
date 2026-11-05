@@ -12,18 +12,10 @@ import { hashPassword, verifyPassword } from "@/modules/auth/password";
 import { createSession, findActiveSession } from "@/modules/auth/session";
 import { decryptSecret, encryptSecret } from "@/modules/auth/totp-secret";
 import { TEST_SESSION_SECRET, TEST_TOTP_ENC_KEY } from "../support/test-secrets";
-import {
-  codeFor,
-  createTeacher,
-  errorCode,
-  jsonRequest,
-  newSecret,
-  secretFromUri,
-  sessionOf,
-  setCookie,
-  wrongCode,
-  type RequestOptions,
-} from "./teacher-fixtures";
+import { errorCode, jsonRequest, sessionOf, setCookie, type RequestOptions } from "./support/auth-http";
+import { makeCourse, makeStudent, makeTeacher, newSecret } from "./support/builders";
+import { resetRows } from "./support/reset";
+import { codeFor, secretFromUri, wrongCode } from "./support/totp";
 
 // 해시 호출 횟수와 audit 실패를 보려고 실제 구현을 감싼다.
 vi.mock("@/modules/auth/password", async (importOriginal) => {
@@ -61,20 +53,19 @@ beforeAll(async () => {
   tempHash = await hashPassword(TEMP);
 });
 afterAll(async () => {
-  await clean();
   await db.$disconnect();
   vi.unstubAllEnvs();
 });
 beforeEach(async () => {
-  await clean();
+  await resetRows();
   cookie.token = undefined;
   vi.mocked(verifyPassword).mockClear();
   vi.mocked(record).mockClear();
   SECRET = newSecret();
   // ready: TOTP까지 등록한 교사. fresh: 임시 비밀번호로 막 초대된 교사(설정 필요). plain: TOTP 없는 교사(must_change 아님).
-  readyId = (await createTeacher({ email: EMAILS.ready, passwordHash, totpSecret: SECRET })).id;
+  readyId = (await makeTeacher({ email: EMAILS.ready, passwordHash, role: "owner", totpSecret: SECRET })).id;
   freshId = (
-    await createTeacher({
+    await makeTeacher({
       email: EMAILS.fresh,
       passwordHash: tempHash,
       role: "teacher",
@@ -82,15 +73,9 @@ beforeEach(async () => {
       tempPasswordExpiresAt: new Date(Date.now() + 7 * DAY),
     })
   ).id;
-  await createTeacher({ email: EMAILS.plain, passwordHash });
+  await makeTeacher({ email: EMAILS.plain, passwordHash, role: "owner" });
 });
 afterEach(() => vi.useRealTimers());
-
-async function clean() {
-  await db.loginAttempt.deleteMany({});
-  await db.auditLog.deleteMany({ where: { action: { startsWith: "teacher." } } });
-  await db.teacher.deleteMany({ where: { email: { in: Object.values(EMAILS) } } }); // 세션은 FK Cascade
-}
 
 type Handler = (req: Request, ctx?: never) => Promise<Response>;
 async function call(handler: Handler, path: string, opts: RequestOptions = {}) {
@@ -202,17 +187,18 @@ describe("비밀번호 단계 (POST /api/auth/teacher)", () => {
     expect(await findActiveSession(sessionOf(res)!)).not.toBeNull();
   });
 
-  it("요청 검증 순서: CSRF 403 → 415 → 413 → 400", async () => {
-    expect((await login(EMAILS.ready, PASSWORD, { origin: "https://evil.test" })).status).toBe(403);
+  // 검사 순서와 경계값은 tests/unit/auth-request.test.ts가 고정한다. 여기서는 이 라우트가 공통 전처리를 거치는지(스모크)와 본문 필드 검사만 본다.
+  it("스모크: cross-site 403 · JSON이 아니면 415 · 4KB 초과 413, 모두 실패로 세지 않는다", async () => {
     expect((await login(EMAILS.ready, PASSWORD, { secFetchSite: "cross-site" })).status).toBe(403);
-    expect((await login(EMAILS.ready, PASSWORD, { origin: "https://evil.test", contentType: "text/plain" })).status).toBe(403);
     expect((await login(EMAILS.ready, PASSWORD, { contentType: "text/plain" })).status).toBe(415);
-    expect((await login(EMAILS.ready, PASSWORD, { contentType: null })).status).toBe(415);
     expect((await call(loginRoute, "/api/auth/teacher", { raw: JSON.stringify({ email: EMAILS.ready, password: "x".repeat(5000) }) })).status).toBe(413);
+    expect(await emailRow(EMAILS.ready)).toBeNull();
+  });
+
+  it("본문 필드가 틀리면 400이고 실패로 세지 않는다", async () => {
     for (const raw of ["not json", "[]", "null", "{}", JSON.stringify({ email: EMAILS.ready }), JSON.stringify({ email: 1, password: "x" }), JSON.stringify({ email: "", password: "x" }), JSON.stringify({ email: EMAILS.ready, password: "" })]) {
       expect((await call(loginRoute, "/api/auth/teacher", { raw })).status, raw).toBe(400);
     }
-    // 어느 경우에도 실패 횟수를 세지 않는다
     expect(await emailRow(EMAILS.ready)).toBeNull();
   });
 });
@@ -359,18 +345,10 @@ describe("TOTP 단계 (POST /api/auth/teacher/totp)", () => {
   });
 
   it("학생 세션은 403이다", async () => {
-    const world = await db.schoolYear.create({ data: { year: 2092, startsOn: new Date("2092-03-02"), endsOn: new Date("2093-02-28") } });
-    const course = await db.course.create({ data: { schoolYearId: world.id, teacherId: readyId, subject: "수학", grade: 1, classNo: 1 } });
-    const student = await db.student.create({ data: { courseId: course.id, number: 1, codeHash: "tl-student-hash", codeIssuedAt: new Date() } });
-    try {
-      const { token } = await createSession({ studentId: student.id });
-      expect((await totp(token, codeFor(SECRET))).status).toBe(403);
-    } finally {
-      await db.session.deleteMany({ where: { studentId: student.id } });
-      await db.student.delete({ where: { id: student.id } });
-      await db.course.delete({ where: { id: course.id } });
-      await db.schoolYear.delete({ where: { id: world.id } });
-    }
+    const course = await makeCourse({ teacher: { id: readyId } });
+    const student = await makeStudent({ course });
+    const { token } = await createSession({ studentId: student.id });
+    expect((await totp(token, codeFor(SECRET))).status).toBe(403);
   });
 
   it("10분이 지난 pending 세션은 401이다", async () => {

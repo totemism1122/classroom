@@ -11,14 +11,15 @@ import {
   revokeAllForStudent,
   revokeSession,
 } from "@/modules/auth/session";
-import { createWorld, destroyWorld, type World } from "./auth-fixtures";
+import { makeWorld, type World } from "./support/builders";
+import { resetDb } from "./support/reset";
 
 let w: World;
 beforeAll(async () => {
-  w = await createWorld("sess");
+  await resetDb();
+  w = await makeWorld();
 });
 afterAll(async () => {
-  await destroyWorld(w);
   await db.$disconnect();
 });
 
