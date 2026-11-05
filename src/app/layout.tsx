@@ -10,6 +10,10 @@ export const metadata: Metadata = {
 
 export const viewport: Viewport = { width: "device-width", initialScale: 1 };
 
+// 요청마다 nonce가 다른 CSP(src/proxy.ts, ADR 0019)는 빌드 때 미리 만든 정적 페이지에는 붙일 수 없다(스크립트에 nonce가 없어 실행이 막힌다).
+// 모든 페이지(404 포함)를 요청 시점에 렌더하게 루트에서 고정한다.
+export const dynamic = "force-dynamic";
+
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
     <html lang="ko">

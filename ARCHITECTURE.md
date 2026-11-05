@@ -3,7 +3,7 @@
 기획서 탭 2의 요약. 상세는 원문 참조. 충돌 시 원문이 우선하되, 원문을 고친 뒤 이 파일도 같은 PR에서 고친다.
 
 ## 1. 구성
-VPS 1대(국내 리전, 2vCPU·4GB·80GB) · Docker Compose 4컨테이너: caddy(HTTPS, 업로드 2GB 제한) · app(Next.js 화면+API) · db(PostgreSQL 16) · worker(Node + LibreOffice headless; ffmpeg 예비). 외부 호출은 Claude API(서버 전용)와 구글 문서 공개 검사(HEAD, 호스트 docs.google.com 고정, ADR 0018)뿐. 영상은 외부 링크 임베드.
+VPS 1대(국내 리전, 2vCPU·4GB·80GB) · Docker Compose 4컨테이너: caddy(HTTPS, 업로드 2GB 제한) · app(Next.js 화면+API) · db(PostgreSQL 16) · worker(Node + LibreOffice headless; ffmpeg 예비). 외부 호출은 Claude API(서버 전용)와 구글 문서 공개 검사(HEAD, 호스트 docs.google.com 고정, ADR 0018)뿐. 영상은 외부 링크 임베드. 보안 헤더 중 HSTS·nosniff·Referrer-Policy·Permissions-Policy는 Caddy가, CSP는 Next `src/proxy.ts`가 요청마다 nonce로 정한다(정책 문자열 `src/lib/csp.ts`, Caddy는 CSP를 내보내지 않는다, ADR 0019).
 파일 변환은 pg-boss 큐 → worker → 파일 볼륨 + DB 상태.
 
 ## 2. 역할

@@ -59,7 +59,7 @@ describe("Caddyfile 본문 크기 한도", () => {
 });
 
 // 보안 헤더(#10). 헤더 정의는 (security_headers) snippet 하나에 두고 두 handle 블록이 import한다.
-// CSP 본문 정책은 PDF.js·KaTeX·유튜브 임베드가 들어오는 2단계에서 정한다. 그때까지는 frame-ancestors만 둔다.
+// CSP는 여기 없고 Next가 정한다(ADR 0019).
 describe("Caddyfile 보안 헤더", () => {
   const snippet = /^\(security_headers\) \{\n([\s\S]*?)\n\}$/m.exec(caddyfile)?.[1];
   // `>이름 "값"`(응답 직전에 덮어쓰기) 또는 `이름 "값"` 형태를 { 이름: 값 }으로 푼다.
@@ -78,10 +78,16 @@ describe("Caddyfile 보안 헤더", () => {
     expect(headers.get("strict-transport-security")).toBe("max-age=86400; includeSubDomains");
   });
 
-  it("nosniff, Referrer-Policy, frame-ancestors를 보낸다", () => {
+  it("nosniff, Referrer-Policy를 보낸다", () => {
     expect(headers.get("x-content-type-options")).toBe("nosniff");
     expect(headers.get("referrer-policy")).toBe("strict-origin-when-cross-origin");
-    expect(headers.get("content-security-policy")).toContain("frame-ancestors 'none'");
+  });
+
+  // ADR 0019: CSP는 Next의 src/proxy.ts만 내보낸다. Caddy도 내보내면 브라우저가 두 정책의 교집합을 적용해 원인 추적이 어렵고,
+  // Caddy는 요청마다 달라지는 nonce를 알 수 없어 `>`(덮어쓰기)로 쓰면 Next의 nonce 정책을 지운다.
+  it("Content-Security-Policy를 내보내지 않는다(Next src/proxy.ts가 nonce와 함께 정한다)", () => {
+    const code = caddyfile.split("\n").filter((line) => !line.trim().startsWith("#"));
+    expect(code.filter((line) => /content-security-policy/i.test(line))).toEqual([]);
   });
 
   it("Permissions-Policy로 쓰지 않는 기능을 끈다", () => {

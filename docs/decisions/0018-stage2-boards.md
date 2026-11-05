@@ -44,7 +44,7 @@ ARCHITECTURE 1절의 "외부 호출은 Claude API뿐"을 "Claude API(서버 전�
 - 호스트는 `docs.google.com` 고정. 교사가 붙인 주소에서는 문서 종류(`document`·`spreadsheets`·`presentation`)와 문서 ID만 뽑고, ID는 `^[A-Za-z0-9_-]{25,100}$`를 통과한 것만 쓴다. 서버가 `https://docs.google.com/<종류>/d/<ID>/preview`를 직접 만들어 HEAD를 보낸다(교사 입력이 호스트·경로·쿼리에 들어가지 않는다).
 - 리다이렉트를 따라가지 않는다(`redirect: "manual"`). 200이면 `link_public = true`, 3xx(로그인 화면으로 가는 비공개 문서)·401·403·404는 false, 시간 초과(5초)·네트워크 오류는 null(검사 불가, 저장은 허용하고 교사에게 확인 안내).
 - 교사가 링크를 저장하거나 "다시 확인"을 누를 때만 보낸다. 학생이 자료를 여는 요청에서는 보내지 않는다. 교사별 분당 횟수 제한을 둔다(구현 이슈가 값을 정한다).
-- 임베드: 구글 문서는 `<iframe src=…/preview>`(새 창 열기 병행), 영상은 `youtube-nocookie.com/embed/<id>?rel=0&enablejsapi=1`, `player.vimeo.com/video/<id>`. CSP `frame-src`·`script-src`에 이 호스트(`docs.google.com`, `www.youtube-nocookie.com`, `www.youtube.com`의 IFrame API, `player.vimeo.com`)만 더한다.
+- 임베드: 구글 문서는 `<iframe src=…/preview>`(새 창 열기 병행), 영상은 `youtube-nocookie.com/embed/<id>?rel=0&enablejsapi=1`, `player.vimeo.com/video/<id>`. CSP는 ADR 0019가 정한다: `frame-src`는 `www.youtube-nocookie.com`·`player.vimeo.com`·`docs.google.com` 세 호스트뿐이고, YouTube IFrame API·Vimeo Player SDK 스크립트는 nonce가 붙은 로더가 넣어 `strict-dynamic`으로 허용한다(호스트를 `script-src`에 더하지 않는다).
 이유: 공개가 아닌 문서는 학생에게 로그인 화면이 떠서 쓸모가 없으므로 올리는 순간 알려야 한다. 호스트·ID·경로를 서버가 만들면 SSRF(서버가 내부 주소를 두드리게 하는 요청)가 막히고, 리다이렉트를 따르지 않으면 우회 경로가 없다.
 
 ## 5. 영상 이어보기
