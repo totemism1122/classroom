@@ -84,6 +84,18 @@ test("링크로 이동(RSC 요청 + 청크 동적 로드)해도 위반이 없다
   expect(violations).toEqual([]);
 });
 
+test("초대된 교사의 첫 로그인 설정 화면(QR 코드)에서도 위반이 없다: img-src에 data:가 없어도 된다", async ({ page }) => {
+  const violations = await watchViolations(page);
+  const teacher = await createTeacherAccount("invited");
+  await page.goto("/admin/login");
+  await hydrated(page);
+  await page.getByLabel("이메일").fill(teacher.email);
+  await page.getByLabel("비밀번호").fill(teacher.password);
+  await page.getByRole("button", { name: "다음" }).click();
+  await expect(page.getByRole("img", { name: "인증 앱 등록용 QR 코드" })).toBeVisible();
+  expect(violations).toEqual([]);
+});
+
 test("로그인한 학생 화면(강좌 홈·셸)과 교사 화면에서도 위반이 없다", async ({ page }) => {
   const violations = await watchViolations(page);
   const student = await createStudent();

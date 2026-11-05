@@ -40,7 +40,7 @@ describe("buildCsp", () => {
     expect(prod).toMatchObject({
       "default-src": ["'self'"],
       "style-src": ["'self'", "'unsafe-inline'"],
-      "img-src": ["'self'", "data:", "blob:"],
+      "img-src": ["'self'", "blob:"],
       "font-src": ["'self'", "data:"],
       "connect-src": ["'self'"],
       "worker-src": ["'self'", "blob:"],
