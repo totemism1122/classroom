@@ -6,9 +6,10 @@ import { pathToFileURL } from "node:url";
 // LibreOffice headless 실행(ADR 0018 3절). 업로드는 교사 전용이지만 파일 내용은 신뢰하지 않는다:
 //  - 시간 제한: 넘으면 프로세스 그룹째 SIGKILL하고 실패로 끝낸다(행 걸린 soffice가 큐를 막지 못한다).
 //  - 프로필 격리: 작업마다 새 UserInstallation 폴더를 쓴다. 동시 실행이 서로의 프로필·잠금 파일을 건드리지 않고, 작업이 끝나면 프로필째 지워진다.
-//  - 매크로 실행 금지: 그 프로필의 레지스트리에 보안 수준 최상·매크로 실행 끔을 미리 써 둔다.
+//  - 매크로·외부 링크 금지: 그 프로필의 레지스트리에 매크로 보안 수준 최상·매크로 실행 끔과, 문서 안 링크(외부 이미지·file:// 포함) 갱신 안 함을 미리 써 둔다.
+//    네트워크는 compose가 worker를 internal 네트워크에만 붙여 막고, 이 설정은 file:// 같은 로컬 링크를 막는다(둘 다 필요하다).
 //  - 입력·출력 이름은 호출자가 정한 고정 경로뿐이다(원본 이름·교사 입력은 soffice에 닿지 않는다).
-//  - 환경변수는 허용 목록만 넘긴다(DATABASE_URL 등 비밀이 soffice 프로세스에 가지 않는다).
+//  - 환경변수는 허용 목록만 넘긴다. worker 컨테이너 자체도 compose가 필요한 값(DATABASE_URL·FILES_DIR·TZ)만 주므로 SESSION_SECRET·API 키는 어디에도 없다.
 
 export type SofficePaths = {
   /** 변환할 파일(작업 폴더 안, 고정 이름) */
@@ -36,11 +37,25 @@ export class ConvertError extends Error {
 
 const REGISTRY_NS = 'xmlns:oor="http://openoffice.org/2001/registry" xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"';
 
-/** 매크로 보안 수준 3(최상: 서명된 신뢰 위치의 매크로만)과 매크로 실행 끔. 프로필의 user/registrymodifications.xcu로 들어간다. */
-export const MACRO_LOCKDOWN_XCU = `<?xml version="1.0" encoding="UTF-8"?>
+const SCRIPTING = "/org.openoffice.Office.Common/Security/Scripting";
+const item = (path: string, name: string, value: string | number | boolean) =>
+  `<item oor:path="${path}"><prop oor:name="${name}" oor:op="fuse"><value>${value}</value></prop></item>`;
+
+/**
+ * 프로필의 user/registrymodifications.xcu로 들어가는 잠금 설정.
+ *  - 매크로: 보안 수준 3(최상: 서명된 신뢰 위치의 매크로만), 매크로 실행 끔, 신뢰 못 할 참조 문서의 링크 차단, 능동 콘텐츠 끔(버전에 키가 없으면 무시된다).
+ *  - 링크 갱신: Writer(Link 2 = 안 함)와 Calc(Link 1 = 안 함)는 값의 의미가 반대다. 외부 이미지·file:// 링크를 문서를 열 때 가져오지 않게 한다.
+ */
+export const PROFILE_LOCKDOWN_XCU = `<?xml version="1.0" encoding="UTF-8"?>
 <oor:items ${REGISTRY_NS}>
-<item oor:path="/org.openoffice.Office.Common/Security/Scripting"><prop oor:name="MacroSecurityLevel" oor:op="fuse"><value>3</value></prop></item>
-<item oor:path="/org.openoffice.Office.Common/Security/Scripting"><prop oor:name="DisableMacrosExecution" oor:op="fuse"><value>true</value></prop></item>
+${[
+  item(SCRIPTING, "MacroSecurityLevel", 3),
+  item(SCRIPTING, "DisableMacrosExecution", true),
+  item(SCRIPTING, "BlockUntrustedRefererLinks", true),
+  item(SCRIPTING, "DisableActiveContent", true),
+  item("/org.openoffice.Office.Writer/Content/Update", "Link", 2),
+  item("/org.openoffice.Office.Calc/Content/Update", "Link", 1),
+].join("\n")}
 </oor:items>
 `;
 
@@ -131,7 +146,7 @@ export function sofficeConverter({ timeoutMs, bin = "soffice", prefixArgs = [] }
   return async (paths) => {
     await mkdir(join(paths.profileDir, "user"), { recursive: true });
     await Promise.all([mkdir(paths.outDir, { recursive: true }), mkdir(paths.homeDir, { recursive: true }), mkdir(paths.tmpDir, { recursive: true })]);
-    await writeFile(join(paths.profileDir, "user", "registrymodifications.xcu"), MACRO_LOCKDOWN_XCU);
+    await writeFile(join(paths.profileDir, "user", "registrymodifications.xcu"), PROFILE_LOCKDOWN_XCU);
     await runWithTimeout(bin, [...prefixArgs, ...sofficeArgs(paths)], { env: sofficeEnv(paths), cwd: paths.homeDir, timeoutMs });
   };
 }

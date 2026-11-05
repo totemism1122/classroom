@@ -361,7 +361,7 @@ describe("problem_images · blob 참조 수는 참조 표의 행 수다 (ADR 001
     const old = new Date(Date.now() - 25 * 3_600_000);
     await db.fileBlob.updateMany({ where: { id: { in: [orphanOld.id, referencedOld.id] } }, data: { createdAt: old } });
 
-    // worker의 정리 문장(ADR 0018): 후보를 SKIP LOCKED로 잠그고, 같은 문장 안에서 참조를 다시 확인한 행만 지운다.
+    // worker의 정리 문장(ADR 0018): 후보를 SKIP LOCKED로 잠그고(잠긴 행은 건너뜀), 바깥 조건에서 참조를 한 번 더 센 행만 지운다(같은 스냅숏이라 그 뒤의 커밋은 못 본다: 23503은 다음 주기).
     const swept = await deleteOrphanBlobs();
     expect(swept).toEqual([{ storageKey: orphanOld.storageKey, previewKey: null }]);
     expect(await db.fileBlob.count({ where: { id: { in: [orphanNew.id, referencedOld.id] } } })).toBe(2);

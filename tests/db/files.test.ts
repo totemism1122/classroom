@@ -129,6 +129,22 @@ describe("업로드: 변환 큐 등록", () => {
   });
 });
 
+describe("업로드: 변환 큐 등록 지연", () => {
+  it("큐 등록이 끝나지 않아도 3초 안팎에 201로 응답하고 행은 queued로 남는다", async () => {
+    vi.mocked(enqueueConvert).mockImplementationOnce(() => new Promise<void>(() => undefined)); // 영원히 끝나지 않는 등록
+    const errors = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      const startedAt = Date.now();
+      const blob = await uploadOk("sample.docx");
+      expect(Date.now() - startedAt).toBeLessThan(8_000);
+      expect(await db.fileBlob.findUniqueOrThrow({ where: { id: blob.id } })).toMatchObject({ status: "queued" });
+      expect(errors).toHaveBeenCalled();
+    } finally {
+      errors.mockRestore();
+    }
+  }, 15_000);
+});
+
 describe("업로드: 정상", () => {
   it.each([
     ["sample.pdf", "pdf", "application/pdf", "none"],

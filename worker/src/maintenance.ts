@@ -28,7 +28,7 @@ export function isForeignKeyViolation(error: unknown): boolean {
 export type DeletedBlob = { storageKey: string; previewKey: string | null };
 
 /**
- * 고아 blob 정리 문장(ADR 0018 1절). 후보를 SKIP LOCKED로 잠그고(다른 트랜잭션이 잠근 행은 건너뛴다) 같은 문장 안에서 참조를 다시 센다.
+ * 고아 blob 정리 문장(ADR 0018 1절). 후보를 SKIP LOCKED로 잠그고(다른 트랜잭션이 잠근 행은 건너뛴다) 바깥 조건에서 참조를 한 번 더 센다.
  * 바깥 NOT EXISTS도 문장 시작 때의 스냅숏으로 평가되므로, 그 뒤에 커밋된 참조는 못 본다. 좁은 틈에서는 RESTRICT가 23503으로
  * 문장 전체를 거절한다. 피해는 없고(행은 그대로) 다음 주기에 다시 돌므로 오류 없이 빈 목록을 돌려준다.
  * 파일은 지우지 않는다: 호출자가 이 문장이 커밋된 뒤에 지운다.

@@ -51,15 +51,26 @@ async function withFileSource<T>(path: string, size: number, run: (source: ByteS
   }
 }
 
+/** 큐 등록을 기다리는 최대 시간. pg-boss 연결이 느려도 업로드 응답이 이만큼 이상 늦지 않게 한다. */
+const ENQUEUE_TIMEOUT_MS = 3_000;
+
 /**
- * docx·xlsx는 행이 만들어진 뒤 변환 큐에 넣는다. 큐 등록이 실패해도 업로드는 성공이다: 행이 이미 queued이고
+ * docx·xlsx는 행이 만들어진 뒤 변환 큐에 넣는다. 큐 등록이 실패하거나 시간(3초)을 넘겨도 업로드는 성공이다: 행이 이미 queued이고
  * worker가 주기마다 queued인데 작업이 없는 blob을 다시 등록한다(worker/src/maintenance.ts).
  */
 async function requestConversion(blobId: string): Promise<void> {
+  let timer: NodeJS.Timeout | undefined;
   try {
-    await enqueueConvert(blobId);
+    const pending = enqueueConvert(blobId);
+    pending.catch(() => undefined); // 시간 초과 뒤에 늦게 실패해도 처리되지 않은 거절이 되지 않게 한다
+    const timeout = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`${ENQUEUE_TIMEOUT_MS}ms 안에 등록하지 못했습니다`)), ENQUEUE_TIMEOUT_MS);
+    });
+    await Promise.race([pending, timeout]);
   } catch (error) {
     console.error("변환 큐 등록 실패(worker가 다시 등록한다)", blobId, error);
+  } finally {
+    clearTimeout(timer);
   }
 }
 
