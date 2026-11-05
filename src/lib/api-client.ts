@@ -1,7 +1,13 @@
 // 브라우저에서 /api를 부르는 얇은 도구. 쿠키는 브라우저가 알아서 싣고 받는다(같은 출처).
 // 인증 POST는 Content-Type: application/json이 필수다(서버가 415로 거부한다).
 
-export type ApiSuccess<T> = { ok: true; status: number; data: T };
+export type ApiSuccess<T> = {
+  ok: true;
+  status: number;
+  data: T;
+  /** 응답의 Date 헤더(서버 시각). 헤더가 없으면 필드가 없다. 서버 시각을 보여 주는 화면(워터마크)이 쓴다. */
+  serverDate?: string;
+};
 export type ApiFailure = {
   ok: false;
   /** 0이면 응답을 받지 못한 것(네트워크 오류) */
@@ -15,7 +21,7 @@ export type ApiResult<T> = ApiSuccess<T> | ApiFailure;
 
 type Method = "GET" | "POST" | "PATCH" | "PUT" | "DELETE";
 
-async function send<T>(method: Method, path: string, init: { body?: BodyInit; contentType?: string; signal?: AbortSignal }): Promise<ApiResult<T>> {
+async function send<T>(method: Method, path: string, init: { body?: BodyInit; contentType?: string; signal?: AbortSignal; keepalive?: boolean }): Promise<ApiResult<T>> {
   let res: Response;
   try {
     res = await fetch(path, {
@@ -24,6 +30,7 @@ async function send<T>(method: Method, path: string, init: { body?: BodyInit; co
       body: init.body,
       cache: "no-store",
       signal: init.signal,
+      ...(init.keepalive ? { keepalive: true } : {}),
     });
   } catch {
     return { ok: false, status: 0, code: "network", message: null, retryAfter: null };
@@ -35,7 +42,10 @@ async function send<T>(method: Method, path: string, init: { body?: BodyInit; co
   } catch {
     json = null;
   }
-  if (res.ok) return { ok: true, status: res.status, data: json as T };
+  if (res.ok) {
+    const serverDate = res.headers.get("date");
+    return { ok: true, status: res.status, data: json as T, ...(serverDate ? { serverDate } : {}) };
+  }
 
   const error = (json as { error?: { code?: unknown; message?: unknown } } | null)?.error;
   const retry = Number(res.headers.get("Retry-After"));
@@ -51,6 +61,15 @@ async function send<T>(method: Method, path: string, init: { body?: BodyInit; co
 /** signal을 주면 abort 때 요청을 끊는다(끊긴 요청은 network 실패로 돌아온다). */
 export function postJson<T = unknown>(path: string, body: unknown = {}, signal?: AbortSignal): Promise<ApiResult<T>> {
   return send<T>("POST", path, { body: JSON.stringify(body), contentType: "application/json", signal });
+}
+
+/**
+ * 응답을 기다리지 않고 버리는 JSON POST(열람 기록). `keepalive`라 페이지를 떠나는 도중에도 요청이 끝까지 간다(ADR 0018 이력 #54).
+ * navigator.sendBeacon이 아니라 fetch인 이유: 헤더(Content-Type: application/json)를 정해 서버의 Origin·JSON 검사를 그대로 지킨다.
+ * 실패(네트워크·429)는 버린다.
+ */
+export function postJsonKeepalive(path: string, body: unknown): void {
+  void send("POST", path, { body: JSON.stringify(body), contentType: "application/json", keepalive: true });
 }
 
 export function patchJson<T = unknown>(path: string, body: unknown): Promise<ApiResult<T>> {
