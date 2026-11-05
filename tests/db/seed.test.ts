@@ -8,13 +8,14 @@ import { hashCode, isWellFormedCode } from "@/modules/auth/code";
 import { listPublishedMaterials } from "@/modules/materials/service";
 import { getStudentAnswer, listStudentProblems } from "@/modules/problems/problems";
 import { listStudentUnits } from "@/modules/problems/units";
+import { SEED_NODE_ARGS } from "../support/seed-command";
+import { TEST_SESSION_SECRET } from "../support/test-secrets";
 import { createTestDb } from "./helpers";
 import { resetDb } from "./support/reset";
 
 const root = join(import.meta.dirname, "..", "..");
 const TEST_PEPPER = "test-only-pepper-0000000000000000";
 const TEST_PASSWORD = "test-only-teacher-password";
-const TEST_SESSION_SECRET = "test-only-session-secret-000000000000";
 
 type SeedCodes = {
   year: number;
@@ -26,7 +27,7 @@ let workDir: string;
 let filesDir: string;
 
 function runSeed(env: Record<string, string>, codesFile: string) {
-  return spawnSync(process.execPath, ["--import", "tsx", "scripts/seed.ts"], {
+  return spawnSync(process.execPath, SEED_NODE_ARGS, {
     cwd: root,
     encoding: "utf8",
     env: {
@@ -180,6 +181,10 @@ describe("시드", () => {
     for (const part of ["youtube.com/watch", "vimeo.com/", "docs.google.com/document/", "docs.google.com/spreadsheets/", "docs.google.com/presentation/"]) {
       expect(urls.filter((url) => url.includes(part)), part).toHaveLength(1);
     }
+    // 구글 문서 공개 검사는 시험 preload가 200으로 막아 둔 fetch를 탄다(실제 네트워크 요청 없음): 스텁이 걸렸다면 셋 다 true다
+    const gdocs = files.filter((f) => f.kind === "gdoc_link");
+    expect(gdocs).toHaveLength(3);
+    expect(gdocs.map((f) => f.linkPublic)).toEqual([true, true, true]);
     // hwp는 같은 내용의 pdf를 짝으로 한 글에 둔다
     const hwpMaterial = materials.find((m) => m.files.some((f) => f.kind === "hwp"))!;
     expect(hwpMaterial.files.map((f) => f.kind).sort()).toEqual(["hwp", "pdf"]);

@@ -6,6 +6,7 @@ import { PrismaPg } from "@prisma/adapter-pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { PrismaClient } from "@/generated/prisma/client";
 import { findBash, posix } from "../support/bash";
+import { SEED_NODE_ARGS } from "../support/seed-command";
 import { TEST_SESSION_SECRET } from "../support/test-secrets";
 import { createTestDb } from "./helpers";
 
@@ -89,7 +90,7 @@ describe.skipIf(unavailable.length > 0)("backup.sh Â· restore.sh (age, pg_dump ì
       env: { ...process.env, DATABASE_URL: srcUrl },
     });
     expect(migrate.status, migrate.stderr).toBe(0);
-    const seed = spawnSync(process.execPath, ["--import", "tsx", "scripts/seed.ts"], {
+    const seed = spawnSync(process.execPath, SEED_NODE_ARGS, {
       cwd: root,
       encoding: "utf8",
       env: {

@@ -114,16 +114,17 @@ async function main() {
       select: { id: true },
     });
     const previousIds = previous.map((c) => c.id);
-    // 이전 시드의 수업 내용을 자식부터 지운다(문항을 지우면 그림 참조·열람 기록이 따라 지워진다). 교사는 시드 교사뿐이므로(위 검사) 파일 blob은 모두 시드가 올린 것이다.
-    // blob은 참조 행을 지운 같은 트랜잭션에서 해제 절차(releaseBlob)로 지우고, 저장 파일은 커밋한 뒤에 지운다.
+    // 이전 시드의 수업 내용을 자식부터 지운다(문항을 지우면 그림 참조·열람 기록이 따라 지워진다).
+    // 지운 참조 행(첨부·문항 그림)이 가리키던 blob만 해제 절차(releaseBlob)로 지운다: 참조 행을 지운 같은 트랜잭션에서 하고, 저장 파일은 커밋한 뒤에 지운다.
+    const attached = await tx.materialFile.findMany({ where: { material: { courseId: { in: previousIds } }, blobId: { not: null } }, select: { blobId: true } });
+    const drawn = await tx.problemImage.findMany({ where: { problem: { unit: { courseId: { in: previousIds } } } }, select: { blobId: true } });
+    const blobIds = [...new Set([...attached, ...drawn].map((row) => row.blobId!))].sort();
     await tx.problem.deleteMany({ where: { unit: { courseId: { in: previousIds } } } });
     await tx.unit.deleteMany({ where: { courseId: { in: previousIds } } });
     await tx.materialFile.deleteMany({ where: { material: { courseId: { in: previousIds } } } });
     await tx.material.deleteMany({ where: { courseId: { in: previousIds } } });
     const released: ReleasedBlob[] = [];
-    for (const blob of await tx.fileBlob.findMany({ where: { createdBy: { email: { in: SEED_EMAILS } } }, select: { id: true }, orderBy: { id: "asc" } })) {
-      released.push(...(await releaseBlob(tx, blob.id)));
-    }
+    for (const blobId of blobIds) released.push(...(await releaseBlob(tx, blobId)));
     // students → courses는 RESTRICT이므로 학생을 먼저 지운다.
     await tx.student.deleteMany({ where: { courseId: { in: previousIds } } });
     await tx.course.deleteMany({ where: { id: { in: previousIds } } });
