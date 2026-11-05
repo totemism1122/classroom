@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { db } from "@/lib/db";
 import { releaseBlob } from "@/modules/files/refs";
+import { deleteOrphanBlobs } from "../../worker/src/maintenance";
 import { makeCourse, makeStudent, makeTeacher, makeWorld, type World } from "./support/builders";
 import { resetDb, resetRuntime } from "./support/reset";
 
@@ -361,17 +362,8 @@ describe("problem_images · blob 참조 수는 참조 표의 행 수다 (ADR 001
     await db.fileBlob.updateMany({ where: { id: { in: [orphanOld.id, referencedOld.id] } }, data: { createdAt: old } });
 
     // worker의 정리 문장(ADR 0018): 후보를 SKIP LOCKED로 잠그고, 같은 문장 안에서 참조를 다시 확인한 행만 지운다.
-    const swept = await db.$queryRaw<{ id: string }[]>`
-      WITH c AS (
-        SELECT f.id FROM file_blobs f WHERE f.created_at < now() - interval '24 hours'
-          AND NOT EXISTS (SELECT 1 FROM material_files m WHERE m.blob_id = f.id)
-          AND NOT EXISTS (SELECT 1 FROM problem_images p WHERE p.blob_id = f.id)
-        FOR UPDATE SKIP LOCKED)
-      DELETE FROM file_blobs f WHERE f.id IN (SELECT id FROM c)
-        AND NOT EXISTS (SELECT 1 FROM material_files m WHERE m.blob_id = f.id)
-        AND NOT EXISTS (SELECT 1 FROM problem_images p WHERE p.blob_id = f.id)
-      RETURNING f.id`;
-    expect(swept).toEqual([{ id: orphanOld.id }]);
+    const swept = await deleteOrphanBlobs();
+    expect(swept).toEqual([{ storageKey: orphanOld.storageKey, previewKey: null }]);
     expect(await db.fileBlob.count({ where: { id: { in: [orphanNew.id, referencedOld.id] } } })).toBe(2);
   });
 

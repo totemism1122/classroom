@@ -7,6 +7,7 @@ import { GET as adminFileGet } from "@/app/api/admin/files/[fileId]/route";
 import { POST as uploadPost } from "@/app/api/admin/courses/[courseId]/files/route";
 import { GET as studentFileGet } from "@/app/api/courses/[courseId]/files/[fileId]/route";
 import { db } from "@/lib/db";
+import { enqueueConvert } from "@/modules/files/convert-queue";
 import { createSession } from "@/modules/auth/session";
 import { findBlobReferenceableBy, releaseBlob } from "@/modules/files/refs";
 import { FILE_CSP } from "@/modules/files/serve";
@@ -22,6 +23,9 @@ vi.mock("@/modules/auth/request-session", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/modules/auth/request-session")>();
   return { ...actual, readSessionToken: async () => cookie.token };
 });
+
+// 변환 큐 등록은 실제 pg-boss를 쓰지 않고 호출만 확인한다(큐·worker 연결은 convert-worker.test.ts가 실제 pg-boss로 본다).
+vi.mock("@/modules/files/convert-queue", () => ({ enqueueConvert: vi.fn(async () => undefined) }));
 
 const call = routeCaller((token) => (cookie.token = token));
 const fixture = (name: string) => readFileSync(join(import.meta.dirname, "..", "fixtures", "files", name));
@@ -46,6 +50,7 @@ afterAll(async () => {
   rmSync(filesDir, { recursive: true, force: true });
 });
 beforeEach(async () => {
+  vi.mocked(enqueueConvert).mockClear();
   cookie.token = undefined;
   await resetRuntime();
   rmSync(filesDir, { recursive: true, force: true });
@@ -94,6 +99,34 @@ const noLeftovers = async () => {
   const stored = readdirSync(filesDir, { recursive: true, withFileTypes: true }).filter((e) => e.isFile());
   expect(stored.map((e) => join(e.parentPath, e.name)), "디스크에 남은 파일").toEqual([]);
 };
+
+describe("업로드: 변환 큐 등록", () => {
+  it("docx·xlsx만 만들어진 blob의 id로 큐에 넣는다 (pdf·hwp·그림은 변환 없음)", async () => {
+    const docx = await uploadOk("sample.docx");
+    const xlsx = await uploadOk("sample.xlsx");
+    await uploadOk("sample.pdf");
+    await uploadOk("sample.hwp");
+    await uploadOk("sample.png");
+    expect(vi.mocked(enqueueConvert).mock.calls).toEqual([[docx.id], [xlsx.id]]);
+  });
+
+  it("검사에서 거부된 파일은 큐에 넣지 않는다", async () => {
+    expect((await upload(sA, world.courseA.id, "xlsx-as.docx", fixture("xlsx-as.docx"))).status).toBe(415);
+    expect(enqueueConvert).not.toHaveBeenCalled();
+  });
+
+  it("큐 등록이 실패해도 업로드는 201이고 행은 queued로 남는다 (worker가 주기마다 다시 등록한다)", async () => {
+    vi.mocked(enqueueConvert).mockRejectedValueOnce(new Error("큐 연결 실패"));
+    const errors = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      const blob = await uploadOk("sample.docx");
+      expect(await db.fileBlob.findUniqueOrThrow({ where: { id: blob.id } })).toMatchObject({ status: "queued" });
+      expect(readFileSync(pathForKey((await db.fileBlob.findUniqueOrThrow({ where: { id: blob.id } })).storageKey)).equals(fixture("sample.docx"))).toBe(true);
+    } finally {
+      errors.mockRestore();
+    }
+  });
+});
 
 describe("업로드: 정상", () => {
   it.each([

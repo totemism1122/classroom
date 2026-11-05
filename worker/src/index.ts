@@ -1,4 +1,7 @@
 import { PgBoss } from "pg-boss";
+import { CONVERT_TIMEOUT_MS } from "./convert-job";
+import { startWorker } from "./queue";
+import { sofficeConverter } from "./soffice";
 
 async function main() {
   const connectionString = process.env.DATABASE_URL;
@@ -26,6 +29,7 @@ async function main() {
   process.on("SIGINT", () => void shutdown("SIGINT"));
 
   await boss.start();
+  await startWorker(boss, { converter: sofficeConverter({ timeoutMs: CONVERT_TIMEOUT_MS }) });
   console.log("worker ready");
 }
 

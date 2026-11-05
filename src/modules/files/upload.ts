@@ -5,6 +5,7 @@ import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { db } from "@/lib/db";
 import { HttpError } from "@/lib/errors";
+import { enqueueConvert } from "./convert-queue";
 import { sanitizeFileName } from "./serve";
 import { formatForExtension, sniffUpload, type ByteSource, type UploadKind } from "./sniff";
 import { commitTemp, newStorageKey, newTempPath, pathForKey, removePath } from "./storage";
@@ -50,6 +51,18 @@ async function withFileSource<T>(path: string, size: number, run: (source: ByteS
   }
 }
 
+/**
+ * docx·xlsx는 행이 만들어진 뒤 변환 큐에 넣는다. 큐 등록이 실패해도 업로드는 성공이다: 행이 이미 queued이고
+ * worker가 주기마다 queued인데 작업이 없는 blob을 다시 등록한다(worker/src/maintenance.ts).
+ */
+async function requestConversion(blobId: string): Promise<void> {
+  try {
+    await enqueueConvert(blobId);
+  } catch (error) {
+    console.error("변환 큐 등록 실패(worker가 다시 등록한다)", blobId, error);
+  }
+}
+
 export async function storeUpload(teacherId: string, req: Request, rawName: string | null): Promise<UploadedBlob> {
   if (!rawName || rawName.trim() === "") throw new HttpError(400, "파일 이름(name)이 필요합니다.");
   const name = sanitizeFileName(rawName);
@@ -72,8 +85,9 @@ export async function storeUpload(teacherId: string, req: Request, rawName: stri
 
     const storageKey = newStorageKey();
     await commitTemp(tempPath, storageKey);
+    let blob;
     try {
-      const blob = await db.fileBlob.create({
+      blob = await db.fileBlob.create({
         data: {
           storageKey,
           originalName: name,
@@ -84,11 +98,12 @@ export async function storeUpload(teacherId: string, req: Request, rawName: stri
           createdByTeacherId: teacherId,
         },
       });
-      return { id: blob.id, name, kind: sniffed.format.kind, mime: blob.mime, size, status: sniffed.format.status };
     } catch (error) {
       await removePath(pathForKey(storageKey));
       throw error;
     }
+    if (blob.status === "queued") await requestConversion(blob.id);
+    return { id: blob.id, name, kind: sniffed.format.kind, mime: blob.mime, size, status: sniffed.format.status };
   } finally {
     await removePath(tempPath); // 확정됐으면 이미 없다
   }
