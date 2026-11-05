@@ -97,3 +97,10 @@ docx·xlsx는 worker가 LibreOffice로 pdf 변환본을 만든다. `file_blobs.s
 - **실패 처리**: 변환이 실패(failed)하면 학생에게는 원본 다운로드만 제공되고, 교사 화면에 실패가 표시된다. 재변환 경로는 없다. 교사가 파일을 다시 올린다.
 - **worker 장기 중단**: worker가 24시간 넘게 멈춰 있으면, 그동안 올라온 docx·xlsx 중 한 번도 변환을 시도하지 못한 파일도 worker가 다시 뜬 뒤 첫 정리(10분 안)에서 failed가 된다(기준이 `created_at`이다). 장기 중단 뒤에는 최근 올린 자료의 변환 상태를 교사에게 확인해 달라고 알리고, 필요하면 다시 올리게 한다.
 - 변환·정리 로그는 `docker compose logs worker`에 `[worker]`로 남는다. 변환 실패는 이유가 한 줄로, 정리는 지운 수가 10분 주기로(0이면 생략) 찍힌다.
+
+## 7. 마크다운 렌더 결과 캐시 (ADR 0020)
+문항·자료의 렌더 결과(`body_html` 등)는 저장할 때 만들어 두고, 학생·교사의 읽기는 렌더하지 않는다. 열은 마이그레이션이 더하고 값은 worker가 채운다.
+- [ ] 이 마이그레이션(`20261106090000_render_cache`)을 처음 올린 배포 뒤, 그리고 렌더러 규칙을 바꿔 `render.ts`의 `RENDER_VERSION`을 올린 배포 뒤에는 **worker를 재시작**한다(`docker compose up -d --build` 가 이미 새 worker를 띄운다). worker는 시작할 때 캐시가 없는 문항·자료를 모두 렌더해 쓴다. 확인: `docker compose logs worker | grep "렌더 백필"`에 `실패 0`이 한 줄 보여야 한다.
+- 백필을 건너뛰어도 서비스는 동작한다: 캐시가 없는 행은 처음 읽을 때 한 번 렌더해 저장한다(그 요청이 첫 렌더 비용을 치른다, 풀 안에서 1.5초 이하). 다만 첫 읽기가 느리므로 수업 시간 전에 백필을 끝내 둔다.
+- 확인 SQL: `SELECT count(*) FROM problems WHERE render_version <> <RENDER_VERSION>;` 와 `materials`가 0이어야 한다.
+- 서버 로그에 `render_busy`(503)가 반복되면 렌더 대기열(8)이 찬 것이다. 한 교사가 아주 복잡한 글을 연달아 저장하고 있는지 본다(시간 제한 1.5초가 지나면 그 글은 400 `markdown_too_expensive`로 거절된다).

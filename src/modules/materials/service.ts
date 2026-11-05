@@ -9,7 +9,8 @@ import { sanitizeFileName } from "@/modules/files/serve";
 import { formatForExtension } from "@/modules/files/sniff";
 import { removeStored } from "@/modules/files/storage";
 import { storeUpload } from "@/modules/files/upload";
-import { assertValidMaterialBody, renderMaterialBody } from "./body";
+import { RENDER_VERSION } from "@/modules/problems/render";
+import { analyzeMaterialBody, renderStoredMaterialBody } from "./body";
 import { checkGdocPublic, takeGdocCheck, tooManyChecks } from "./gdoc-check";
 import { linkEmbed, parseLink, type LinkEmbed } from "./links";
 import { MAX_FILES_PER_MATERIAL } from "./limits";
@@ -19,6 +20,7 @@ import { MAX_FILES_PER_MATERIAL } from "./limits";
 // 학생 쪽 함수는 requireStudent(courseId)가 확인한 강좌의 **공개된** 자료만 읽는다. 없는 자료·미공개·타 강좌는 같은 403이다(ADR 0018 2절).
 // 파일(blob)의 해제는 refs.ts의 releaseBlob 한 곳이다: 참조 행을 지운 같은 트랜잭션에서 부르고, 실제 파일은 커밋한 뒤에 지운다.
 // audit meta에는 id·종류·개수만 싣는다(제목·파일 이름·주소는 싣지 않는다).
+// 본문 렌더(ADR 0020): 저장할 때 worker 풀에서 렌더해 body_html에 함께 저장한다(트랜잭션 밖에서 먼저). 학생 읽기는 저장된 HTML을 줄 뿐 렌더하지 않는다(render_version이 현재가 아닌 행만 예외).
 
 const notFound = (what = "자료") => new HttpError(404, `${what}을(를) 찾을 수 없습니다.`);
 const forbidden = () => new HttpError(403, "접근 권한이 없습니다.");
@@ -126,9 +128,9 @@ export type MaterialInput = { title: string; bodyMd: string; pinned: boolean; pu
 
 export async function createMaterial(teacherId: string, courseId: string, input: MaterialInput): Promise<MaterialDetail> {
   assertWritable(await loadOwnCourse(teacherId, courseId));
-  assertValidMaterialBody(input.bodyMd);
+  const bodyHtml = await analyzeMaterialBody(input.bodyMd);
   return db.$transaction(async (tx) => {
-    const row = await tx.material.create({ data: { courseId, ...input }, select: DETAIL_SELECT });
+    const row = await tx.material.create({ data: { courseId, ...input, bodyHtml, renderVersion: RENDER_VERSION }, select: DETAIL_SELECT });
     await record({ actorType: "teacher", actorId: teacherId, courseId, action: "material.create", target: row.id, meta: { pinned: row.pinned, published: row.published } }, tx);
     return toDetail(row);
   });
@@ -136,9 +138,9 @@ export async function createMaterial(teacherId: string, courseId: string, input:
 
 export async function updateMaterial(teacherId: string, courseId: string, materialId: string, patch: Partial<MaterialInput>): Promise<MaterialDetail> {
   assertWritable(await loadOwnCourse(teacherId, courseId));
-  if (patch.bodyMd !== undefined) assertValidMaterialBody(patch.bodyMd);
+  const rendered = patch.bodyMd !== undefined ? { bodyHtml: await analyzeMaterialBody(patch.bodyMd), renderVersion: RENDER_VERSION } : {};
   return db.$transaction(async (tx) => {
-    const { count } = await tx.material.updateMany({ where: { id: materialId, courseId }, data: patch });
+    const { count } = await tx.material.updateMany({ where: { id: materialId, courseId }, data: { ...patch, ...rendered } });
     if (count !== 1) throw notFound();
     const row = await tx.material.findFirstOrThrow({ where: { id: materialId, courseId }, select: DETAIL_SELECT });
     await record({ actorType: "teacher", actorId: teacherId, courseId, action: "material.update", target: materialId, meta: { fields: Object.keys(patch) } }, tx);
@@ -341,7 +343,7 @@ export async function reorderFiles(teacherId: string, courseId: string, material
 
 export type StudentFileView = Omit<FileView, "linkPublic">;
 export type StudentMaterialSummary = { id: string; title: string; pinned: boolean; createdAt: string; updatedAt: string; fileCount: number };
-/** 학생에게는 원문(bodyMd)이 아니라 서버가 렌더·정화한 HTML(bodyHtml)만 간다(ADR 0018 7절). 교사의 한 건 조회(MaterialDetail)는 편집을 위해 원문을 준다. */
+/** 학생에게는 원문(bodyMd)이 아니라 서버가 렌더·정화해 저장해 둔 HTML(bodyHtml)만 간다(ADR 0018 7절). 교사의 한 건 조회(MaterialDetail)는 편집을 위해 원문을 준다. */
 export type StudentMaterialDetail = Omit<StudentMaterialSummary, "fileCount"> & { bodyHtml: string; files: StudentFileView[] };
 
 // 학생용 select는 교사 쪽(DETAIL_SELECT)과 따로 둔다: 공개 여부·복사 원본·공개 검사 결과 같은 교사용 필드가 학생 응답으로 새지 않게 한다.
@@ -351,7 +353,8 @@ const STUDENT_DETAIL_SELECT = {
   pinned: true,
   createdAt: true,
   updatedAt: true,
-  bodyMd: true,
+  bodyHtml: true,
+  renderVersion: true,
   files: { select: FILE_SELECT, orderBy: FILE_ORDER },
 } satisfies Prisma.MaterialSelect;
 
@@ -368,6 +371,19 @@ export async function listPublishedMaterials(courseId: string): Promise<StudentM
   return rows.map(({ _count, createdAt, updatedAt, ...row }) => ({ ...row, createdAt: createdAt.toISOString(), updatedAt: updatedAt.toISOString(), fileCount: _count.files }));
 }
 
+/**
+ * 캐시가 없는 자료(render_version이 현재가 아님)의 본문을 렌더해 같은 행에 되쓴다. 본문이 읽은 값 그대로일 때만 쓴다(그 사이 저장됐으면 건드리지 않는다).
+ * 시간 초과는 원문 폴백(되써서 같은 렌더를 반복하지 않는다), 대기열 초과는 503. 읽기 경로와 백필(render-backfill.ts)이 함께 쓴다.
+ */
+export async function renderStaleMaterial(materialId: string): Promise<string> {
+  const row = await db.material.findUnique({ where: { id: materialId }, select: { bodyMd: true, renderVersion: true, bodyHtml: true } });
+  if (!row) throw notFound();
+  if (row.renderVersion === RENDER_VERSION) return row.bodyHtml;
+  const bodyHtml = await renderStoredMaterialBody(row.bodyMd);
+  await db.material.updateMany({ where: { id: materialId, bodyMd: row.bodyMd, renderVersion: { not: RENDER_VERSION } }, data: { bodyHtml, renderVersion: RENDER_VERSION } });
+  return bodyHtml;
+}
+
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** 타 강좌·미공개·없는 id·형식 오류는 모두 같은 403이다(존재 여부를 알리지 않는다). */
@@ -381,7 +397,7 @@ export async function getPublishedMaterial(courseId: string, materialId: string)
     pinned: row.pinned,
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
-    bodyHtml: await renderMaterialBody(row.bodyMd),
+    bodyHtml: row.renderVersion === RENDER_VERSION ? row.bodyHtml : await renderStaleMaterial(row.id),
     files: row.files.map((file) => toStudentFile(toFileView(file))),
   };
 }

@@ -252,17 +252,21 @@ model AuditLog {
 // Prisma가 표현하지 못하는 CHECK는 마이그레이션 SQL 끝에 있다.
 
 model Material {
-  id           String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  courseId     String   @map("course_id") @db.Uuid
-  copiedFromId String?  @map("copied_from_id") @db.Uuid
-  title        String
-  bodyMd       String   @default("") @map("body_md")
+  id            String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  courseId      String   @map("course_id") @db.Uuid
+  copiedFromId  String?  @map("copied_from_id") @db.Uuid
+  title         String
+  bodyMd        String   @default("") @map("body_md")
+  /// 저장 때 렌더해 둔 정화된 HTML(자료 본문은 그림을 쓸 수 없다). render_version이 현재 렌더러 버전일 때만 유효하다(ADR 0020).
+  bodyHtml      String   @default("") @map("body_html")
+  /// 0 = 아직 렌더하지 않음(마이그레이션 전 행). 읽을 때 채우거나 백필 스크립트가 채운다.
+  renderVersion Int      @default(0) @map("render_version")
   /// 목록 상단 고정
-  pinned       Boolean  @default(false)
+  pinned        Boolean  @default(false)
   /// 학생에게 보이는지. 새 글과 복사본은 비공개로 시작한다.
-  published    Boolean  @default(false)
-  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt    DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+  published     Boolean  @default(false)
+  createdAt     DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt     DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
 
   course     Course         @relation(fields: [courseId], references: [id], onDelete: Restrict)
   copiedFrom Material?      @relation("MaterialCopies", fields: [copiedFromId], references: [id], onDelete: SetNull)
@@ -350,17 +354,23 @@ model Unit {
 }
 
 model Problem {
-  id           String            @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  unitId       String            @map("unit_id") @db.Uuid
-  copiedFromId String?           @map("copied_from_id") @db.Uuid
-  difficulty   ProblemDifficulty
+  id            String            @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  unitId        String            @map("unit_id") @db.Uuid
+  copiedFromId  String?           @map("copied_from_id") @db.Uuid
+  difficulty    ProblemDifficulty
   /// 마크다운 + KaTeX. 그림은 ![설명](blob:<file_blobs.id>) (ADR 0018)
-  bodyMd       String            @map("body_md")
-  answerMd     String            @default("") @map("answer_md")
-  solutionMd   String            @default("") @map("solution_md")
-  sort         Int               @default(0)
+  bodyMd        String            @map("body_md")
+  answerMd      String            @default("") @map("answer_md")
+  solutionMd    String            @default("") @map("solution_md")
+  /// 저장 때 렌더해 둔 정화된 HTML. 그림은 자리표시자(`/blob-ref/<uuid>`)이고 응답 때 주소로 바꾼다. render_version이 현재 렌더러 버전일 때만 유효하다(ADR 0020).
+  bodyHtml      String            @default("") @map("body_html")
+  answerHtml    String            @default("") @map("answer_html")
+  solutionHtml  String            @default("") @map("solution_html")
+  /// 0 = 아직 렌더하지 않음. 세 HTML 열은 항상 같은 버전으로 함께 쓴다.
+  renderVersion Int               @default(0) @map("render_version")
+  sort          Int               @default(0)
   /// 학생에게 보이는지. 새 문항과 복사본은 비공개로 시작한다.
-  published    Boolean           @default(false)
+  published     Boolean           @default(false)
 
   unit       Unit           @relation(fields: [unitId], references: [id], onDelete: Restrict)
   copiedFrom Problem?       @relation("ProblemCopies", fields: [copiedFromId], references: [id], onDelete: SetNull)
