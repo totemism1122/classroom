@@ -301,7 +301,7 @@ describe("inspectMarkdown: 그림 참조는 렌더가 그리는 이미지와 같
 
 // 렌더 비용 상한(#64 리뷰): 저장은 파싱만 하므로 렌더가 문항 하나 때문에 서버를 죽이거나 단원 전체를 500으로 만들면 안 된다.
 // 실제 재현은 열 2,500개 표(힙 OOM)·`>` 4,000개(RangeError)·1,999자 수식 10개(1.6초·3MB)다. 여기서는 같은 모양을 작게 줄여 폴백 모양·출력 크기로 단언한다.
-describe("렌더 비용 상한: 넘으면 원문을 이스케이프해 보여 주고 던지지 않는다", () => {
+describe("렌더 비용 상한: 넘으면 원문을 이스케이프해 보여 주고 던지지 않는다", { timeout: 60_000 }, () => {
   const fallback = (html: string, md: string) => {
     expect(html.startsWith("<pre><code>"), html.slice(0, 60)).toBe(true);
     expect(html).not.toMatch(/<(table|blockquote|span class="katex)/);

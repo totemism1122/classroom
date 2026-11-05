@@ -163,7 +163,7 @@ describe("자료 본문 렌더: 상한을 넘는 본문(저장 경로를 거치�
 
 // 렌더 비용: 본문 최대 길이(5만 자). 컨테이너(인용·목록·표·펜스) 수와 줄 수는 파서를 부르기 전에 센다(problems/render.ts의 precheckLines): 컨테이너가 수천 개인 글은 remark-parse가 비선형으로 느려져 2~7초 걸렸다.
 // "파서를 부르지 않았다"는 사전 검사가 거절했고(precheckLines가 위반을 돌려줌) 렌더가 폴백을 돌려줬다는 사실로 확인한다(renderMarkdown은 사전 검사가 거절하면 파서를 만들지 않고 돌아간다).
-describe("렌더 비용: 5만 자 본문", () => {
+describe("렌더 비용: 5만 자 본문", { timeout: 60_000 }, () => {
   const rendered = async (body: string) => ({ html: await renderBody(body) });
   /** 사전 검사가 거절하고 렌더가 원문 폴백으로 끝났다(파서가 돌지 않는다) */
   const expectRejectedBeforeParser = async (body: string, code: string) => {

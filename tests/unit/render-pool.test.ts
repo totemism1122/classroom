@@ -8,6 +8,11 @@ import { analyzeMarkdown, type AnalyzeResult, createRenderPool, createRenderWork
 /** 길이에 제곱으로 느려지는 인라인 강조(20,000자). 같은 스레드에서 분석하면 4~5초가 걸렸다(ADR 0018 이력 #52). */
 const EMPHASIS = "*a".repeat(10_000);
 const SAFETY_NET = 60_000;
+/**
+ * 시간 초과를 일부러 만드는 시험용 풀의 제한(ms). 적대적 입력은 4초 넘게 걸리므로 이 값보다 훨씬 오래 걸려 항상 시간 초과이고, 정상 호출은 새로 뜬 worker가 부하가 큰 CI에서
+ * 첫 렌더를 하더라도 이 안에 끝나도록 넉넉히 잡는다(300ms 같은 값은 부하에서 정상 호출까지 시간 초과로 만든다).
+ */
+const SHORT_LIMIT_MS = 2_000;
 
 const pools: ReturnType<typeof createRenderPool>[] = [];
 const newPool = (options: Parameters<typeof createRenderPool>[0]) => {
@@ -46,7 +51,7 @@ describe("이벤트 루프: 렌더 중에도 메인 스레드가 막히지 않�
 
 describe("시간 제한: 넘으면 worker를 종료하고 다음 호출은 성공한다", () => {
   it("시간 초과는 MarkdownTimeoutError, worker 종료 1회, 다음 호출 성공", async () => {
-    const pool = newPool({ size: 1, timeoutMs: 300 });
+    const pool = newPool({ size: 1, timeoutMs: SHORT_LIMIT_MS });
     await expect(pool.run({ op: "analyze", source: EMPHASIS, images: "none" })).rejects.toBeInstanceOf(MarkdownTimeoutError);
     expect(pool.stats.timeouts).toBe(1);
     expect(pool.stats.spawned).toBe(2); // 처음 worker + 종료 뒤 새로 만든 worker
@@ -56,7 +61,7 @@ describe("시간 제한: 넘으면 worker를 종료하고 다음 호출은 성�
   }, SAFETY_NET);
 
   it("시간 초과가 연달아 나도 매번 새 worker로 이어진다", async () => {
-    const pool = newPool({ size: 1, timeoutMs: 200 });
+    const pool = newPool({ size: 1, timeoutMs: SHORT_LIMIT_MS });
     for (let i = 0; i < 3; i++) await expect(pool.run({ op: "analyze", source: EMPHASIS, images: "none" })).rejects.toBeInstanceOf(MarkdownTimeoutError);
     expect(pool.stats.timeouts).toBe(3);
     await expect(pool.run({ op: "render", source: "정상", allowed: [] })).resolves.toContain("<p>정상</p>");
@@ -82,7 +87,7 @@ describe("시간 제한: 넘으면 worker를 종료하고 다음 호출은 성�
 
 describe("대기열 상한", () => {
   it("대기 작업이 상한을 넘으면 기다리지 않고 RenderBusyError, 나머지는 끝까지 처리된다", async () => {
-    const pool = newPool({ size: 1, timeoutMs: 300, maxQueue: 2 });
+    const pool = newPool({ size: 1, timeoutMs: SHORT_LIMIT_MS, maxQueue: 2 });
     await pool.run({ op: "render", source: "워밍업", allowed: [] }); // worker가 준비된 상태에서 시작한다
     const slow = pool.run({ op: "analyze", source: EMPHASIS, images: "none" }); // 실행 중
     const queuedA = pool.run<string>({ op: "render", source: "가", allowed: [] }); // 대기 1
@@ -95,7 +100,7 @@ describe("대기열 상한", () => {
   }, SAFETY_NET);
 
   it("거절된 호출은 대기열에 남지 않는다(상한이 풀린 뒤 다시 받는다)", async () => {
-    const pool = newPool({ size: 1, timeoutMs: 300, maxQueue: 1 });
+    const pool = newPool({ size: 1, timeoutMs: SHORT_LIMIT_MS, maxQueue: 1 });
     await pool.run({ op: "render", source: "워밍업", allowed: [] });
     const slow = pool.run({ op: "analyze", source: EMPHASIS, images: "none" });
     const queued = pool.run<string>({ op: "render", source: "가", allowed: [] });
@@ -135,7 +140,7 @@ describe("worker 시작", () => {
 
 describe("AbortSignal", () => {
   it("대기열에 있던 호출은 빠지고 RenderAbortedError로 끝나며 자리를 돌려준다", async () => {
-    const pool = newPool({ size: 1, timeoutMs: 300, maxQueue: 1 });
+    const pool = newPool({ size: 1, timeoutMs: SHORT_LIMIT_MS, maxQueue: 1 });
     await pool.run({ op: "render", source: "워밍업", allowed: [] });
     const slow = pool.run({ op: "analyze", source: EMPHASIS, images: "none" }); // 실행 중
     const controller = new AbortController();
