@@ -224,6 +224,24 @@ describe("저장 검사는 문항 API와 같다 (행별 오류, apply는 전체 
     expect(await db.problem.count()).toBe(0);
   });
 
+  it("100문항 × 세 칸(검사 300번)도 풀 대기열(503)에 걸리지 않고 통과한다 (칸마다 차례로 검사한다, ADR 0020)", async () => {
+    const unit = await makeUnit();
+    const rows = Array.from({ length: PROBLEM_IMPORT_MAX_ROWS }, (_, i): Cells => ["중", `문항 ${i} $x^2$`, `정답 ${i}`, `해설 ${i}`, ""]);
+    const res = await apply(unit.id, await file(...rows));
+    expect(res.status).toBe(200);
+    expect(await db.problem.count({ where: { unitId: unit.id } })).toBe(PROBLEM_IMPORT_MAX_ROWS);
+  }, 120_000);
+
+  it("풀의 시간 제한을 넘는 칸(인라인 강조 20,000자)은 그 행의 오류이고 apply는 아무것도 만들지 않는다", async () => {
+    const unit = await makeUnit();
+    const bytes = await file(["상", "정상 문항", "", "", ""], ["하", "*a".repeat(10_000), "", "", ""]);
+    const data = (await json(await preview(unit.id, bytes))) as Json;
+    expect(data.canApply).toBe(false);
+    expect(data.issues).toEqual([{ line: 3, message: "본문: 글이 너무 복잡해 처리할 수 없습니다." }]);
+    expect((await apply(unit.id, bytes)).status).toBe(400);
+    expect(await db.problem.count()).toBe(0);
+  }, 60_000);
+
   it("문항 100개는 통과하고 101개째는 오류다", async () => {
     const unit = await makeUnit();
     const rows = Array.from({ length: PROBLEM_IMPORT_MAX_ROWS }, (_, i): Cells => ["중", `문항 ${i}`, "", "", ""]);

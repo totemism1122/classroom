@@ -4,3 +4,8 @@
 export const PROBLEM_IMPORT_MAX_BYTES = 1024 * 1024;
 /** 한 번에 읽는 문항 수(빈 줄·머리글 제외, 오류 줄 포함) */
 export const PROBLEM_IMPORT_MAX_ROWS = 100;
+/**
+ * 마크다운 검사(worker 풀)에 쓸 수 있는 시간의 총합(ms, ADR 0020). 칸마다 풀의 시간 제한(1.5초)이 따로 걸리므로, 복잡한 칸이 많은 파일이 오래 붙잡지 못하게 파일 전체에도 상한을 둔다.
+ * 넘으면 남은 칸은 검사하지 못한 것으로 보고 오류로 알린다(정상 파일은 칸 수백 개를 합쳐도 1초 안쪽이다).
+ */
+export const PROBLEM_IMPORT_INSPECT_BUDGET_MS = 10_000;

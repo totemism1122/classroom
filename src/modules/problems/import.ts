@@ -7,10 +7,12 @@ import { XLSX_CONTENT_TYPE } from "@/lib/xlsx-type";
 import { record } from "@/modules/audit";
 import { invalid } from "@/modules/courses/input";
 import { assertWritable, loadOwnCourse } from "@/modules/courses/scope";
-import { PROBLEM_IMPORT_MAX_BYTES } from "./import-limits";
-import { assignSorts, parseProblemLines, type ImportIssue, type ParsedProblemImport } from "./import-parse";
+import { PROBLEM_IMPORT_INSPECT_BUDGET_MS, PROBLEM_IMPORT_MAX_BYTES } from "./import-limits";
+import { assignSorts, parseProblemLines, type ImportIssue, type InspectFn, type ParsedProblemImport, type RawProblemLine } from "./import-parse";
 import { readProblemLines } from "./import-xlsx";
 import { lockUnit } from "./problems";
+import { renderHttpError } from "./render-cache";
+import { inspectMarkdownInPool, MarkdownTimeoutError } from "./render-pool";
 import { findOwnUnit, guardConflict } from "./units";
 
 // 문항 xlsx 일괄 등록 서비스(ADR 0018 이력 #53). 미리보기(preview)는 아무것도 쓰지 않고, 반영(apply)은 오류 행이 하나라도 있으면 전체를 거부하고
@@ -28,10 +30,44 @@ export async function assertImportTarget(teacherId: string, courseId: string, un
   await findOwnUnit(db, teacherId, courseId, unitId);
 }
 
+const NO_VIOLATION = { violation: null, refs: [] };
+const TOO_COMPLEX = { violation: { message: "글이 너무 복잡해 처리할 수 없습니다." }, refs: [] };
+const OUT_OF_TIME = { violation: { message: "검사에 쓸 수 있는 시간을 넘어 이 칸은 검사하지 못했습니다. 문항 수를 줄여 나눠서 올려 주세요." }, refs: [] };
+
+/**
+ * 읽은 줄을 행과 오류로 나눈다. 마크다운 검사는 메인 스레드가 아니라 worker 풀에서 한다(ADR 0020): 첫 파싱으로 검사할 칸을 모으고, 칸마다 **차례로**(한 번에 하나, 풀의 대기열 8을 채우지 않는다)
+ * 풀에서 검사한 뒤 그 결과로 다시 파싱한다(파싱은 100행이라 싸다). 칸이 풀의 시간 제한(1.5초)을 넘으면 그 칸의 오류이고, 검사 전체에도 시간 상한이 있어(PROBLEM_IMPORT_INSPECT_BUDGET_MS)
+ * 넘으면 남은 칸은 검사하지 못한 오류로 알린다. 대기열 초과는 503이다. 요청이 끊기면(signal) 멈춘다.
+ */
+export async function parseProblemImport(lines: RawProblemLine[], signal?: AbortSignal): Promise<ParsedProblemImport> {
+  const wanted = new Set<string>();
+  parseProblemLines(lines, (value) => {
+    wanted.add(value);
+    return NO_VIOLATION;
+  });
+  const results = new Map<string, ReturnType<InspectFn>>();
+  const started = performance.now();
+  for (const value of wanted) {
+    if (value === "") {
+      results.set(value, NO_VIOLATION);
+    } else if (performance.now() - started > PROBLEM_IMPORT_INSPECT_BUDGET_MS) {
+      results.set(value, OUT_OF_TIME);
+    } else {
+      try {
+        results.set(value, await inspectMarkdownInPool(value, signal));
+      } catch (error) {
+        if (!(error instanceof MarkdownTimeoutError)) renderHttpError(error);
+        results.set(value, TOO_COMPLEX);
+      }
+    }
+  }
+  return parseProblemLines(lines, (value) => results.get(value) ?? NO_VIOLATION);
+}
+
 /** 요청 본문에서 문항을 읽는다: xlsx 바이트(Content-Type이 xlsx) 1MB까지. 같은 사이트 요청 확인(CSRF)은 라우트가 이 앞에서 한다. */
 export async function readProblemImportRequest(req: Request): Promise<ParsedProblemImport> {
   if (req.headers.get("content-type")?.split(";")[0].trim().toLowerCase() !== XLSX_CONTENT_TYPE) throw unsupportedType();
-  return parseProblemLines(await readProblemLines(await readLimitedBytes(req, PROBLEM_IMPORT_MAX_BYTES)));
+  return parseProblemImport(await readProblemLines(await readLimitedBytes(req, PROBLEM_IMPORT_MAX_BYTES)), req.signal);
 }
 
 type Counts = Record<ProblemDifficulty, number>;

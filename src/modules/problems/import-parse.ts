@@ -1,11 +1,15 @@
 import type { ProblemDifficulty } from "@/generated/prisma/enums";
 import { PROBLEM_IMPORT_MAX_ROWS } from "./import-limits";
-import { inspectMarkdown, normalizeNewlines, PROBLEM_FIELD_MAX_CHARS } from "./render";
+import { normalizeNewlines, PROBLEM_FIELD_MAX_CHARS } from "./render";
 
 // 문항 xlsx 일괄 등록의 파서(ADR 0018 이력 #53). 순수 함수라 DB·HTTP를 모른다. 오류는 던지지 않고 시트 행 번호가 붙은 issues로 돌려준다(미리보기에서 한꺼번에 보여 주려고).
-// 저장 검사는 문항 API와 같다: 필드 길이·NUL, inspectMarkdown의 비용 상한(중첩·표·수식·매크로 정의). 그림은 받지 않는다.
+// 저장 검사는 문항 API와 같다: 필드 길이·NUL, 마크다운 검사(inspectMarkdown의 비용 상한: 중첩·표·수식·매크로 정의). 그림은 받지 않는다.
+// 마크다운 검사는 주입받는다(InspectFn): 서비스(import.ts)는 worker 풀의 검사를 쓰고, 시험은 같은 스레드의 inspectMarkdown을 넘긴다. 이 파일은 풀·렌더 파이프라인을 가져오지 않는다.
 
 export const MAX_ORDER = 10_000;
+
+/** 마크다운 한 칸의 검사: 위반(있으면 안내)과 참조한 그림. render.ts의 inspectMarkdown과 같은 모양이다. */
+export type InspectFn = (source: string) => { violation: { message: string } | null; refs: string[] };
 
 type Key = "difficulty" | "body" | "answer" | "solution" | "order";
 const LABEL: Record<Key, string> = { difficulty: "난이도", body: "본문", answer: "정답", solution: "해설", order: "순서" };
@@ -47,10 +51,10 @@ function columnName(index: number): string {
 }
 
 /** 마크다운 한 칸의 저장 검사. 통과하면 null, 아니면 교사에게 보여 줄 이유. */
-function markdownProblem(label: string, value: string): string | null {
+function markdownProblem(label: string, value: string, inspect: InspectFn): string | null {
   if (value.includes("\u0000")) return `${label}: 쓸 수 없는 문자가 있습니다.`;
   if (chars(value) > PROBLEM_FIELD_MAX_CHARS) return `${label}: ${PROBLEM_FIELD_MAX_CHARS.toLocaleString("en-US")}자 이하여야 합니다.`;
-  const inspected = inspectMarkdown(value);
+  const inspected = inspect(value);
   if (inspected.violation) return `${label}: ${inspected.violation.message}`;
   if (inspected.refs.length > 0) return `${label}: 일괄 등록에서는 그림을 받지 않습니다. 그림은 편집기에서 추가하세요.`;
   return null;
@@ -75,7 +79,7 @@ function readHeader(header: RawProblemLine, issues: ImportIssue[]): Map<Key, num
   return issues.length === before ? columnOf : null;
 }
 
-export function parseProblemLines(lines: RawProblemLine[]): ParsedProblemImport {
+export function parseProblemLines(lines: RawProblemLine[], inspect: InspectFn): ParsedProblemImport {
   const rows: ImportRow[] = [];
   const issues: ImportIssue[] = [];
   const [header, ...dataLines] = lines.filter((entry) => !entry.cells.every(isBlank));
@@ -107,7 +111,7 @@ export function parseProblemLines(lines: RawProblemLine[]): ParsedProblemImport 
     const markdown = { body: textOf("body"), answer: textOf("answer"), solution: textOf("solution") };
     if (markdown.body !== null && markdown.body.trim() === "") messages.push("본문: 비어 있습니다.");
     for (const key of MARKDOWN_KEYS) {
-      const problem = markdown[key] === null ? null : markdownProblem(LABEL[key], markdown[key]);
+      const problem = markdown[key] === null ? null : markdownProblem(LABEL[key], markdown[key], inspect);
       if (problem) messages.push(problem);
     }
 
