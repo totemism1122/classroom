@@ -8,7 +8,7 @@ import { createCourseFor, createTeacherAccount, createUnitFor, ensureSchoolYear 
 
 test.describe.configure({ timeout: 120_000 });
 
-const YEAR = 2089;
+const YEAR = 2088; // 다른 spec이 쓰는 학년도(2089 읽기 전용, 2090~2094)와 겹치지 않는 값
 
 /** 터치 영역 44px 이상(디자인 토큰 touch) */
 async function expectTouch(locator: Locator): Promise<void> {
