@@ -50,7 +50,7 @@ describe("buildCsp", () => {
       "img-src": ["'self'", "blob:"],
       "font-src": ["'self'"],
       "connect-src": ["'self'"],
-      "worker-src": ["'self'", "blob:"],
+      "worker-src": ["'self'"],
       "object-src": ["'none'"],
       "base-uri": ["'self'"],
       "form-action": ["'self'"],

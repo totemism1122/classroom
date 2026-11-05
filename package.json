@@ -8,8 +8,9 @@
     "node": ">=24"
   },
   "scripts": {
+    "predev": "tsx scripts/copy-pdfjs-data.ts",
     "dev": "next dev",
-    "build": "prisma generate && next build",
+    "build": "prisma generate && tsx scripts/copy-pdfjs-data.ts && next build",
     "start": "next start",
     "lint": "eslint .",
     "typecheck": "tsc --noEmit",
@@ -49,6 +50,7 @@
     "micromark-extension-gfm-table": "2.1.2",
     "next": "^16.4.3",
     "otplib": "13.5.0",
+    "pdfjs-dist": "6.4.299",
     "pg-boss": "^12.38.0",
     "pg-connection-string": "2.14.1",
     "prisma": "7.10.1",
