@@ -6,6 +6,7 @@ import { PrismaPg } from "@prisma/adapter-pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { PrismaClient } from "@/generated/prisma/client";
 import { findBash, posix } from "../support/bash";
+import { TEST_SESSION_SECRET } from "../support/test-secrets";
 import { createTestDb } from "./helpers";
 
 // 실제 age·pg_dump·pg_restore로 하는 백업·복구 검사 (이슈 #10).
@@ -95,6 +96,8 @@ describe.skipIf(unavailable.length > 0)("backup.sh · restore.sh (age, pg_dump �
         ...process.env,
         DATABASE_URL: srcUrl,
         CODE_PEPPER: TEST_PEPPER,
+        SESSION_SECRET: TEST_SESSION_SECRET,
+        FILES_DIR: join(work, "seed-files"), // 시드가 올리는 샘플 파일(아래 업로드 볼륨 대역과는 따로 둔다)
         SEED_TEACHER_PASSWORD: "test-only-teacher-password",
         SEED_CODES_PATH: join(work, "seed-codes.json"),
       },
