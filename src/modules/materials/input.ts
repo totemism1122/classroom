@@ -1,4 +1,5 @@
 import { bodyId, invalid, onlyKeys, optionalBoolField, optionalTextField, textField } from "@/modules/courses/input";
+import { normalizeNewlines } from "@/modules/problems/render";
 import { MAX_BODY_LENGTH, MAX_FILE_TITLE_LENGTH, MAX_TITLE_LENGTH } from "./limits";
 import type { MaterialInput } from "./service";
 
@@ -8,9 +9,12 @@ import type { MaterialInput } from "./service";
 export const MATERIAL_BODY_MAX_BYTES = 256 * 1024;
 
 function bodyMdField(body: Record<string, unknown>): string {
-  const value = body.bodyMd;
+  const raw = body.bodyMd;
+  if (typeof raw !== "string") throw invalid(`본문은 ${MAX_BODY_LENGTH.toLocaleString("ko-KR")}자 이하의 글자여야 합니다.`);
+  // 줄바꿈은 \n으로 통일해 저장한다(\r 단독도 마크다운 파서에는 줄 끝이다, problems/render.ts의 normalizeNewlines).
+  const value = normalizeNewlines(raw);
   // Postgres는 NUL 문자를 저장하지 못한다(저장하려 하면 500이 되므로 여기서 400으로 거른다).
-  if (typeof value !== "string" || [...value].length > MAX_BODY_LENGTH || value.includes("\u0000")) {
+  if ([...value].length > MAX_BODY_LENGTH || value.includes("\u0000")) {
     throw invalid(`본문은 ${MAX_BODY_LENGTH.toLocaleString("ko-KR")}자 이하의 글자여야 합니다.`);
   }
   return value;

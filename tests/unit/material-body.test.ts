@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import { HttpError } from "@/lib/errors";
 import { MAX_BODY_LENGTH } from "@/modules/materials/limits";
 import { assertValidMaterialBody, renderMaterialBody } from "@/modules/materials/body";
+import { parseMaterialCreate, parseMaterialPatch } from "@/modules/materials/input";
+import { markdownField } from "@/modules/problems/input";
 import { MARKDOWN_LIMITS, MATERIAL_BODY_MAX_CHARS, renderMarkdown } from "@/modules/problems/render";
 
 // 자료 본문의 렌더·검사(이슈 #49, ADR 0018 7절). 문항과 같은 렌더러·같은 비용 상한을 쓰고, 자료에서는 그림을 쓸 수 없다.
@@ -21,6 +23,23 @@ const violationOf = (body: string) => {
 describe("본문 길이 상한", () => {
   it("교사 화면·API의 상한(limits)과 렌더러의 자료 본문 상한이 같다", () => {
     expect(MAX_BODY_LENGTH).toBe(MATERIAL_BODY_MAX_CHARS);
+  });
+});
+
+describe("입력 단계의 줄바꿈 통일: 자료 본문과 문항 필드는 \\r\\n·\\r을 \\n으로 바꿔 저장한다", () => {
+  it("자료 본문", () => {
+    expect(parseMaterialCreate({ title: "x", bodyMd: "가\r\n나\r다\n라\r\r마" }).bodyMd).toBe("가\n나\n다\n라\n\n마");
+    expect(parseMaterialPatch({ bodyMd: "a\r\nb" }).bodyMd).toBe("a\nb");
+  });
+
+  it("문항 필드", () => {
+    expect(markdownField({ bodyMd: "가\r\n나\r다" }, "bodyMd", "본문", 100, true)).toBe("가\n나\n다");
+    expect(markdownField({ answerMd: "a\r\rb" }, "answerMd", "정답", 100, false)).toBe("a\n\nb");
+  });
+
+  it("길이 상한은 통일한 뒤의 글자 수로 센다", () => {
+    expect(markdownField({ bodyMd: "가\r\n".repeat(50) }, "bodyMd", "본문", 100, true)).toHaveLength(100);
+    expect(() => markdownField({ bodyMd: "가\r\n".repeat(51) }, "bodyMd", "본문", 100, true)).toThrow(HttpError);
   });
 });
 
@@ -160,37 +179,77 @@ describe("렌더 비용: 5만 자 본문", () => {
     expect(ms).toBeLessThan(BUDGET_MS);
   });
 
-  // 상한 직전의 최악 입력: 컨테이너 줄을 상한까지 채우고 남은 줄은 마지막 컨테이너에 이어지는 줄(가장 비싼 모양)로 채운다. 개발 PC에서 0.2~0.6초.
+  // 상한 직전의 최악 입력: 컨테이너 표지를 상한까지 채우고 남은 줄은 마지막 컨테이너에 이어지는 줄(가장 비싼 모양)로 채운다. 개발 PC에서 0.1~0.5초.
+  // 표지 수는 줄마다 모두 센다: 평평한 목록은 줄당 1개라 2,000항목이 통과하고, 한 줄 안의 중첩은 표지 수만큼 센다.
   describe("상한 직전의 최악 입력은 1초 안에 렌더된다", () => {
-    const C = MARKDOWN_LIMITS.maxContainerLines;
+    const M = MARKDOWN_LIMITS.maxContainerMarkers;
     const lazy = (rest: number) => "채우는 글입니다 채우는 글입니다.\n".repeat(Math.max(0, rest));
+    const perLine = (marker: string, k: number, lines = Math.floor(M / k)) => `${marker.repeat(k)}a\n`.repeat(lines);
+    // 깊이 상한(32) 안에서 줄마다 표지를 가장 많이 쓰는 모양은 깊이 검사(파싱 뒤)에 걸리는 모양도 포함한다: 그것도 1초 안에 끝나야 한다.
     const shapes: Record<string, string> = {
-      "인용 줄 사이에 빈 줄": "> 인용 글\n\n".repeat(C),
-      "붙어 있는 인용 줄": "> 인용 글\n".repeat(C),
-      "인용 안의 목록": "> - 항목 글\n\n".repeat(C),
-      "한 줄에 인용 표지 30개": `${"> ".repeat(30)}x\n`.repeat(C),
-      "들여쓴 중첩 목록": Array.from({ length: C }, (_, i) => `${"  ".repeat(i % 8)}- 항목 ${i}`).join("\n") + "\n",
-      "번호 목록": "1. 항목\n\n".repeat(C),
-      "표 구분선": "| a | b |\n| - | - |\n| 1 | 2 |\n\n".repeat(C),
+      "평평한 목록 2,000항목": "- a\n".repeat(M),
+      "평평한 번호 목록 2,000항목": "1. a\n".repeat(M),
+      "붙어 있는 인용 줄": "> a\n".repeat(M),
+      "인용 줄 사이에 빈 줄": "> a\n\n".repeat(M / 2),
+      "한 줄에 목록 표지 32개": perLine("- ", 32),
+      "한 줄에 목록 표지 10개": perLine("- ", 10),
+      "한 줄에 목록 표지 5개": perLine("- ", 5),
+      "한 줄에 인용 표지 32개": perLine("> ", 32),
+      "한 줄에 인용 표지 20개": perLine("> ", 20),
+      "인용 + 목록 표지 16쌍": perLine("> - ", 16, Math.floor(M / 32)),
+      "들여쓴 중첩 목록(계단)": Array.from({ length: M }, (_, i) => `${"  ".repeat(i % 12)}- 항목 ${i}`).join("\n") + "\n",
+      "표 구분선": "| a | b |\n| - | - |\n| 1 | 2 |\n\n".repeat(M / 4),
     };
     it.each(Object.entries(shapes))("%s", async (_name, head) => {
       const used = head.split("\n").length;
       const body = (head + lazy(MARKDOWN_LIMITS.maxLines - used - 1)).slice(0, MATERIAL_BODY_MAX_CHARS); // 줄은 상한까지 채우고 글자 수 상한에서 자른다
-      expect(body.split("\n").length).toBeLessThanOrEqual(MARKDOWN_LIMITS.maxLines);
-      expect(violationOf(body), "상한 안의 입력이어야 한다").toBeNull();
-      const { ms } = await timed(body);
-      expect(ms).toBeLessThan(1_000);
+      expect(body.replace(/\n$/, "").split("\n").length).toBeLessThanOrEqual(MARKDOWN_LIMITS.maxLines);
+      const violation = violationOf(body);
+      if (violation) expect(violation.code, "깊이 초과만 파싱 뒤에 걸려도 된다").toBe("markdown_too_deep");
+      // 다른 프로세스가 CPU를 쓰는 순간의 지연을 걸러내려고 세 번 재서 가장 빠른 쪽을 본다(한 번 재면 부하에 따라 2~3배 흔들린다. 조용한 PC에서는 0.1~0.5초).
+      const runs = [(await timed(body)).ms, (await timed(body)).ms, (await timed(body)).ms];
+      expect(Math.min(...runs), runs.map(Math.round).join("·")).toBeLessThan(1_000);
+    }, 30_000);
+
+    it("평평한 목록 400개·2,000개는 통과하고 그대로 렌더된다", async () => {
+      for (const n of [400, MARKDOWN_LIMITS.maxLines]) {
+        const body = Array.from({ length: n }, (_, i) => `- 항목 ${i}`).join("\n");
+        expect(violationOf(body)).toBeNull();
+        expect((await renderMaterialBody(body)).match(/<li>/g)).toHaveLength(n);
+      }
     });
   });
 
+  // micromark는 `\n`뿐 아니라 `\r\n`, `\r` 단독도 줄 끝으로 본다. `\n`만 줄 끝으로 세면 `\r` 줄바꿈이 줄·컨테이너 수 검사를 피해 파서에 닿는다(5만 자 `"> a\r\r"`가 저장 검사 17.8초).
+  describe("`\\r`·`\\r\\n` 줄바꿈도 같은 상한에 걸린다 (렌더 100ms 이하 폴백, 저장 400 markdown_too_many_blocks)", () => {
+    const variants: Record<string, string> = {
+      "> a CR CR": "> a\r\r".repeat(10_000),
+      "> a CR": "> a\r".repeat(12_500),
+      "> a CRLF CRLF": "> a\r\n\r\n".repeat(7_000),
+      "- a CR CR": "- a\r\r".repeat(10_000),
+      "가 CR (줄 수 상한)": "가\r".repeat(MARKDOWN_LIMITS.maxLines + 1),
+      "가 CRLF (줄 수 상한)": "가\r\n".repeat(MARKDOWN_LIMITS.maxLines + 1),
+    };
+    it.each(Object.entries(variants))("%s", async (_name, raw) => {
+      const body = raw.slice(0, MATERIAL_BODY_MAX_CHARS);
+      expect(violationOf(body)?.code).toBe("markdown_too_many_blocks");
+      const { html, ms } = await timed(body);
+      expect(html.startsWith("<pre><code>")).toBe(true);
+      expect(ms).toBeLessThan(100);
+    }, 60_000);
+  });
+
   describe("상한을 넘는 입력은 파서를 부르지 않고 빨리 끝난다 (렌더 100ms 이하, 저장은 400 markdown_too_many_blocks)", () => {
+    const M = MARKDOWN_LIMITS.maxContainerMarkers;
     const over: Record<string, string> = {
-      "컨테이너 줄 상한 초과(인용)": "> 인용 글\n\n".repeat(MARKDOWN_LIMITS.maxContainerLines + 1),
-      "컨테이너 줄 상한 초과(목록)": "- 항목\n".repeat(MARKDOWN_LIMITS.maxContainerLines + 1),
-      "컨테이너 줄 상한 초과(번호 목록 1))": "1) 항목\n".repeat(MARKDOWN_LIMITS.maxContainerLines + 1),
-      "컨테이너 줄 상한 초과(코드 펜스)": "```\nx\n```\n".repeat(MARKDOWN_LIMITS.maxContainerLines / 2 + 1),
-      "컨테이너 줄 상한 초과(표 구분선)": "| a |\n| - |\n\n".repeat(MARKDOWN_LIMITS.maxContainerLines + 1),
-      "앞 공백과 인용 접두가 붙은 목록": "  > - 항목\n".repeat(MARKDOWN_LIMITS.maxContainerLines + 1),
+      "표지 합계 초과(인용)": "> 인용 글\n".repeat(M + 1),
+      "표지 합계 초과(인용, 줄 상한 안: 줄마다 표지 2개)": "> > 인용 글\n".repeat(M / 2 + 1),
+      "표지 합계 초과(목록)": "- 항목\n".repeat(M + 1),
+      "표지 합계 초과(번호 목록 1))": "1) 항목\n".repeat(M + 1),
+      "표지 합계 초과(코드 펜스)": "```\nx\n```\n".repeat(M / 2 + 1),
+      "표지 합계 초과(표 구분선)": "| a |\n| - |\n\n".repeat(M + 1),
+      "표지 합계 초과(앞 공백·인용 접두·목록)": "  > - 항목\n".repeat(M / 2 + 1),
+      "표지 합계 초과(한 줄 중첩 10단 × 줄)": "- ".repeat(10).concat("a\n").repeat(M / 10 + 1),
       "줄 수 상한 초과": "가\n".repeat(MARKDOWN_LIMITS.maxLines + 1),
       "5만 자 인용 5,500개(지난 2~7초 입력)": "> 인용문입니다.\n\n".repeat(MATERIAL_BODY_MAX_CHARS).slice(0, MATERIAL_BODY_MAX_CHARS),
     };
@@ -201,13 +260,27 @@ describe("렌더 비용: 5만 자 본문", () => {
       expect(ms).toBeLessThan(100);
     });
 
-    it("상한 바로 아래(컨테이너 줄 300개·줄 2,000개)는 통과한다", () => {
-      expect(violationOf("> 인용 글\n\n".repeat(MARKDOWN_LIMITS.maxContainerLines))).toBeNull();
-      expect(violationOf("가\n".repeat(MARKDOWN_LIMITS.maxLines - 1) + "가")).toBeNull();
+    // 한 줄의 표지가 깊이 상한(32)을 넘으면 그 한 줄이 이미 깊이 초과다: 파서 없이 같은 코드(markdown_too_deep)로 거른다(`- ` × 2,000 한 줄이 파서에서 2초 넘게 걸렸다).
+    it.each([
+      ["인용 33개 한 줄", `${"> ".repeat(MARKDOWN_LIMITS.maxDepth + 1)}a`],
+      ["목록 표지 33개 한 줄", `${"- ".repeat(MARKDOWN_LIMITS.maxDepth + 1)}a`],
+      ["목록 표지 2,000개 한 줄", `${"- ".repeat(M)}a`],
+      ["인용 + 목록 표지 한 줄 60개", `${"> - ".repeat(30)}a`],
+    ])("한 줄 중첩 공격: %s는 파서 없이 markdown_too_deep, 렌더 100ms 이하", async (_name, body) => {
+      expect(violationOf(body)?.code).toBe("markdown_too_deep");
+      const { html, ms } = await timed(body);
+      expect(html.startsWith("<pre><code>")).toBe(true);
+      expect(ms).toBeLessThan(100);
     });
 
-    it("표지가 아닌 줄(문장 속 하이픈·숫자·별표 강조·수평선)은 컨테이너 줄로 세지 않는다", () => {
-      const body = ["가-나 다 - 라", "2020년 3월 1일", "*강조* 글", "***", "---", "1.5배 빠르다", "-하이픈으로 시작"].join("\n").concat("\n").repeat(MARKDOWN_LIMITS.maxContainerLines - 50); // 줄 1,750개(컨테이너 줄 상한 300개보다 훨씬 많은 표지 같은 줄)
+    it("상한 바로 아래(표지 합계 2,000개·줄 2,000개)는 통과한다", () => {
+      expect(violationOf("> 인용 글\n".repeat(M))).toBeNull();
+      expect(violationOf("가\n".repeat(MARKDOWN_LIMITS.maxLines - 1) + "가")).toBeNull();
+      expect(violationOf("가\n".repeat(MARKDOWN_LIMITS.maxLines))).toBeNull(); // 끝의 줄바꿈 뒤 빈 조각은 줄이 아니다
+    });
+
+    it("표지가 아닌 줄(문장 속 하이픈·숫자·별표 강조·수평선)은 표지로 세지 않는다", () => {
+      const body = ["가-나 다 - 라", "2020년 3월 1일", "*강조* 글", "***", "---", "1.5배 빠르다", "-하이픈으로 시작"].join("\n").concat("\n").repeat(250); // 줄 1,750개
       expect(violationOf(body)).toBeNull();
     });
   });

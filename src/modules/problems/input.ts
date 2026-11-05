@@ -1,5 +1,6 @@
 import type { ProblemDifficulty } from "@/generated/prisma/enums";
 import { invalid } from "@/modules/courses/input";
+import { normalizeNewlines } from "./render";
 import { DIFFICULTIES } from "./units";
 
 // 소단원·문항 요청 값 검사. 오류는 모두 HttpError(400)라 apiRoute가 응답으로 바꾼다.
@@ -14,11 +15,13 @@ export function markdownField(body: Record<string, unknown>, key: string, label:
     if (required) throw invalid(`${label}이(가) 필요합니다.`);
     return undefined;
   }
-  if (typeof value !== "string" || value.includes("\u0000") || [...value].length > maxChars) {
+  // 줄바꿈은 \n으로 통일해 저장한다(\r 단독도 마크다운 파서에는 줄 끝이다, render.ts의 normalizeNewlines). 길이는 통일한 뒤의 글자 수다.
+  const text = typeof value === "string" ? normalizeNewlines(value) : value;
+  if (typeof text !== "string" || text.includes("\u0000") || [...text].length > maxChars) {
     throw invalid(`${label}은(는) ${maxChars.toLocaleString("en-US")}자 이하의 글이어야 합니다.`);
   }
-  if (required && value.trim() === "") throw invalid(`${label}이(가) 필요합니다.`);
-  return value;
+  if (required && text.trim() === "") throw invalid(`${label}이(가) 필요합니다.`);
+  return text;
 }
 
 export function parseDifficulty(value: unknown, label = "난이도"): ProblemDifficulty {
