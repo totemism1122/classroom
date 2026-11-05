@@ -5,6 +5,7 @@ import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { db } from "@/lib/db";
 import { HttpError } from "@/lib/errors";
+import { enqueueConvert } from "./convert-queue";
 import { sanitizeFileName } from "./serve";
 import { formatForExtension, sniffUpload, type ByteSource, type UploadKind } from "./sniff";
 import { commitTemp, newStorageKey, newTempPath, pathForKey, removePath } from "./storage";
@@ -50,6 +51,29 @@ async function withFileSource<T>(path: string, size: number, run: (source: ByteS
   }
 }
 
+/** 큐 등록을 기다리는 최대 시간. pg-boss 연결이 느려도 업로드 응답이 이만큼 이상 늦지 않게 한다. */
+const ENQUEUE_TIMEOUT_MS = 3_000;
+
+/**
+ * docx·xlsx는 행이 만들어진 뒤 변환 큐에 넣는다. 큐 등록이 실패하거나 시간(3초)을 넘겨도 업로드는 성공이다: 행이 이미 queued이고
+ * worker가 주기마다 queued인데 작업이 없는 blob을 다시 등록한다(worker/src/maintenance.ts).
+ */
+async function requestConversion(blobId: string): Promise<void> {
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    const pending = enqueueConvert(blobId);
+    pending.catch(() => undefined); // 시간 초과 뒤에 늦게 실패해도 처리되지 않은 거절이 되지 않게 한다
+    const timeout = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`${ENQUEUE_TIMEOUT_MS}ms 안에 등록하지 못했습니다`)), ENQUEUE_TIMEOUT_MS);
+    });
+    await Promise.race([pending, timeout]);
+  } catch (error) {
+    console.error("변환 큐 등록 실패(worker가 다시 등록한다)", blobId, error);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /** 이 업로드 경로가 받는 형식을 좁힌다(예: 문항 그림은 image만). 밖이면 본문을 읽기 전에 415. */
 export type UploadRestriction = { kinds: readonly UploadKind[]; message: string };
 
@@ -76,8 +100,9 @@ export async function storeUpload(teacherId: string, req: Request, rawName: stri
 
     const storageKey = newStorageKey();
     await commitTemp(tempPath, storageKey);
+    let blob;
     try {
-      const blob = await db.fileBlob.create({
+      blob = await db.fileBlob.create({
         data: {
           storageKey,
           originalName: name,
@@ -88,11 +113,12 @@ export async function storeUpload(teacherId: string, req: Request, rawName: stri
           createdByTeacherId: teacherId,
         },
       });
-      return { id: blob.id, name, kind: sniffed.format.kind, mime: blob.mime, size, status: sniffed.format.status };
     } catch (error) {
       await removePath(pathForKey(storageKey));
       throw error;
     }
+    if (blob.status === "queued") await requestConversion(blob.id);
+    return { id: blob.id, name, kind: sniffed.format.kind, mime: blob.mime, size, status: sniffed.format.status };
   } finally {
     await removePath(tempPath); // 확정됐으면 이미 없다
   }

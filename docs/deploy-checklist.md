@@ -90,3 +90,10 @@ CSP는 Caddy가 아니라 Next(`src/proxy.ts`, ADR 0019)가 내보내므로 두 
 6. 소요 시간과 막힌 곳을 운영 노트에 적는다. 새 서버로 옮기는 실제 장애 복구 목표는 DNS 변경 포함 1시간이다.
 
 복원에 실패하면: DB 복원은 한 트랜잭션이라 DB는 복원 전 상태로 남는다. 복호화 오류면 비밀키 파일과 백업 파일을 확인하고, `age -d -i 키 파일 > /dev/null` 로 따로 시험한다. 비밀키가 맞는데 열리지 않으면 같은 날짜의 다른 백업으로 시도한다.
+
+## 6. 문서 변환 worker 운영 (ADR 0018 3절)
+docx·xlsx는 worker가 LibreOffice로 pdf 변환본을 만든다. `file_blobs.status`가 queued(대기)·ready(완료)·failed(실패)다.
+- [ ] 배포 때: `docker compose exec worker sh -c 'echo $SESSION_SECRET$ANTHROPIC_API_KEY'`가 비어 있어야 한다(worker에는 `DATABASE_URL`·`FILES_DIR`·`TZ`만 준다). worker가 외부로 나가지 못하는지도 본다: `docker compose exec worker node -e "fetch('https://example.com').then(()=>console.log('열려 있음'),()=>console.log('막힘'))"`가 `막힘`이어야 한다(`worker_net`은 internal 네트워크).
+- **실패 처리**: 변환이 실패(failed)하면 학생에게는 원본 다운로드만 제공되고, 교사 화면에 실패가 표시된다. 재변환 경로는 없다. 교사가 파일을 다시 올린다.
+- **worker 장기 중단**: worker가 24시간 넘게 멈춰 있으면, 그동안 올라온 docx·xlsx 중 한 번도 변환을 시도하지 못한 파일도 worker가 다시 뜬 뒤 첫 정리(10분 안)에서 failed가 된다(기준이 `created_at`이다). 장기 중단 뒤에는 최근 올린 자료의 변환 상태를 교사에게 확인해 달라고 알리고, 필요하면 다시 올리게 한다.
+- 변환·정리 로그는 `docker compose logs worker`에 `[worker]`로 남는다. 변환 실패는 이유가 한 줄로, 정리는 지운 수가 10분 주기로(0이면 생략) 찍힌다.
