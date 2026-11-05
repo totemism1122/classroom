@@ -8,8 +8,9 @@
     "node": ">=24"
   },
   "scripts": {
+    "predev": "tsx scripts/copy-pdfjs-data.ts",
     "dev": "next dev",
-    "build": "prisma generate && next build",
+    "build": "prisma generate && tsx scripts/copy-pdfjs-data.ts && next build",
     "start": "next start",
     "lint": "eslint .",
     "typecheck": "tsc --noEmit",

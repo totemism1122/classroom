@@ -60,13 +60,16 @@ export function saveResume(storage: ResumeStorage | null, key: string, seconds: 
 }
 
 /**
- * 서버가 만든 임베드 주소에 이어볼 위치(초)를 더한다. 호스트·경로는 그대로 두고 시작 시각만 붙이므로 iframe이 열리는 곳은 달라지지 않는다.
- * 유튜브는 `start`(정수 초) 쿼리, Vimeo는 `#t=<초>s` 해시다. API로 옮기면(seekTo) 아직 시작하지 않은 영상이 저절로 재생되기 때문에 주소로 정한다.
+ * 서버가 만든 임베드 주소에 이어볼 위치(초)와 이 사이트의 origin을 더한다. 호스트·경로는 그대로 두고 쿼리·해시만 붙이므로 iframe이 열리는 곳은 달라지지 않는다.
+ * 유튜브는 `start`(정수 초)와 `origin`(재생 위치 메시지를 받을 창, IFrame 프로토콜이 요구한다) 쿼리, Vimeo는 `#t=<초>s` 해시다.
+ * 이동을 플레이어 명령(seekTo)으로 하지 않고 주소로 하는 이유: 명령은 아직 시작하지 않은 영상을 저절로 재생시킨다.
  */
-export function embedUrlAt(embedUrl: string, provider: "youtube" | "vimeo", seconds: number | null): string {
-  if (seconds === null) return embedUrl;
+export function embedUrlAt(embedUrl: string, provider: "youtube" | "vimeo", seconds: number | null, pageOrigin?: string): string {
+  if (seconds === null && pageOrigin === undefined) return embedUrl;
   const url = new URL(embedUrl);
-  if (provider === "youtube") url.searchParams.set("start", String(Math.floor(seconds)));
-  else url.hash = `t=${Math.floor(seconds)}s`;
+  if (provider === "youtube") {
+    if (seconds !== null) url.searchParams.set("start", String(Math.floor(seconds)));
+    if (pageOrigin !== undefined) url.searchParams.set("origin", pageOrigin);
+  } else if (seconds !== null) url.hash = `t=${Math.floor(seconds)}s`;
   return url.toString();
 }

@@ -140,26 +140,34 @@ describe("embedUrlAt: 서버가 만든 임베드 주소에 이어볼 위치만 �
     expect(vimeo).toBe("https://player.vimeo.com/video/123456789?h=abcdef1234&dnt=1");
   });
 
-  it("위치가 없으면 주소 그대로", () => {
+  it("위치도 origin도 없으면 주소 그대로", () => {
     expect(embedUrlAt(youtube, "youtube", null)).toBe(youtube);
     expect(embedUrlAt(vimeo, "vimeo", null)).toBe(vimeo);
   });
 
-  it("유튜브: start 쿼리(정수 초)를 더하고 호스트·rel=0·enablejsapi는 그대로", () => {
-    const url = new URL(embedUrlAt(youtube, "youtube", 83.7));
+  it("유튜브: start(정수 초)와 origin 쿼리를 더하고 호스트·rel=0·enablejsapi는 그대로", () => {
+    const url = new URL(embedUrlAt(youtube, "youtube", 83.7, "https://classroom.example"));
     expect(url.origin).toBe("https://www.youtube-nocookie.com");
     expect(url.pathname).toBe(`/embed/${YT}`);
     expect(url.searchParams.get("rel")).toBe("0");
     expect(url.searchParams.get("enablejsapi")).toBe("1");
     expect(url.searchParams.get("start")).toBe("83");
+    expect(url.searchParams.get("origin")).toBe("https://classroom.example");
   });
 
-  it("Vimeo: #t=<초>s 해시를 더하고 호스트·h·dnt는 그대로", () => {
-    const url = new URL(embedUrlAt(vimeo, "vimeo", 95));
+  it("유튜브: 이어볼 위치가 없어도 origin은 붙는다(위치 메시지를 받으려면 필요하다)", () => {
+    const url = new URL(embedUrlAt(youtube, "youtube", null, "https://classroom.example"));
+    expect(url.searchParams.has("start")).toBe(false);
+    expect(url.searchParams.get("origin")).toBe("https://classroom.example");
+  });
+
+  it("Vimeo: #t=<초>s 해시를 더하고 호스트·h·dnt는 그대로(origin은 쓰지 않는다)", () => {
+    const url = new URL(embedUrlAt(vimeo, "vimeo", 95, "https://classroom.example"));
     expect(url.origin).toBe("https://player.vimeo.com");
     expect(url.pathname).toBe("/video/123456789");
     expect(url.searchParams.get("h")).toBe("abcdef1234");
     expect(url.searchParams.get("dnt")).toBe("1");
+    expect(url.searchParams.has("origin")).toBe(false);
     expect(url.hash).toBe("#t=95s");
   });
 });

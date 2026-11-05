@@ -77,6 +77,7 @@ export async function runE2e(playwrightArgs: string[]): Promise<number> {
       harness.waitReady("db", db, async () => db.output().includes("E2E_DB_READY"), { timeoutMs: DB_READY_MS, intervalMs: 200 }),
       (async () => {
         await runToEnd(harness, "prisma generate", [nodeBin("prisma", "build", "index.js"), "generate"]);
+        await runToEnd(harness, "pdfjs 데이터 복사", ["--import", "tsx", "scripts/copy-pdfjs-data.ts"]); // pnpm build와 같은 순서(PDF.js cMap·표준 글꼴, public/pdfjs)
         await runToEnd(harness, "next build", [nodeBin("next", "dist", "bin", "next"), "build"]);
       })(),
     ]);

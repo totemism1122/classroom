@@ -2,7 +2,7 @@
 
 ARCHITECTURE.md 7절의 항목마다 그것을 확인하는 시험을 적고 판정한다. 검증 위치는 파일 경로와 시험 이름의 일부를 `::`로 이은 것이고, `tests/unit/security-checklist.test.ts`가 표의 항목이 7절과 같은 순서로 빠짐없이 있는지, 적힌 파일과 이름이 실제로 있는지 확인한다(7절을 고치면 이 표도 함께 고친다).
 
-판정: `통과`는 1단계 관문에서 검증을 마친 것, `[n]단계에서 검증`은 기능이 생기는 n단계 관문(docs/PLAN.md)에서 검증하는 것이다. `통과 / [n]단계에서 검증`은 1단계에 있는 부분은 통과했고 나머지가 뒤 단계에 있다는 뜻이다.
+판정: `통과`는 그 항목의 기능이 생긴 단계까지의 검증을 마친 것(대부분 1단계 관문에서, 22번 CSP처럼 뒤 단계 이슈가 더한 항목은 그 이슈의 시험으로), `[n]단계에서 검증`은 기능이 생기는 n단계 관문(docs/PLAN.md)에서 검증하는 것이다. `통과 / [n]단계에서 검증`은 지금 있는 부분은 통과했고 나머지가 뒤 단계에 있다는 뜻이다.
 
 요약: 통과 16개 · 일부 통과 2개 · 뒤 단계 4개 (전체 22개)
 
@@ -31,7 +31,7 @@ ARCHITECTURE.md 7절의 항목마다 그것을 확인하는 시험을 적고 판
 | 19 | 감사 로그 | 통과 | `tests/db/audit.test.ts::행위자·강좌·행위·대상·meta를 기록하고`<br>`tests/db/audit.test.ts::비밀 키가 들어간 meta는 거부하고`<br>`tests/db/student-login.test.ts::실패는 하나씩 남기지 않고, 잠금이 걸리는 순간 한 번만`<br>`tests/db/courses-api.test.ts::audit에는 번호와 개수만 있고 이름·코드는 없다` | 기록하는 쪽만 1단계다. 조회 API(`GET admin/audit`)와 교사 간 감사 기록 격리는 4단계(5번 항목, 3절). |
 | 20 | npm audit | 통과 | `.github/workflows/ci.yml::pnpm audit --prod --audit-level=high` | CI audit 잡 결과는 이 PR의 CI에서 확인한다. |
 | 21 | 개인정보 컬럼 최소 | 통과 | `tests/db/schema.test.ts::students 열은 허용 목록과 정확히 같다`<br>`tests/db/audit.test.ts::IP를 저장하는 열이 없다` |  |
-| 22 | CSP: 응답마다 헤더 1개, 요청마다 다른 nonce, 임베드 허용 목록(frame-src는 유튜브 nocookie·Vimeo·구글 문서 세 호스트뿐, ADR 0019) | 통과 | `tests/e2e/csp.spec.ts::CSP 헤더 1개, 모든 <script>에 같은 nonce, 요청마다 다른 nonce`<br>`tests/unit/csp.test.ts::요청마다 nonce가 다르다`<br>`tests/unit/csp.test.ts::frame-src 허용 목록은 정확히 세 호스트다`<br>`tests/e2e/student-materials.spec.ts::학생: 본문·pdf(canvas)` | 영상 임베드(유튜브 IFrame API·Vimeo SDK)가 strict-dynamic 아래에서 로드되고 위반이 0임은 위 student-materials 시험이 iPad·크롬북에서 확인한다(외부 호스트는 가짜 응답, 실제 재생은 실기기 관문 #57). 근거 ADR 0019 "열어 둔 것"과 #50 이력. |
+| 22 | CSP: 응답마다 헤더 1개, 요청마다 다른 nonce, 임베드 허용 목록(frame-src는 유튜브 nocookie·Vimeo·구글 문서 세 호스트뿐, ADR 0019) | 통과 | `tests/e2e/csp.spec.ts::CSP 헤더 1개, 모든 <script>에 같은 nonce, 요청마다 다른 nonce`<br>`tests/unit/csp.test.ts::요청마다 nonce가 다르다`<br>`tests/unit/csp.test.ts::frame-src 허용 목록은 정확히 세 호스트다`<br>`tests/e2e/student-materials.spec.ts::학생: 본문·pdf(canvas)` | 영상 임베드는 외부 SDK 스크립트 없이(iframe postMessage) 동작하고, 외부 스크립트 요청 0·위반 0임을 위 student-materials 시험이 iPad·크롬북에서 확인한다(외부 호스트는 가짜 문서, 실제 재생은 실기기 관문 #57). 근거 ADR 0019 "열어 둔 것"과 #50 이력. |
 
 ## 2. 교사 간 격리 대응표
 
