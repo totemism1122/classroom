@@ -78,9 +78,10 @@ test("교사가 pdf 업로드와 유튜브 링크로 글을 작성하면 목록�
   const after = await pageFetch(studentLogin.page, `/api/courses/${course.id}/materials`);
   expect((after.body as { materials: { id: string; title: string; fileCount: number }[] }).materials).toMatchObject([{ id: materialId, title: "1단원 학습지", fileCount: 2 }]);
   const detail = (await pageFetch(studentLogin.page, `/api/courses/${course.id}/materials/${materialId}`)).body as {
-    material: { bodyMd: string; files: { id: string; kind: string; link: { embedUrl: string } | null }[] };
+    material: { bodyHtml: string; files: { id: string; kind: string; link: { embedUrl: string } | null }[] };
   };
-  expect(detail.material.bodyMd).toContain("학습지를 풀어 오세요.");
+  expect(detail.material).not.toHaveProperty("bodyMd");
+  expect(detail.material.bodyHtml).toBe("<h2>안내</h2>\n<p>학습지를 풀어 오세요.</p>");
   expect(detail.material.files.map((f) => f.kind)).toEqual(["pdf", "video_link"]);
   expect(detail.material.files[1].link!.embedUrl).toBe("https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ?rel=0&enablejsapi=1");
   // 공개된 자료의 pdf는 학생이 받을 수 있다

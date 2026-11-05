@@ -18,6 +18,7 @@ import { enqueueConvert } from "@/modules/files/convert-queue";
 import { newStorageKey, pathForKey } from "@/modules/files/storage";
 import { GDOC_CHECK_RULE } from "@/modules/materials/gdoc-check";
 import { MAX_FILES_PER_MATERIAL } from "@/modules/materials/limits";
+import { MARKDOWN_LIMITS } from "@/modules/problems/render";
 import type { FileView, MaterialDetail, MaterialSummary, StudentMaterialDetail, StudentMaterialSummary } from "@/modules/materials/service";
 import { errorCode, json, routeCaller } from "./support/auth-http";
 import { makeCourse, makeSchoolYear, makeWorld, type World } from "./support/builders";
@@ -266,6 +267,28 @@ describe("자료 CRUD", () => {
     }
   });
 
+  it("본문이 문항과 같은 비용 상한을 넘으면 400이고 저장하지 않는다 (만들기·수정 모두, code는 문항과 같다)", async () => {
+    const m = await seedMaterial(world.courseA.id, { bodyMd: "원래 본문" });
+    const cases: [string, string][] = [
+      ["markdown_too_deep", `${"> ".repeat(MARKDOWN_LIMITS.maxDepth + 5)}깊다`],
+      ["markdown_table_too_large", "| a | b |\n| - | - |\n" + "| 1 | 2 |\n".repeat(MARKDOWN_LIMITS.maxTableCells)],
+      ["markdown_math_too_long", `$$${"x+".repeat(MARKDOWN_LIMITS.maxMathChars)}1$$`],
+      ["markdown_math_macro", "$\\def\\a{x}\\a$"],
+    ];
+    for (const [code, bodyMd] of cases) {
+      const created = await createReq(sA, world.courseA.id, { title: "x", bodyMd });
+      expect(created.status, code).toBe(400);
+      const error = (await json<{ error: { code: string; message: string } }>(created)).error;
+      expect(error.code).toBe(code);
+      expect(error.message).toMatch(/^본문: /);
+      expect((await patchReq(sA, world.courseA.id, m.id, { bodyMd })).status, code).toBe(400);
+    }
+    expect(await db.material.count()).toBe(1);
+    expect((await db.material.findUniqueOrThrow({ where: { id: m.id } })).bodyMd).toBe("원래 본문");
+    // 대조: 상한 안의 표·수식은 저장된다
+    expect((await patchReq(sA, world.courseA.id, m.id, { bodyMd: "| a | b |\n| - | - |\n| 1 | $x^2$ |" })).status).toBe(200);
+  });
+
   it("JSON이 아닌 본문은 415, 다른 사이트에서 온 요청은 403이다", async () => {
     expect((await createReq(sA, world.courseA.id, { title: "x" }, { type: "text/plain" })).status).toBe(415);
     expect((await createReq(sA, world.courseA.id, { title: "x" }, { origin: "https://evil.example" })).status).toBe(403);
@@ -389,8 +412,8 @@ describe("학생: 공개된 자료만", () => {
     const res = await studentDetail(stA, world.courseA.id, m.id);
     expect(res.status).toBe(200);
     const detail = (await json<{ material: StudentMaterialDetail }>(res)).material;
-    expect(detail).toMatchObject({ id: m.id, bodyMd: "안내 글", pinned: false });
-    expect(detail).not.toHaveProperty("published");
+    expect(detail).toMatchObject({ id: m.id, bodyHtml: "<p>안내 글</p>", pinned: false });
+    expect(Object.keys(detail).sort()).toEqual(["bodyHtml", "createdAt", "files", "id", "pinned", "title", "updatedAt"]); // 원문·공개 여부·복사 원본은 학생 응답에 없다
     expect(detail.files.map((f) => f.kind)).toEqual(["pdf", "gdoc_link", "video_link"]);
     expect(detail.files[0].blob).toMatchObject({ name: "수업.pdf", status: "none", preview: false });
     expect(detail.files[2].link).toEqual({
@@ -400,6 +423,37 @@ describe("학생: 공개된 자료만", () => {
       openUrl: YT_WATCH,
     });
     for (const file of detail.files) expect(file).not.toHaveProperty("linkPublic");
+  });
+
+  it("본문은 서버가 렌더·정화한 HTML만 준다: 원시 HTML·스크립트·모든 그림·위험한 링크는 없다 (교사의 한 건 조회는 원문 그대로)", async () => {
+    const source = [
+      "## 안내",
+      "**굵게** 수식 $x^2$",
+      "<script>alert(1)</script>",
+      `![blob](blob:${crypto.randomUUID()})`,
+      "![외부](https://evil.example/pixel.png)",
+      "![데이터](data:image/png;base64,AAAA)",
+      "[위험](javascript:alert(1)) [정상](https://example.com/a)",
+    ].join("\n\n");
+    const m = await seedMaterial(world.courseA.id, { published: true, bodyMd: source });
+    const { material: detail } = await json<{ material: StudentMaterialDetail }>(await studentDetail(stA, world.courseA.id, m.id));
+    expect(detail).not.toHaveProperty("bodyMd");
+    expect(detail.bodyHtml).toContain("<h2>안내</h2>");
+    expect(detail.bodyHtml).toContain("<strong>굵게</strong>");
+    expect(detail.bodyHtml).toContain('class="katex"');
+    expect(detail.bodyHtml).toContain('<a href="https://example.com/a" rel="noopener noreferrer" target="_blank">정상</a>');
+    expect(detail.bodyHtml).not.toMatch(/<script|<img|javascript:|evil\.example|data:image|blob:/i);
+    expect((await material(await detailReq(sA, world.courseA.id, m.id))).bodyMd).toBe(source);
+  });
+
+  it("저장 경로를 거치지 않아 비용 상한을 넘는 본문은 렌더하지 않고 원문을 이스케이프해 준다 (응답은 정상)", async () => {
+    const deep = `${"> ".repeat(MARKDOWN_LIMITS.maxDepth + 5)}<b>깊다</b>`;
+    const m = await seedMaterial(world.courseA.id, { published: true, bodyMd: deep });
+    const res = await studentDetail(stA, world.courseA.id, m.id);
+    expect(res.status).toBe(200);
+    const html = (await json<{ material: StudentMaterialDetail }>(res)).material.bodyHtml;
+    expect(html.startsWith("<pre><code>")).toBe(true);
+    expect(html).not.toMatch(/<b>|<blockquote/);
   });
 
   it("미공개 자료는 403이고 그 첨부 파일도 받을 수 없다 (공개로 바꾸면 둘 다 열린다)", async () => {

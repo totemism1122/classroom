@@ -9,6 +9,7 @@ import { sanitizeFileName } from "@/modules/files/serve";
 import { formatForExtension } from "@/modules/files/sniff";
 import { removeStored } from "@/modules/files/storage";
 import { storeUpload } from "@/modules/files/upload";
+import { assertValidMaterialBody, renderMaterialBody } from "./body";
 import { checkGdocPublic, takeGdocCheck, tooManyChecks } from "./gdoc-check";
 import { linkEmbed, parseLink, type LinkEmbed } from "./links";
 import { MAX_FILES_PER_MATERIAL } from "./limits";
@@ -125,6 +126,7 @@ export type MaterialInput = { title: string; bodyMd: string; pinned: boolean; pu
 
 export async function createMaterial(teacherId: string, courseId: string, input: MaterialInput): Promise<MaterialDetail> {
   assertWritable(await loadOwnCourse(teacherId, courseId));
+  assertValidMaterialBody(input.bodyMd);
   return db.$transaction(async (tx) => {
     const row = await tx.material.create({ data: { courseId, ...input }, select: DETAIL_SELECT });
     await record({ actorType: "teacher", actorId: teacherId, courseId, action: "material.create", target: row.id, meta: { pinned: row.pinned, published: row.published } }, tx);
@@ -134,6 +136,7 @@ export async function createMaterial(teacherId: string, courseId: string, input:
 
 export async function updateMaterial(teacherId: string, courseId: string, materialId: string, patch: Partial<MaterialInput>): Promise<MaterialDetail> {
   assertWritable(await loadOwnCourse(teacherId, courseId));
+  if (patch.bodyMd !== undefined) assertValidMaterialBody(patch.bodyMd);
   return db.$transaction(async (tx) => {
     const { count } = await tx.material.updateMany({ where: { id: materialId, courseId }, data: patch });
     if (count !== 1) throw notFound();
@@ -338,7 +341,19 @@ export async function reorderFiles(teacherId: string, courseId: string, material
 
 export type StudentFileView = Omit<FileView, "linkPublic">;
 export type StudentMaterialSummary = { id: string; title: string; pinned: boolean; createdAt: string; updatedAt: string; fileCount: number };
-export type StudentMaterialDetail = Omit<StudentMaterialSummary, "fileCount"> & { bodyMd: string; files: StudentFileView[] };
+/** 학생에게는 원문(bodyMd)이 아니라 서버가 렌더·정화한 HTML(bodyHtml)만 간다(ADR 0018 7절). 교사의 한 건 조회(MaterialDetail)는 편집을 위해 원문을 준다. */
+export type StudentMaterialDetail = Omit<StudentMaterialSummary, "fileCount"> & { bodyHtml: string; files: StudentFileView[] };
+
+// 학생용 select는 교사 쪽(DETAIL_SELECT)과 따로 둔다: 공개 여부·복사 원본·공개 검사 결과 같은 교사용 필드가 학생 응답으로 새지 않게 한다.
+const STUDENT_DETAIL_SELECT = {
+  id: true,
+  title: true,
+  pinned: true,
+  createdAt: true,
+  updatedAt: true,
+  bodyMd: true,
+  files: { select: FILE_SELECT, orderBy: FILE_ORDER },
+} satisfies Prisma.MaterialSelect;
 
 // 공개 검사 결과는 교사 화면용이다(학생 응답에 싣지 않는다).
 const toStudentFile = (file: FileView): StudentFileView => ({ id: file.id, kind: file.kind, title: file.title, sort: file.sort, blob: file.blob, link: file.link });
@@ -358,16 +373,15 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 /** 타 강좌·미공개·없는 id·형식 오류는 모두 같은 403이다(존재 여부를 알리지 않는다). */
 export async function getPublishedMaterial(courseId: string, materialId: string): Promise<StudentMaterialDetail> {
   if (!UUID.test(materialId)) throw forbidden();
-  const row = await db.material.findFirst({ where: { id: materialId, courseId, published: true }, select: DETAIL_SELECT });
+  const row = await db.material.findFirst({ where: { id: materialId, courseId, published: true }, select: STUDENT_DETAIL_SELECT });
   if (!row) throw forbidden();
-  const detail = toDetail(row);
   return {
-    id: detail.id,
-    title: detail.title,
-    pinned: detail.pinned,
-    createdAt: detail.createdAt,
-    updatedAt: detail.updatedAt,
-    bodyMd: detail.bodyMd,
-    files: detail.files.map(toStudentFile),
+    id: row.id,
+    title: row.title,
+    pinned: row.pinned,
+    createdAt: row.createdAt.toISOString(),
+    updatedAt: row.updatedAt.toISOString(),
+    bodyHtml: await renderMaterialBody(row.bodyMd),
+    files: row.files.map((file) => toStudentFile(toFileView(file))),
   };
 }
