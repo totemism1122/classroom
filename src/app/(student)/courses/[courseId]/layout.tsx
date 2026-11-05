@@ -7,7 +7,7 @@ export default async function CourseLayout({ children, params }: { children: Rea
   const nav: NavItem[] = [
     { key: "home", label: "강좌 홈", icon: "home", href: `/courses/${courseId}` },
     { key: "materials", label: "수업자료", icon: "materials" },
-    { key: "problems", label: "연습문제", icon: "problems" },
+    { key: "problems", label: "연습문제", icon: "problems", href: `/courses/${courseId}/problems`, prefix: true },
     { key: "portfolio", label: "포트폴리오", icon: "portfolio" },
     { key: "assessment", label: "수행평가", icon: "assessment" },
   ];
