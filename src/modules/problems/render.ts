@@ -130,7 +130,8 @@ function rehypeFinish() {
 }
 
 // KaTeX 옵션: trust false(\href·\includegraphics 등 위험 명령 거부), strict ignore, 오류는 던지지 않고 원문을 빨간 글씨로, 매크로 확장·크기 제한.
-const KATEX_OPTIONS = { throwOnError: false, strict: "ignore", trust: false, maxExpand: 1000, maxSize: 20 } as const;
+// maxExpand는 재귀 확장만 끊을 뿐 펼친 결과의 길이는 막지 못한다. 길이를 막는 것은 매크로 정의 금지(findViolation)와 수식 글자 수 상한이고, 이 값은 보조 장치다.
+const KATEX_OPTIONS = { throwOnError: false, strict: "ignore", trust: false, maxExpand: 100, maxSize: 20 } as const;
 
 function createProcessor(resolve: ImageResolver) {
   return unified()
@@ -161,10 +162,29 @@ export const MARKDOWN_LIMITS = {
 } as const;
 
 export type MarkdownViolation = {
-  code: "markdown_too_deep" | "markdown_table_too_large" | "markdown_math_too_long";
+  code: "markdown_too_deep" | "markdown_table_too_large" | "markdown_math_too_long" | "markdown_math_macro";
   /** 필드 이름 앞에 붙여 교사에게 보여 줄 안내 */
   message: string;
 };
+
+/**
+ * KaTeX가 매크로를 정의·재정의하는 명령. 정의가 있으면 2,000자 입력이 수십 MB 출력으로 펼쳐질 수 있어(글자 수 상한은 입력만 잰다) 수식에서는 쓸 수 없다.
+ * \csname은 `\csname def\endcsname`으로 \def를 만들 수 있어 함께 막는다. 이름이 @로 시작하는 명령은 KaTeX 내부 매크로(\@newcommand 등)라 모두 막는다.
+ */
+const MACRO_DEFINING_COMMANDS = new Set(["def", "gdef", "edef", "xdef", "let", "futurelet", "newcommand", "renewcommand", "providecommand", "global", "csname", "endcsname"]);
+
+// KaTeX의 낱말 나누기와 같은 규칙이다: %는 줄 끝까지 주석, 백슬래시 + [a-zA-Z@]+는 제어 낱말(가장 긴 글자열), 백슬래시 + 한 글자는 제어 기호(`\\` `\%` `\ ` …).
+// 그래서 주석 안의 \def, `\ def`(제어 공백 + 글자), `\\def`(줄바꿈 + 글자), `\%def`는 정의가 아니고 `\def%주석` `\def \a`처럼 낱말 사이에 끼운 것은 정의다.
+const TEX_TOKEN = /%[^\n]*\n?|\\[a-zA-Z@]+|\\[^]|[^\\%]+/gu;
+
+function definesMacro(math: string): boolean {
+  for (const [token] of math.matchAll(TEX_TOKEN)) {
+    if (token.length < 2 || token[0] !== "\\") continue;
+    const name = token.slice(1);
+    if (name.startsWith("@") || MACRO_DEFINING_COMMANDS.has(name)) return true;
+  }
+  return false;
+}
 
 const chars = (value: unknown) => (typeof value === "string" ? [...value].length : 0);
 
@@ -190,6 +210,7 @@ function findViolation(root: TreeNode): MarkdownViolation | null {
       }
     }
     if (node.type === "math" || node.type === "inlineMath" || (node.type === "code" && node.lang === "math")) {
+      if (typeof node.value === "string" && definesMacro(node.value)) return { code: "markdown_math_macro", message: "수식에서 매크로 정의는 쓸 수 없습니다." };
       mathChars += chars(node.value);
       if (mathChars > MARKDOWN_LIMITS.maxMathChars) {
         return { code: "markdown_math_too_long", message: `수식은 한 필드에 모두 ${MARKDOWN_LIMITS.maxMathChars.toLocaleString("en-US")}자 이하여야 합니다.` };

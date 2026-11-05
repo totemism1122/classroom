@@ -754,6 +754,8 @@ describe("렌더 비용 상한(#64 리뷰): 저장은 400으로 거부하고, �
     ["넓은 표", `|${"h|".repeat(maxTableColumns + 1)}\n|${"-|".repeat(maxTableColumns + 1)}\n`, "markdown_table_too_large"],
     ["펜스 수식", "```math\n" + "x".repeat(maxMathChars + 1) + "\n```", "markdown_math_too_long"],
     ["수식 합계", Array.from({ length: 4 }, () => `$${"x".repeat(900)}$`).join("\n\n"), "markdown_math_too_long"],
+    ["매크로 정의(짧은 입력이 긴 출력으로 펼쳐진다)", `$\\def\\a{${"x+".repeat(900)}}${"\\a".repeat(45)}$`, "markdown_math_macro"],
+    ["매크로 3단 중첩", "$\\def\\a{x+x}\\def\\b{\\a\\a\\a}\\def\\c{\\b\\b\\b}\\c\\c$", "markdown_math_macro"],
   ];
 
   it.each(heavy)("저장(추가·수정) 때 %s가 상한을 넘으면 400과 오류 코드·필드 이름이 있는 안내를 준다. 아무것도 저장되지 않는다", async (_label, md, code) => {
@@ -791,6 +793,13 @@ describe("렌더 비용 상한(#64 리뷰): 저장은 400으로 거부하고, �
     const teacher = await listAdminProblems(sA, courseA, unit.id);
     expect(teacher.status).toBe(200);
     expect(((await body(teacher)).problems as Json[])[1].bodyHtml).toContain('class="katex"');
+
+    // 매크로 정의가 든 글이 DB에 있어도 렌더가 펼치지 않고 빨리 원문으로 끝난다(저장 경로를 거치지 않은 데이터).
+    const macro = await makeProblem(unit.id, { sort: 3, bodyMd: heavy[4][1] });
+    const started = Date.now();
+    const again = await body(await studentProblems(stA, courseA, unit.id));
+    expect(Date.now() - started).toBeLessThan(2000);
+    expect(again.problems.find((p: Json) => p.id === macro.id).bodyHtml).toMatch(/^<pre><code>\$\\def/);
   });
 });
 

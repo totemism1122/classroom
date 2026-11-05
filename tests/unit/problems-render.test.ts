@@ -134,8 +134,8 @@ describe("KaTeX", () => {
     }
   });
 
-  it("매크로 확장 제한: 재귀 폭발 수식은 오류로 끝난다", async () => {
-    expect(await render("$\\def\\a{\\a\\a}\\a$")).toMatch(KATEX_ERROR);
+  it("재귀 폭발 매크로 정의는 정의 자체를 막아 원문으로 끝난다(\"수식의 매크로 정의는 쓸 수 없다\")", async () => {
+    expect(await render("$\\def\\a{\\a\\a}\\a$")).toMatch(/^<pre><code>/);
   });
 
   it(`수식 하나가 ${MATH_MAX_CHARS}자를 넘으면 수식으로 그리지 않고 원문을 코드로 보여 준다`, async () => {
@@ -313,5 +313,82 @@ describe("렌더 비용 상한: 넘으면 원문을 이스케이프해 보여 �
     expect(html).toMatch(/^<pre><code>/);
     expect(html).not.toContain("<b>");
     expect(html).toContain("&#x3C;b&#x3E;&#x26;&#x22;x&#x22;&#x3C;/b&#x3E;");
+  });
+});
+
+// 매크로 우회(#64 재리뷰): 수식 글자 수 상한은 입력 길이만 재므로, KaTeX 매크로 정의(\def 등)로 짧은 입력이 매우 긴 출력으로 펼쳐지는 것을 막지 못한다.
+// maxExpand는 펼치는 횟수만 셀 뿐 펼친 결과의 길이는 막지 못한다. 실제 재현은 2,000자 수식이 렌더 9.2초·출력 13MB·힙 1GB, 700자 3단 중첩이 힙 고갈이다.
+// 그래서 수식에서 매크로 정의 명령 자체를 막는다(저장 400, 렌더는 원문). 여기서는 같은 모양을 작게 줄여 동작으로 단언한다.
+describe("수식의 매크로 정의는 쓸 수 없다", () => {
+  const body = "x+".repeat(100);
+  const expandOnce = `\\def\\a{${body}}${"\\a".repeat(45)}`; // 입력 짧고 출력 45배
+  const nested = "\\def\\a{x+x+x+x+x+x+x+x+x+x}\\def\\b{\\a\\a\\a\\a\\a\\a\\a\\a\\a\\a}\\def\\c{\\b\\b\\b\\b\\b\\b\\b\\b\\b\\b}\\c\\c\\c";
+
+  const macroViolation = (md: string) => inspectMarkdown(md).violation?.code;
+
+  it("재현 벡터: 저장 검사가 markdown_math_macro로 막고, 렌더는 던지지 않고 원문을 빨리 돌려준다", async () => {
+    for (const math of [expandOnce, nested]) {
+      for (const md of [`$${math}$`, `$$\n${math}\n$$`, "```math\n" + math + "\n```"]) {
+        expect(macroViolation(md), md.slice(0, 40)).toBe("markdown_math_macro");
+        const started = Date.now();
+        const html = await render(md);
+        expect(html.startsWith("<pre><code>"), md.slice(0, 40)).toBe(true);
+        expect(html).not.toContain("katex");
+        expect(html.length).toBeLessThan(md.length * 6 + 100);
+        expect(Date.now() - started).toBeLessThan(500);
+      }
+    }
+    expect(inspectMarkdown(`$${expandOnce}$`).violation?.message).toBe("수식에서 매크로 정의는 쓸 수 없습니다.");
+  });
+
+  it.each([
+    ["\\def", "\\def\\a{x}\\a"],
+    ["\\gdef", "\\gdef\\a{x}\\a"],
+    ["\\edef", "\\edef\\a{x}\\a"],
+    ["\\xdef", "\\xdef\\a{x}\\a"],
+    ["\\let", "\\let\\a=x \\a"],
+    ["\\futurelet", "\\futurelet\\a x y"],
+    ["\\newcommand", "\\newcommand{\\a}{x}\\a"],
+    ["\\newcommand*", "\\newcommand*{\\a}{x}\\a"],
+    ["\\renewcommand", "\\renewcommand{\\a}{x}\\a"],
+    ["\\providecommand", "\\providecommand{\\a}{x}\\a"],
+    ["\\global", "\\global\\a"],
+    ["\\csname(\\def를 만든다)", "\\csname def\\endcsname\\a{x}\\a"],
+    ["\\@newcommand(내부 매크로)", "\\@newcommand{\\a}{x}\\a"],
+    ["공백·줄바꿈이 낀 정의", "\\def \\a{x}\n\\a"],
+    ["\\def 뒤 주석", "\\def%주석\n\\a{x}\\a"],
+    ["글 상자 안의 정의", "\\text{\\def\\a{x}\\a}"],
+    ["그룹 안의 정의", "{\\def\\a{x}\\a}"],
+    ["주석 줄 다음 줄의 정의", "x % 주석\n\\def\\a{x}"],
+  ])("%s는 거부한다", (_label, math) => {
+    for (const md of [`$${math}$`, `$$\n${math}\n$$`, "```math\n" + math + "\n```"]) expect(macroViolation(md), md).toBe("markdown_math_macro");
+  });
+
+  it("KaTeX가 다르게 읽는 모양은 막지 않는다: 주석 안의 \\def, \\ def(제어 공백), \\\\def(줄바꿈 뒤 글자), \\%def, 이름이 더 긴 명령, 수식 밖의 글", () => {
+    for (const math of ["x % \\def\\a{x}\n+y", "\\ def", "a\\\\def", "\\%def", "\\defined", "\\letter", "\\globally", "\\delta+\\det A+\\deg p+\\Delta", "\\newcommands"]) {
+      expect(macroViolation(`$${math}$`), math).toBeUndefined();
+    }
+    expect(macroViolation("글에서 \\def 같은 명령을 설명한다. `\\def` 코드도 괜찮다.")).toBeUndefined(); // 수식이 아니다
+  });
+
+  it("정상 수식 표본은 그대로 렌더된다(maxExpand를 낮춰도 깨지지 않는다)", async () => {
+    for (const md of [
+      "$\\frac{a}{b}+\\sqrt{x^2+1}+\\sum_{i=1}^{n} i = \\int_0^1 x\\,dx$",
+      "$\\begin{pmatrix} a & b \\\\ c & d \\end{pmatrix}$",
+      "$\\alpha \\le \\beta \\implies \\gamma \\ne \\delta \\ldots \\cdots$",
+      "$$\n\\begin{cases} x+y=1 \\\\ x-y=3 \\end{cases}\n$$",
+      "$\\binom{n}{k} = \\frac{n!}{k!(n-k)!} \\pmod{7}$",
+      "$" + Array.from({ length: 40 }, (_, i) => `a_{${i}}`).join("+") + "$",
+    ]) {
+      const html = await render(md);
+      expect(html, md).toContain('class="katex');
+      expect(html, md).not.toMatch(KATEX_ERROR);
+    }
+  });
+
+  it("내장 매크로(\\ldots 등)를 많이 쓰는 수식은 정상 렌더된다: maxExpand는 재귀 확장만 막고 나열은 막지 않는다", async () => {
+    const html = await render(`$${"\\ldots".repeat(300)}$`); // 1,800자
+    expect(html).toContain('class="katex"');
+    expect(html).not.toMatch(KATEX_ERROR);
   });
 });
