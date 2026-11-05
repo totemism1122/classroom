@@ -16,5 +16,5 @@ export const GET = apiRoute(async (_req: Request, { params }: Context) => {
 export const POST = apiRoute(async (req: Request, { params }: Context) => {
   const { teacherId } = await requireTeacher((await params).courseId);
   const input = parseMaterialCreate(await readAuthJson(req, { maxBytes: MATERIAL_BODY_MAX_BYTES }));
-  return jsonNoStore({ material: await createMaterial(teacherId, (await params).courseId, input) }, 201);
+  return jsonNoStore({ material: await createMaterial(teacherId, (await params).courseId, input, req.signal) }, 201);
 });

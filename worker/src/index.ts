@@ -1,4 +1,5 @@
 import { PgBoss } from "pg-boss";
+import { backfillRenders } from "@/modules/problems/render-backfill";
 import { CONVERT_TIMEOUT_MS } from "./convert-job";
 import { startWorker } from "./queue";
 import { sofficeConverter } from "./soffice";
@@ -31,6 +32,12 @@ async function main() {
   await boss.start();
   await startWorker(boss, { converter: sofficeConverter({ timeoutMs: CONVERT_TIMEOUT_MS }) });
   console.log("worker ready");
+
+  // 마크다운 렌더 결과 백필(ADR 0020 6절): 마이그레이션·렌더러 버전 변경 뒤 캐시가 없는 문항·자료를 채운다. 기다리지 않는다(변환 작업과 따로 돈다).
+  void backfillRenders().then(
+    (done) => console.log(`[worker] 렌더 백필: 문항 ${done.problems}·자료 ${done.materials}개, 실패 ${done.failed}`),
+    (err) => console.error("[worker] 렌더 백필 실패:", err instanceof Error ? err.message : err),
+  );
 }
 
 main().catch((err) => {

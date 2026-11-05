@@ -18,8 +18,18 @@ import { unified, type Processor } from "unified";
 
 export const MATERIAL_BODY_MAX_CHARS = 50_000;
 export const PROBLEM_FIELD_MAX_CHARS = 20_000;
+/**
+ * 시험 전용: 이 글을 받은 worker가 NODE_ENV가 "test"일 때만 끝나지 않게 막힌다(render-worker.ts). 시간 초과 시험은 입력의 비용(CI 머신의 속도)에 기대지 않고 이 글로 시간 초과를 만든다(ADR 0020 7절).
+ * 운영·개발 서버에서는 평범한 글자로 처리된다.
+ */
+export const TEST_BLOCK_SOURCE = "__RENDER_WORKER_TEST_BLOCK__";
 /** 수식 하나의 길이 상한(글자). 넘으면 수식으로 그리지 않고 원문을 코드로 보여 준다. */
 export const MATH_MAX_CHARS = 2_000;
+/**
+ * 렌더러 출력의 버전. 문항·자료 행에 저장해 둔 렌더 결과(body_html 등)는 행의 render_version이 이 값과 같을 때만 유효하다.
+ * 출력이 달라지는 변경(허용 목록·KaTeX 버전·옵션·그림 자리표시자 형식)은 이 값을 올리고 worker를 재시작해 백필(render-backfill.ts)을 돌린다. ADR 0020 4절.
+ */
+export const RENDER_VERSION = 1;
 
 const UUID_LOWER = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
 const BLOB_REF = new RegExp(`^blob:(${UUID_LOWER})$`);
@@ -27,6 +37,19 @@ const BLOB_REF = new RegExp(`^blob:(${UUID_LOWER})$`);
 /** `blob:<id>` 참조에서 id를 뽑는다. 스킴이 다르거나 id가 소문자 uuid가 아니면 null. */
 export function parseBlobRef(url: string): string | null {
   return BLOB_REF.exec(url)?.[1] ?? null;
+}
+
+// 렌더 결과를 저장해 두므로(ADR 0020) 그림 주소는 강좌·역할마다 다른 값을 HTML에 박을 수 없다. 저장하는 HTML에는 자리표시자를 쓰고 응답 때 주소로 치환한다.
+// 정화된 HTML에서 사용자 글의 `<`는 `&lt;`로, 속성 값의 `"`는 `&#x22;`로 나가므로 `<img src="/blob-ref/…"`는 이미지 변환기가 만든 요소에서만 나온다.
+const PLACEHOLDER_PREFIX = "/blob-ref/";
+const PLACEHOLDER_IMG = new RegExp(`<img src="${PLACEHOLDER_PREFIX}(${UUID_LOWER})"`, "g");
+
+/** 저장하는 HTML의 그림 자리표시자(src 값). 상대 경로라 sanitize를 통과한다. */
+export const imagePlaceholder = (blobId: string) => `${PLACEHOLDER_PREFIX}${blobId}`;
+
+/** 저장해 둔 HTML의 그림 자리표시자를 이 응답의 그림 주소로 바꾼다(문자열 한 번 훑기). */
+export function fillImageUrls(html: string, urlOf: (blobId: string) => string): string {
+  return html.replace(PLACEHOLDER_IMG, (_match, blobId: string) => `<img src="${urlOf(blobId)}"`);
 }
 
 /** `blob:<id>`의 id를 이 문항 화면에서 열 주소로 바꾼다. 허용하지 않는 그림(그 문항이 참조하지 않는 blob 등)이면 null → 이미지를 지운다. */
@@ -269,7 +292,7 @@ function leadingMarkers(source: string, start: number, end: number): number {
  * 한 번 훑는 선형 검사라 입력이 커도 싸다(상한을 넘는 즉시 멈춘다). 줄 끝은 `\n`·`\r\n`·`\r` 모두다: micromark가 `\r` 단독도 줄 끝으로 보므로 `\n`만 세면 `\r` 줄바꿈이 검사를 피한다.
  * 줄 하나의 표지가 깊이 상한을 넘는 것도 여기서 거른다(markdown_too_deep). 줄 사이에 걸친 깊이는 파싱 뒤 findViolation이 본다.
  */
-function precheckLines(source: string): MarkdownViolation | null {
+export function precheckLines(source: string): MarkdownViolation | null {
   let lines = 0;
   let markers = 0;
   let start = 0;
@@ -305,7 +328,7 @@ function parseMarkdown(source: string): TreeNode {
 const escapeHtml = (text: string) => text.replace(/[&<>"']/g, (c) => `&#x${c.charCodeAt(0).toString(16).toUpperCase()};`);
 
 /** 렌더하지 않고 원문을 그대로(이스케이프해서) 보여 주는 자리. 한 문항의 실패가 단원 전체의 실패가 되지 않게 한다. */
-const escapedSource = (source: string) => `<pre><code>${escapeHtml(source)}</code></pre>`;
+export const escapedSource = (source: string) => `<pre><code>${escapeHtml(source)}</code></pre>`;
 
 /**
  * 마크다운을 정화된 HTML 문자열로. 수식 오류·허용 밖 요소는 던지지 않고 원문 표시·제거로 처리한다.

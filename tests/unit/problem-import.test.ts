@@ -2,7 +2,8 @@ import ExcelJS from "exceljs";
 import { describe, expect, it } from "vitest";
 import { HttpError } from "@/lib/errors";
 import { PROBLEM_IMPORT_MAX_ROWS } from "@/modules/problems/import-limits";
-import { assignSorts, parseProblemLines, type RawCell, type RawProblemLine } from "@/modules/problems/import-parse";
+import { assignSorts, parseProblemLines as parseWith, type RawCell, type RawProblemLine } from "@/modules/problems/import-parse";
+import { inspectMarkdown } from "@/modules/problems/render";
 import { buildProblemTemplate, readProblemLines } from "@/modules/problems/import-xlsx";
 import { MARKDOWN_LIMITS, PROBLEM_FIELD_MAX_CHARS } from "@/modules/problems/render";
 
@@ -11,6 +12,8 @@ import { MARKDOWN_LIMITS, PROBLEM_FIELD_MAX_CHARS } from "@/modules/problems/ren
 const cell = (text: string, unsupported?: RawCell["unsupported"]): RawCell => (unsupported ? { text, unsupported } : { text });
 const row = (line: number, ...texts: string[]): RawProblemLine => ({ line, cells: texts.map((t) => cell(t)) });
 const HEADER = row(1, "난이도", "본문", "정답", "해설", "순서");
+// 파서의 규칙을 같은 스레드의 inspectMarkdown으로 시험한다(서비스는 worker 풀의 검사를 주입한다: tests/db/problems-import.test.ts, ADR 0020).
+const parseProblemLines = (lines: RawProblemLine[]) => parseWith(lines, inspectMarkdown);
 const parse = (...lines: RawProblemLine[]) => parseProblemLines([HEADER, ...lines]);
 const messages = (parsed: ReturnType<typeof parseProblemLines>) => parsed.issues.map((i) => `${i.line}:${i.message}`);
 
