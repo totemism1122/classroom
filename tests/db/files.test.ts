@@ -169,6 +169,7 @@ describe("업로드: 거부 (행도 파일도 남지 않는다)", () => {
     ["word-as.hwp"], // .doc 모양 OLE
     ["wrong-header.hwp"],
     ["ole-magic-only.hwp"],
+    ["loop-chain.hwp"], // 체인이 제자리를 도는 OLE(DoS 시도): 이벤트 루프를 막지 않고 415
     ["epub-as.hwpx"],
     ["odt-as.hwpx"],
   ])("확장자 위장·손상 %s는 415", async (name) => {

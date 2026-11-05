@@ -116,6 +116,41 @@ describe("oleStreamHead (OLE 해석은 깨진 입력에 안전하다)", () => {
     expect((await head(fixture("word-as.hwp"), "WordDocument"))?.toString("latin1")).toBe("not a hwp documen");
   });
 
+  it("루트 체인이 제자리를 돌고 스트림 위치가 5×10^8 섹터 뒤를 가리켜도 읽기 횟수·시간이 유한하다 (DoS 방지)", async () => {
+    // loop-chain.hwp: sample.hwp에서 루트 항목의 시작을 섹터 2로, FAT[2]를 2(자기 자신)로, FileHeader의 시작 미니 섹터를 0xFFFFFFF0으로 바꾼 3KB 파일.
+    // 상한이 없으면 체인 따라가기 루프가 5×10^8번 돈다(이벤트 루프가 멈춘다). 읽기 횟수 상한으로 실패를 결정적으로 드러낸다.
+    const bytes = fixture("loop-chain.hwp");
+    let reads = 0;
+    const source = {
+      size: bytes.length,
+      read: async (position: number, length: number) => {
+        if (++reads > 100) throw new Error("읽기 횟수 초과: 체인 따라가기에 상한이 없다");
+        return bytes.subarray(position, position + length);
+      },
+    };
+    const started = performance.now();
+    expect(await oleStreamHead(source, "FileHeader", 17)).toBeNull();
+    expect(performance.now() - started).toBeLessThan(1000);
+    expect(reads).toBeLessThan(100);
+    expect(await sniff("a.hwp", bytes)).toEqual({ ok: false, reason: "content" });
+  });
+
+  it("미니 스트림 크기를 크게 속여 위치 검사를 통과해도 체인 따라가기는 상한(4096걸음)에서 끝난다", async () => {
+    const forged = Buffer.from(fixture("loop-chain.hwp"));
+    forged.writeUInt32LE(0xffffff00, 1024 + 120); // 루트 항목 size를 4GB 가까이로
+    forged.writeUInt32LE(30000, 1024 + 128 + 116); // 위치 = 30000×64바이트 → 3750걸음(상한 안), 체인은 제자리를 돈다
+    let reads = 0;
+    const source = {
+      size: forged.length,
+      read: async (position: number, length: number) => {
+        reads++;
+        return forged.subarray(position, position + length);
+      },
+    };
+    expect(await oleStreamHead(source, "FileHeader", 17)).toBeNull();
+    expect(reads).toBeLessThan(5000);
+  });
+
   it("잘리거나 값이 깨졌으면 null이다 (예외·무한 반복 없음)", async () => {
     const good = fixture("sample.hwp");
     expect(await head(good.subarray(0, 100))).toBeNull(); // 헤더가 잘림
