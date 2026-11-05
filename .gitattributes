@@ -1,3 +1,7 @@
 *.sh text eol=lf
+# 문서·소스는 저장소에 항상 LF로 둔다(Windows의 autocrlf 환경에서 병합·스크립트 편집이 CRLF를 커밋하면 diff가 파일 전체로 잡힌다)
+*.md text eol=lf
+*.ts text eol=lf
+*.tsx text eol=lf
 # 업로드 시험용 고정 파일: 바이트가 그대로여야 하므로 줄바꿈 변환을 하지 않는다
 tests/fixtures/files/** -text

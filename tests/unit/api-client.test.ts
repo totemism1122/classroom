@@ -86,6 +86,19 @@ describe("getJson·patchJson·postEmpty·postBytes", () => {
     expect(fetchMock).toHaveBeenCalledWith("/x?mode=preview", expect.objectContaining({ method: "POST", headers: { "content-type": "application/octet-stream" }, body: bytes }));
   });
 
+  it("postBytes는 고른 파일(Blob)도 복사 없이 그대로 보낸다", async () => {
+    const fetchMock = stubFetch(Response.json({ file: {} }, { status: 201 }));
+    const file = new File([new Uint8Array([1, 2, 3])], "a.pdf");
+    expect(await postBytes("/x?name=a.pdf", file, "application/octet-stream")).toEqual({ ok: true, status: 201, data: { file: {} } });
+    expect(fetchMock).toHaveBeenCalledWith("/x?name=a.pdf", expect.objectContaining({ method: "POST", headers: { "content-type": "application/octet-stream" }, body: file }));
+  });
+
+  it("DELETE는 본문·Content-Type 없이 보낸다", async () => {
+    const fetchMock = stubFetch(Response.json({ ok: true }));
+    expect(await deleteRequest("/api/admin/courses/c1/materials/m1")).toEqual({ ok: true, status: 200, data: { ok: true } });
+    expect(fetchMock).toHaveBeenCalledWith("/api/admin/courses/c1/materials/m1", expect.objectContaining({ method: "DELETE", headers: undefined, body: undefined }));
+  });
+
   it("오류 응답은 실패 모양으로 돌려준다", async () => {
     stubFetch(Response.json({ error: { code: "read_only", message: "읽기 전용" } }, { status: 409 }));
     expect(await patchJson("/x", {})).toEqual({ ok: false, status: 409, code: "read_only", message: "읽기 전용", retryAfter: null });

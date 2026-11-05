@@ -80,13 +80,7 @@ test("파일 경로 밖의 /api 응답은 proxy의 고정 정책 하나를, 파�
   expect(unauthenticated.status()).toBe(401); // 무세션. 파일 경로는 proxy를 거치지 않으므로 errorResponse가 붙인 값이다
   expect(cspValues(unauthenticated.headersArray())).toEqual([API_CSP]);
 
-  // 라우트가 아직 없는 파일 경로(자료 첨부 업로드)는 proxy가 잡으므로 앱의 404 HTML에도 CSP가 하나 붙는다.
-  const id = "00000000-0000-4000-8000-000000000000";
-  for (const path of [`/api/admin/courses/${id}/materials/${id}/files`]) {
-    const missing = await page.request.get(path);
-    expect(missing.status(), path).toBe(404);
-    expect(cspValues(missing.headersArray()), path).toEqual([API_CSP]);
-  }
+  // 파일 경로는 모두 라우트가 있다(문항 그림·자료 첨부 포함). 각 경로의 CSP는 tests/e2e/admin-materials.spec.ts와 아래 문항 그림 시험이 본다.
 });
 
 // 이슈 #51: 문항 그림 업로드·교사 읽기·학생 읽기 경로도 proxy matcher에서 빠져 있다. 실제 proxy를 거쳐도 성공·오류 응답의 CSP가 각각 정확히 하나여야 한다.
