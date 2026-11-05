@@ -298,6 +298,12 @@ test("소단원 화면: 해설 공개 토글·문항 공개·순서 이동·삭�
   await page.getByRole("link", { name: "소단원 목록" }).click();
   await expect.poll(() => dialogs.filter((d) => d === "confirm").length).toBe(1);
   await expect(page).toHaveURL(new RegExp(`/units/${unitId}$`));
+  // 화면 안의 다른 링크(문항 수정·문항 추가·일괄 등록)도 같은 확인을 거친다
+  for (const [index, name] of ["하 1번 수정", "하 문항 추가", "xlsx로 일괄 등록"].entries()) {
+    await page.getByRole("link", { name }).click();
+    await expect.poll(() => dialogs.filter((d) => d === "confirm").length, name).toBe(index + 2);
+    await expect(page).toHaveURL(new RegExp(`/units/${unitId}$`));
+  }
   decline = false;
   await page.getByRole("button", { name: "저장" }).click();
   await expect(page.getByTestId("panel-message")).toHaveText("소단원을 저장했습니다.");
@@ -307,6 +313,42 @@ test("소단원 화면: 해설 공개 토글·문항 공개·순서 이동·삭�
   await page.getByRole("button", { name: "소단원 삭제" }).click();
   await page.getByRole("dialog").getByRole("button", { name: "삭제" }).click();
   await expect(page.getByTestId("panel-message")).toContainText("문항이 남아 있는 소단원은 지울 수 없습니다");
+});
+
+test("미리보기는 한 번에 한 요청만 보낸다(single-flight): 느린 응답 중에 입력이 바뀌어도 겹치지 않고, 끝나면 최신 글로 한 번 더 보낸다", async ({ page }) => {
+  const teacher = await createTeacherAccount("active");
+  const course = await createCourseFor(teacher.id, await ensureSchoolYear(YEAR));
+  const db = createTestDb();
+  let unitId: string;
+  try {
+    unitId = (await db.unit.create({ data: { courseId: course.id, chapter: "c", section: "1", title: "t", sort: 1 } })).id;
+  } finally {
+    await db.$disconnect();
+  }
+  let inflight = 0;
+  let maxInflight = 0;
+  const bodies: string[] = [];
+  await page.route("**/problems/preview", async (route) => {
+    inflight += 1;
+    maxInflight = Math.max(maxInflight, inflight);
+    bodies.push(route.request().postDataJSON().bodyMd);
+    await new Promise((resolve) => setTimeout(resolve, 1_500)); // 서버가 느린 상황
+    const response = await route.fetch(); // 서버 응답까지 기다린 뒤 돌려준다(그때까지 진행 중)
+    await route.fulfill({ response });
+    inflight -= 1;
+  });
+  await loginAsTeacher(page, teacher);
+  await page.goto(`/admin/courses/${course.id}/units/${unitId}/problems/new`);
+  const body = page.getByLabel("문항 본문", { exact: true });
+  await body.fill("$a$");
+  await expect.poll(() => bodies.length).toBe(1); // 첫 요청이 나가 응답을 기다리는 중
+  await body.fill("$a+b$");
+  await page.waitForTimeout(1_000); // 디바운스(400ms)보다 오래 기다려도 진행 중이라 새 요청은 없다
+  expect(bodies).toEqual(["$a$"]);
+  await body.fill("$a+b+c$");
+  await expect(page.getByTestId("preview-body")).toContainText("a+b+c"); // 첫 응답 뒤 최신 글로 한 번만 다시 보낸 결과
+  expect(bodies).toEqual(["$a$", "$a+b+c$"]);
+  expect(maxInflight).toBe(1);
 });
 
 test("다른 교사의 소단원·문항 화면은 403 화면이고, 내 강좌의 없는 소단원·문항 id는 404 화면이다", async ({ page }) => {

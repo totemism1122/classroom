@@ -20,7 +20,7 @@ import { db } from "@/lib/db";
 import { createSession } from "@/modules/auth/session";
 import { FILE_CSP } from "@/modules/files/serve";
 import { pathForKey } from "@/modules/files/storage";
-import { getProblem, listProblemSummaries } from "@/modules/problems/problems";
+import { getProblem, listProblemSummaries, previewProblem } from "@/modules/problems/problems";
 import { MARKDOWN_LIMITS } from "@/modules/problems/render";
 import { errorCode, json, routeCaller } from "./support/auth-http";
 import { makeWorld, type World } from "./support/builders";
@@ -773,6 +773,20 @@ describe("문항 미리보기: 저장 없이 서버 렌더러로 (#52)", () => {
     expect((await previewImage(sB, courseB, mine.blobId)).status).toBe(404); // 내 강좌 경로여도 남의 미첨부 업로드는 404
   });
 
+  it("교사당 동시에 1건: 처리 중에 온 같은 교사의 요청은 429(Retry-After), 다른 교사는 막지 않고, 끝나면(오류로 끝나도) 풀린다", async () => {
+    const md = { body: "$x^2$", answer: "", solution: "" };
+    const first = previewProblem(world.teacherA.id, courseA, md);
+    const second = previewProblem(world.teacherA.id, courseA, md);
+    const other = previewProblem(world.teacherB.id, courseB, md);
+    await expect(second).rejects.toMatchObject({ status: 429, code: "preview_busy", headers: { "Retry-After": "1" } });
+    expect((await first).bodyHtml).toContain("katex");
+    expect((await other).bodyHtml).toContain("katex");
+    expect((await previewProblem(world.teacherA.id, courseA, md)).bodyHtml).toContain("katex"); // 성공 뒤 풀렸다
+    await expect(previewProblem(world.teacherA.id, courseA, { ...md, body: "$\\def\\a{x}\\a$" })).rejects.toMatchObject({ status: 400 }); // 검사 오류로 끝나도
+    await expect(previewProblem(world.teacherA.id, courseB, md)).rejects.toMatchObject({ status: 403 }); // 남의 강좌로 끝나도
+    expect((await previewProblem(world.teacherA.id, courseA, md)).bodyHtml).toContain("katex");
+  });
+
   it("권한: 무세션 401, 학생·TOTP 전 단계 세션 403, 남의 강좌 403, 다른 사이트의 요청 403", async () => {
     const pending = (await createSession({ teacherId: world.teacherA.id, mfaPending: true })).token;
     expect((await preview(undefined, courseA, { bodyMd: "x" })).status).toBe(401);
@@ -796,6 +810,9 @@ describe("편집기 화면의 읽기: 문항 한 개와 목록 요약 (#52)", ()
     expect(list[0].excerpt).toBe(`${"가".repeat(80)}…`);
     expect(list[1].excerpt).toBe("첫째 $x^2$ [그림]"); // 마크다운 원문 그대로의 글자(HTML이 아니다)
     expect(JSON.stringify(list)).not.toContain("katex");
+    await makeProblem(unit.id, { difficulty: "high", sort: 1, bodyMd: `${"나".repeat(1_100)}![뒤](blob:${crypto.randomUUID()})` }); // 앞 1,000자만 본다
+    const tail = (await listProblemSummaries(world.teacherA.id, courseA, unit.id)).find((p) => p.difficulty === "high")!;
+    expect(tail.excerpt).toBe(`${"나".repeat(80)}…`);
   });
 
   it("남의 강좌는 403, 내 강좌의 남의 소단원·문항 id는 404", async () => {

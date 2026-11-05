@@ -23,6 +23,13 @@ describe("postJson", () => {
     );
   });
 
+  it("signal을 fetch에 넘기고, 끊긴 요청은 network 실패로 돌아온다", async () => {
+    const controller = new AbortController();
+    const fetchMock = stubFetch(new DOMException("aborted", "AbortError"));
+    expect(await postJson("/x", {}, controller.signal)).toEqual({ ok: false, status: 0, code: "network", message: null, retryAfter: null });
+    expect(fetchMock).toHaveBeenCalledWith("/x", expect.objectContaining({ signal: controller.signal }));
+  });
+
   it("204는 본문 없이 성공", async () => {
     stubFetch(new Response(null, { status: 204 }));
     expect(await postJson("/api/auth/logout")).toEqual({ ok: true, status: 204, data: null });

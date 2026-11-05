@@ -1,7 +1,6 @@
 "use client";
 
 import { ArrowDown, ArrowUp, FileSpreadsheet, Pencil, Plus, Trash2 } from "lucide-react";
-import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { deleteRequest, patchJson, putJson } from "@/lib/api-client";
@@ -30,6 +29,12 @@ export function UnitPanel({ course, unit: initialUnit, initialProblems }: Props)
   const [unit, setUnit] = useState(initialUnit);
   const [fields, setFields] = useState({ chapter: initialUnit.chapter, section: initialUnit.section, title: initialUnit.title });
   const [problems, setProblems] = useState(initialProblems);
+  const [seenProblems, setSeenProblems] = useState(initialProblems);
+  if (initialProblems !== seenProblems) {
+    // router.refresh()가 서버에서 새로 읽어 온 목록(순서 변경이 409였을 때)을 화면 상태에 반영한다
+    setSeenProblems(initialProblems);
+    setProblems(initialProblems);
+  }
   const [message, setMessage] = useState<PanelMessageValue>(null);
   const [busy, setBusy] = useState(false);
   const [pending, setPending] = useState<Pending>(null);
@@ -80,7 +85,10 @@ export function UnitPanel({ course, unit: initialUnit, initialProblems }: Props)
     setBusy(true);
     const result = await putJson(`${unitUrl}/problems/order`, { difficulty, ids: group.map((p) => p.id) });
     if (result.ok) setProblems(DIFFICULTIES.flatMap((d) => (d === difficulty ? group : problems.filter((p) => p.difficulty === d))));
-    else fail(result.message ?? "순서를 바꾸지 못했습니다. 다시 시도해 주세요."); // 409(그 사이 문항이 바뀜)의 안내가 새로고침을 알려 준다
+    else {
+      fail(result.message ?? "순서를 바꾸지 못했습니다. 다시 시도해 주세요.");
+      if (result.status === 409) router.refresh(); // 그 사이 문항이 바뀌었다: 목록을 다시 읽는다
+    }
     setBusy(false);
   };
 
@@ -174,10 +182,10 @@ export function UnitPanel({ course, unit: initialUnit, initialProblems }: Props)
           </fieldset>
           {!course.readOnly && (
             <p className="mt-4">
-              <Link href={`${pageUrl}/import`} className={BTN}>
+              <GuardedLink href={`${pageUrl}/import`} className={BTN}>
                 <FileSpreadsheet aria-hidden className="size-5" />
                 xlsx로 일괄 등록
-              </Link>
+              </GuardedLink>
             </p>
           )}
         </section>
@@ -193,10 +201,10 @@ export function UnitPanel({ course, unit: initialUnit, initialProblems }: Props)
                 {label} 문항 {group.length}개
               </h2>
               {course.readOnly ? null : (
-                <Link href={`${pageUrl}/problems/new?difficulty=${difficulty}`} aria-label={`${label} 문항 추가`} className={BTN_PRIMARY}>
+                <GuardedLink href={`${pageUrl}/problems/new?difficulty=${difficulty}`} aria-label={`${label} 문항 추가`} className={BTN_PRIMARY}>
                   <Plus aria-hidden className="size-5" />
                   {label} 문항 추가
-                </Link>
+                </GuardedLink>
               )}
             </div>
             <div className="mt-3 overflow-x-auto">
@@ -239,10 +247,10 @@ export function UnitPanel({ course, unit: initialUnit, initialProblems }: Props)
                         </td>
                         <td className={TD}>
                           <div className="flex flex-wrap gap-2">
-                            <Link href={`${pageUrl}/problems/${problem.id}`} aria-label={`${name} 수정`} className={BTN}>
+                            <GuardedLink href={`${pageUrl}/problems/${problem.id}`} aria-label={`${name} 수정`} className={BTN}>
                               <Pencil aria-hidden className="size-5" />
                               수정
-                            </Link>
+                            </GuardedLink>
                             <button type="button" disabled={locked || index === 0} onClick={() => void move(difficulty, index, -1)} className={BTN} aria-label={`${name} 위로`}>
                               <ArrowUp aria-hidden className="size-5" />
                               위로

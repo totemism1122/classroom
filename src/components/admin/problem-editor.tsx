@@ -68,6 +68,8 @@ export function ProblemEditor({ course, unit, problem, initialDifficulty }: Prop
   }));
   const [message, setMessage] = useState<PanelMessageValue>(null);
   const [busy, setBusy] = useState(false);
+  const [previewBusy, setPreviewBusy] = useState(false);
+  const previewAbort = useRef<AbortController | null>(null);
   const [uploading, setUploading] = useState(0);
   const textareas = useRef<Partial<Record<Field, HTMLTextAreaElement | null>>>({});
   const fileInputs = useRef<Partial<Record<Field, HTMLInputElement | null>>>({});
@@ -83,25 +85,29 @@ export function ProblemEditor({ course, unit, problem, initialDifficulty }: Prop
   const ok = (text: string) => setMessage({ kind: "ok", text });
   const fail = (text: string) => setMessage({ kind: "error", text });
 
-  // 미리보기: 입력이 멈춘 뒤 서버에 렌더를 요청한다. 글이 또 바뀌면 앞선 요청의 응답은 버린다(늦게 온 옛 결과가 새 결과를 덮지 않게).
+  // 미리보기: 입력이 멈춘 뒤 서버에 렌더를 요청한다. 한 번에 한 요청만 보낸다(single-flight): 진행 중이면 새 요청을 보내지 않고,
+  // 끝나면 그 사이 바뀐 최신 글로 다시 한 번만 보낸다(서버 렌더는 오래 걸릴 수 있어 버려질 요청까지 끝까지 렌더하게 하지 않는다, ADR 0018 이력 #52).
+  // 서버가 429(이미 처리 중, 예: 다른 탭)를 주면 오류로 보이지 않고 조금 뒤 같은 방식으로 다시 시도한다.
   useEffect(() => {
-    if (!hydrated || mdKey === shown.source) return;
-    let stale = false;
-    const [bodyMd, answerMd, solutionMd] = JSON.parse(mdKey) as string[];
+    if (!hydrated || previewBusy || mdKey === shown.source) return;
     const timer = setTimeout(async () => {
-      const result = await postJson<ProblemPreview>(`${courseApi}/problems/preview`, { bodyMd, answerMd, solutionMd });
-      if (stale) return;
+      const [bodyMd, answerMd, solutionMd] = JSON.parse(mdKey) as string[];
+      const controller = new AbortController();
+      previewAbort.current = controller;
+      setPreviewBusy(true);
+      const result = await postJson<ProblemPreview>(`${courseApi}/problems/preview`, { bodyMd, answerMd, solutionMd }, controller.signal);
+      if (controller.signal.aborted) return; // 화면을 떠났다
+      setPreviewBusy(false);
+      if (result.status === 429) return;
       setShown((current) =>
         result.ok
           ? { source: mdKey, html: result.data, error: null }
           : { source: mdKey, html: current.html, error: result.message ?? "미리보기를 불러오지 못했습니다. 잠시 뒤 다시 시도해 주세요." },
       );
     }, PREVIEW_DELAY_MS);
-    return () => {
-      stale = true;
-      clearTimeout(timer);
-    };
-  }, [hydrated, mdKey, shown.source, courseApi]);
+    return () => clearTimeout(timer);
+  }, [hydrated, previewBusy, mdKey, shown.source, courseApi]);
+  useEffect(() => () => previewAbort.current?.abort(), []); // 화면을 떠나면 진행 중인 요청을 끊는다
 
   const insertAtCaret = (field: Field, text: string) => {
     const el = textareas.current[field];

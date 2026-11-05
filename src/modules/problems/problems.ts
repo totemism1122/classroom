@@ -180,10 +180,12 @@ export async function getProblem(teacherId: string, courseId: string, unitId: st
 export type ProblemSummary = { id: string; difficulty: ProblemDifficulty; sort: number; published: boolean; excerpt: string };
 
 const EXCERPT_CHARS = 80;
+/** 정규식을 돌리기 전에 앞부분만 쓴다(20,000자 본문 수십 개에 정규식을 매번 돌리지 않는다) */
+const EXCERPT_SOURCE_CHARS = 1_000;
 
 /** 본문 앞부분을 한 줄 글로: 그림 문법은 "[그림]"으로, 줄바꿈·연속 공백은 공백 하나로 줄인다. 화면은 글자로만 보여 준다(HTML이 아니다). */
 function excerptOf(bodyMd: string): string {
-  const text = bodyMd.replace(/!\[[^\]]*\]\([^)]*\)/g, "[그림]").replace(/\s+/g, " ").trim();
+  const text = bodyMd.slice(0, EXCERPT_SOURCE_CHARS).replace(/!\[[^\]]*\]\([^)]*\)/g, "[그림]").replace(/\s+/g, " ").trim();
   const chars = [...text];
   return chars.length > EXCERPT_CHARS ? `${chars.slice(0, EXCERPT_CHARS).join("")}…` : text;
 }
@@ -199,6 +201,9 @@ export async function listProblemSummaries(teacherId: string, courseId: string, 
   return rows.map((row) => ({ id: row.id, difficulty: row.difficulty, sort: row.sort, published: row.published, excerpt: excerptOf(row.bodyMd) }));
 }
 
+/** 미리보기를 처리 중인 교사(프로세스 메모리: 앱은 한 프로세스다) */
+const previewing = new Set<string>();
+
 export type ProblemPreview = { bodyHtml: string; answerHtml: string; solutionHtml: string };
 
 /** 미리보기 그림 주소: 저장하지 않은 그림도 보이도록 문항이 아니라 blob 단위로 읽는다(ADR 0018 2절, 이력 #52). */
@@ -207,14 +212,22 @@ const previewImageUrl = (courseId: string, blobId: string) => `/api/admin/course
 /**
  * 저장하지 않고 렌더만 한다(편집기 미리보기). 저장과 같은 상한 검사(collectImageRefs)와 같은 그림 조건(assertReferenceable)을 거치므로
  * 저장이 400일 글은 미리보기도 400이다. DB는 읽기만 한다.
+ * 교사당 동시에 1건만 처리한다(넘으면 429): 인라인 강조가 많은 글은 렌더가 수 초 걸려 이벤트 루프를 막으므로, 앞 요청이 끝나기 전의 요청이 쌓여 증폭되지 않게 한다.
+ * 근본 해결(렌더를 시간 제한이 있는 worker_threads에서)은 #66이다(ADR 0018 이력 #52).
  */
 export async function previewProblem(teacherId: string, courseId: string, md: MarkdownFields): Promise<ProblemPreview> {
-  await loadOwnCourse(teacherId, courseId);
-  const images = collectImageRefs(md);
-  await assertReferenceable(db, teacherId, images);
-  const urlOf = (blobId: string) => previewImageUrl(courseId, blobId);
-  const [bodyHtml, answerHtml, solutionHtml] = await Promise.all(FIELDS.map((field) => renderMarkdown(md[field], resolverFor(images, field, urlOf))));
-  return { bodyHtml, answerHtml, solutionHtml };
+  if (previewing.has(teacherId)) throw new HttpError(429, "미리보기를 만드는 중입니다. 잠시 뒤 다시 시도해 주세요.", "preview_busy", { "Retry-After": "1" });
+  previewing.add(teacherId);
+  try {
+    await loadOwnCourse(teacherId, courseId);
+    const images = collectImageRefs(md);
+    await assertReferenceable(db, teacherId, images);
+    const urlOf = (blobId: string) => previewImageUrl(courseId, blobId);
+    const [bodyHtml, answerHtml, solutionHtml] = await Promise.all(FIELDS.map((field) => renderMarkdown(md[field], resolverFor(images, field, urlOf))));
+    return { bodyHtml, answerHtml, solutionHtml };
+  } finally {
+    previewing.delete(teacherId); // 성공·오류 어느 쪽이든 푼다
+  }
 }
 
 export type ProblemInput = { difficulty: ProblemDifficulty; bodyMd: string; answerMd: string; solutionMd: string; published: boolean };
