@@ -271,7 +271,9 @@ describe("자료 CRUD", () => {
     const m = await seedMaterial(world.courseA.id, { bodyMd: "원래 본문" });
     const cases: [string, string][] = [
       ["markdown_too_deep", `${"> ".repeat(MARKDOWN_LIMITS.maxDepth + 5)}깊다`],
-      ["markdown_table_too_large", "| a | b |\n| - | - |\n" + "| 1 | 2 |\n".repeat(MARKDOWN_LIMITS.maxTableCells)],
+      ["markdown_table_too_large", "| a | b |\n| - | - |\n" + "| 1 | 2 |\n".repeat(MARKDOWN_LIMITS.maxTableCells / 2 + 1)],
+      ["markdown_too_many_blocks", "> 인용 글\n\n".repeat(MARKDOWN_LIMITS.maxContainerLines + 1)],
+      ["markdown_too_many_blocks", "가\n".repeat(MARKDOWN_LIMITS.maxLines + 1)],
       ["markdown_math_too_long", `$$${"x+".repeat(MARKDOWN_LIMITS.maxMathChars)}1$$`],
       ["markdown_math_macro", "$\\def\\a{x}\\a$"],
     ];

@@ -306,6 +306,39 @@ describe("렌더 비용 상한: 넘으면 원문을 이스케이프해 보여 �
     expect((await render(formulas)).match(/class="katex"/g)).toHaveLength(30);
   });
 
+  // 컨테이너(인용·목록·표·펜스)가 많은 글은 remark-parse가 비선형으로 느려진다(5만 자 인용 5,500개가 2~7초). 줄 단위 사전 검사가 파서를 부르기 전에 거른다(#49).
+  it("(d) 컨테이너 줄·전체 줄 상한: 넘으면 파서를 부르지 않고 원문이 나오며(100ms 이하), 저장은 markdown_too_many_blocks다", async () => {
+    const { maxContainerLines, maxLines } = MARKDOWN_LIMITS;
+    for (const md of [
+      "> 인용문입니다.\n\n".repeat(5_500), // 지난 2~7초 입력
+      "> 인용\n\n".repeat(maxContainerLines + 1),
+      "- 항목\n".repeat(maxContainerLines + 1),
+      "1) 항목\n".repeat(maxContainerLines + 1),
+      "```\nx\n```\n".repeat(maxContainerLines / 2 + 1),
+      "| a |\n| - |\n\n".repeat(maxContainerLines + 1),
+      "가\n".repeat(maxLines + 1),
+    ]) {
+      const started = performance.now();
+      fallback(await render(md), md);
+      expect(performance.now() - started).toBeLessThan(100);
+      const inspected = inspectMarkdown(md);
+      expect(inspected.violation?.code).toBe("markdown_too_many_blocks");
+      expect(inspected.refs).toEqual([]);
+    }
+  });
+
+  it("(d') 컨테이너 줄·전체 줄 상한 바로 아래와 정상적인 문항(목록·표·수식·인용)은 그대로 렌더되고 저장된다", async () => {
+    const { maxContainerLines, maxLines } = MARKDOWN_LIMITS;
+    expect(inspectMarkdown("> 인용\n\n".repeat(maxContainerLines)).violation).toBeNull();
+    expect(inspectMarkdown("가\n".repeat(maxLines - 1) + "가").violation).toBeNull();
+    const problem = "다음 중 옳은 것은?\n\n1. $x^2$\n2. $x^3$\n3. $\\frac{1}{2}$\n\n| 값 | 결과 |\n| - | - |\n| 1 | 2 |\n\n> 힌트: 인수분해\n";
+    expect(inspectMarkdown(problem).violation).toBeNull();
+    const html = await render(problem);
+    expect(html).toContain("<ol>");
+    expect(html).toContain("<table>");
+    expect(html).toContain("<blockquote>");
+  });
+
   it("렌더 중에 어떤 오류가 나도 던지지 않고 원문을 이스케이프해 보여 준다", async () => {
     const html = await renderMarkdown('![a](blob:0f8fad5b-d9cb-469f-a165-70867728950e) <b>&"x"</b>', () => {
       throw new Error("boom");

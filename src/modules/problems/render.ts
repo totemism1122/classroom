@@ -159,10 +159,16 @@ export const MARKDOWN_LIMITS = {
   maxTableCells: 2_000,
   /** 필드 안 모든 수식(인라인·디스플레이·```math 펜스)의 글자 수 합 */
   maxMathChars: 3_000,
+  // 아래 둘은 **파서를 부르기 전에** 줄 단위로 센다(precheckLines). remark-parse(micromark)는 인용·목록 같은 컨테이너가 수천 개면 비선형으로 느려져
+  // (5만 자의 인용 5,500개가 2~7초) 파싱한 뒤에 세면 이미 늦다. 값은 측정해 정했다(ADR 0018 이력 #49): 상한 직전의 최악 입력이 렌더 0.5초 안이고, 정상적인 수업 자료·문항은 한참 아래다.
+  /** 전체 줄 수 */
+  maxLines: 2_000,
+  /** 블록 컨테이너를 여는 줄 수: 인용(`>`), 목록 표지(`-` `*` `+` `1.` `1)`), 코드 펜스, 표 구분선 */
+  maxContainerLines: 300,
 } as const;
 
 export type MarkdownViolation = {
-  code: "markdown_too_deep" | "markdown_table_too_large" | "markdown_math_too_long" | "markdown_math_macro";
+  code: "markdown_too_deep" | "markdown_table_too_large" | "markdown_math_too_long" | "markdown_math_macro" | "markdown_too_many_blocks";
   /** 필드 이름 앞에 붙여 교사에게 보여 줄 안내 */
   message: string;
 };
@@ -221,6 +227,48 @@ function findViolation(root: TreeNode): MarkdownViolation | null {
   return null;
 }
 
+const TABLE_DELIMITER = /^\|?[ \t]*:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)*\|?[ \t]*\r?$/;
+
+/** 이 줄이 블록 컨테이너(인용·목록 항목·코드 펜스·표 구분선)를 여는 줄인가. 앞 공백은 건너뛰고, 앞 들여쓰기가 코드 블록인지는 따지지 않는다(넉넉히 센다). */
+function opensContainer(line: string): boolean {
+  let i = 0;
+  while (line[i] === " " || line[i] === "\t") i++;
+  const first = line[i];
+  if (first === ">") return true;
+  const after = line[i + 1];
+  const endsMarker = (index: number) => line[index] === undefined || line[index] === " " || line[index] === "\t" || line[index] === "\r";
+  if ((first === "-" || first === "*" || first === "+") && endsMarker(i + 1)) return true;
+  if (first !== undefined && first >= "0" && first <= "9") {
+    let j = i;
+    while (line[j] !== undefined && line[j] >= "0" && line[j] <= "9" && j - i < 9) j++;
+    if ((line[j] === "." || line[j] === ")") && endsMarker(j + 1)) return true;
+  }
+  if ((first === "`" || first === "~") && after === first && line[i + 2] === first) return true;
+  return line.includes("|") && TABLE_DELIMITER.test(line.slice(i));
+}
+
+/**
+ * 파서를 부르기 전의 줄 단위 사전 검사: 전체 줄 수와 컨테이너를 여는 줄 수의 상한. 넘으면 위반을 돌려주고 호출한 쪽은 파서를 부르지 않는다.
+ * 한 번 훑는 선형 검사라 입력이 커도 싸다(상한을 넘는 즉시 멈춘다). 한 줄에 `>`가 여럿이거나 중첩이 깊은 것은 줄 하나로 세고, 깊이는 파싱 뒤 findViolation이 본다.
+ */
+function precheckLines(source: string): MarkdownViolation | null {
+  let lines = 0;
+  let containers = 0;
+  let start = 0;
+  while (start <= source.length) {
+    let end = source.indexOf("\n", start);
+    if (end < 0) end = source.length;
+    if (++lines > MARKDOWN_LIMITS.maxLines) {
+      return { code: "markdown_too_many_blocks", message: `글이 ${MARKDOWN_LIMITS.maxLines.toLocaleString("en-US")}줄을 넘습니다. 줄 수를 줄이거나 나누어 주세요.` };
+    }
+    if (opensContainer(source.slice(start, end)) && ++containers > MARKDOWN_LIMITS.maxContainerLines) {
+      return { code: "markdown_too_many_blocks", message: `인용·목록·표·코드 블록이 ${MARKDOWN_LIMITS.maxContainerLines.toLocaleString("en-US")}개를 넘습니다. 줄여 주세요.` };
+    }
+    start = end + 1;
+  }
+  return null;
+}
+
 function parseMarkdown(source: string): TreeNode {
   return unified().use(remarkParse).use(remarkProblemSyntax).use(remarkMath).parse(source) as unknown as TreeNode;
 }
@@ -235,6 +283,7 @@ const escapedSource = (source: string) => `<pre><code>${escapeHtml(source)}</cod
  * 비용 상한을 넘거나 렌더 중에 오류가 나면 던지지 않고 원문을 이스케이프해 돌려준다(오류는 서버 로그에만 남긴다).
  */
 export async function renderMarkdown(source: string, resolve: ImageResolver): Promise<string> {
+  if (precheckLines(source)) return escapedSource(source); // 파서를 부르기 전에 거른다
   try {
     const processor = createProcessor(resolve);
     const tree = processor.parse(source) as unknown as TreeNode;
@@ -252,6 +301,8 @@ export async function renderMarkdown(source: string, resolve: ImageResolver): Pr
  * 쓰이지 않은 정의·링크 전용 정의·같은 이름의 두 번째 정의(첫 정의가 이긴다)는 참조가 아니다.
  */
 export function inspectMarkdown(source: string): { violation: MarkdownViolation; refs: [] } | { violation: null; refs: string[] } {
+  const tooBig = precheckLines(source); // 파서를 부르기 전에 거른다
+  if (tooBig) return { violation: tooBig, refs: [] };
   let tree: TreeNode;
   try {
     tree = parseMarkdown(source);

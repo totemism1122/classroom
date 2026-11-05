@@ -131,8 +131,8 @@ describe("renderMaterialBody: 상한을 넘는 본문(저장 경로를 거치지
 });
 
 // 렌더 비용 고정: 본문 최대 길이(5만 자)에서 서버가 한 요청에 쓰는 시간. 한도는 느린 CI에서도 안 깨지게 넉넉히 잡되, 상한 없는 입력이 몇 초씩 걸리는 일을 막는다.
-// 컨테이너가 많은 최악 입력은 부하에 따라 2~7초 걸려 vitest 기본 시험 제한(5초)보다 길 수 있으므로 이 묶음만 제한을 늘린다.
-describe("렌더 비용: 5만 자 본문", { timeout: 40_000 }, () => {
+// 컨테이너(인용·목록·표·펜스) 수와 줄 수는 파서를 부르기 전에 센다(problems/render.ts의 precheckLines): 컨테이너가 수천 개인 글은 remark-parse가 비선형으로 느려져 2~7초 걸렸다.
+describe("렌더 비용: 5만 자 본문", () => {
   const BUDGET_MS = 4_000;
   const timed = async (body: string) => {
     const started = performance.now();
@@ -151,23 +151,65 @@ describe("렌더 비용: 5만 자 본문", { timeout: 40_000 }, () => {
     expect(ms).toBeLessThan(BUDGET_MS);
   });
 
-  // 컨테이너(인용·목록)가 수천 개인 글은 remark-parse(micromark)가 컨테이너 수에 비선형으로 느려진다: 인용 2,500개가 개발 PC에서 2~3초(문단·제목만이면 0.2~0.5초).
-  // 렌더러의 상한(깊이·표·수식)은 컨테이너 개수를 세지 않으므로 이 값이 5만 자 본문의 실제 최악이다. 한도는 부하가 있는 CI에서도 안 깨지게 넉넉히 잡는다.
-  it("컨테이너가 가장 많은 5만 자(인용 2,500개): 개발 PC 2~3초, 한도 15초", async () => {
-    const body = exactly("> 인용문입니다.\n\n".repeat(MATERIAL_BODY_MAX_CHARS));
+  it("정상적인 수업 자료(제목·목록·인용·번호 목록이 섞인 글, 컨테이너 줄 150개)는 상한에 걸리지 않고 렌더된다", async () => {
+    const block = "## 제목\n\n- 항목 하나\n- 항목 둘\n  - 중첩 항목\n\n> 인용문입니다.\n\n1. 순서 하나\n2. 순서 둘\n\n" + "설명하는 글이 이어집니다. ".repeat(20) + "\n\n";
+    const body = block.repeat(25); // 컨테이너 줄 150개, 줄 약 300개
     expect(violationOf(body)).toBeNull();
     const { html, ms } = await timed(body);
     expect(html).toContain("<blockquote>");
-    expect(ms).toBeLessThan(15_000);
+    expect(ms).toBeLessThan(BUDGET_MS);
   });
 
-  it("제목·목록·인용·번호 목록이 섞인 5만 자", async () => {
-    const block = "## 제목\n\n- 항목 하나\n- 항목 둘\n  - 중첩 항목\n\n> 인용문입니다.\n\n1. 순서 하나\n2. 순서 둘\n\n";
-    const body = exactly(block.repeat(Math.ceil(MATERIAL_BODY_MAX_CHARS / block.length)));
-    expect(violationOf(body)).toBeNull();
-    const { html, ms } = await timed(body);
-    expect(html).toContain("<blockquote>");
-    expect(ms).toBeLessThan(10_000);
+  // 상한 직전의 최악 입력: 컨테이너 줄을 상한까지 채우고 남은 줄은 마지막 컨테이너에 이어지는 줄(가장 비싼 모양)로 채운다. 개발 PC에서 0.2~0.6초.
+  describe("상한 직전의 최악 입력은 1초 안에 렌더된다", () => {
+    const C = MARKDOWN_LIMITS.maxContainerLines;
+    const lazy = (rest: number) => "채우는 글입니다 채우는 글입니다.\n".repeat(Math.max(0, rest));
+    const shapes: Record<string, string> = {
+      "인용 줄 사이에 빈 줄": "> 인용 글\n\n".repeat(C),
+      "붙어 있는 인용 줄": "> 인용 글\n".repeat(C),
+      "인용 안의 목록": "> - 항목 글\n\n".repeat(C),
+      "한 줄에 인용 표지 30개": `${"> ".repeat(30)}x\n`.repeat(C),
+      "들여쓴 중첩 목록": Array.from({ length: C }, (_, i) => `${"  ".repeat(i % 8)}- 항목 ${i}`).join("\n") + "\n",
+      "번호 목록": "1. 항목\n\n".repeat(C),
+      "표 구분선": "| a | b |\n| - | - |\n| 1 | 2 |\n\n".repeat(C),
+    };
+    it.each(Object.entries(shapes))("%s", async (_name, head) => {
+      const used = head.split("\n").length;
+      const body = (head + lazy(MARKDOWN_LIMITS.maxLines - used - 1)).slice(0, MATERIAL_BODY_MAX_CHARS); // 줄은 상한까지 채우고 글자 수 상한에서 자른다
+      expect(body.split("\n").length).toBeLessThanOrEqual(MARKDOWN_LIMITS.maxLines);
+      expect(violationOf(body), "상한 안의 입력이어야 한다").toBeNull();
+      const { ms } = await timed(body);
+      expect(ms).toBeLessThan(1_000);
+    });
+  });
+
+  describe("상한을 넘는 입력은 파서를 부르지 않고 빨리 끝난다 (렌더 100ms 이하, 저장은 400 markdown_too_many_blocks)", () => {
+    const over: Record<string, string> = {
+      "컨테이너 줄 상한 초과(인용)": "> 인용 글\n\n".repeat(MARKDOWN_LIMITS.maxContainerLines + 1),
+      "컨테이너 줄 상한 초과(목록)": "- 항목\n".repeat(MARKDOWN_LIMITS.maxContainerLines + 1),
+      "컨테이너 줄 상한 초과(번호 목록 1))": "1) 항목\n".repeat(MARKDOWN_LIMITS.maxContainerLines + 1),
+      "컨테이너 줄 상한 초과(코드 펜스)": "```\nx\n```\n".repeat(MARKDOWN_LIMITS.maxContainerLines / 2 + 1),
+      "컨테이너 줄 상한 초과(표 구분선)": "| a |\n| - |\n\n".repeat(MARKDOWN_LIMITS.maxContainerLines + 1),
+      "앞 공백과 인용 접두가 붙은 목록": "  > - 항목\n".repeat(MARKDOWN_LIMITS.maxContainerLines + 1),
+      "줄 수 상한 초과": "가\n".repeat(MARKDOWN_LIMITS.maxLines + 1),
+      "5만 자 인용 5,500개(지난 2~7초 입력)": "> 인용문입니다.\n\n".repeat(MATERIAL_BODY_MAX_CHARS).slice(0, MATERIAL_BODY_MAX_CHARS),
+    };
+    it.each(Object.entries(over))("%s", async (_name, body) => {
+      expect(violationOf(body)?.code).toBe("markdown_too_many_blocks");
+      const { html, ms } = await timed(body);
+      expect(html.startsWith("<pre><code>")).toBe(true);
+      expect(ms).toBeLessThan(100);
+    });
+
+    it("상한 바로 아래(컨테이너 줄 300개·줄 2,000개)는 통과한다", () => {
+      expect(violationOf("> 인용 글\n\n".repeat(MARKDOWN_LIMITS.maxContainerLines))).toBeNull();
+      expect(violationOf("가\n".repeat(MARKDOWN_LIMITS.maxLines - 1) + "가")).toBeNull();
+    });
+
+    it("표지가 아닌 줄(문장 속 하이픈·숫자·별표 강조·수평선)은 컨테이너 줄로 세지 않는다", () => {
+      const body = ["가-나 다 - 라", "2020년 3월 1일", "*강조* 글", "***", "---", "1.5배 빠르다", "-하이픈으로 시작"].join("\n").concat("\n").repeat(MARKDOWN_LIMITS.maxContainerLines - 50); // 줄 1,750개(컨테이너 줄 상한 300개보다 훨씬 많은 표지 같은 줄)
+      expect(violationOf(body)).toBeNull();
+    });
   });
 
   it("상한 안에서 가장 비싼 글: 표 칸 2,000개 + 수식 3,000자 + 중첩 32단계 + 5만 자 채움", async () => {
@@ -187,7 +229,7 @@ describe("렌더 비용: 5만 자 본문", { timeout: 40_000 }, () => {
   });
 
   it("상한을 넘는 글은 렌더 전에 걸러져 빠르게 원문 표시로 끝난다", async () => {
-    const body = exactly("| a | b |\n| - | - |\n" + "| 1 | 2 |\n".repeat(MATERIAL_BODY_MAX_CHARS));
+    const body = "| a | b |\n| - | - |\n" + "| 1 | 2 |\n".repeat(MARKDOWN_LIMITS.maxTableCells / 2 + 1); // 칸 2,002개, 줄 약 1,000개(줄 상한 안)
     expect(violationOf(body)?.code).toBe("markdown_table_too_large");
     const { html, ms } = await timed(body);
     expect(html.startsWith("<pre><code>")).toBe(true);
