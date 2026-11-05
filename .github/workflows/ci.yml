@@ -15,6 +15,7 @@ concurrency:
 jobs:
   check:
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -24,12 +25,62 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       # 백업·복구 통합 테스트(tests/db/backup-restore.test.ts)가 쓰는 도구. 없으면 그 테스트가 CI에서 실패한다.
-      # libreoffice-writer·calc: 실제 변환 시험(tests/unit/worker-soffice.test.ts)이 쓴다(worker 이미지와 같은 패키지). 없으면 그 시험만 건너뛴다.
-      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends age postgresql-client-16 libreoffice-writer libreoffice-calc
+      # LibreOffice는 여기서 설치하지 않는다(108MB를 느린 미러에서 받다가 멈춘 적이 있다, #68). 실제 변환 시험은 soffice 잡이 한다.
+      - name: apt 도구 설치(age, postgresql-client-16)
+        timeout-minutes: 5
+        run: |
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 update
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 install -y --no-install-recommends age postgresql-client-16
       - run: pnpm lint
       - run: pnpm typecheck
       - run: pnpm test
       - run: pnpm build
+
+  # 실제 LibreOffice 변환 시험(tests/unit/worker-soffice.test.ts의 skipIf 묶음)만 돌린다(ADR 0018 3절).
+  # check 잡에는 soffice가 없어 그 시험이 건너뛰어지므로, 변환이 실제로 도는지는 이 잡이 보증한다.
+  soffice:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      # worker 이미지와 같은 패키지. 목록을 바꾸면 캐시 키가 바뀐다.
+      SOFFICE_PACKAGES: libreoffice-writer libreoffice-calc
+      SOFFICE_DEB_DIR: /home/runner/soffice-debs
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: deb 캐시 키 계산
+        id: debkey
+        run: echo "key=soffice-debs-v1-$RUNNER_OS-$(echo "$SOFFICE_PACKAGES" | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
+      - name: deb 캐시 복원
+        id: debcache
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.SOFFICE_DEB_DIR }}
+          key: ${{ steps.debkey.outputs.key }}
+      # 캐시가 맞으면 미러에 가지 않는다(apt-get update도 하지 않는다). 맞지 않을 때만 받아서 캐시 디렉터리에 둔다.
+      - name: LibreOffice deb 내려받기(캐시 미적중일 때만)
+        if: steps.debcache.outputs.cache-hit != 'true'
+        timeout-minutes: 15
+        run: |
+          mkdir -p "$SOFFICE_DEB_DIR"
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 update
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Dir::Cache::archives="$SOFFICE_DEB_DIR" -o APT::Sandbox::User=root install --download-only -y --no-install-recommends $SOFFICE_PACKAGES
+          sudo rm -rf "$SOFFICE_DEB_DIR/partial" "$SOFFICE_DEB_DIR/lock"
+      - name: LibreOffice 설치(캐시된 deb에서)
+        timeout-minutes: 5
+        run: |
+          ls "$SOFFICE_DEB_DIR"/*.deb | wc -l
+          sudo dpkg -i "$SOFFICE_DEB_DIR"/*.deb
+          soffice --version
+      # REQUIRE_SOFFICE=1: soffice가 없으면 시험이 건너뛰어지지 않고 실패한다(설치·캐시가 조용히 깨져도 초록불이 뜨지 않는다).
+      - run: pnpm test tests/unit/worker-soffice.test.ts
+        env:
+          REQUIRE_SOFFICE: "1"
 
   e2e:
     runs-on: ubuntu-24.04
