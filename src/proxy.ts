@@ -26,12 +26,16 @@ export function proxy(request: NextRequest) {
   return response;
 }
 
-// 빌드가 만든 정적 파일(청크·이미지 최적화)과 업로드 경로만 뺀다. API·favicon·미리 가져오기(next-router-prefetch) 요청도 거친다:
+// 빌드가 만든 정적 파일(청크·이미지 최적화)과 파일 경로(업로드·읽기)만 뺀다. 그 밖의 API·favicon·미리 가져오기(next-router-prefetch) 요청도 거친다:
 // 없는 경로는 404 HTML을 받고, 미리 가져오기 헤더만 붙인 문서 요청이 CSP 없는 HTML을 받는 우회를 막는다.
-// 업로드 경로(교수 자료 업로드 files, 문항 그림 problem-images, 자료 첨부 materials/:id/files)를 뺀 이유: Next는 proxy를 지나는 요청의 본문을
-// 메모리에 통째로 복사하고 experimental.proxyClientMaxBodySize(기본 10MB)를 넘는 뒤쪽은 잘라 버린다(node_modules/next의 getCloneableBody).
-// 50MB 업로드가 깨지고, 한도를 50MB로 올리면 업로드 한 건마다 50MB를 복사하게 된다. 그래서 이 경로의 라우트가 응답에 API_CSP를 직접 붙인다(withApiCsp·errorResponse).
-// matcher는 Next가 정적으로 읽어야 하므로 리터럴이어야 한다. 새 업로드 경로는 여기와 ADR 0019에 함께 더한다.
+// 파일 경로를 뺀 이유는 둘이다.
+//  - 업로드(교수 자료 files, 문항 그림 problem-images, 자료 첨부 materials/:id/files): Next는 proxy를 지나는 요청의 본문을 메모리에 통째로 복사하고
+//    experimental.proxyClientMaxBodySize(기본 10MB)를 넘는 뒤쪽은 잘라 버린다(node_modules/next의 getCloneableBody). 50MB 업로드가 깨지고,
+//    한도를 50MB로 올리면 업로드 한 건마다 50MB를 복사한다.
+//  - 읽기(자료 파일, 문항 그림): proxy가 붙이는 헤더는 라우트가 정한 헤더를 덮어쓴다(E2E로 확인). 파일 응답은 `sandbox; default-src 'none'`이 최종 하나여야 한다.
+// 이 경로의 라우트가 응답에 CSP를 직접 붙인다(파일 응답의 sandbox 정책, JSON·오류의 API_CSP는 withApiCsp·errorResponse). ADR 0019.
+// matcher는 Next가 정적으로 읽어야 하므로 리터럴이어야 한다. 새 파일 경로는 여기와 ADR 0019에 함께 더한다.
+// 제외 목록: 정적 파일 | 업로드(files·problem-images·materials/:id/files) | 자료 파일 읽기(교사·학생) | 문항 그림 읽기(교사·학생)
 export const config = {
-  matcher: ["/((?!_next/static|_next/image|api/admin/courses/[^/]+/(?:files|problem-images|materials/[^/]+/files)$).*)"],
+  matcher: ["/((?!_next/static|_next/image|api/admin/courses/[^/]+/(?:files|problem-images|materials/[^/]+/files)$|api/admin/files/[^/]+$|api/courses/[^/]+/files/[^/]+$|api/admin/problems/[^/]+/images/[^/]+$|api/courses/[^/]+/problems/[^/]+/images/[^/]+$).*)"],
 };

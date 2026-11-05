@@ -116,35 +116,47 @@ describe("proxy", () => {
     for (const path of ["/_next/static/chunks/a.js", "/_next/image"]) expect(re.test(path), path).toBe(false);
   });
 
-  // Next는 proxy를 지나는 요청 본문을 메모리에 복사하고 10MB에서 자른다(node_modules/next/dist/server/body-streams.js). 50MB 업로드가 깨지지 않도록 업로드 경로만 뺀다.
-  const COURSE = "0b7e1a52-8f6c-4d0e-9a53-2f1c3d4e5f60";
+  // 파일 경로는 proxy에서 뺀다: 업로드는 Next가 proxy를 지나는 본문을 메모리에 복사해 10MB에서 자르기 때문(node_modules/next/dist/server/body-streams.js),
+  // 읽기는 proxy의 헤더가 라우트의 파일용 CSP(sandbox)를 덮어쓰기 때문이다(E2E tests/e2e/files.spec.ts로 확인).
+  const ID = "0b7e1a52-8f6c-4d0e-9a53-2f1c3d4e5f60";
   const matched = (path: string) => new RegExp(`^${config.matcher[0]}$`).test(path);
 
-  it("matcher는 업로드 경로(교수 자료 files·문항 그림 problem-images·자료 첨부 materials/:id/files)를 proxy에서 뺀다", () => {
+  it("matcher는 파일 경로(업로드·자료 파일 읽기·문항 그림 읽기)를 proxy에서 뺀다", () => {
     for (const path of [
-      `/api/admin/courses/${COURSE}/files`,
-      `/api/admin/courses/${COURSE}/problem-images`,
-      `/api/admin/courses/${COURSE}/materials/${COURSE}/files`,
+      `/api/admin/courses/${ID}/files`,
+      `/api/admin/courses/${ID}/problem-images`,
+      `/api/admin/courses/${ID}/materials/${ID}/files`,
+      `/api/admin/files/${ID}`,
+      `/api/courses/${ID}/files/${ID}`,
+      `/api/admin/problems/${ID}/images/${ID}`,
+      `/api/courses/${ID}/problems/${ID}/images/${ID}`,
     ]) {
       expect(matched(path), path).toBe(false);
     }
   });
 
-  it("업로드 경로 밖의 /api는 계속 proxy가 잡는다 (비슷한 경로·하위 경로·파일 읽기 경로 포함)", () => {
+  it("그 밖의 /api는 계속 proxy가 잡는다 (비슷한 경로·하위 경로·다른 리소스 포함)", () => {
     for (const path of [
       "/api/health",
+      "/api/me",
       "/api/admin/courses",
-      `/api/admin/courses/${COURSE}`,
-      `/api/admin/courses/${COURSE}/students`,
-      `/api/admin/courses/${COURSE}/files/extra`,
-      `/api/admin/courses/${COURSE}/files-x`,
-      `/api/admin/courses/${COURSE}/materials/${COURSE}`,
-      `/api/admin/courses/${COURSE}/materials/${COURSE}/files/extra`,
-      `/api/admin/courses/${COURSE}/materials/files`,
-      `/api/admin/files/${COURSE}`,
-      `/api/courses/${COURSE}/files/${COURSE}`,
+      `/api/admin/courses/${ID}`,
+      `/api/admin/courses/${ID}/students`,
+      `/api/admin/courses/${ID}/files/extra`,
+      `/api/admin/courses/${ID}/files-x`,
+      `/api/admin/courses/${ID}/materials/${ID}`,
+      `/api/admin/courses/${ID}/materials/${ID}/files/extra`,
+      `/api/admin/courses/${ID}/materials/files`,
+      "/api/admin/files",
+      `/api/admin/files/${ID}/extra`,
+      `/api/courses/${ID}/files`,
+      `/api/courses/${ID}/files/${ID}/extra`,
+      `/api/courses/${ID}/problems/${ID}`,
+      `/api/courses/${ID}/problems/${ID}/images`,
+      `/api/courses/${ID}/problems/${ID}/answer`,
       `/api/auth/student`,
-      `/x/api/admin/courses/${COURSE}/files`,
+      `/x/api/admin/courses/${ID}/files`,
+      `/files/${ID}`,
     ]) {
       expect(matched(path), path).toBe(true);
     }

@@ -6,7 +6,7 @@ import { createCourseFor, createTeacherAccount, ensureSchoolYear } from "./suppo
 
 // 이슈 #47: 업로드·파일 응답이 실제 proxy·프록시(TLS)·앱을 거쳐도 맞는지.
 //  1) Next는 proxy를 지나는 요청 본문을 메모리에 복사하고 10MB에서 자른다. 업로드 경로는 matcher에서 빠져 있어야 하므로 49MiB가 잘리지 않고 도착해야 한다.
-//  2) 업로드·파일 응답의 CSP는 정확히 하나이고, 파일 응답은 라우트의 sandbox 정책이 최종이다(proxy의 API 정책이 덮지 않는다).
+//  2) 업로드·파일 응답의 CSP는 정확히 하나이고, 파일 응답은 라우트의 sandbox 정책이 최종이다(파일 경로는 proxy matcher에서 빠져 있어 proxy가 덮지 않는다).
 // iPad·크롬북 두 프로젝트에서 같은 내용이 돈다(뷰포트는 영향이 없지만 규칙상 둘 다 돈다).
 
 test.describe.configure({ timeout: 180_000 });
@@ -70,8 +70,11 @@ test("49MiB 업로드가 proxy에서 잘리지 않고 저장되며, 올린 파�
   expect((await ranged.body()).toString()).toBe("%PDF-");
 });
 
-test("파일 응답 밖의 /api 응답(오류 포함)은 proxy의 고정 정책 하나를 받는다", async ({ page }) => {
-  const res = await page.request.get("/api/admin/files/00000000-0000-4000-8000-000000000000");
-  expect(res.status()).toBe(401); // 무세션
-  expect(cspValues(res.headersArray())).toEqual([API_CSP]);
+test("파일 경로 밖의 /api 응답은 proxy의 고정 정책 하나를, 파일 경로의 오류 응답은 앱이 붙인 같은 정책 하나를 받는다", async ({ page }) => {
+  const health = await page.request.get("/api/health");
+  expect(health.status()).toBe(200);
+  expect(cspValues(health.headersArray()), "proxy가 붙인다").toEqual([API_CSP]);
+  const unauthenticated = await page.request.get("/api/admin/files/00000000-0000-4000-8000-000000000000");
+  expect(unauthenticated.status()).toBe(401); // 무세션. 파일 경로는 proxy를 거치지 않으므로 errorResponse가 붙인 값이다
+  expect(cspValues(unauthenticated.headersArray())).toEqual([API_CSP]);
 });
