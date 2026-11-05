@@ -30,8 +30,18 @@ export class RenderUnavailableError extends Error {
   }
 }
 
+/** 호출한 쪽이 요청을 끊어(AbortSignal) 대기열에서 빠졌다. */
+export class RenderAbortedError extends Error {
+  constructor() {
+    super("렌더 요청이 취소되었습니다.");
+    this.name = "RenderAbortedError";
+  }
+}
+
 /** 호출당 시간 제한(ms). 근거는 ADR 0020 2절. */
 export const RENDER_TIME_LIMIT_MS = 1_500;
+/** worker가 이 시간 안에 준비(ready)되지 않으면 못 뜬 것으로 보고 버린다. */
+export const RENDER_START_TIMEOUT_MS = 10_000;
 /** 기다리는 작업 상한. 넘으면 RenderBusyError. */
 export const RENDER_MAX_QUEUE = 8;
 /** worker 하나의 힙 상한(MB). 메모리를 다 쓰는 입력은 서버가 아니라 그 worker만 죽인다. */
@@ -51,15 +61,18 @@ type Queued = Settle & { body: RequestBody };
 type Slot = {
   worker: Worker;
   ready: boolean;
+  /** 준비(ready)까지의 제한 타이머 */
+  startTimer: NodeJS.Timeout | null;
   /** 실행 중인 작업과 그 시간 제한 타이머 */
   running: (Settle & { id: number; timer: NodeJS.Timeout }) | null;
 };
 
-export type RenderPoolOptions = { size?: number; timeoutMs?: number; maxQueue?: number; createWorker?: () => Worker };
+export type RenderPoolOptions = { size?: number; timeoutMs?: number; startTimeoutMs?: number; maxQueue?: number; createWorker?: () => Worker };
 
 export function createRenderPool(options: RenderPoolOptions = {}) {
   const size = options.size ?? defaultSize();
   const timeoutMs = options.timeoutMs ?? RENDER_TIME_LIMIT_MS;
+  const startTimeoutMs = options.startTimeoutMs ?? RENDER_START_TIMEOUT_MS;
   const maxQueue = options.maxQueue ?? RENDER_MAX_QUEUE;
   const createWorker = options.createWorker ?? createRenderWorker;
   const slots: Slot[] = [];
@@ -81,10 +94,14 @@ export function createRenderPool(options: RenderPoolOptions = {}) {
   function spawn(): Slot {
     const worker = createWorker();
     stats.spawned++;
-    const slot: Slot = { worker, ready: false, running: null };
+    const slot: Slot = { worker, ready: false, startTimer: null, running: null };
     slots.push(slot);
+    slot.startTimer = setTimeout(() => retire(slot, new Error("worker가 제때 준비되지 않았습니다.")), startTimeoutMs);
+    slot.startTimer.unref();
     worker.on("message", (reply: WorkerReply) => {
       if ("ready" in reply) {
+        if (slot.startTimer) clearTimeout(slot.startTimer);
+        slot.startTimer = null;
         slot.ready = true;
         keepAliveWhileBusy(slot);
         pump();
@@ -106,11 +123,16 @@ export function createRenderPool(options: RenderPoolOptions = {}) {
     return slot;
   }
 
-  /** 슬롯의 worker를 더 쓰지 않는다. 실행 중이던 작업은 실패시키고, 준비된 슬롯이었으면 새로 띄운다. */
+  /**
+   * 슬롯의 worker를 더 쓰지 않는다. 실행 중이던 작업은 실패시키고, 준비된 슬롯이었으면 새로 띄운다.
+   * 준비되지 못한 슬롯은 다시 띄우지 않고(다음 호출이 채운다), 다른 슬롯이 하나도 없을 때만 대기열을 실패시킨다.
+   */
   function retire(slot: Slot, cause: unknown): void {
     const index = slots.indexOf(slot);
     if (index < 0) return; // 이미 정리됨(시간 초과 종료 뒤의 exit 이벤트)
     slots.splice(index, 1);
+    if (slot.startTimer) clearTimeout(slot.startTimer);
+    slot.startTimer = null;
     if (slot.running) {
       clearTimeout(slot.running.timer);
       slot.running.reject(new MarkdownTimeoutError("렌더 worker가 비정상 종료했습니다."));
@@ -119,8 +141,8 @@ export function createRenderPool(options: RenderPoolOptions = {}) {
     void slot.worker.terminate();
     if (slot.ready) {
       spawn();
-    } else {
-      // 뜨지도 못했다: 기다리던 작업을 모두 실패시키고, 다음 호출이 다시 시도한다(무한 재생성 루프를 만들지 않는다).
+    } else if (slots.length === 0) {
+      // 뜨지도 못했고 일을 넘길 다른 worker(준비됐거나 뜨는 중)도 없다: 기다리던 작업을 모두 실패시키고, 다음 호출이 다시 시도한다(무한 재생성 루프를 만들지 않는다).
       for (const queued of queue.splice(0)) queued.reject(new RenderUnavailableError(cause));
     }
     pump();
@@ -151,16 +173,36 @@ export function createRenderPool(options: RenderPoolOptions = {}) {
     }
   }
 
-  function run<T extends AnalyzeResult | string>(body: RequestBody): Promise<T> {
+  /**
+   * signal이 끊기면(클라이언트가 떠남) 대기열에 있던 작업은 빠지고 RenderAbortedError로 끝난다. 이미 실행 중인 작업은 시간 제한까지 돌지만 호출한 쪽은 바로 풀려난다.
+   */
+  function run<T extends AnalyzeResult | string>(body: RequestBody, signal?: AbortSignal): Promise<T> {
     stats.runs++;
     return new Promise<T>((resolve, reject) => {
+      if (signal?.aborted) return reject(new RenderAbortedError());
+      const onAbort = () => {
+        const index = queue.indexOf(task);
+        if (index >= 0) queue.splice(index, 1);
+        reject(new RenderAbortedError());
+      };
+      const task: Queued = {
+        body,
+        resolve: (value) => {
+          signal?.removeEventListener("abort", onAbort);
+          resolve(value as T);
+        },
+        reject: (error) => {
+          signal?.removeEventListener("abort", onAbort);
+          reject(error);
+        },
+      };
+      signal?.addEventListener("abort", onAbort, { once: true });
       while (slots.length < size) spawn();
-      const task: Queued = { body, resolve: resolve as Settle["resolve"], reject };
       queue.push(task);
       pump();
       if (queue.length > maxQueue) {
         queue.splice(queue.indexOf(task), 1);
-        reject(new RenderBusyError());
+        task.reject(new RenderBusyError());
       }
     });
   }
@@ -170,6 +212,7 @@ export function createRenderPool(options: RenderPoolOptions = {}) {
     for (const queued of queue.splice(0)) queued.reject(new RenderUnavailableError());
     const closing = slots.splice(0);
     for (const slot of closing) {
+      if (slot.startTimer) clearTimeout(slot.startTimer);
       if (slot.running) clearTimeout(slot.running.timer);
       slot.running?.reject(new RenderUnavailableError());
       slot.running = null;
@@ -190,10 +233,10 @@ export const renderPoolStats: Readonly<RenderPool["stats"]> = pool.stats;
 /**
  * 저장·미리보기용 분석: 비용 상한 검사, 참조한 그림, 렌더 결과(그림은 자리표시자)를 worker에서 한 번에 얻는다.
  * images "referenced"는 글이 참조한 그림을 모두 허용하고(문항: 저장이 problem_images로 등록하거나 400이다), "none"은 그림을 모두 지운다(자료).
- * 시간 초과는 MarkdownTimeoutError, 대기열 초과는 RenderBusyError로 던진다(호출한 쪽이 400·503으로 바꾼다).
+ * 시간 초과는 MarkdownTimeoutError, 대기열 초과는 RenderBusyError, 요청이 끊기면 RenderAbortedError로 던진다(호출한 쪽이 400·503으로 바꾼다).
  */
-export function analyzeMarkdown(source: string, images: "referenced" | "none"): Promise<AnalyzeResult> {
-  return pool.run<AnalyzeResult>({ op: "analyze", source, images });
+export function analyzeMarkdown(source: string, images: "referenced" | "none", signal?: AbortSignal): Promise<AnalyzeResult> {
+  return pool.run<AnalyzeResult>({ op: "analyze", source, images }, signal);
 }
 
 /**

@@ -8,7 +8,7 @@ import { findBlobReferenceableBy, releaseBlob, type ReleasedBlob } from "@/modul
 import { removeStored } from "@/modules/files/storage";
 import { IMAGE_MIMES } from "./images";
 import { fillImageUrls, RENDER_VERSION } from "./render";
-import { analyzeField, renderForRead } from "./render-cache";
+import { analyzeField, ensureProblemRendered, htmlColumns, renderStaleProblem, type Htmls } from "./render-cache";
 import { conflict, findOwnUnit, guardConflict } from "./units";
 
 // 문항 서비스(ADR 0018). 문항은 소단원을 통해 강좌에 속한다(problems.unit_id → units.course_id). 교사 함수의 조회 조건은 `unit: { courseId, course: { teacherId } }`.
@@ -30,11 +30,10 @@ const FIELD_LABEL: Record<ProblemImageField, string> = { body: "문항 본문", 
 // ---- 렌더 ----
 
 type ImageRef = { field: ProblemImageField; blobId: string };
-type Htmls = { bodyHtml: string; answerHtml: string; solutionHtml: string };
 
 /** 세 필드를 분석한다(저장·미리보기): 비용 상한 위반·시간 초과는 400이고 여러 필드가 걸리면 필드 순서대로 먼저 나온 것을 던진다. 트랜잭션 밖에서 부른다. */
-async function analyzeFields(md: MarkdownFields): Promise<{ images: ImageRef[]; htmls: Htmls }> {
-  const settled = await Promise.allSettled(FIELDS.map((field) => analyzeField(md[field], "referenced", FIELD_LABEL[field])));
+async function analyzeFields(md: MarkdownFields, signal?: AbortSignal): Promise<{ images: ImageRef[]; htmls: Htmls }> {
+  const settled = await Promise.allSettled(FIELDS.map((field) => analyzeField(md[field], "referenced", FIELD_LABEL[field], signal)));
   const results = settled.map((result) => {
     if (result.status === "rejected") throw result.reason;
     return result.value;
@@ -45,52 +44,6 @@ async function analyzeFields(md: MarkdownFields): Promise<{ images: ImageRef[]; 
   };
 }
 
-const htmlColumns = (htmls: Htmls) => ({ ...htmls, renderVersion: RENDER_VERSION });
-
-export const RENDERABLE_SELECT = {
-  id: true,
-  bodyMd: true,
-  answerMd: true,
-  solutionMd: true,
-  bodyHtml: true,
-  answerHtml: true,
-  solutionHtml: true,
-  renderVersion: true,
-  images: { select: { field: true, blobId: true } },
-} satisfies Prisma.ProblemSelect;
-
-type RenderableRow = Prisma.ProblemGetPayload<{ select: typeof RENDERABLE_SELECT }>;
-
-/**
- * 캐시가 없는 행(render_version이 현재가 아님)을 렌더해 같은 행에 되쓴다. 마크다운이 읽은 값 그대로일 때만 쓴다(그 사이 저장됐으면 건드리지 않는다).
- * 그림은 이 행의 problem_images에 등록된 것만 남긴다. 시간 초과는 원문 폴백(풀이 돌려주고 그 폴백도 되써서 같은 렌더를 반복하지 않는다), 대기열 초과는 503.
- * 현재 버전인 행은 그대로 돌려준다. 백필(render-backfill.ts)과 읽기 경로가 함께 쓴다.
- */
-export async function ensureRendered(row: RenderableRow): Promise<Htmls> {
-  if (row.renderVersion === RENDER_VERSION) return { bodyHtml: row.bodyHtml, answerHtml: row.answerHtml, solutionHtml: row.solutionHtml };
-  const md = markdownOf(row);
-  const [bodyHtml, answerHtml, solutionHtml] = await Promise.all(
-    FIELDS.map((field) =>
-      renderForRead(
-        md[field],
-        row.images.filter((image) => image.field === field).map((image) => image.blobId),
-      ),
-    ),
-  );
-  const htmls = { bodyHtml, answerHtml, solutionHtml };
-  await db.problem.updateMany({
-    where: { id: row.id, bodyMd: row.bodyMd, answerMd: row.answerMd, solutionMd: row.solutionMd, renderVersion: { not: RENDER_VERSION } },
-    data: htmlColumns(htmls),
-  });
-  return htmls;
-}
-
-/** 캐시가 없는 행 하나의 HTML을 채운다(학생 읽기용: 평소에는 마크다운을 읽지 않고, 이 때만 읽는다). */
-async function renderStale(id: string): Promise<Htmls> {
-  const row = await db.problem.findUnique({ where: { id }, select: RENDERABLE_SELECT });
-  if (!row) throw problemNotFound(); // 그 사이 지워졌다
-  return ensureRendered(row);
-}
 
 const unitSolutionVisible = (unit: { solutionVisibleLow: boolean; solutionVisibleMid: boolean; solutionVisibleHigh: boolean }, difficulty: ProblemDifficulty) =>
   difficulty === "low" ? unit.solutionVisibleLow : difficulty === "mid" ? unit.solutionVisibleMid : unit.solutionVisibleHigh;
@@ -132,7 +85,7 @@ export type TeacherProblemView = {
 
 async function toTeacherView(row: TeacherRow): Promise<TeacherProblemView> {
   const urlOf = (blobId: string) => `/api/admin/problems/${row.id}/images/${blobId}`;
-  const htmls = await ensureRendered(row);
+  const htmls = await ensureProblemRendered(row);
   return {
     id: row.id,
     unitId: row.unitId,
@@ -264,12 +217,12 @@ const previewImageUrl = (courseId: string, blobId: string) => `/api/admin/course
  * 저장이 400일 글은 미리보기도 400이다. DB는 읽기만 한다.
  * 교사당 동시에 1건만 처리한다(넘으면 429): 앞 요청이 끝나기 전의 요청이 풀 대기열을 채워 다른 교사의 저장을 막지 않게 한다(ADR 0018 이력 #52, 렌더는 풀에서 한다: ADR 0020).
  */
-export async function previewProblem(teacherId: string, courseId: string, md: MarkdownFields): Promise<ProblemPreview> {
+export async function previewProblem(teacherId: string, courseId: string, md: MarkdownFields, signal?: AbortSignal): Promise<ProblemPreview> {
   if (previewing.has(teacherId)) throw new HttpError(429, "미리보기를 만드는 중입니다. 잠시 뒤 다시 시도해 주세요.", "preview_busy", { "Retry-After": "1" });
   previewing.add(teacherId);
   try {
     await loadOwnCourse(teacherId, courseId);
-    const { images, htmls } = await analyzeFields(md);
+    const { images, htmls } = await analyzeFields(md, signal);
     await assertReferenceable(db, teacherId, images);
     const urlOf = (blobId: string) => previewImageUrl(courseId, blobId);
     return { bodyHtml: fillImageUrls(htmls.bodyHtml, urlOf), answerHtml: fillImageUrls(htmls.answerHtml, urlOf), solutionHtml: fillImageUrls(htmls.solutionHtml, urlOf) };
@@ -281,10 +234,10 @@ export async function previewProblem(teacherId: string, courseId: string, md: Ma
 export type ProblemInput = { difficulty: ProblemDifficulty; bodyMd: string; answerMd: string; solutionMd: string; published: boolean };
 export type ProblemPatch = Partial<ProblemInput>;
 
-export async function createProblem(teacherId: string, courseId: string, unitId: string, input: ProblemInput): Promise<TeacherProblemView> {
+export async function createProblem(teacherId: string, courseId: string, unitId: string, input: ProblemInput, signal?: AbortSignal): Promise<TeacherProblemView> {
   assertWritable(await loadOwnCourse(teacherId, courseId));
   await findOwnUnit(db, teacherId, courseId, unitId); // 남의 소단원은 분석(풀 사용)보다 먼저 404
-  const { images, htmls } = await analyzeFields(markdownOf(input)); // 트랜잭션 밖: 풀을 기다리는 동안 잠금을 쥐지 않는다
+  const { images, htmls } = await analyzeFields(markdownOf(input), signal); // 트랜잭션 밖: 풀을 기다리는 동안 잠금을 쥐지 않는다
   const id = await guardConflict(() =>
     db.$transaction(async (tx) => {
       await lockUnit(tx, courseId, unitId);
@@ -301,21 +254,22 @@ export async function createProblem(teacherId: string, courseId: string, unitId:
  * 수정. 난이도를 바꾸면 새 난이도 묶음의 맨 끝으로 간다. 마크다운이 바뀌면 세 필드를 다시 분석해(트랜잭션 밖) 렌더 결과를 함께 쓰고 그림 참조를 다시 계산한다.
  * 분석은 잠금 전에 읽은 값(base)에 patch를 얹은 글로 하므로, 잠금 뒤에 patch에 없는 필드의 마크다운이 base와 달라졌다면(그 사이 다른 요청이 저장) 409다.
  */
-export async function updateProblem(teacherId: string, courseId: string, unitId: string, problemId: string, patch: ProblemPatch): Promise<TeacherProblemView> {
+export async function updateProblem(teacherId: string, courseId: string, unitId: string, problemId: string, patch: ProblemPatch, signal?: AbortSignal): Promise<TeacherProblemView> {
   assertWritable(await loadOwnCourse(teacherId, courseId));
   await findOwnUnit(db, teacherId, courseId, unitId);
   const base = await db.problem.findFirst({ where: { id: problemId, unitId, unit: { courseId, course: { teacherId } } }, select: { bodyMd: true, answerMd: true, solutionMd: true } });
   if (!base) throw problemNotFound();
   const markdownChanged = patch.bodyMd !== undefined || patch.answerMd !== undefined || patch.solutionMd !== undefined;
-  const analyzed = markdownChanged ? await analyzeFields(markdownOf({ ...base, ...patch })) : null;
+  const analyzed = markdownChanged ? await analyzeFields(markdownOf({ ...base, ...patch }), signal) : null;
   const released = await guardConflict(() =>
     db.$transaction(async (tx) => {
       await lockUnit(tx, courseId, unitId);
       await findOwnUnit(tx, teacherId, courseId, unitId);
       await lockProblem(tx, unitId, problemId);
       const current = await tx.problem.findUniqueOrThrow({ where: { id: problemId }, select: { difficulty: true, bodyMd: true, answerMd: true, solutionMd: true } });
-      if ((patch.bodyMd === undefined && current.bodyMd !== base.bodyMd) || (patch.answerMd === undefined && current.answerMd !== base.answerMd) || (patch.solutionMd === undefined && current.solutionMd !== base.solutionMd)) {
-        throw conflict(); // 그 사이 다른 요청이 patch에 없는 필드를 바꿨다: 분석한 글이 현재 글이 아니다
+      // 분석한 글(base + patch)이 현재 글이 아닐 때만 문제다: 그 사이 다른 요청이 patch에 없는 필드를 바꿨다. 마크다운을 바꾸지 않는 수정(analyzed가 null)은 비교할 분석이 없다.
+      if (analyzed && ((patch.bodyMd === undefined && current.bodyMd !== base.bodyMd) || (patch.answerMd === undefined && current.answerMd !== base.answerMd) || (patch.solutionMd === undefined && current.solutionMd !== base.solutionMd))) {
+        throw conflict();
       }
       const data: Prisma.ProblemUpdateInput = { ...patch, ...(analyzed ? htmlColumns(analyzed.htmls) : {}) };
       if (patch.difficulty !== undefined && patch.difficulty !== current.difficulty) data.sort = await nextSort(tx, unitId, patch.difficulty);
@@ -379,7 +333,7 @@ export async function listStudentProblems(courseId: string, unitId: string, diff
   });
   const views: StudentProblemView[] = [];
   for (const row of rows) {
-    const bodyHtml = row.renderVersion === RENDER_VERSION ? row.bodyHtml : (await renderStale(row.id)).bodyHtml;
+    const bodyHtml = row.renderVersion === RENDER_VERSION ? row.bodyHtml : (await renderStaleProblem(row.id)).bodyHtml;
     views.push({ id: row.id, difficulty: row.difficulty, sort: row.sort, bodyHtml: fillImageUrls(bodyHtml, (blobId) => `/api/courses/${courseId}/problems/${row.id}/images/${blobId}`) });
   }
   return views;
@@ -404,7 +358,7 @@ export async function getStudentAnswer(courseId: string, problemId: string): Pro
     },
   });
   if (!row) throw forbidden();
-  const htmls = row.renderVersion === RENDER_VERSION ? row : await renderStale(problemId);
+  const htmls = row.renderVersion === RENDER_VERSION ? row : await renderStaleProblem(problemId);
   const urlOf = (blobId: string) => `/api/courses/${courseId}/problems/${problemId}/images/${blobId}`;
   const answerHtml = fillImageUrls(htmls.answerHtml, urlOf);
   if (!unitSolutionVisible(row.unit, row.difficulty)) return { answerHtml };

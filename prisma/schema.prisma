@@ -259,7 +259,7 @@ model Material {
   bodyMd        String   @default("") @map("body_md")
   /// 저장 때 렌더해 둔 정화된 HTML(자료 본문은 그림을 쓸 수 없다). render_version이 현재 렌더러 버전일 때만 유효하다(ADR 0020).
   bodyHtml      String   @default("") @map("body_html")
-  /// 0 = 아직 렌더하지 않음(마이그레이션 전 행). 읽을 때 채우거나 백필 스크립트가 채운다.
+  /// 0 = 아직 렌더하지 않음(마이그레이션 전 행). worker가 시작할 때 백필(backfillRenders)이 채우고, 못 채운 행은 읽을 때 채운다.
   renderVersion Int      @default(0) @map("render_version")
   /// 목록 상단 고정
   pinned        Boolean  @default(false)

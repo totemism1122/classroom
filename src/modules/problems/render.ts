@@ -22,7 +22,7 @@ export const PROBLEM_FIELD_MAX_CHARS = 20_000;
 export const MATH_MAX_CHARS = 2_000;
 /**
  * 렌더러 출력의 버전. 문항·자료 행에 저장해 둔 렌더 결과(body_html 등)는 행의 render_version이 이 값과 같을 때만 유효하다.
- * 출력이 달라지는 변경(허용 목록·KaTeX 버전·옵션·그림 자리표시자 형식)은 이 값을 올리고 백필(scripts/backfill-render.ts)을 돌린다. ADR 0020 4절.
+ * 출력이 달라지는 변경(허용 목록·KaTeX 버전·옵션·그림 자리표시자 형식)은 이 값을 올리고 worker를 재시작해 백필(render-backfill.ts)을 돌린다. ADR 0020 4절.
  */
 export const RENDER_VERSION = 1;
 

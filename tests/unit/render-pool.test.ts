@@ -1,6 +1,6 @@
 import { afterAll, describe, expect, it } from "vitest";
 import { Worker } from "node:worker_threads";
-import { analyzeMarkdown, type AnalyzeResult, createRenderPool, createRenderWorker, MarkdownTimeoutError, renderMarkdownHtml, RenderBusyError, RenderUnavailableError } from "@/modules/problems/render-pool";
+import { analyzeMarkdown, type AnalyzeResult, createRenderPool, createRenderWorker, MarkdownTimeoutError, renderMarkdownHtml, RenderAbortedError, RenderBusyError, RenderUnavailableError } from "@/modules/problems/render-pool";
 
 // 렌더 풀(ADR 0020 2절). 벽시계 시간 단언은 쓰지 않는다: 종료 횟수·오류 종류·타이머 틱 수처럼 부하에 흔들리지 않는 값만 본다.
 // 시간 초과는 값이 작은 시험용 풀(timeoutMs)로 만들고, 기본 풀(1.5초)을 쓰는 시험에도 "몇 초 안에 끝난다"는 단언은 없다(vitest의 시험 제한만 안전망이다).
@@ -111,6 +111,57 @@ describe("worker를 띄우지 못하면", () => {
     const pool = newPool({ size: 1, createWorker: () => new Worker(new URL("./no-such-worker.mjs", import.meta.url)) });
     await expect(pool.run({ op: "render", source: "x", allowed: [] })).rejects.toBeInstanceOf(RenderUnavailableError);
     expect(pool.stats.spawned).toBe(1);
+  }, SAFETY_NET);
+});
+
+describe("worker 시작", () => {
+  it("제때 준비되지 않으면(ready 없음) 버리고 대기 중인 호출은 RenderUnavailableError로 끝난다", async () => {
+    const silent = `setInterval(() => {}, 1000);`; // ready를 알리지 않는 worker
+    const pool = newPool({ size: 1, startTimeoutMs: 200, createWorker: () => new Worker(silent, { eval: true }) });
+    await expect(pool.run({ op: "render", source: "x", allowed: [] })).rejects.toBeInstanceOf(RenderUnavailableError);
+    expect(pool.stats.spawned).toBe(1);
+  }, SAFETY_NET);
+
+  it("한 슬롯이 못 떠도 다른 슬롯이 있으면 대기 중인 호출을 실패시키지 않는다", async () => {
+    let calls = 0;
+    const pool = newPool({
+      size: 2,
+      createWorker: () => (calls++ === 0 ? new Worker(new URL("./no-such-worker.mjs", import.meta.url)) : createRenderWorker()),
+    });
+    await expect(pool.run({ op: "render", source: "정상", allowed: [] })).resolves.toContain("<p>정상</p>");
+    expect(pool.stats.spawned).toBe(2);
+  }, SAFETY_NET);
+});
+
+describe("AbortSignal", () => {
+  it("대기열에 있던 호출은 빠지고 RenderAbortedError로 끝나며 자리를 돌려준다", async () => {
+    const pool = newPool({ size: 1, timeoutMs: 300, maxQueue: 1 });
+    await pool.run({ op: "render", source: "워밍업", allowed: [] });
+    const slow = pool.run({ op: "analyze", source: EMPHASIS, images: "none" }); // 실행 중
+    const controller = new AbortController();
+    const waiting = pool.run({ op: "render", source: "가", allowed: [] }, controller.signal); // 대기 1(상한)
+    await expect(pool.run({ op: "render", source: "나", allowed: [] })).rejects.toBeInstanceOf(RenderBusyError); // 자리 없음
+    controller.abort();
+    await expect(waiting).rejects.toBeInstanceOf(RenderAbortedError);
+    const replacement = pool.run<string>({ op: "render", source: "다", allowed: [] }); // 빠진 자리를 쓴다
+    await expect(slow).rejects.toBeInstanceOf(MarkdownTimeoutError);
+    await expect(replacement).resolves.toContain("다");
+  }, SAFETY_NET);
+
+  it("이미 끊긴 signal은 풀에 넣지 않는다", async () => {
+    const pool = newPool({ size: 1 });
+    await expect(pool.run({ op: "render", source: "x", allowed: [] }, AbortSignal.abort())).rejects.toBeInstanceOf(RenderAbortedError);
+    expect(pool.stats.spawned).toBe(0);
+  });
+
+  it("실행 중인 호출도 호출한 쪽은 바로 풀려난다(시간 제한을 기다리지 않는다)", async () => {
+    const pool = newPool({ size: 1, timeoutMs: 20_000 });
+    await pool.run({ op: "render", source: "워밍업", allowed: [] });
+    const controller = new AbortController();
+    const running = pool.run({ op: "analyze", source: EMPHASIS, images: "none" }, controller.signal);
+    setTimeout(() => controller.abort(), 50);
+    await expect(running).rejects.toBeInstanceOf(RenderAbortedError);
+    expect(pool.stats.timeouts).toBe(0);
   }, SAFETY_NET);
 });
 

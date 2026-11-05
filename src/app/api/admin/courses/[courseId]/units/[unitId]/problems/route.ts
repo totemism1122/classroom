@@ -30,5 +30,5 @@ export const POST = apiRoute(async (req: Request, { params }: Context) => {
     published: body.published ?? false,
   };
   const { courseId, unitId } = await params;
-  return jsonNoStore({ problem: await createProblem(teacherId, courseId, pathId(unitId, "소단원"), input) }, 201);
+  return jsonNoStore({ problem: await createProblem(teacherId, courseId, pathId(unitId, "소단원"), input, req.signal) }, 201);
 });

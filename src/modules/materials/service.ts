@@ -10,7 +10,8 @@ import { formatForExtension } from "@/modules/files/sniff";
 import { removeStored } from "@/modules/files/storage";
 import { storeUpload } from "@/modules/files/upload";
 import { RENDER_VERSION } from "@/modules/problems/render";
-import { analyzeMaterialBody, renderStoredMaterialBody } from "./body";
+import { renderStaleMaterial } from "@/modules/problems/render-cache";
+import { analyzeMaterialBody } from "./body";
 import { checkGdocPublic, takeGdocCheck, tooManyChecks } from "./gdoc-check";
 import { linkEmbed, parseLink, type LinkEmbed } from "./links";
 import { MAX_FILES_PER_MATERIAL } from "./limits";
@@ -126,9 +127,9 @@ export async function getMaterial(teacherId: string, courseId: string, materialI
 
 export type MaterialInput = { title: string; bodyMd: string; pinned: boolean; published: boolean };
 
-export async function createMaterial(teacherId: string, courseId: string, input: MaterialInput): Promise<MaterialDetail> {
+export async function createMaterial(teacherId: string, courseId: string, input: MaterialInput, signal?: AbortSignal): Promise<MaterialDetail> {
   assertWritable(await loadOwnCourse(teacherId, courseId));
-  const bodyHtml = await analyzeMaterialBody(input.bodyMd);
+  const bodyHtml = await analyzeMaterialBody(input.bodyMd, signal);
   return db.$transaction(async (tx) => {
     const row = await tx.material.create({ data: { courseId, ...input, bodyHtml, renderVersion: RENDER_VERSION }, select: DETAIL_SELECT });
     await record({ actorType: "teacher", actorId: teacherId, courseId, action: "material.create", target: row.id, meta: { pinned: row.pinned, published: row.published } }, tx);
@@ -136,9 +137,9 @@ export async function createMaterial(teacherId: string, courseId: string, input:
   });
 }
 
-export async function updateMaterial(teacherId: string, courseId: string, materialId: string, patch: Partial<MaterialInput>): Promise<MaterialDetail> {
+export async function updateMaterial(teacherId: string, courseId: string, materialId: string, patch: Partial<MaterialInput>, signal?: AbortSignal): Promise<MaterialDetail> {
   assertWritable(await loadOwnCourse(teacherId, courseId));
-  const rendered = patch.bodyMd !== undefined ? { bodyHtml: await analyzeMaterialBody(patch.bodyMd), renderVersion: RENDER_VERSION } : {};
+  const rendered = patch.bodyMd !== undefined ? { bodyHtml: await analyzeMaterialBody(patch.bodyMd, signal), renderVersion: RENDER_VERSION } : {};
   return db.$transaction(async (tx) => {
     const { count } = await tx.material.updateMany({ where: { id: materialId, courseId }, data: { ...patch, ...rendered } });
     if (count !== 1) throw notFound();
@@ -369,19 +370,6 @@ export async function listPublishedMaterials(courseId: string): Promise<StudentM
     orderBy: MATERIAL_ORDER,
   });
   return rows.map(({ _count, createdAt, updatedAt, ...row }) => ({ ...row, createdAt: createdAt.toISOString(), updatedAt: updatedAt.toISOString(), fileCount: _count.files }));
-}
-
-/**
- * 캐시가 없는 자료(render_version이 현재가 아님)의 본문을 렌더해 같은 행에 되쓴다. 본문이 읽은 값 그대로일 때만 쓴다(그 사이 저장됐으면 건드리지 않는다).
- * 시간 초과는 원문 폴백(되써서 같은 렌더를 반복하지 않는다), 대기열 초과는 503. 읽기 경로와 백필(render-backfill.ts)이 함께 쓴다.
- */
-export async function renderStaleMaterial(materialId: string): Promise<string> {
-  const row = await db.material.findUnique({ where: { id: materialId }, select: { bodyMd: true, renderVersion: true, bodyHtml: true } });
-  if (!row) throw notFound();
-  if (row.renderVersion === RENDER_VERSION) return row.bodyHtml;
-  const bodyHtml = await renderStoredMaterialBody(row.bodyMd);
-  await db.material.updateMany({ where: { id: materialId, bodyMd: row.bodyMd, renderVersion: { not: RENDER_VERSION } }, data: { bodyHtml, renderVersion: RENDER_VERSION } });
-  return bodyHtml;
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;

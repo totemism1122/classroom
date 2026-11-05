@@ -16,6 +16,7 @@ import { db } from "@/lib/db";
 import { createSession } from "@/modules/auth/session";
 import { RENDER_VERSION } from "@/modules/problems/render";
 import { backfillRenders } from "@/modules/problems/render-backfill";
+import { renderStaleMaterial, renderStaleProblem } from "@/modules/problems/render-cache";
 import { renderPoolStats } from "@/modules/problems/render-pool";
 import { errorCode, json, routeCaller } from "./support/auth-http";
 import { makeWorld, type World } from "./support/builders";
@@ -28,6 +29,51 @@ vi.mock("@/modules/auth/request-session", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/modules/auth/request-session")>();
   return { ...actual, readSessionToken: async () => cookie.token };
 });
+
+// 경쟁 시험용 훅(결정적): 분석·렌더·트랜잭션 안 소단원 확인 앞에서 시험이 쥔 promise를 기다리게 한다. 훅이 없으면 그대로 부른다.
+const hooks = vi.hoisted(() => ({
+  analyze: null as (() => Promise<void>) | null,
+  render: null as (() => Promise<void>) | null,
+  unitInTx: null as (() => Promise<void>) | null,
+}));
+vi.mock("@/modules/problems/render-cache", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/modules/problems/render-cache")>();
+  return {
+    ...actual,
+    analyzeField: async (...args: Parameters<typeof actual.analyzeField>) => {
+      await hooks.analyze?.();
+      return actual.analyzeField(...args);
+    },
+  };
+});
+vi.mock("@/modules/problems/render-pool", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/modules/problems/render-pool")>();
+  return {
+    ...actual,
+    renderMarkdownHtml: async (...args: Parameters<typeof actual.renderMarkdownHtml>) => {
+      await hooks.render?.();
+      return actual.renderMarkdownHtml(...args);
+    },
+  };
+});
+vi.mock("@/modules/problems/units", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/modules/problems/units")>();
+  const { db: realDb } = await import("@/lib/db");
+  return {
+    ...actual,
+    // 트랜잭션 안(client가 db가 아님)의 소단원 확인 앞에서만 멈춘다: 분석이 끝나고 잠금 전의 구간이다
+    findOwnUnit: async (client: Parameters<typeof actual.findOwnUnit>[0], ...rest: Parameters<typeof actual.findOwnUnit> extends [unknown, ...infer R] ? R : never) => {
+      if (client !== realDb) await hooks.unitInTx?.();
+      return actual.findOwnUnit(client, ...rest);
+    },
+  };
+});
+
+const deferred = () => {
+  let resolve!: () => void;
+  const promise = new Promise<void>((r) => (resolve = r));
+  return { promise, resolve };
+};
 
 const call = routeCaller((token) => (cookie.token = token));
 const fixture = (name: string) => readFileSync(join(import.meta.dirname, "..", "fixtures", "files", name));
@@ -54,6 +100,7 @@ afterAll(async () => {
   rmSync(filesDir, { recursive: true, force: true });
 });
 beforeEach(async () => {
+  hooks.analyze = hooks.render = hooks.unitInTx = null;
   cookie.token = undefined;
   await resetRuntime();
   rmSync(filesDir, { recursive: true, force: true });
@@ -136,6 +183,50 @@ describe("저장하면 캐시 열이 채워진다", () => {
     const before = runs();
     expect((await patchMaterial(created.id, { title: "제목만" })).status).toBe(200);
     expect(runs() - before).toBe(0);
+  });
+});
+
+describe("부분 수정(PATCH)의 경쟁: 분석은 잠금 밖이라 잠금 뒤에 글이 달라졌는지 본다", () => {
+  const setup = async () => {
+    const unit = await makeUnit();
+    const created = await body(await postProblem(unit.id, { difficulty: "low", bodyMd: "본문", answerMd: "정답", solutionMd: "해설", published: false }));
+    return { unit, id: created.problem.id as string };
+  };
+
+  it("(a) 본문을 분석하는 동안 다른 요청이 정답을 바꾸면 409이고, 행은 그대로다(분석한 글이 현재 글이 아니다)", async () => {
+    const { unit, id } = await setup();
+    const before = await db.problem.findUniqueOrThrow({ where: { id } });
+    const gate = deferred();
+    const entered = deferred();
+    hooks.analyze = async () => {
+      entered.resolve();
+      await gate.promise;
+    };
+    const pending = patchProblem(unit.id, id, { bodyMd: "새 본문" });
+    await entered.promise;
+    await db.problem.update({ where: { id }, data: { answerMd: "다른 탭의 정답" } });
+    gate.resolve();
+    const res = await pending;
+    expect(res.status).toBe(409);
+    const after = await db.problem.findUniqueOrThrow({ where: { id } });
+    expect(after).toMatchObject({ bodyMd: before.bodyMd, bodyHtml: before.bodyHtml, answerMd: "다른 탭의 정답" });
+  });
+
+  it("(b) 마크다운을 바꾸지 않는 수정(공개 여부)은 같은 조건에서도 200이다(비교할 분석이 없다)", async () => {
+    const { unit, id } = await setup();
+    const gate = deferred();
+    const entered = deferred();
+    hooks.unitInTx = async () => {
+      entered.resolve();
+      await gate.promise;
+    };
+    const pending = patchProblem(unit.id, id, { published: true });
+    await entered.promise; // 앞 구간(base 읽기)이 끝나고 트랜잭션에 들어간 상태
+    await db.problem.update({ where: { id }, data: { answerMd: "다른 탭의 정답" } });
+    gate.resolve();
+    const res = await pending;
+    expect(res.status).toBe(200);
+    expect(await db.problem.findUniqueOrThrow({ where: { id } })).toMatchObject({ published: true, answerMd: "다른 탭의 정답" });
   });
 });
 
@@ -268,15 +359,60 @@ describe("기존 데이터(render_version 0)는 읽을 때 한 번 채워진다"
     expect((await body(await studentMaterial(material.id))).material.bodyHtml).toBe("<p>새 <strong>규칙</strong></p>");
   });
 
-  it("지연 채움은 그 사이 저장된 글을 덮어쓰지 않는다(마크다운이 읽은 값 그대로일 때만 쓴다)", async () => {
+  it("자료의 지연 채움은 렌더하는 동안 저장된 글을 덮어쓰지 않는다(마크다운이 읽은 값 그대로일 때만 쓴다)", async () => {
     const material = await db.material.create({ data: { courseId: courseA, title: "x", bodyMd: "옛 본문", published: true } });
-    const { renderStaleMaterial } = await import("@/modules/materials/service");
-    // 렌더하는 동안 다른 요청이 새 본문을 저장한 것처럼, 읽은 본문과 다른 값을 같은 행에 먼저 쓴다
-    const pending = renderStaleMaterial(material.id);
+    const gate = deferred();
+    const entered = deferred();
+    hooks.render = async () => {
+      entered.resolve();
+      await gate.promise;
+    };
+    const pending = renderStaleMaterial(material.id); // 옛 본문을 읽고 렌더 앞에서 멈춘다
+    await entered.promise;
     await db.material.update({ where: { id: material.id }, data: { bodyMd: "새 본문", bodyHtml: "<p>새 본문</p>", renderVersion: RENDER_VERSION } });
-    await pending;
-    expect(await db.material.findUniqueOrThrow({ where: { id: material.id } })).toMatchObject({ bodyMd: "새 본문", bodyHtml: "<p>새 본문</p>" });
+    gate.resolve();
+    expect(await pending).toBe("<p>옛 본문</p>"); // 이 요청의 응답은 읽은 본문의 렌더
+    expect(await db.material.findUniqueOrThrow({ where: { id: material.id } })).toMatchObject({ bodyMd: "새 본문", bodyHtml: "<p>새 본문</p>" }); // 행은 새 글 그대로
   });
+
+  it("문항의 지연 채움도 같다(ensureProblemRendered)", async () => {
+    const unit = await makeUnit();
+    const problem = await db.problem.create({ data: { unitId: unit.id, difficulty: "low", bodyMd: "옛 본문", answerMd: "옛 정답", published: true } });
+    const gate = deferred();
+    const entered = deferred();
+    hooks.render = async () => {
+      entered.resolve();
+      await gate.promise;
+    };
+    const pending = renderStaleProblem(problem.id);
+    await entered.promise;
+    await db.problem.update({ where: { id: problem.id }, data: { bodyMd: "새 본문", bodyHtml: "<p>새 본문</p>", renderVersion: RENDER_VERSION } });
+    gate.resolve();
+    expect(await pending).toMatchObject({ bodyHtml: "<p>옛 본문</p>", answerHtml: "<p>옛 정답</p>" });
+    expect(await db.problem.findUniqueOrThrow({ where: { id: problem.id } })).toMatchObject({ bodyMd: "새 본문", bodyHtml: "<p>새 본문</p>", answerHtml: "", renderVersion: RENDER_VERSION });
+  });
+
+  it("백필 전에 학생 30명이 같은 문항·자료를 동시에 열어도 모두 200이고 렌더는 한 번만 한다(같은 행의 채움을 합친다)", async () => {
+    const unit = await makeUnit();
+    const problem = await db.problem.create({ data: { unitId: unit.id, difficulty: "low", bodyMd: "본문", answerMd: "정답", solutionMd: "해설", published: true } });
+    const material = await db.material.create({ data: { courseId: courseA, title: "x", bodyMd: "**자료**", published: true } });
+    const before = runs();
+    const responses = await Promise.all([
+      ...Array.from({ length: 30 }, () => studentAnswer(problem.id)),
+      ...Array.from({ length: 30 }, () => studentMaterial(material.id)),
+    ]);
+    expect(responses.map((res) => res.status)).toEqual(Array(60).fill(200));
+    expect(runs() - before, "문항 세 필드 + 자료 한 필드").toBe(4);
+  });
+
+  it("캐시가 없는 문항이 많아도(대기열 8보다 많은 행을 여러 요청이 동시에 읽어도) 503이 나지 않는다(동시에 채우는 행 수를 제한한다)", async () => {
+    const unit = await makeUnit();
+    for (let i = 1; i <= 12; i++) await db.problem.create({ data: { unitId: unit.id, difficulty: "low", sort: i, bodyMd: `본문 ${i}`, answerMd: `정답 ${i}`, solutionMd: `해설 ${i}`, published: true } });
+    const responses = await Promise.all(Array.from({ length: 30 }, () => studentProblems(unit.id)));
+    expect(responses.map((res) => res.status)).toEqual(Array(30).fill(200));
+    expect((await body(responses[0])).problems).toHaveLength(12);
+    expect(await db.problem.count({ where: { renderVersion: RENDER_VERSION } })).toBe(12);
+  }, 60_000);
 });
 
 describe("백필", () => {
