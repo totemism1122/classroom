@@ -13,7 +13,7 @@ export type ApiFailure = {
 };
 export type ApiResult<T> = ApiSuccess<T> | ApiFailure;
 
-type Method = "GET" | "POST" | "PATCH";
+type Method = "GET" | "POST" | "PATCH" | "PUT" | "DELETE";
 
 async function send<T>(method: Method, path: string, init: { body?: BodyInit; contentType?: string }): Promise<ApiResult<T>> {
   let res: Response;
@@ -53,6 +53,15 @@ export function postJson<T = unknown>(path: string, body: unknown = {}): Promise
 
 export function patchJson<T = unknown>(path: string, body: unknown): Promise<ApiResult<T>> {
   return send<T>("PATCH", path, { body: JSON.stringify(body), contentType: "application/json" });
+}
+
+export function putJson<T = unknown>(path: string, body: unknown): Promise<ApiResult<T>> {
+  return send<T>("PUT", path, { body: JSON.stringify(body), contentType: "application/json" });
+}
+
+/** 본문이 없는 DELETE(응답 204). 서버가 같은 사이트 요청인지 Origin으로 확인한다. */
+export function deleteRequest(path: string): Promise<ApiResult<null>> {
+  return send<null>("DELETE", path, {});
 }
 
 export function getJson<T = unknown>(path: string): Promise<ApiResult<T>> {

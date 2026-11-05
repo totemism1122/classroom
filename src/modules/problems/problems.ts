@@ -1,4 +1,4 @@
-import { Prisma } from "@/generated/prisma/client";
+import { Prisma, type PrismaClient } from "@/generated/prisma/client";
 import type { ProblemDifficulty, ProblemImageField } from "@/generated/prisma/enums";
 import { db } from "@/lib/db";
 import { HttpError } from "@/lib/errors";
@@ -6,6 +6,7 @@ import { record } from "@/modules/audit";
 import { assertWritable, loadOwnCourse } from "@/modules/courses/scope";
 import { findBlobReferenceableBy, releaseBlob, type ReleasedBlob } from "@/modules/files/refs";
 import { removeStored } from "@/modules/files/storage";
+import { IMAGE_MIMES } from "./images";
 import { inspectMarkdown, renderMarkdown, type ImageResolver } from "./render";
 import { conflict, findOwnUnit, guardConflict } from "./units";
 
@@ -17,7 +18,6 @@ import { conflict, findOwnUnit, guardConflict } from "./units";
 const FIELDS = ["body", "answer", "solution"] as const satisfies readonly ProblemImageField[];
 type MarkdownFields = Record<ProblemImageField, string>;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const IMAGE_MIMES = new Set(["image/png", "image/jpeg", "image/webp"]);
 
 const problemNotFound = () => new HttpError(404, "문항을 찾을 수 없습니다.");
 const forbidden = () => new HttpError(403, "접근 권한이 없습니다.");
@@ -106,18 +106,33 @@ async function nextSort(tx: Tx, unitId: string, difficulty: ProblemDifficulty): 
 }
 
 /**
+ * 마크다운 세 필드가 참조하는 그림. 비용 상한을 넘는 글은 400으로 거부한다(렌더가 서버를 죽이지 못하게, render.ts의 MARKDOWN_LIMITS).
+ * 참조는 렌더가 그리는 이미지와 같은 해석에서 뽑는다. 저장과 미리보기가 함께 쓴다.
+ */
+function collectImageRefs(md: MarkdownFields): ImageRef[] {
+  return FIELDS.flatMap((field) => {
+    const inspected = inspectMarkdown(md[field]);
+    if (inspected.violation) throw new HttpError(400, `${FIELD_LABEL[field]}: ${inspected.violation.message}`, inspected.violation.code);
+    return inspected.refs.map((blobId) => ({ field, blobId }));
+  });
+}
+
+/** 참조하려는 blob이 모두 있고 png·jpeg·webp이며 내가 올렸거나 이미 참조 중인 것이어야 한다. 하나라도 어기면 400. 저장과 미리보기가 같은 조건을 쓴다. */
+async function assertReferenceable(client: Pick<PrismaClient, "fileBlob" | "materialFile" | "problemImage">, teacherId: string, images: ImageRef[]): Promise<void> {
+  for (const blobId of new Set(images.map((image) => image.blobId))) {
+    const blob = await findBlobReferenceableBy(client, teacherId, blobId, "own-or-referenced");
+    if (!blob || !IMAGE_MIMES.has(blob.mime)) throw badImage();
+  }
+}
+
+/**
  * problem_images를 마크다운 본문에서 다시 계산해 차이만 반영한다(ADR 0018 1절). 문항 행을 FOR UPDATE로 잠근 뒤 부른다.
  * 새로 참조하는 blob은 ① 있고 ② png·jpeg·webp이고 ③ 내가 올렸거나 이미 참조 중이어야 하며 하나라도 어기면 400이다.
  * 빠진 참조는 지우고 해제 절차(releaseBlob)를 밟는다. 새 참조를 먼저 넣고 빠진 참조를 지우므로, 같은 그림이 본문에서 해설로 옮겨 가도 blob은 지워지지 않는다.
  * 돌려주는 키의 실제 파일은 트랜잭션이 커밋된 뒤에 지운다.
  */
 async function syncImages(tx: Tx, teacherId: string, problemId: string, md: MarkdownFields): Promise<ReleasedBlob[]> {
-  // 비용 상한을 넘는 글은 거부한다(렌더가 서버를 죽이지 못하게, render.ts의 MARKDOWN_LIMITS). 참조는 렌더가 그리는 이미지와 같은 해석에서 뽑는다.
-  const wanted: ImageRef[] = FIELDS.flatMap((field) => {
-    const inspected = inspectMarkdown(md[field]);
-    if (inspected.violation) throw new HttpError(400, `${FIELD_LABEL[field]}: ${inspected.violation.message}`, inspected.violation.code);
-    return inspected.refs.map((blobId) => ({ field, blobId }));
-  });
+  const wanted = collectImageRefs(md);
   const existing = await tx.problemImage.findMany({ where: { problemId }, select: { field: true, blobId: true } });
   const keyOf = (image: ImageRef) => `${image.field}:${image.blobId}`;
   const have = new Set(existing.map(keyOf));
@@ -125,10 +140,7 @@ async function syncImages(tx: Tx, teacherId: string, problemId: string, md: Mark
   const toAdd = wanted.filter((image) => !have.has(keyOf(image)));
   const toRemove = existing.filter((image) => !want.has(keyOf(image)));
 
-  for (const blobId of new Set(toAdd.map((image) => image.blobId))) {
-    const blob = await findBlobReferenceableBy(tx, teacherId, blobId, "own-or-referenced");
-    if (!blob || !IMAGE_MIMES.has(blob.mime)) throw badImage();
-  }
+  await assertReferenceable(tx, teacherId, toAdd);
   if (toAdd.length > 0) await tx.problemImage.createMany({ data: toAdd.map((image) => ({ problemId, ...image })) });
 
   const released: ReleasedBlob[] = [];
@@ -156,6 +168,53 @@ export async function listProblems(teacherId: string, courseId: string, unitId: 
     orderBy: [{ difficulty: "asc" }, { sort: "asc" }, { id: "asc" }],
   });
   return Promise.all(rows.map(toTeacherView));
+}
+
+/** 편집기 화면이 여는 문항 한 개(렌더 결과 포함). 내 강좌의 그 소단원 문항이 아니면 404. */
+export async function getProblem(teacherId: string, courseId: string, unitId: string, problemId: string): Promise<TeacherProblemView> {
+  await loadOwnCourse(teacherId, courseId);
+  return toTeacherView(await loadTeacherProblem(teacherId, courseId, unitId, problemId));
+}
+
+/** 소단원 화면의 문항 목록 한 줄. 렌더하지 않는다(문항 수십 개의 마크다운·수식 렌더를 목록 한 번에 치르지 않는다). */
+export type ProblemSummary = { id: string; difficulty: ProblemDifficulty; sort: number; published: boolean; excerpt: string };
+
+const EXCERPT_CHARS = 80;
+
+/** 본문 앞부분을 한 줄 글로: 그림 문법은 "[그림]"으로, 줄바꿈·연속 공백은 공백 하나로 줄인다. 화면은 글자로만 보여 준다(HTML이 아니다). */
+function excerptOf(bodyMd: string): string {
+  const text = bodyMd.replace(/!\[[^\]]*\]\([^)]*\)/g, "[그림]").replace(/\s+/g, " ").trim();
+  const chars = [...text];
+  return chars.length > EXCERPT_CHARS ? `${chars.slice(0, EXCERPT_CHARS).join("")}…` : text;
+}
+
+export async function listProblemSummaries(teacherId: string, courseId: string, unitId: string): Promise<ProblemSummary[]> {
+  await loadOwnCourse(teacherId, courseId);
+  await findOwnUnit(db, teacherId, courseId, unitId);
+  const rows = await db.problem.findMany({
+    where: { unitId, unit: { courseId, course: { teacherId } } },
+    select: { id: true, difficulty: true, sort: true, published: true, bodyMd: true },
+    orderBy: [{ difficulty: "asc" }, { sort: "asc" }, { id: "asc" }],
+  });
+  return rows.map((row) => ({ id: row.id, difficulty: row.difficulty, sort: row.sort, published: row.published, excerpt: excerptOf(row.bodyMd) }));
+}
+
+export type ProblemPreview = { bodyHtml: string; answerHtml: string; solutionHtml: string };
+
+/** 미리보기 그림 주소: 저장하지 않은 그림도 보이도록 문항이 아니라 blob 단위로 읽는다(ADR 0018 2절, 이력 #52). */
+const previewImageUrl = (courseId: string, blobId: string) => `/api/admin/courses/${courseId}/problem-images?blob=${blobId}`;
+
+/**
+ * 저장하지 않고 렌더만 한다(편집기 미리보기). 저장과 같은 상한 검사(collectImageRefs)와 같은 그림 조건(assertReferenceable)을 거치므로
+ * 저장이 400일 글은 미리보기도 400이다. DB는 읽기만 한다.
+ */
+export async function previewProblem(teacherId: string, courseId: string, md: MarkdownFields): Promise<ProblemPreview> {
+  await loadOwnCourse(teacherId, courseId);
+  const images = collectImageRefs(md);
+  await assertReferenceable(db, teacherId, images);
+  const urlOf = (blobId: string) => previewImageUrl(courseId, blobId);
+  const [bodyHtml, answerHtml, solutionHtml] = await Promise.all(FIELDS.map((field) => renderMarkdown(md[field], resolverFor(images, field, urlOf))));
+  return { bodyHtml, answerHtml, solutionHtml };
 }
 
 export type ProblemInput = { difficulty: ProblemDifficulty; bodyMd: string; answerMd: string; solutionMd: string; published: boolean };

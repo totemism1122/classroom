@@ -8,7 +8,8 @@ import { PATCH as unitPatch, DELETE as unitDelete } from "@/app/api/admin/course
 import { PUT as problemsOrderPut } from "@/app/api/admin/courses/[courseId]/units/[unitId]/problems/order/route";
 import { DELETE as problemDelete, PATCH as problemPatch } from "@/app/api/admin/courses/[courseId]/units/[unitId]/problems/[problemId]/route";
 import { GET as adminProblemsGet, POST as adminProblemsPost } from "@/app/api/admin/courses/[courseId]/units/[unitId]/problems/route";
-import { POST as problemImagePost } from "@/app/api/admin/courses/[courseId]/problem-images/route";
+import { GET as problemImageGet, POST as problemImagePost } from "@/app/api/admin/courses/[courseId]/problem-images/route";
+import { POST as previewPost } from "@/app/api/admin/courses/[courseId]/problems/preview/route";
 import { GET as adminImageGet } from "@/app/api/admin/problems/[problemId]/images/[blobId]/route";
 import { GET as studentAnswerGet } from "@/app/api/courses/[courseId]/problems/[problemId]/answer/route";
 import { GET as studentImageGet } from "@/app/api/courses/[courseId]/problems/[problemId]/images/[blobId]/route";
@@ -19,6 +20,7 @@ import { db } from "@/lib/db";
 import { createSession } from "@/modules/auth/session";
 import { FILE_CSP } from "@/modules/files/serve";
 import { pathForKey } from "@/modules/files/storage";
+import { getProblem, listProblemSummaries } from "@/modules/problems/problems";
 import { MARKDOWN_LIMITS } from "@/modules/problems/render";
 import { errorCode, json, routeCaller } from "./support/auth-http";
 import { makeWorld, type World } from "./support/builders";
@@ -678,6 +680,137 @@ describe("문항 그림 읽기: problem_images 조인으로 권한을 정한다"
   });
 });
 
+// ---- 편집기: 미리보기·목록 요약 (#52) ----
+const preview = (as: string | undefined, courseId: string, data: unknown) =>
+  call(previewPost, "POST", `/api/admin/courses/${courseId}/problems/preview`, { as, params: { courseId }, body: data });
+const previewImage = (as: string | undefined, courseId: string, blob: string | null) =>
+  call(problemImageGet, "GET", `/api/admin/courses/${courseId}/problem-images`, { as, params: { courseId }, query: blob === null ? "" : `?blob=${blob}` });
+
+describe("문항 미리보기: 저장 없이 서버 렌더러로 (#52)", () => {
+  it("저장된 문항과 같은 렌더 결과를 주고 DB는 바뀌지 않는다", async () => {
+    const unit = await makeUnit();
+    const md = { bodyMd: "**굵게** $x^2$", answerMd: "정답 $$y$$", solutionMd: "| a | b |\n|---|---|\n| 1 | 2 |" };
+    const saved = (await body(await postProblem(sA, courseA, unit.id, { difficulty: "low", ...md }))).problem;
+    const before = await Promise.all([db.problem.count(), db.problemImage.count(), db.fileBlob.count(), db.auditLog.count()]);
+    const res = await preview(sA, courseA, md);
+    expect(res.status).toBe(200);
+    expect(res.headers.get("cache-control")).toBe("no-store");
+    expect(await body(res)).toEqual({ bodyHtml: saved.bodyHtml, answerHtml: saved.answerHtml, solutionHtml: saved.solutionHtml });
+    expect(saved.bodyHtml).toContain('class="katex"');
+    expect(await Promise.all([db.problem.count(), db.problemImage.count(), db.fileBlob.count(), db.auditLog.count()])).toEqual(before);
+  });
+
+  it("편집 중이므로 본문이 비어 있거나 키가 빠져도 200이다. 모르는 키는 400", async () => {
+    expect((await body(await preview(sA, courseA, {}))).bodyHtml).toBe("");
+    expect((await body(await preview(sA, courseA, { bodyMd: "", answerMd: "답" }))).answerHtml).toContain("답");
+    expect((await preview(sA, courseA, { bodyMd: "x", difficulty: "low" })).status).toBe(400);
+  });
+
+  it("저장과 같은 입력 검사: 20,000자 초과·NUL·문자열이 아닌 값은 400", async () => {
+    expect((await preview(sA, courseA, { bodyMd: "가".repeat(20_001) })).status).toBe(400);
+    expect((await preview(sA, courseA, { bodyMd: "가".repeat(20_000) })).status).toBe(200);
+    expect((await preview(sA, courseA, { solutionMd: "a\u0000b" })).status).toBe(400);
+    expect((await preview(sA, courseA, { answerMd: 3 })).status).toBe(400);
+  });
+
+  it.each([
+    ["인용 중첩", `${">".repeat(MARKDOWN_LIMITS.maxDepth + 1)} x`, "markdown_too_deep"],
+    ["수식 합계", Array.from({ length: 4 }, () => `$${"x".repeat(900)}$`).join("\n\n"), "markdown_math_too_long"],
+    ["매크로 정의", "$\\def\\a{x}\\a$", "markdown_math_macro"],
+  ])("저장과 같은 비용 상한: %s는 400과 같은 오류 코드·필드 이름이 든 안내", async (_label, md, code) => {
+    for (const [field, label] of [["bodyMd", "문항 본문"], ["answerMd", "정답"], ["solutionMd", "해설"]] as const) {
+      const res = await preview(sA, courseA, { [field]: md });
+      expect(res.status, field).toBe(400);
+      const error = (await body(res)).error;
+      expect(error.code).toBe(code);
+      expect(error.message).toContain(label);
+    }
+  });
+
+  it("아직 저장하지 않은 내 그림은 미리보기 그림 주소로 나가고, 그 주소가 열린다(바이트·FILE_CSP·nosniff)", async () => {
+    const image = await uploadOk("sample.png");
+    const res = await body(await preview(sA, courseA, { bodyMd: image.markdown, answerMd: image.markdown }));
+    const src = `/api/admin/courses/${courseA}/problem-images?blob=${image.blobId}`;
+    expect(res.bodyHtml).toContain(`src="${src}"`);
+    expect(res.answerHtml).toContain(`src="${src}"`);
+    expect(res.solutionHtml).toBe("");
+    const read = await previewImage(sA, courseA, image.blobId);
+    expect(read.status).toBe(200);
+    expect(read.headers.get("content-type")).toBe("image/png");
+    expect(read.headers.get("content-security-policy")).toBe(FILE_CSP);
+    expect(read.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(Buffer.from(await read.arrayBuffer()).equals(fixture("sample.png"))).toBe(true);
+    expect((await db.fileBlob.findUniqueOrThrow({ where: { id: image.blobId } })).createdByTeacherId).toBe(world.teacherA.id); // 미리보기는 참조를 만들지 않는다
+    expect(await db.problemImage.count()).toBe(0);
+  });
+
+  it("그림 조건은 저장과 같다: 남이 올리고 아직 참조되지 않은 blob·없는 blob·pdf는 400(invalid_image), 이미 참조 중인 남의 그림은 된다", async () => {
+    const pdf = await db.fileBlob.create({ data: { storageKey: "ab/ab000000-0000-4000-8000-000000000001", originalName: "x.pdf", mime: "application/pdf", size: 5, sha256: "0".repeat(64), createdByTeacherId: world.teacherA.id } });
+    const others = await uploadOk("sample.png", sB, courseB);
+    for (const id of [crypto.randomUUID(), pdf.id, others.blobId]) {
+      const res = await preview(sA, courseA, { bodyMd: `![a](blob:${id})` });
+      expect(res.status, id).toBe(400);
+      expect(await errorCode(res)).toBe("invalid_image");
+    }
+    const unitB = await makeUnit(courseB);
+    expect((await postProblem(sB, courseB, unitB.id, { difficulty: "low", bodyMd: others.markdown })).status).toBe(201); // B가 참조 → 라이브러리로 읽을 수 있다
+    expect((await body(await preview(sA, courseA, { bodyMd: others.markdown }))).bodyHtml).toContain(`blob=${others.blobId}`);
+    expect((await previewImage(sA, courseA, others.blobId)).status).toBe(200);
+  });
+
+  it("미리보기 그림 읽기는 접근을 넓히지 않는다: 남의 미첨부 업로드·pdf·없는 id·형식 오류·blob 없음은 404, 무세션 401, 학생 403", async () => {
+    const mine = await uploadOk("sample.png");
+    const others = await uploadOk("sample.jpg", sB, courseB); // B가 올렸고 아직 참조되지 않음
+    const pdf = await db.fileBlob.create({ data: { storageKey: "ab/ab000000-0000-4000-8000-000000000002", originalName: "x.pdf", mime: "application/pdf", size: 5, sha256: "0".repeat(64), createdByTeacherId: world.teacherA.id } });
+    for (const blob of [others.blobId, pdf.id, crypto.randomUUID(), "not-a-uuid", null]) {
+      const res = await previewImage(sA, courseA, blob);
+      expect(res.status, String(blob)).toBe(404);
+      expect(res.headers.get("content-security-policy")).toBe(API_CSP);
+    }
+    expect((await previewImage(undefined, courseA, mine.blobId)).status).toBe(401);
+    expect((await previewImage(stA, courseA, mine.blobId)).status).toBe(403);
+    expect((await previewImage(sB, courseA, mine.blobId)).status).toBe(403); // 내 그림이어도 남의 강좌 경로로는 열리지 않는다
+    expect((await previewImage(sB, courseB, mine.blobId)).status).toBe(404); // 내 강좌 경로여도 남의 미첨부 업로드는 404
+  });
+
+  it("권한: 무세션 401, 학생·TOTP 전 단계 세션 403, 남의 강좌 403, 다른 사이트의 요청 403", async () => {
+    const pending = (await createSession({ teacherId: world.teacherA.id, mfaPending: true })).token;
+    expect((await preview(undefined, courseA, { bodyMd: "x" })).status).toBe(401);
+    expect((await preview(stA, courseA, { bodyMd: "x" })).status).toBe(403);
+    expect((await preview(pending, courseA, { bodyMd: "x" })).status).toBe(403);
+    expect((await preview(sB, courseA, { bodyMd: "x" })).status).toBe(403);
+    const cross = await call(previewPost, "POST", `${adminA}/problems/preview`, { as: sA, params: { courseId: courseA }, origin: "https://evil.example", body: { bodyMd: "x" } });
+    expect(cross.status).toBe(403);
+    expect((await call(previewPost, "POST", `${adminA}/problems/preview`, { as: sA, params: { courseId: courseA }, type: "text/plain", raw: "{}" })).status).toBe(415);
+  });
+});
+
+describe("편집기 화면의 읽기: 문항 한 개와 목록 요약 (#52)", () => {
+  it("목록 요약은 렌더하지 않고 번호·난이도·공개·앞 80자만 준다(그림 문법은 [그림])", async () => {
+    const unit = await makeUnit();
+    const long = "가".repeat(100);
+    await makeProblem(unit.id, { difficulty: "mid", sort: 1, bodyMd: `첫째\n\n  $x^2$ ![설명](blob:${crypto.randomUUID()})`, published: false });
+    await makeProblem(unit.id, { difficulty: "low", sort: 1, bodyMd: long });
+    const list = await listProblemSummaries(world.teacherA.id, courseA, unit.id);
+    expect(list.map((p) => [p.difficulty, p.sort, p.published])).toEqual([["low", 1, true], ["mid", 1, false]]);
+    expect(list[0].excerpt).toBe(`${"가".repeat(80)}…`);
+    expect(list[1].excerpt).toBe("첫째 $x^2$ [그림]"); // 마크다운 원문 그대로의 글자(HTML이 아니다)
+    expect(JSON.stringify(list)).not.toContain("katex");
+  });
+
+  it("남의 강좌는 403, 내 강좌의 남의 소단원·문항 id는 404", async () => {
+    const unitA = await makeUnit(courseA);
+    const unitB = await makeUnit(courseB);
+    const pA = await makeProblem(unitA.id);
+    await expect(listProblemSummaries(world.teacherB.id, courseA, unitA.id)).rejects.toMatchObject({ status: 403 });
+    await expect(getProblem(world.teacherB.id, courseA, unitA.id, pA.id)).rejects.toMatchObject({ status: 403 });
+    await expect(listProblemSummaries(world.teacherA.id, courseA, unitB.id)).rejects.toMatchObject({ status: 404 });
+    await expect(getProblem(world.teacherA.id, courseA, unitB.id, pA.id)).rejects.toMatchObject({ status: 404 });
+    await expect(getProblem(world.teacherA.id, courseA, unitA.id, crypto.randomUUID())).rejects.toMatchObject({ status: 404 });
+    expect((await getProblem(world.teacherA.id, courseA, unitA.id, pA.id)).bodyMd).toBe("본문");
+  });
+});
+
 // ---- 교사 간 격리 ----
 describe("교사 간 격리: 교사 B는 교사 A의 소단원·문항을 읽지도 고치지도 못한다(수정·삭제 403)", () => {
   it("교사 A의 강좌 경로로 부르는 모든 admin 라우트는 403이고 DB가 그대로다(소유 교사는 403이 아니다)", async () => {
@@ -703,6 +836,8 @@ describe("교사 간 격리: 교사 B는 교사 A의 소단원·문항을 읽지
         route("PUT problems/order", problemsOrderPut as never, "PUT", `${adminA}/units/${unit.id}/problems/order`, { unitId: unit.id }, { difficulty: "low", ids: [p.id] }),
         route("PATCH problem", problemPatch as never, "PATCH", `${adminA}/units/${unit.id}/problems/${p.id}`, { unitId: unit.id, problemId: p.id }, { published: true, bodyMd: "해킹" }),
         route("DELETE problem", problemDelete as never, "DELETE", `${adminA}/units/${unit.id}/problems/${p.id}`, { unitId: unit.id, problemId: p.id }),
+        route("POST problems/preview", previewPost as never, "POST", `${adminA}/problems/preview`, {}, { bodyMd: "해킹" }),
+        route("GET problem-images", problemImageGet as never, "GET", `${adminA}/problem-images`, {}, undefined, "?blob=" + crypto.randomUUID()),
         route("DELETE unit", unitDelete as never, "DELETE", `${adminA}/units/${unit.id}`, { unitId: unit.id }),
       ],
       { call, session: sB, teacherId: world.teacherB.id }, // 양성 대조는 삭제까지 하므로 아래에서 따로 한다
