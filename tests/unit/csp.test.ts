@@ -42,7 +42,7 @@ describe("buildCsp", () => {
       "default-src": ["'self'"],
       "style-src": ["'self'", "'unsafe-inline'"],
       "img-src": ["'self'", "blob:"],
-      "font-src": ["'self'", "data:"],
+      "font-src": ["'self'"],
       "connect-src": ["'self'"],
       "worker-src": ["'self'", "blob:"],
       "object-src": ["'none'"],

@@ -1,0 +1,200 @@
+import { describe, expect, it } from "vitest";
+import { extractBlobRefs, MATH_MAX_CHARS, parseBlobRef, renderMarkdown } from "@/modules/problems/render";
+
+// 마크다운 렌더러(ADR 0018 7절): XSS 벡터 표, KaTeX 표본, 그림 참조 변환.
+
+const ID = "0f8fad5b-d9cb-469f-a165-70867728950e";
+const OTHER = "7c9e6679-7425-40de-944b-e07fc1f90ae7";
+const IMG_URL = (id: string) => `/api/courses/C/problems/P/images/${id}`;
+const resolveOnly = (...allowed: string[]) => (id: string) => (allowed.includes(id) ? IMG_URL(id) : null);
+/** KaTeX 오류 표시: 구문 오류는 katex-error 요소, 정의되지 않은 명령 등은 원문을 KaTeX 기본 오류색(빨강)으로 그린다. */
+const KATEX_ERROR = /katex-error|#cc0000/;
+const render = (md: string, ...allowed: string[]) => renderMarkdown(md, resolveOnly(...allowed));
+
+/** 출력 HTML에서 실행 가능한 구조가 하나도 없는지 본다(태그 이름·속성 이름 기준). */
+function expectInert(html: string, label: string) {
+  expect(html, label).not.toMatch(/<(script|iframe|style|form|object|embed|svg|input|button|link|meta|base)\b/i);
+  expect(html, label).not.toMatch(/<[^>]*\s(on\w+|srcset|formaction|id|name)\s*=/i);
+  // 인라인 style은 KaTeX가 만든 수식 요소에만 있다(수식이 없는 출력에는 style 속성이 없어야 한다).
+  if (!html.includes('class="katex')) expect(html, label).not.toMatch(/<[^>]*\sstyle\s*=/i);
+  expect(html, label).not.toMatch(/(href|src)\s*=\s*["']?\s*(javascript|data|vbscript|blob):/i);
+}
+
+describe("XSS 벡터 표: 위험한 입력은 실행 가능한 요소·속성으로 나가지 않는다", () => {
+  const vectors: [string, string][] = [
+    ["script 태그", "<script>alert(1)</script>"],
+    ["대문자 SCRIPT", "<SCRIPT SRC=//evil.host/x.js></SCRIPT>"],
+    ["img onerror", `<img src=x onerror="alert(1)">`],
+    ["마크다운 img + onerror 꼬리", `![a](x" onerror="alert(1))`],
+    ["svg onload", `<svg onload=alert(1)>`],
+    ["iframe", `<iframe src="https://evil.host/"></iframe>`],
+    ["iframe srcdoc", `<iframe srcdoc="<script>alert(1)</script>"></iframe>`],
+    ["style 태그", "<style>body{display:none}</style>"],
+    ["style 속성", `<p style="position:fixed;inset:0">x</p>`],
+    ["form", `<form action="https://evil.host/"><input name=a><button>go</button></form>`],
+    ["javascript: 링크", "[클릭](javascript:alert(1))"],
+    ["JaVaScRiPt: 링크(대소문자·공백)", "[클릭](JaVa\tScRiPt:alert(1))"],
+    ["data: 링크", "[클릭](data:text/html;base64,PHNjcmlwdD5hbGVydCgxKTwvc2NyaXB0Pg==)"],
+    ["vbscript: 링크", "[클릭](vbscript:msgbox(1))"],
+    ["참조형 javascript: 링크", "[클릭][x]\n\n[x]: javascript:alert(1)"],
+    ["autolink javascript:", "<javascript:alert(1)>"],
+    ["javascript: 이미지", "![a](javascript:alert(1))"],
+    ["data: 이미지", "![a](data:image/svg+xml;base64,PHN2ZyBvbmxvYWQ9YWxlcnQoMSk+)"],
+    ["외부 https 이미지(추적 픽셀)", "![a](https://evil.host/pixel.png)"],
+    ["스킴 없는 외부 이미지", "![a](//evil.host/pixel.png)"],
+    ["상대 경로 이미지", "![a](/api/admin/courses)"],
+    ["blob 이미지 속성 주입", `![a](blob:${ID} "x" onerror="alert(1)")`],
+    ["id·name(DOM 덮어쓰기)", `<a id="x" name="y">z</a><p id="cookie">q</p>`],
+    ["HTML 주석·CDATA", "<!-- <script>alert(1)</script> --><![CDATA[<script>alert(1)</script>]]>"],
+    ["수식 안의 HTML", "$<script>alert(1)</script>$"],
+    ["수식 \\href javascript", "$\\href{javascript:alert(1)}{x}$"],
+    ["수식 \\includegraphics", "$\\includegraphics{https://evil.host/x.png}$"],
+    ["수식 \\htmlClass·\\htmlStyle", "$\\htmlStyle{color:red}{x}$ $\\htmlClass{a}{y}$ $\\htmlId{z}{w}$"],
+    ["코드 블록 안의 태그", "```html\n<script>alert(1)</script>\n```"],
+    ["표 셀의 태그", "| a |\n|---|\n| <img src=x onerror=alert(1)> |"],
+    ["제목 안의 태그", "# <img src=x onerror=alert(1)>"],
+  ];
+
+  it.each(vectors)("%s", async (label, md) => {
+    expectInert(await render(md, ID), label);
+  });
+
+  it("태그처럼 생긴 글자는 사라지지 않고 이스케이프된 글자로 나온다", async () => {
+    const html = await render("<script>alert(1)</script>");
+    expect(html).toBe("<p>&#x3C;script>alert(1)&#x3C;/script></p>");
+    expect(await render("x<y and z>w")).toBe("<p>x&#x3C;y and z>w</p>");
+  });
+
+  it("http·https 링크만 링크로 남고 새 창·noopener로 열린다", async () => {
+    expect(await render("[a](https://example.com/p?q=1)")).toBe(
+      `<p><a href="https://example.com/p?q=1" rel="noopener noreferrer" target="_blank">a</a></p>`,
+    );
+    expect(await render("[a](http://example.com)")).toContain(`rel="noopener noreferrer" target="_blank"`);
+    for (const md of ["[a](/admin)", "[a](//evil.host/x)", "[a](#top)", "[a](mailto:x@y.z)", "[a](ftp://x/y)"]) {
+      expect(await render(md), md).toBe("<p>a</p>"); // 링크는 풀리고 글자만 남는다
+    }
+  });
+
+  it("각주·태스크 목록·자동 링크·단일 물결표 취소선은 켜지 않는다", async () => {
+    expect(await render("a[^1]\n\n[^1]: 각주")).not.toContain("<section");
+    expect(await render("- [x] 완료")).not.toContain("<input");
+    expect(await render("www.example.com")).not.toContain("<a");
+    expect(await render("3~5개와 7~9개")).toBe("<p>3~5개와 7~9개</p>");
+  });
+
+  it("표·취소선·목록·인용·코드·제목은 쓸 수 있다(h1은 h2로)", async () => {
+    expect(await render("~~틀림~~")).toBe("<p><del>틀림</del></p>");
+    const table = await render("| 가 | 나 |\n|:--|--:|\n| 1 | 2 |");
+    expect(table).toContain("<table>");
+    expect(table).toContain(`<th align="left">가</th>`);
+    expect(table).toContain(`<td align="right">2</td>`);
+    expect(await render("# 큰 제목\n\n### 작은 제목")).toBe("<h2>큰 제목</h2>\n<h3>작은 제목</h3>");
+    expect(await render("1. a\n2. b\n\n> 인용\n\n`코드`")).toMatch(/<ol>[\s\S]*<blockquote>[\s\S]*<code>코드<\/code>/);
+    expect(await render("```js\nlet a = 1\n```")).toBe("<pre><code>let a = 1\n</code></pre>"); // language-js class는 지워진다
+  });
+});
+
+describe("KaTeX", () => {
+  it.each([
+    ["분수", "$\\frac{a}{b}$", /class="katex"/],
+    ["제곱근", "$\\sqrt{x^2+1}$", /class="katex"/],
+    ["합·적분", "$\\sum_{i=1}^{n} i = \\int_0^1 x\\,dx$", /class="katex"/],
+    ["행렬", "$\\begin{pmatrix} a & b \\\\ c & d \\end{pmatrix}$", /class="katex"/],
+    ["그리스 문자·부등호", "$\\alpha \\le \\beta$", /class="katex"/],
+    ["디스플레이 수식", "$$\n\\lim_{x\\to 0} \\frac{\\sin x}{x} = 1\n$$", /class="katex-display"/],
+    ["펜스 math 블록", "```math\nx^2 + y^2 = r^2\n```", /class="katex-display"/],
+  ])("%s", async (_label, md, pattern) => {
+    const html = await render(md);
+    expect(html).toMatch(pattern);
+    expect(html).not.toContain("katex-error");
+  });
+
+  it("글 사이의 수식과 한글이 함께 나온다", async () => {
+    const html = await render("이차방정식 $x^2-5x+6=0$의 해는 $x=2,3$이다.");
+    expect(html).toContain("이차방정식 ");
+    expect(html.match(/class="katex"/g)).toHaveLength(2);
+  });
+
+  it("KaTeX 오류는 throw하지 않고 원문을 빨간 글씨로 표시한다", async () => {
+    const html = await render("앞 $\\frac{1}{$ 뒤");
+    expect(html).toMatch(KATEX_ERROR);
+    expect(html).toContain("\\frac{1}{");
+    expect(html).toContain("앞 ");
+    expect(html).toContain(" 뒤");
+    for (const bad of ["$\\undefinedcommand{x}$", "$$\n\\begin{matrix} a\n$$", "$\\frac$"]) {
+      await expect(render(bad)).resolves.toMatch(KATEX_ERROR);
+    }
+  });
+
+  it("trust false: 링크·그림·HTML 삽입 명령은 실행되지 않고 오류 원문이 된다", async () => {
+    for (const md of ["$\\href{https://evil.host/}{x}$", "$\\url{https://evil.host/}$", "$\\includegraphics{https://evil.host/x.png}$"]) {
+      const html = await render(md);
+      expect(html, md).toMatch(KATEX_ERROR);
+      expect(html, md).not.toMatch(/<a\b|<img\b/);
+    }
+  });
+
+  it("매크로 확장 제한: 재귀 폭발 수식은 오류로 끝난다", async () => {
+    expect(await render("$\\def\\a{\\a\\a}\\a$")).toMatch(KATEX_ERROR);
+  });
+
+  it(`수식 하나가 ${MATH_MAX_CHARS}자를 넘으면 수식으로 그리지 않고 원문을 코드로 보여 준다`, async () => {
+    const ok = await render(`$${"x+".repeat(MATH_MAX_CHARS / 2 - 1)}x$`); // 정확히 상한
+    expect(ok).toContain('class="katex"');
+    const over = await render(`$${"x+".repeat(MATH_MAX_CHARS)}x$`);
+    expect(over).not.toContain("katex");
+    expect(over).toContain("<code>x+x+");
+    const overBlock = await render(`$$\n${"y".repeat(MATH_MAX_CHARS + 1)}\n$$`);
+    expect(overBlock).not.toContain("katex");
+    expect(overBlock).toContain("<pre><code>y");
+  });
+
+  it("글꼴·CSS는 자체 호스팅이다: KaTeX CSS의 글꼴은 모두 같은 폴더의 상대 파일이고 data: URL이 없다", async () => {
+    const { readFileSync } = await import("node:fs");
+    const { createRequire } = await import("node:module");
+    const css = readFileSync(createRequire(import.meta.url).resolve("katex/dist/katex.min.css"), "utf8");
+    const urls = [...css.matchAll(/url\(([^)]*)\)/g)].map((m) => m[1]);
+    expect(urls.length).toBeGreaterThan(0);
+    for (const url of urls) expect(url).toMatch(/^fonts\/KaTeX_[\w-]+\.(woff2|woff|ttf)$/);
+  });
+});
+
+describe("그림 참조 변환", () => {
+  it("blob:<id>는 허용된 그림이면 이 문항의 그림 주소로 바뀌고 alt만 남는다", async () => {
+    expect(await render(`![삼각형 그림](blob:${ID})`, ID)).toBe(`<p><img src="${IMG_URL(ID)}" alt="삼각형 그림"></p>`);
+    expect(await render(`![a](blob:${ID} "제목")`, ID)).toBe(`<p><img src="${IMG_URL(ID)}" alt="a"></p>`);
+  });
+
+  it("그 문항이 참조하지 않는 blob, uuid가 아닌 값, 대문자 id의 그림은 지운다", async () => {
+    expect(await render(`앞![a](blob:${OTHER})뒤`, ID)).toBe("<p>앞뒤</p>");
+    for (const md of ["![a](blob:not-a-uuid)", `![a](blob:${ID.toUpperCase()})`, "![a](blob:../../etc/passwd)"]) expect(await render(md, ID), md).toBe("<p></p>");
+  });
+
+  it("참조형 이미지도 같은 규칙이다", async () => {
+    expect(await render(`![a][p]\n\n[p]: blob:${ID}`, ID)).toContain(`src="${IMG_URL(ID)}"`);
+    expect(await render(`![a][p]\n\n[p]: https://evil.host/x.png`, ID)).not.toContain("<img");
+  });
+
+  it("링크 안의 이미지, 표 안의 이미지도 변환된다", async () => {
+    expect(await render(`| 그림 |\n|---|\n| ![a](blob:${ID}) |`, ID)).toContain(`<td><img src="${IMG_URL(ID)}" alt="a"></td>`);
+  });
+
+  it("parseBlobRef는 blob: 스킴과 소문자 uuid만 받는다", () => {
+    expect(parseBlobRef(`blob:${ID}`)).toBe(ID);
+    for (const bad of [ID, `blob:${ID}x`, ` blob:${ID}`, `BLOB:${ID}`, `blob:${ID.toUpperCase()}`, "blob:", `https://x/blob:${ID}`]) expect(parseBlobRef(bad), bad).toBeNull();
+  });
+});
+
+describe("extractBlobRefs", () => {
+  it("이미지와 참조 정의의 blob id를 중복 없이 뽑는다", () => {
+    expect(extractBlobRefs(`![a](blob:${ID}) ![b](blob:${ID}) ![c][p]\n\n[p]: blob:${OTHER}`).sort()).toEqual([ID, OTHER].sort());
+  });
+
+  it("코드·수식·일반 글자 안의 blob:은 참조가 아니다", () => {
+    expect(extractBlobRefs(`\`![a](blob:${ID})\`\n\n\`\`\`\n![a](blob:${ID})\n\`\`\`\n\n글자 blob:${ID}\n\n$\\text{![a](blob:${ID})}$`)).toEqual([]);
+  });
+
+  it("blob이 아닌 이미지·형식이 틀린 id는 참조가 아니다", () => {
+    expect(extractBlobRefs(`![a](https://evil.host/x.png) ![b](blob:${ID.toUpperCase()}) ![c](blob:zzz)`)).toEqual([]);
+  });
+});
