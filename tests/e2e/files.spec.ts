@@ -121,6 +121,18 @@ test("문항 그림 업로드·읽기 경로: 성공·오류 응답 모두 CSP�
   expect(missing.status()).toBe(404);
   expect(cspValues(missing.headersArray()), "교사 그림 오류 응답").toEqual([API_CSP]);
 
+  // 편집기 미리보기 그림(#52): 업로드와 같은 경로의 GET `?blob=`. proxy를 거치지 않으므로 성공은 sandbox 정책, 오류는 API 정책 하나다.
+  const preview = await page.request.get(`/api/admin/courses/${course.id}/problem-images?blob=${blobId}`);
+  expect(preview.status()).toBe(200);
+  expect(cspValues(preview.headersArray()), "미리보기 그림 응답").toEqual([FILE_CSP]);
+  expect(preview.headers()["content-type"]).toBe("image/png");
+  expect(preview.headers()["x-content-type-options"]).toBe("nosniff");
+  for (const query of ["?blob=00000000-0000-4000-8000-000000000000", "?blob=not-a-uuid", ""]) {
+    const previewMissing = await page.request.get(`/api/admin/courses/${course.id}/problem-images${query}`);
+    expect(previewMissing.status(), query).toBe(404);
+    expect(cspValues(previewMissing.headersArray()), `미리보기 그림 오류 응답 ${query}`).toEqual([API_CSP]);
+  }
+
   // 학생 경로: 교사 세션으로는 403, 로그아웃(쿠키 없음)하면 401. 둘 다 앱이 붙인 정책 하나.
   const asTeacher = await page.request.get(`/api/courses/${course.id}/problems/${problemId}/images/${blobId}`);
   expect(asTeacher.status()).toBe(403);

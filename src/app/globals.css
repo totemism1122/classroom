@@ -31,3 +31,56 @@
   size: A4 portrait;
   margin: 10mm;
 }
+
+/* 서버가 렌더한 마크다운(RenderedHtml)의 모양. Tailwind의 초기화가 목록·제목·표 모양을 지우므로 여기서 토큰으로 되살린다. */
+@layer components {
+  .rendered-md {
+    @apply break-words;
+  }
+  .rendered-md > * + * {
+    @apply mt-3;
+  }
+  .rendered-md h2 {
+    @apply text-xl font-semibold;
+  }
+  .rendered-md h3,
+  .rendered-md h4,
+  .rendered-md h5,
+  .rendered-md h6 {
+    @apply font-semibold;
+  }
+  .rendered-md ul {
+    @apply list-disc pl-6;
+  }
+  .rendered-md ol {
+    @apply list-decimal pl-6;
+  }
+  .rendered-md blockquote {
+    @apply border-l-4 border-line-strong pl-4 text-fg-muted;
+  }
+  .rendered-md code {
+    @apply font-mono text-cell;
+  }
+  .rendered-md pre {
+    @apply overflow-x-auto rounded bg-bg-subtle p-3;
+  }
+  .rendered-md table {
+    @apply block max-w-full overflow-x-auto border-collapse text-cell;
+  }
+  .rendered-md th,
+  .rendered-md td {
+    @apply border border-line px-2 py-1;
+  }
+  .rendered-md th {
+    @apply bg-bg-subtle;
+  }
+  .rendered-md img {
+    @apply h-auto max-w-full;
+  }
+  .rendered-md a {
+    @apply text-accent underline;
+  }
+  .rendered-md .katex-display {
+    @apply overflow-x-auto overflow-y-hidden;
+  }
+}

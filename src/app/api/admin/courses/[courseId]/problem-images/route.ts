@@ -3,7 +3,8 @@ import { apiRoute } from "@/lib/errors";
 import { requireTeacher } from "@/modules/auth/guards";
 import { assertSameSiteRequest } from "@/modules/auth/request-info";
 import { jsonNoStore } from "@/modules/courses/http";
-import { storeProblemImage } from "@/modules/problems/images";
+import { fileResponse } from "@/modules/files/serve";
+import { findTeacherPreviewImage, storeProblemImage } from "@/modules/problems/images";
 
 type Context = { params: Promise<{ courseId: string }> };
 
@@ -15,4 +16,12 @@ export const POST = apiRoute(async (req: Request, { params }: Context) => {
   assertSameSiteRequest(req);
   const image = await storeProblemImage(teacherId, req, new URL(req.url).searchParams.get("name"));
   return withApiCsp(jsonNoStore(image, 201));
+});
+
+// 편집기 미리보기의 그림 읽기(ADR 0018 2절, #52): `?blob=<id>`. 저장 전의 그림도 보여야 하므로 문항이 아니라 blob 단위이고,
+// 내가 올렸거나 이미 참조 중인 이미지 blob만 내준다(저장 때 참조를 받아 주는 조건과 같다). 그 밖은 404.
+// 이 경로는 위 POST와 같아 proxy 제외 목록에 이미 있으므로, 응답의 CSP는 fileResponse(sandbox)와 apiRoute(오류)가 붙인다.
+export const GET = apiRoute(async (req: Request, { params }: Context) => {
+  const { teacherId } = await requireTeacher((await params).courseId);
+  return fileResponse(req, await findTeacherPreviewImage(teacherId, new URL(req.url).searchParams.get("blob") ?? ""));
 });

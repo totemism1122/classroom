@@ -13,9 +13,9 @@ export type ApiFailure = {
 };
 export type ApiResult<T> = ApiSuccess<T> | ApiFailure;
 
-type Method = "GET" | "POST" | "PATCH" | "DELETE";
+type Method = "GET" | "POST" | "PATCH" | "PUT" | "DELETE";
 
-async function send<T>(method: Method, path: string, init: { body?: BodyInit; contentType?: string }): Promise<ApiResult<T>> {
+async function send<T>(method: Method, path: string, init: { body?: BodyInit; contentType?: string; signal?: AbortSignal }): Promise<ApiResult<T>> {
   let res: Response;
   try {
     res = await fetch(path, {
@@ -23,6 +23,7 @@ async function send<T>(method: Method, path: string, init: { body?: BodyInit; co
       headers: init.contentType ? { "content-type": init.contentType } : undefined,
       body: init.body,
       cache: "no-store",
+      signal: init.signal,
     });
   } catch {
     return { ok: false, status: 0, code: "network", message: null, retryAfter: null };
@@ -47,12 +48,17 @@ async function send<T>(method: Method, path: string, init: { body?: BodyInit; co
   };
 }
 
-export function postJson<T = unknown>(path: string, body: unknown = {}): Promise<ApiResult<T>> {
-  return send<T>("POST", path, { body: JSON.stringify(body), contentType: "application/json" });
+/** signal을 주면 abort 때 요청을 끊는다(끊긴 요청은 network 실패로 돌아온다). */
+export function postJson<T = unknown>(path: string, body: unknown = {}, signal?: AbortSignal): Promise<ApiResult<T>> {
+  return send<T>("POST", path, { body: JSON.stringify(body), contentType: "application/json", signal });
 }
 
 export function patchJson<T = unknown>(path: string, body: unknown): Promise<ApiResult<T>> {
   return send<T>("PATCH", path, { body: JSON.stringify(body), contentType: "application/json" });
+}
+
+export function putJson<T = unknown>(path: string, body: unknown): Promise<ApiResult<T>> {
+  return send<T>("PUT", path, { body: JSON.stringify(body), contentType: "application/json" });
 }
 
 export function getJson<T = unknown>(path: string): Promise<ApiResult<T>> {
@@ -69,7 +75,7 @@ export function postBytes<T = unknown>(path: string, bytes: ArrayBuffer | Blob, 
   return send<T>("POST", path, { body: bytes, contentType });
 }
 
-/** DELETE. 서버가 같은 사이트 요청인지 Origin으로 확인한다. */
-export function deleteRequest<T = unknown>(path: string): Promise<ApiResult<T>> {
+/** 본문이 없는 DELETE(응답 204 또는 `{ ok: true }`). 서버가 같은 사이트 요청인지 Origin으로 확인한다. */
+export function deleteRequest<T = null>(path: string): Promise<ApiResult<T>> {
   return send<T>("DELETE", path, {});
 }
