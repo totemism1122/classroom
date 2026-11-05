@@ -296,7 +296,7 @@ model MaterialFile {
 
 // 서버가 저장한 파일 한 개 = 한 행. 교수 자료(자료 첨부·문항 그림) 전용이다(학생 업로드는 3단계의 다른 표).
 // 참조 수 열은 없다. 참조는 두 표의 행이고(material_files.blob_id, problem_images.blob_id, 둘 다 RESTRICT) 참조 수는 그 행 수다.
-// 마지막 참조 행을 지운 같은 트랜잭션에서 참조가 없을 때만 이 행을 지우고(NOT EXISTS 조건부 DELETE), 실제 파일은 커밋 뒤에 지운다.
+// 참조 행을 지운 같은 트랜잭션에서 이 행을 FOR UPDATE로 잠근 뒤 별도 문장의 NOT EXISTS 조건부 DELETE로 지우고(ADR 0018 해제 절차), 실제 파일은 커밋 뒤에 지운다.
 model FileBlob {
   id                 String     @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   /// 서버가 만든 경로 키. 원본 이름은 쓰지 않는다.
