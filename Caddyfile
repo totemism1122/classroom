@@ -1,14 +1,13 @@
 # 보안 헤더. 아래 두 handle 블록이 모두 가져다 쓴다(handle은 배타적이라 사이트 전체에 한 번에 걸 수 없는 경로가 생기지 않도록 각 블록에서 import).
 # > 접두사는 응답을 다 쓰기 직전에 값을 덮어쓴다. upstream(Next.js)이 같은 헤더를 보내도 한 번만 나가고, 앱이 값을 바꿀 수 없다.
 # HSTS는 개통 초기에 하루(86400)로 시작한다. 서버 점검이 끝나면 1년(31536000)으로 올린다(docs/deploy-checklist.md).
-# Content-Security-Policy는 지금 frame-ancestors(클릭재킹 방지)만 둔다. 본문 정책(script-src, style-src, img-src, frame-src 등)은
-# PDF.js·KaTeX·유튜브 임베드(youtube-nocookie)가 들어오는 2단계에서 그 자원을 보고 정한다. 그때 이 줄을 확장한다.
+# Content-Security-Policy는 여기서 내보내지 않는다(ADR 0019). 요청마다 nonce가 달라야 해서 Next의 src/proxy.ts가 정하고(정책 문자열은 src/lib/csp.ts),
+# 같은 헤더가 둘이면 브라우저가 둘의 교집합을 적용해 어느 쪽이 막았는지 찾기 어렵다. tests/unit/caddyfile.test.ts가 이 파일에 CSP가 없음을 확인한다.
 (security_headers) {
   header {
     >Strict-Transport-Security "max-age=86400; includeSubDomains"
     >X-Content-Type-Options "nosniff"
     >Referrer-Policy "strict-origin-when-cross-origin"
-    >Content-Security-Policy "frame-ancestors 'none'"
     # 기능은 쓰지 않는 것만 끈다. 유튜브 임베드가 필요한 자동재생·전체화면 등은 건드리지 않는다.
     >Permissions-Policy "camera=(), microphone=(), geolocation=(), payment=(), usb=()"
     -Server
