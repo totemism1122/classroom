@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { getJson, patchJson, postBytes, postEmpty, postJson } from "@/lib/api-client";
+import { deleteRequest, getJson, patchJson, postBytes, postEmpty, postJson, putJson } from "@/lib/api-client";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -21,6 +21,13 @@ describe("postJson", () => {
       "/api/auth/student",
       expect.objectContaining({ method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ code: "ABCD2345" }) }),
     );
+  });
+
+  it("signal을 fetch에 넘기고, 끊긴 요청은 network 실패로 돌아온다", async () => {
+    const controller = new AbortController();
+    const fetchMock = stubFetch(new DOMException("aborted", "AbortError"));
+    expect(await postJson("/x", {}, controller.signal)).toEqual({ ok: false, status: 0, code: "network", message: null, retryAfter: null });
+    expect(fetchMock).toHaveBeenCalledWith("/x", expect.objectContaining({ signal: controller.signal }));
   });
 
   it("204는 본문 없이 성공", async () => {
@@ -55,6 +62,15 @@ describe("getJson·patchJson·postEmpty·postBytes", () => {
     const fetchMock = stubFetch(Response.json({ student: {} }));
     await patchJson("/x", { status: "inactive" });
     expect(fetchMock).toHaveBeenCalledWith("/x", expect.objectContaining({ method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ status: "inactive" }) }));
+  });
+
+  it("PUT은 JSON으로 보내고, DELETE는 본문·Content-Type 없이 보내 204를 성공으로 본다", async () => {
+    const put = stubFetch(Response.json({ ok: true }));
+    expect(await putJson("/x/order", { ids: ["a"] })).toEqual({ ok: true, status: 200, data: { ok: true } });
+    expect(put).toHaveBeenCalledWith("/x/order", expect.objectContaining({ method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ ids: ["a"] }) }));
+    const del = stubFetch(new Response(null, { status: 204 }));
+    expect(await deleteRequest("/x/1")).toEqual({ ok: true, status: 204, data: null });
+    expect(del).toHaveBeenCalledWith("/x/1", expect.objectContaining({ method: "DELETE", headers: undefined, body: undefined }));
   });
 
   it("본문 없는 POST는 Content-Type도 보내지 않는다", async () => {
