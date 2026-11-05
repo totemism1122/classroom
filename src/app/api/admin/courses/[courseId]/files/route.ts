@@ -3,6 +3,7 @@ import { apiRoute } from "@/lib/errors";
 import { requireTeacher } from "@/modules/auth/guards";
 import { assertSameSiteRequest } from "@/modules/auth/request-info";
 import { jsonNoStore } from "@/modules/courses/http";
+import { assertWritable, loadOwnCourse } from "@/modules/courses/scope";
 import { storeUpload } from "@/modules/files/upload";
 
 type Context = { params: Promise<{ courseId: string }> };
@@ -13,6 +14,7 @@ type Context = { params: Promise<{ courseId: string }> };
 export const POST = apiRoute(async (req: Request, { params }: Context) => {
   const { teacherId } = await requireTeacher((await params).courseId);
   assertSameSiteRequest(req); // 쿠키로 인증하는 쓰기 요청의 CSRF 이중 방어
+  assertWritable(await loadOwnCourse(teacherId, (await params).courseId)); // 읽기 전용 학년도의 강좌에는 올릴 수 없다(409). 본문을 읽기 전에 거른다.
   const blob = await storeUpload(teacherId, req, new URL(req.url).searchParams.get("name"));
   return withApiCsp(jsonNoStore({ blob }, 201));
 });
