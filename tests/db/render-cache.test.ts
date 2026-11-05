@@ -16,6 +16,7 @@ import { db } from "@/lib/db";
 import { createSession } from "@/modules/auth/session";
 import { RENDER_VERSION } from "@/modules/problems/render";
 import { backfillRenders } from "@/modules/problems/render-backfill";
+import { createProblem } from "@/modules/problems/problems";
 import { renderStaleMaterial, renderStaleProblem } from "@/modules/problems/render-cache";
 import { renderPoolStats } from "@/modules/problems/render-pool";
 import { errorCode, json, routeCaller } from "./support/auth-http";
@@ -412,6 +413,25 @@ describe("기존 데이터(render_version 0)는 읽을 때 한 번 채워진다"
     expect(responses.map((res) => res.status)).toEqual(Array(30).fill(200));
     expect((await body(responses[0])).problems).toHaveLength(12);
     expect(await db.problem.count({ where: { renderVersion: RENDER_VERSION } })).toBe(12);
+  }, 60_000);
+});
+
+describe("지연 채움과 교사 저장이 겹쳐도 503이 나지 않는다", () => {
+  it("캐시 없는 문항 12개를 학생 30요청이 읽는 동안 교사 두 명이 동시에 저장한다(지연 채움은 풀 worker를 하나 남기고, 세 필드를 차례로 렌더한다)", async () => {
+    const unit = await makeUnit();
+    const unitB = await db.unit.create({ data: { courseId: world.courseB.id, chapter: "1. 수와 식", section: "1-1", title: "B 소단원", sort: 1 } });
+    for (let i = 1; i <= 12; i++) await db.problem.create({ data: { unitId: unit.id, difficulty: "low", sort: i, bodyMd: `본문 ${i}`, answerMd: `정답 ${i}`, solutionMd: `해설 ${i}`, published: true } });
+    // 교사의 저장은 서비스를 바로 부른다(라우트 시험 도구는 요청마다 세션 쿠키를 한 값으로 둬서 서로 다른 세션을 동시에 쓸 수 없다)
+    const input = { difficulty: "low" as const, bodyMd: "새 본문 $x^2$", answerMd: "새 정답", solutionMd: "새 해설", published: false };
+    const [students, savedA, savedB] = await Promise.all([
+      Promise.all(Array.from({ length: 30 }, () => studentProblems(unit.id))),
+      createProblem(world.teacherA.id, courseA, unit.id, input),
+      createProblem(world.teacherB.id, world.courseB.id, unitB.id, input),
+    ]);
+    expect(students.map((res) => res.status)).toEqual(Array(30).fill(200));
+    expect(savedA.bodyHtml).toContain("katex");
+    expect(savedB.answerHtml).toBe("<p>새 정답</p>");
+    expect(await db.problem.count({ where: { renderVersion: RENDER_VERSION } })).toBe(14);
   }, 60_000);
 });
 

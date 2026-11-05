@@ -1,13 +1,12 @@
 import { availableParallelism } from "node:os";
 import { Worker } from "node:worker_threads";
 import { escapedSource } from "./render";
-import type { AnalyzeResult, InspectResult, WorkerReply, WorkerRequest } from "./render-worker.ts";
+import type { AnalyzeResult, WorkerReply, WorkerRequest } from "./render-worker.ts";
 
 // 마크다운 렌더 worker 풀(ADR 0020 2절). inspectMarkdown·renderMarkdown은 입력에 따라 수 초가 걸릴 수 있어 메인 이벤트 루프에서 돌리지 않는다.
 // 호출마다 시간 제한을 두고, 넘으면 그 worker를 종료하고 새로 만든다. 대기열이 넘치면 기다리지 않고 거절한다.
 
-export type { AnalyzeResult, InspectResult };
-type PoolResult = AnalyzeResult | InspectResult | string;
+export type { AnalyzeResult };
 
 /** 시간 제한을 넘었거나 worker가 비정상 종료(오류·힙 한도)했다. 이 입력은 너무 비싸다. */
 export class MarkdownTimeoutError extends Error {
@@ -49,6 +48,8 @@ export const RENDER_MAX_QUEUE = 8;
 const WORKER_HEAP_MB = 256;
 
 const defaultSize = () => Math.min(4, Math.max(1, availableParallelism()));
+/** 기본 풀의 크기(CPU 수를 1~4로 자른 값). 지연 채움이 동시에 쓰는 worker 수를 정하는 데 쓴다. */
+export const RENDER_POOL_SIZE = defaultSize();
 
 export function createRenderWorker(): Worker {
   // `new Worker(new URL(...))`가 번들러(Turbopack)가 worker를 따로 묶는 형태다. 이 한 줄의 모양을 바꾸지 않는다.
@@ -57,7 +58,7 @@ export function createRenderWorker(): Worker {
 }
 
 type RequestBody = WorkerRequest extends infer R ? (R extends WorkerRequest ? Omit<R, "id"> : never) : never;
-type Settle = { resolve: (value: PoolResult) => void; reject: (error: Error) => void };
+type Settle = { resolve: (value: AnalyzeResult | string) => void; reject: (error: Error) => void };
 type Queued = Settle & { body: RequestBody };
 type Slot = {
   worker: Worker;
@@ -177,7 +178,7 @@ export function createRenderPool(options: RenderPoolOptions = {}) {
   /**
    * signal이 끊기면(클라이언트가 떠남) 대기열에 있던 작업은 빠지고 RenderAbortedError로 끝난다. 이미 실행 중인 작업은 시간 제한까지 돌지만 호출한 쪽은 바로 풀려난다.
    */
-  function run<T extends PoolResult>(body: RequestBody, signal?: AbortSignal): Promise<T> {
+  function run<T extends AnalyzeResult | string>(body: RequestBody, signal?: AbortSignal): Promise<T> {
     stats.runs++;
     return new Promise<T>((resolve, reject) => {
       if (signal?.aborted) return reject(new RenderAbortedError());
@@ -226,7 +227,7 @@ export function createRenderPool(options: RenderPoolOptions = {}) {
 
 export type RenderPool = ReturnType<typeof createRenderPool>;
 
-const pool = createRenderPool();
+const pool = createRenderPool({ size: RENDER_POOL_SIZE });
 
 /** 기본 풀의 관측값(시험이 "학생 읽기가 렌더를 부르지 않았다"를 호출 수로 확인한다) */
 export const renderPoolStats: Readonly<RenderPool["stats"]> = pool.stats;
@@ -238,11 +239,6 @@ export const renderPoolStats: Readonly<RenderPool["stats"]> = pool.stats;
  */
 export function analyzeMarkdown(source: string, images: "referenced" | "none", signal?: AbortSignal): Promise<AnalyzeResult> {
   return pool.run<AnalyzeResult>({ op: "analyze", source, images }, signal);
-}
-
-/** 검사만(렌더 없음). 문항 일괄 등록이 칸마다 부른다. 오류는 analyzeMarkdown과 같다. */
-export function inspectMarkdownInPool(source: string, signal?: AbortSignal): Promise<InspectResult> {
-  return pool.run<InspectResult>({ op: "inspect", source }, signal);
 }
 
 /**

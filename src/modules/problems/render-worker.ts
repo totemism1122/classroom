@@ -5,23 +5,18 @@ import { imagePlaceholder, inspectMarkdown, renderMarkdown } from "./render.ts";
 // 이 파일은 풀이 `new Worker(new URL("./render-worker.ts", import.meta.url))`로만 연다.
 
 export type WorkerRequest =
-  | { id: number; op: "inspect"; source: string }
   | { id: number; op: "analyze"; source: string; images: "referenced" | "none" }
   | { id: number; op: "render"; source: string; allowed: string[] };
-
-/** 검사만(렌더 없음): 비용 상한 위반과 참조한 그림. 문항 일괄 등록이 칸마다 쓴다. */
-export type InspectResult = ReturnType<typeof inspectMarkdown>;
 
 /** 저장·미리보기가 쓰는 한 번의 분석: 비용 상한 검사 + 참조한 그림 + 렌더 결과(그림은 자리표시자). 위반이면 html은 빈 문자열. */
 export type AnalyzeResult = ReturnType<typeof inspectMarkdown> & { html: string };
 
-export type WorkerReply = { ready: true } | { id: number; result: AnalyzeResult | InspectResult | string } | { id: number; error: string };
+export type WorkerReply = { ready: true } | { id: number; result: AnalyzeResult | string } | { id: number; error: string };
 
 /** 허용된 blob만 자리표시자로 바꾼다(나머지는 렌더러가 이미지를 지운다). 실제 주소는 응답 때 채운다. */
 const placeholders = (allowed: Set<string>) => (blobId: string) => (allowed.has(blobId) ? imagePlaceholder(blobId) : null);
 
-async function handle(request: WorkerRequest): Promise<AnalyzeResult | InspectResult | string> {
-  if (request.op === "inspect") return inspectMarkdown(request.source);
+async function handle(request: WorkerRequest): Promise<AnalyzeResult | string> {
   if (request.op === "render") return renderMarkdown(request.source, placeholders(new Set(request.allowed)));
   const inspected = inspectMarkdown(request.source);
   if (inspected.violation) return { ...inspected, html: "" };

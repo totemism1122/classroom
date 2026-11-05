@@ -3,7 +3,7 @@ import type { ProblemImageField } from "@/generated/prisma/enums";
 import { db } from "@/lib/db";
 import { HttpError } from "@/lib/errors";
 import { RENDER_VERSION } from "./render";
-import { analyzeMarkdown, MarkdownTimeoutError, renderMarkdownHtml, RenderAbortedError, RenderBusyError, RenderUnavailableError } from "./render-pool";
+import { analyzeMarkdown, MarkdownTimeoutError, RENDER_POOL_SIZE, renderMarkdownHtml, RenderAbortedError, RenderBusyError, RenderUnavailableError } from "./render-pool";
 
 // 렌더 결과 캐시의 공통 자리(ADR 0020). 이 모듈은 서비스(problems·materials)와 worker의 백필이 함께 쓰므로 교사 서비스·auth 모듈을 가져오지 않는다(db·errors·render·render-pool만).
 //  1) 풀의 오류를 HTTP 오류로 바꾼다(3절).
@@ -55,8 +55,11 @@ async function renderForRead(source: string, allowedBlobIds: string[]): Promise<
 
 // ---- 캐시가 없는 행의 채움 ----
 
-/** 동시에 채우는 행 수의 상한(풀 크기와 비슷하게: 행 하나가 세 필드를 동시에 렌더하므로 대기열 8을 넘기지 않는다). */
-const FILL_CONCURRENCY = 2;
+/**
+ * 동시에 채우는 행 수의 상한: 풀 worker를 하나는 남긴다(크기 2 이하면 1행). 행 하나는 세 필드를 **차례로** 렌더하므로 지연 채움이 풀에 동시에 올리는 작업은 많아야 풀 크기 - 1개다.
+ * 백필 전에 학생이 몰려도 같은 시각의 교사 저장(필드 3개 동시 분석)이 대기열 8에 걸려 503이 나지 않는다.
+ */
+const FILL_CONCURRENCY = Math.max(1, RENDER_POOL_SIZE - 1);
 let filling = 0;
 const fillWaiters: (() => void)[] = [];
 const inflight = new Map<string, Promise<unknown>>();
@@ -110,15 +113,16 @@ export function ensureProblemRendered(row: RenderableRow): Promise<Htmls> {
   if (row.renderVersion === RENDER_VERSION) return Promise.resolve({ bodyHtml: row.bodyHtml, answerHtml: row.answerHtml, solutionHtml: row.solutionHtml });
   return once(`problem:${row.id}`, async () => {
     const md = { body: row.bodyMd, answer: row.answerMd, solution: row.solutionMd };
-    const [bodyHtml, answerHtml, solutionHtml] = await Promise.all(
-      FIELDS.map((field) =>
-        renderForRead(
+    const rendered: string[] = [];
+    for (const field of FIELDS) {
+      rendered.push(
+        await renderForRead(
           md[field],
           row.images.filter((image) => image.field === field).map((image) => image.blobId),
         ),
-      ),
-    );
-    const htmls = { bodyHtml, answerHtml, solutionHtml };
+      );
+    }
+    const htmls = { bodyHtml: rendered[0], answerHtml: rendered[1], solutionHtml: rendered[2] };
     await db.problem.updateMany({
       where: { id: row.id, bodyMd: row.bodyMd, answerMd: row.answerMd, solutionMd: row.solutionMd, renderVersion: { not: RENDER_VERSION } },
       data: htmlColumns(htmls),

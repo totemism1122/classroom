@@ -7,7 +7,7 @@ import { db } from "@/lib/db";
 import { XLSX_CONTENT_TYPE } from "@/lib/xlsx-type";
 import { createSession } from "@/modules/auth/session";
 import { PROBLEM_IMPORT_MAX_BYTES, PROBLEM_IMPORT_MAX_ROWS } from "@/modules/problems/import-limits";
-import { MARKDOWN_LIMITS, PROBLEM_FIELD_MAX_CHARS } from "@/modules/problems/render";
+import { MARKDOWN_LIMITS, PROBLEM_FIELD_MAX_CHARS, RENDER_VERSION } from "@/modules/problems/render";
 import { definedName, FULL, listValidation, mergeCells, plainWorkbook, tamper } from "../support/xlsx-tamper";
 import { errorCode, json, routeCaller } from "./support/auth-http";
 import { makeWorld, type World } from "./support/builders";
@@ -36,6 +36,21 @@ vi.mock("@/modules/audit", async (importOriginal) => {
   };
 });
 
+// 분석 시간 상한을 사실상 끈다: 300번 분석(100문항 × 세 칸)이 CI 부하에서 벽시계 상한에 걸려 간헐 실패하지 않게 한다. 상한 동작은 tests/unit/problem-import-pool.test.ts가 결정적으로 본다.
+vi.mock("@/modules/problems/import-limits", async (importOriginal) => ({ ...(await importOriginal<typeof import("@/modules/problems/import-limits")>()), PROBLEM_IMPORT_ANALYZE_BUDGET_MS: 3_600_000 }));
+// 렌더 시간 초과를 결정적으로 만든다: 지정한 글의 분석(검사+렌더)만 풀의 시간 초과로 끝나게 하고 나머지는 그대로 부른다(ADR 0020).
+const pool = vi.hoisted(() => ({ timeoutFor: null as string | null }));
+vi.mock("@/modules/problems/render-pool", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/modules/problems/render-pool")>();
+  return {
+    ...actual,
+    analyzeMarkdown: (...args: Parameters<typeof actual.analyzeMarkdown>) => {
+      if (args[0] === pool.timeoutFor) return Promise.reject(new actual.MarkdownTimeoutError());
+      return actual.analyzeMarkdown(...args);
+    },
+  };
+});
+
 const call = routeCaller((token) => (cookie.token = token));
 
 let world: World;
@@ -59,6 +74,7 @@ afterAll(async () => {
 beforeEach(async () => {
   cookie.token = undefined;
   audit.failNext = false;
+  pool.timeoutFor = null;
   await resetRuntime();
   await db.problem.deleteMany();
   await db.unit.deleteMany();
@@ -151,6 +167,31 @@ describe("반영(apply)", () => {
     const log = await db.auditLog.findFirstOrThrow({ where: { action: "problem.import" } });
     expect(log).toMatchObject({ actorType: "teacher", actorId: world.teacherA.id, courseId: courseA, target: unit.id, meta: { created: 4, low: 2, mid: 1, high: 1 } });
     expect(JSON.stringify(log)).not.toContain("문항 가");
+  });
+
+  it("등록한 문항은 렌더 결과(HTML 열)와 render_version이 채워진 채 저장된다(학생 첫 읽기가 렌더하지 않는다, ADR 0020)", async () => {
+    const unit = await makeUnit();
+    expect((await apply(unit.id, await file(["하", "**굵게** 본문", "$x^2$", "해설 글", ""], ["상", "둘째", "", "", ""]))).status).toBe(200);
+    const rows = await problemsOf(unit.id);
+    expect(rows.map((p) => p.renderVersion)).toEqual([RENDER_VERSION, RENDER_VERSION]);
+    const first = rows.find((p) => p.bodyMd === "**굵게** 본문")!;
+    expect(first.bodyHtml).toBe("<p><strong>굵게</strong> 본문</p>");
+    expect(first.answerHtml).toContain('class="katex"');
+    expect(first.solutionHtml).toBe("<p>해설 글</p>");
+    expect(rows.find((p) => p.bodyMd === "둘째")).toMatchObject({ bodyHtml: "<p>둘째</p>", answerHtml: "", solutionHtml: "" });
+  });
+
+  it("검사는 통과하지만 렌더가 시간 초과인 칸은 그 행의 오류이고, apply는 전체를 거부한다(편집기가 400으로 막는 글이 일괄 등록으로 들어가지 않는다)", async () => {
+    const unit = await makeUnit();
+    pool.timeoutFor = "렌더가 너무 오래 걸리는 글";
+    const bytes = await file(["하", "정상 문항", "", "", ""], ["중", "본문", "", pool.timeoutFor, ""]);
+    const data = (await json(await preview(unit.id, bytes))) as Json;
+    expect(data.canApply).toBe(false);
+    expect(data.issues).toEqual([{ line: 3, message: "해설: 글이 너무 복잡해 처리할 수 없습니다." }]);
+    const res = await apply(unit.id, bytes);
+    expect(res.status).toBe(400);
+    expect(await errorCode(res)).toBe("invalid_import");
+    expect(await db.problem.count()).toBe(0);
   });
 
   it("오류 행이 하나라도 있으면 400(invalid_import)으로 전체를 거부하고 유효한 행도 만들지 않는다", async () => {

@@ -3,9 +3,9 @@ import { parseProblemImport } from "@/modules/problems/import";
 import type { RawCell, RawProblemLine } from "@/modules/problems/import-parse";
 import { renderPoolStats } from "@/modules/problems/render-pool";
 
-// 문항 일괄 등록의 마크다운 검사는 worker 풀에서, 칸마다 차례로, 파일 전체에 시간 상한을 두고 한다(ADR 0020).
+// 문항 일괄 등록의 마크다운 분석(검사 + 렌더)은 worker 풀에서, 칸마다 차례로, 파일 전체에 시간 상한을 두고 한다(ADR 0020).
 // 시간 상한은 1초로 낮춰 쓴다: 풀의 칸당 제한(1.5초)을 넘는 칸 하나가 먼저 나오면 그 뒤 칸은 항상 상한을 넘은 뒤이므로 결정적이다.
-vi.mock("@/modules/problems/import-limits", async (importOriginal) => ({ ...(await importOriginal<typeof import("@/modules/problems/import-limits")>()), PROBLEM_IMPORT_INSPECT_BUDGET_MS: 1_000 }));
+vi.mock("@/modules/problems/import-limits", async (importOriginal) => ({ ...(await importOriginal<typeof import("@/modules/problems/import-limits")>()), PROBLEM_IMPORT_ANALYZE_BUDGET_MS: 1_000 }));
 
 const text = (value: string): RawCell => ({ text: value });
 const header: RawProblemLine = { line: 1, cells: ["난이도", "본문", "정답", "해설", "순서"].map(text) };
@@ -24,6 +24,8 @@ describe("parseProblemImport: 칸마다 풀에서 검사한다", () => {
     const parsed = await parseProblemImport([header, row(2, "본문 하나", "정답", "해설"), row(3, "본문 둘", "정답", "해설")]);
     expect(parsed.issues).toEqual([]);
     expect(parsed.rows.map((r) => r.line)).toEqual([2, 3]);
+    expect(parsed.htmls.get("본문 하나")).toBe("<p>본문 하나</p>"); // apply가 문항과 함께 저장할 렌더 결과
+    expect(parsed.htmls.get("")).toBeUndefined(); // 빈 칸은 풀을 거치지 않는다
     expect(renderPoolStats.runs - before, "본문 2 + 정답 1 + 해설 1(같은 글은 한 번, 빈 칸은 부르지 않는다)").toBe(4);
   }, SAFETY_NET);
 
@@ -39,8 +41,8 @@ describe("parseProblemImport: 칸마다 풀에서 검사한다", () => {
     expect(parsed.rows).toEqual([]);
     expect(parsed.issues.map((i) => `${i.line}:${i.message}`)).toEqual([
       "2:본문: 글이 너무 복잡해 처리할 수 없습니다.",
-      "3:본문: 검사에 쓸 수 있는 시간을 넘어 이 칸은 검사하지 못했습니다. 문항 수를 줄여 나눠서 올려 주세요.",
-      "4:본문: 검사에 쓸 수 있는 시간을 넘어 이 칸은 검사하지 못했습니다. 문항 수를 줄여 나눠서 올려 주세요.",
+      "3:본문: 분석에 쓸 수 있는 시간을 넘어 이 칸은 검사하지 못했습니다. 문항 수를 줄여 나눠서 올려 주세요.",
+      "4:본문: 분석에 쓸 수 있는 시간을 넘어 이 칸은 검사하지 못했습니다. 문항 수를 줄여 나눠서 올려 주세요.",
     ]);
     expect(renderPoolStats.runs - before, "시간 상한을 넘은 뒤의 칸은 풀을 부르지 않는다").toBe(1);
   }, SAFETY_NET);
