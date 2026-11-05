@@ -6,8 +6,8 @@ import { record } from "@/modules/audit";
 import { assertWritable, loadOwnCourse } from "@/modules/courses/scope";
 import { findBlobReferenceableBy, releaseBlob, type ReleasedBlob } from "@/modules/files/refs";
 import { removeStored } from "@/modules/files/storage";
-import { extractBlobRefs, renderMarkdown, type ImageResolver } from "./render";
-import { findOwnUnit } from "./units";
+import { inspectMarkdown, renderMarkdown, type ImageResolver } from "./render";
+import { conflict, findOwnUnit, guardConflict } from "./units";
 
 // 문항 서비스(ADR 0018). 문항은 소단원을 통해 강좌에 속한다(problems.unit_id → units.course_id). 교사 함수의 조회 조건은 `unit: { courseId, course: { teacherId } }`.
 // 내 강좌 경로에 남의 소단원·문항 id를 넣으면 404, 남의 강좌 id는 가드와 loadOwnCourse가 403이다.
@@ -22,7 +22,7 @@ const IMAGE_MIMES = new Set(["image/png", "image/jpeg", "image/webp"]);
 const problemNotFound = () => new HttpError(404, "문항을 찾을 수 없습니다.");
 const forbidden = () => new HttpError(403, "접근 권한이 없습니다.");
 const badImage = () => new HttpError(400, "참조할 수 없는 그림이 있습니다. 그림을 다시 올려 주세요.", "invalid_image");
-const conflict = () => new HttpError(409, "그 사이 바뀐 내용이 있습니다. 새로고침한 뒤 다시 시도해 주세요.", "conflict");
+const FIELD_LABEL: Record<ProblemImageField, string> = { body: "문항 본문", answer: "정답", solution: "해설" };
 
 // ---- 렌더 ----
 
@@ -90,8 +90,8 @@ async function toTeacherView(row: TeacherRow): Promise<TeacherProblemView> {
 type Tx = Prisma.TransactionClient;
 
 /** 소단원 행 잠금: 같은 소단원의 문항 추가·이동·순서 변경이 한 줄로 선다. 모든 문항 쓰기가 가장 먼저 부른다(잠금 순서: 소단원 → 문항 → blob). */
-async function lockUnit(tx: Tx, unitId: string): Promise<void> {
-  await tx.$queryRaw`SELECT id FROM units WHERE id = ${unitId}::uuid FOR NO KEY UPDATE`;
+async function lockUnit(tx: Tx, courseId: string, unitId: string): Promise<void> {
+  await tx.$queryRaw`SELECT id FROM units WHERE id = ${unitId}::uuid AND course_id = ${courseId}::uuid FOR NO KEY UPDATE`; // 강좌 조건: 남의 소단원은 잠그지도 않는다(소유 확인은 바로 뒤 findOwnUnit)
 }
 
 /** 문항 행 잠금. 이 소단원의 문항이 아니면 404. */
@@ -112,7 +112,12 @@ async function nextSort(tx: Tx, unitId: string, difficulty: ProblemDifficulty): 
  * 돌려주는 키의 실제 파일은 트랜잭션이 커밋된 뒤에 지운다.
  */
 async function syncImages(tx: Tx, teacherId: string, problemId: string, md: MarkdownFields): Promise<ReleasedBlob[]> {
-  const wanted: ImageRef[] = FIELDS.flatMap((field) => extractBlobRefs(md[field]).map((blobId) => ({ field, blobId })));
+  // 비용 상한을 넘는 글은 거부한다(렌더가 서버를 죽이지 못하게, render.ts의 MARKDOWN_LIMITS). 참조는 렌더가 그리는 이미지와 같은 해석에서 뽑는다.
+  const wanted: ImageRef[] = FIELDS.flatMap((field) => {
+    const inspected = inspectMarkdown(md[field]);
+    if (inspected.violation) throw new HttpError(400, `${FIELD_LABEL[field]}: ${inspected.violation.message}`, inspected.violation.code);
+    return inspected.refs.map((blobId) => ({ field, blobId }));
+  });
   const existing = await tx.problemImage.findMany({ where: { problemId }, select: { field: true, blobId: true } });
   const keyOf = (image: ImageRef) => `${image.field}:${image.blobId}`;
   const have = new Set(existing.map(keyOf));
@@ -132,16 +137,6 @@ async function syncImages(tx: Tx, teacherId: string, problemId: string, md: Mark
     for (const blobId of new Set(toRemove.map((image) => image.blobId))) released.push(...(await releaseBlob(tx, blobId)));
   }
   return released;
-}
-
-/** 참조를 추가하는 순간 blob이 지워졌다면(FK 위반) 409. 어느 쪽이든 참조 행은 있는데 blob이 없는 상태는 생기지 않는다. */
-async function guardRefConflict<T>(run: () => Promise<T>): Promise<T> {
-  try {
-    return await run();
-  } catch (error) {
-    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2003") throw conflict();
-    throw error;
-  }
 }
 
 const markdownOf = (row: { bodyMd: string; answerMd: string; solutionMd: string }): MarkdownFields => ({ body: row.bodyMd, answer: row.answerMd, solution: row.solutionMd });
@@ -168,9 +163,9 @@ export type ProblemPatch = Partial<ProblemInput>;
 
 export async function createProblem(teacherId: string, courseId: string, unitId: string, input: ProblemInput): Promise<TeacherProblemView> {
   assertWritable(await loadOwnCourse(teacherId, courseId));
-  const id = await guardRefConflict(() =>
+  const id = await guardConflict(() =>
     db.$transaction(async (tx) => {
-      await lockUnit(tx, unitId);
+      await lockUnit(tx, courseId, unitId);
       await findOwnUnit(tx, teacherId, courseId, unitId);
       const created = await tx.problem.create({ data: { unitId, ...input, sort: await nextSort(tx, unitId, input.difficulty) }, select: { id: true } });
       await syncImages(tx, teacherId, created.id, markdownOf(input)); // 새 문항이라 지워지는 참조는 없다
@@ -183,9 +178,9 @@ export async function createProblem(teacherId: string, courseId: string, unitId:
 /** 수정. 난이도를 바꾸면 새 난이도 묶음의 맨 끝으로 간다. 마크다운이 바뀌면 그림 참조를 다시 계산한다. */
 export async function updateProblem(teacherId: string, courseId: string, unitId: string, problemId: string, patch: ProblemPatch): Promise<TeacherProblemView> {
   assertWritable(await loadOwnCourse(teacherId, courseId));
-  const released = await guardRefConflict(() =>
+  const released = await guardConflict(() =>
     db.$transaction(async (tx) => {
-      await lockUnit(tx, unitId);
+      await lockUnit(tx, courseId, unitId);
       await findOwnUnit(tx, teacherId, courseId, unitId);
       await lockProblem(tx, unitId, problemId);
       const current = await tx.problem.findUniqueOrThrow({ where: { id: problemId }, select: { difficulty: true, bodyMd: true, answerMd: true, solutionMd: true } });
@@ -206,31 +201,35 @@ export async function updateProblem(teacherId: string, courseId: string, unitId:
  */
 export async function deleteProblem(teacherId: string, courseId: string, unitId: string, problemId: string): Promise<void> {
   assertWritable(await loadOwnCourse(teacherId, courseId));
-  const released = await db.$transaction(async (tx) => {
-    await lockUnit(tx, unitId);
-    await findOwnUnit(tx, teacherId, courseId, unitId);
-    await lockProblem(tx, unitId, problemId);
-    const images = await tx.problemImage.findMany({ where: { problemId }, select: { blobId: true } });
-    const deletedViews = await tx.problemView.count({ where: { problemId, problem: { unit: { course: { teacherId } } } } });
-    await tx.problem.delete({ where: { id: problemId } });
-    const keys: ReleasedBlob[] = [];
-    for (const blobId of new Set(images.map((image) => image.blobId))) keys.push(...(await releaseBlob(tx, blobId)));
-    await record({ actorType: "teacher", actorId: teacherId, courseId, action: "problem.delete", target: problemId, meta: { deletedViews } }, tx);
-    return keys;
-  });
+  const released = await guardConflict(() =>
+    db.$transaction(async (tx) => {
+      await lockUnit(tx, courseId, unitId);
+      await findOwnUnit(tx, teacherId, courseId, unitId);
+      await lockProblem(tx, unitId, problemId);
+      const images = await tx.problemImage.findMany({ where: { problemId }, select: { blobId: true } });
+      const deletedViews = await tx.problemView.count({ where: { problemId, problem: { unit: { course: { teacherId } } } } });
+      await tx.problem.delete({ where: { id: problemId } });
+      const keys: ReleasedBlob[] = [];
+      for (const blobId of new Set(images.map((image) => image.blobId))) keys.push(...(await releaseBlob(tx, blobId)));
+      await record({ actorType: "teacher", actorId: teacherId, courseId, action: "problem.delete", target: problemId, meta: { deletedViews } }, tx);
+      return keys;
+    }),
+  );
   await removeStored(released.flatMap((blob) => [blob.storageKey, blob.previewKey]));
 }
 
 /** 순서 변경: 한 난이도 묶음의 모든 문항 id를 새 순서로 보낸다. 빠졌거나 모르는 id가 있으면(그 사이 추가·삭제·이동) 409. */
 export async function reorderProblems(teacherId: string, courseId: string, unitId: string, difficulty: ProblemDifficulty, ids: string[]): Promise<void> {
   assertWritable(await loadOwnCourse(teacherId, courseId));
-  await db.$transaction(async (tx) => {
-    await lockUnit(tx, unitId);
-    await findOwnUnit(tx, teacherId, courseId, unitId);
-    const current = await tx.problem.findMany({ where: { unitId, difficulty }, select: { id: true } });
-    if (current.length !== ids.length || !current.every((row) => ids.includes(row.id))) throw conflict();
-    for (const [index, id] of ids.entries()) await tx.problem.update({ where: { id }, data: { sort: index + 1 } });
-  });
+  await guardConflict(() =>
+    db.$transaction(async (tx) => {
+      await lockUnit(tx, courseId, unitId);
+      await findOwnUnit(tx, teacherId, courseId, unitId);
+      const current = await tx.problem.findMany({ where: { unitId, difficulty }, select: { id: true } });
+      if (current.length !== ids.length || !current.every((row) => ids.includes(row.id))) throw conflict();
+      for (const [index, id] of ids.entries()) await tx.problem.update({ where: { id }, data: { sort: index + 1 } });
+    }),
+  );
 }
 
 // ---- 학생 ----

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { extractBlobRefs, MATH_MAX_CHARS, parseBlobRef, renderMarkdown } from "@/modules/problems/render";
+import { inspectMarkdown, MARKDOWN_LIMITS, MATH_MAX_CHARS, parseBlobRef, renderMarkdown } from "@/modules/problems/render";
 
 // 마크다운 렌더러(ADR 0018 7절): XSS 벡터 표, KaTeX 표본, 그림 참조 변환.
 
@@ -141,9 +141,13 @@ describe("KaTeX", () => {
   it(`수식 하나가 ${MATH_MAX_CHARS}자를 넘으면 수식으로 그리지 않고 원문을 코드로 보여 준다`, async () => {
     const ok = await render(`$${"x+".repeat(MATH_MAX_CHARS / 2 - 1)}x$`); // 정확히 상한
     expect(ok).toContain('class="katex"');
-    const over = await render(`$${"x+".repeat(MATH_MAX_CHARS)}x$`);
+    const over = await render(`$${"x+".repeat(MATH_MAX_CHARS / 2)}x$`); // 2,001자: 한 수식의 상한은 넘고 필드 합계 상한은 안이다
     expect(over).not.toContain("katex");
     expect(over).toContain("<code>x+x+");
+    const fence = await render("```math\n" + "y".repeat(MATH_MAX_CHARS + 1) + "\n```"); // 펜스 수식도 같은 규칙
+    expect(fence).not.toContain("katex");
+    expect(fence).toMatch(/^<pre><code>y+\n<\/code><\/pre>$/);
+    expect(await render("```math\nx^2\n```")).toContain("katex-display"); // 대조: 상한 안의 펜스는 수식이다
     const overBlock = await render(`$$\n${"y".repeat(MATH_MAX_CHARS + 1)}\n$$`);
     expect(overBlock).not.toContain("katex");
     expect(overBlock).toContain("<pre><code>y");
@@ -185,16 +189,129 @@ describe("그림 참조 변환", () => {
   });
 });
 
-describe("extractBlobRefs", () => {
-  it("이미지와 참조 정의의 blob id를 중복 없이 뽑는다", () => {
-    expect(extractBlobRefs(`![a](blob:${ID}) ![b](blob:${ID}) ![c][p]\n\n[p]: blob:${OTHER}`).sort()).toEqual([ID, OTHER].sort());
+describe("inspectMarkdown: 그림 참조는 렌더가 그리는 이미지와 같은 해석에서 뽑는다", () => {
+  const refs = (md: string) => {
+    const result = inspectMarkdown(md);
+    expect(result.violation, md).toBeNull();
+    return result.refs.sort();
+  };
+
+  it("이미지와 이미지가 쓰는 참조 정의의 blob id를 중복 없이 뽑는다", () => {
+    expect(refs(`![a](blob:${ID}) ![b](blob:${ID}) ![c][p]\n\n[p]: blob:${OTHER}`)).toEqual([ID, OTHER].sort());
   });
 
   it("코드·수식·일반 글자 안의 blob:은 참조가 아니다", () => {
-    expect(extractBlobRefs(`\`![a](blob:${ID})\`\n\n\`\`\`\n![a](blob:${ID})\n\`\`\`\n\n글자 blob:${ID}\n\n$\\text{![a](blob:${ID})}$`)).toEqual([]);
+    expect(refs(`\`![a](blob:${ID})\`\n\n\`\`\`\n![a](blob:${ID})\n\`\`\`\n\n글자 blob:${ID}\n\n$\\text{![a](blob:${ID})}$`)).toEqual([]);
   });
 
   it("blob이 아닌 이미지·형식이 틀린 id는 참조가 아니다", () => {
-    expect(extractBlobRefs(`![a](https://evil.host/x.png) ![b](blob:${ID.toUpperCase()}) ![c](blob:zzz)`)).toEqual([]);
+    expect(refs(`![a](https://evil.host/x.png) ![b](blob:${ID.toUpperCase()}) ![c](blob:zzz)`)).toEqual([]);
+  });
+
+  it("쓰이지 않은 정의·링크로만 쓰인 정의는 참조가 아니다", () => {
+    expect(refs(`[p]: blob:${ID}`)).toEqual([]);
+    expect(refs(`[링크][p]\n\n[p]: blob:${ID}`)).toEqual([]);
+  });
+
+  it("같은 이름의 정의가 둘이면 첫 정의만 쓰인다(렌더와 같다)", async () => {
+    const md = `![a][p]\n\n[p]: blob:${ID}\n[p]: blob:${OTHER}`;
+    expect(refs(md)).toEqual([ID]);
+    const html = await render(md, ID, OTHER);
+    expect(html).toContain(IMG_URL(ID));
+    expect(html).not.toContain(IMG_URL(OTHER));
+  });
+
+  it("추출된 참조는 렌더가 허용하면 모두 이미지로 그려진다(추출과 렌더가 어긋나지 않는다)", async () => {
+    for (const md of [`![a](blob:${ID})`, `![a][p]\n\n[p]: blob:${ID}`, `| g |\n|--|\n| ![a](blob:${ID}) |`, `> ![a](blob:${ID} "t")`]) {
+      const found = refs(md);
+      expect(found, md).toEqual([ID]);
+      expect(await render(md, ...found), md).toContain(IMG_URL(ID));
+    }
+  });
+
+  it("비용 상한을 넘으면 위반(코드와 안내)을 돌려주고 참조는 비운다", () => {
+    const { maxDepth, maxTableColumns, maxTableCells, maxMathChars } = MARKDOWN_LIMITS;
+    const cases: [string, string][] = [
+      [`${">".repeat(maxDepth + 1)} x`, "markdown_too_deep"],
+      [`${">".repeat(4000)} x`, "markdown_too_deep"],
+      [`|${"h|".repeat(maxTableColumns + 1)}\n|${"-|".repeat(maxTableColumns + 1)}\n`, "markdown_table_too_large"],
+      [`|a|b|\n|-|-|\n${"|1|2|\n".repeat(maxTableCells / 2 + 1)}`, "markdown_table_too_large"],
+      [`$${"x".repeat(maxMathChars + 1)}$`, "markdown_math_too_long"],
+      ["```math\n" + "x".repeat(maxMathChars + 1) + "\n```", "markdown_math_too_long"],
+      [Array.from({ length: 4 }, () => `$${"x".repeat(900)}$`).join("\n\n"), "markdown_math_too_long"], // 합계
+    ];
+    for (const [md, code] of cases) {
+      const result = inspectMarkdown(`${md}\n\n![a](blob:${ID})`);
+      expect(result.violation?.code, code).toBe(code);
+      expect(result.violation?.message.length).toBeGreaterThan(10);
+      expect(result.refs).toEqual([]);
+    }
+  });
+
+  it("상한 안(깊이 한도 근처·열 20개 표·수식 합계 한도 그대로)은 통과한다", () => {
+    expect(inspectMarkdown(`${">".repeat(MARKDOWN_LIMITS.maxDepth - 2)} x`).violation).toBeNull();
+    expect(inspectMarkdown(`|${"h|".repeat(20)}\n|${"-|".repeat(20)}\n|${"1|".repeat(20)}\n`).violation).toBeNull();
+    expect(inspectMarkdown(`$${"x".repeat(MARKDOWN_LIMITS.maxMathChars)}$`).violation).toBeNull();
+  });
+});
+
+// 렌더 비용 상한(#64 리뷰): 저장은 파싱만 하므로 렌더가 문항 하나 때문에 서버를 죽이거나 단원 전체를 500으로 만들면 안 된다.
+// 실제 재현은 열 2,500개 표(힙 OOM)·`>` 4,000개(RangeError)·1,999자 수식 10개(1.6초·3MB)다. 여기서는 같은 모양을 작게 줄여 시간·출력 크기로 단언한다.
+describe("렌더 비용 상한: 넘으면 원문을 이스케이프해 보여 주고 던지지 않는다", () => {
+  const fallback = (html: string, md: string) => {
+    expect(html.startsWith("<pre><code>"), html.slice(0, 60)).toBe(true);
+    expect(html).not.toMatch(/<(table|blockquote|span class="katex)/);
+    expect(html.length).toBeLessThan(md.length * 6 + 100); // 이스케이프한 원문 크기 안이다
+  };
+
+  it("(a) 넓은 표: 열 수를 상한으로 거른다(셀이 열 수만큼 채워져 출력이 폭발하던 입력)", async () => {
+    const cols = 100;
+    const md = `|${"h|".repeat(cols)}\n|${"-|".repeat(cols)}\n${"x\n".repeat(150)}`;
+    const started = Date.now();
+    fallback(await render(md), md);
+    expect(Date.now() - started).toBeLessThan(2000);
+  });
+
+  it("(a') 셀이 너무 많은 표도 거른다(열은 상한 안)", async () => {
+    const md = `|a|b|c|d|\n|-|-|-|-|\n${"|1|2|3|4|\n".repeat(600)}`;
+    fallback(await render(md), md);
+  });
+
+  it("(b) 인용 중첩 4,000단계는 던지지 않고 원문이 나온다", async () => {
+    const md = `${">".repeat(4000)} x`;
+    fallback(await render(md), md);
+    const lists = Array.from({ length: 60 }, (_, i) => `${"  ".repeat(i)}- a`).join("\n");
+    fallback(await render(lists), lists); // 목록 중첩도 같은 상한
+  });
+
+  it("(c) 펜스 math(```math)도 수식 규칙을 받는다: 상한을 넘으면 수식으로 그리지 않는다", async () => {
+    const md = "```math\n" + "x+".repeat(3000) + "x\n```";
+    const html = await render(md);
+    expect(html).not.toContain("katex");
+    expect(html.length).toBeLessThan(md.length * 6 + 100);
+  });
+
+  it("(c') 수식이 필드 전체로 너무 많으면 거른다(1,999자 수식 10개)", async () => {
+    const md = Array.from({ length: 10 }, () => `$${"x+".repeat(999)}x$`).join("\n\n");
+    const started = Date.now();
+    fallback(await render(md), md);
+    expect(Date.now() - started).toBeLessThan(1500);
+  });
+
+  it("상한 안의 입력은 그대로 렌더된다(깊이 상한 근처의 중첩·열 20개 표·수식 여러 개)", async () => {
+    expect(await render(`${">".repeat(20)} x`)).toContain("<blockquote>");
+    const wide = `|${"h|".repeat(20)}\n|${"-|".repeat(20)}\n|${"1|".repeat(20)}\n`;
+    expect(await render(wide)).toContain("<table>");
+    const formulas = Array.from({ length: 30 }, (_, i) => `$x_{${i}}^2$`).join(" ");
+    expect((await render(formulas)).match(/class="katex"/g)).toHaveLength(30);
+  });
+
+  it("렌더 중에 어떤 오류가 나도 던지지 않고 원문을 이스케이프해 보여 준다", async () => {
+    const html = await renderMarkdown('![a](blob:0f8fad5b-d9cb-469f-a165-70867728950e) <b>&"x"</b>', () => {
+      throw new Error("boom");
+    });
+    expect(html).toMatch(/^<pre><code>/);
+    expect(html).not.toContain("<b>");
+    expect(html).toContain("&#x3C;b&#x3E;&#x26;&#x22;x&#x22;&#x3C;/b&#x3E;");
   });
 });

@@ -19,6 +19,7 @@ import { db } from "@/lib/db";
 import { createSession } from "@/modules/auth/session";
 import { FILE_CSP } from "@/modules/files/serve";
 import { pathForKey } from "@/modules/files/storage";
+import { MARKDOWN_LIMITS } from "@/modules/problems/render";
 import { errorCode, json, routeCaller } from "./support/auth-http";
 import { makeWorld, type World } from "./support/builders";
 import { expectOtherTeacherForbidden } from "./support/isolation";
@@ -409,6 +410,37 @@ describe("문항 그림: 업로드와 참조 계산", () => {
     expect(existsSync(pathForKey(blob.storageKey))).toBe(false);
   });
 
+  it("참조를 넣는 순간 blob이 지워지면(FK 위반) 409이고 문항도 참조 행도 남지 않는다 - 결정적 순서로 겹친다", async () => {
+    const unit = await makeUnit();
+    const img = await uploadOk();
+    // 지우는 쪽: blob 행을 지우고 커밋하지 않은 채 붙잡는다.
+    let deleted!: () => void;
+    const deletedStatement = new Promise<void>((resolve) => (deleted = resolve));
+    let commit!: () => void;
+    const gate = new Promise<void>((resolve) => (commit = resolve));
+    const deleting = db.$transaction(async (tx) => {
+      await tx.$executeRaw`DELETE FROM file_blobs WHERE id = ${img.blobId}::uuid`;
+      deleted();
+      await gate;
+    });
+    await deletedStatement;
+    // 저장하는 쪽: blob이 있는 것으로 읽고(검사 통과) 참조 행을 넣다가 FK 검사가 지우는 쪽의 잠금에 막혀 기다린다.
+    const saving = postProblem(sA, courseA, unit.id, { difficulty: "low", bodyMd: img.markdown });
+    for (let i = 0; ; i++) {
+      const [{ waiting }] = await db.$queryRaw<{ waiting: bigint }[]>`SELECT count(*) AS waiting FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND datname = current_database()`;
+      if (waiting > 0n) break;
+      expect(i, "저장 요청이 지우는 쪽의 잠금을 기다리지 않았다").toBeLessThan(200);
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    commit();
+    await deleting;
+    const res = await saving;
+    expect(res.status).toBe(409);
+    expect(await errorCode(res)).toBe("conflict");
+    expect(await db.problem.count()).toBe(0);
+    expect(await db.problemImage.count()).toBe(0);
+  });
+
   it("24시간이 지나 이미 정리된 blob을 참조해 저장하면 400이다", async () => {
     const unit = await makeUnit();
     const img = await uploadOk();
@@ -712,6 +744,53 @@ describe("교사 간 격리: 교사 B는 교사 A의 소단원·문항을 읽지
     });
     expect(res.status).toBe(403);
     expect(await db.problem.count()).toBe(0);
+  });
+});
+
+describe("렌더 비용 상한(#64 리뷰): 저장은 400으로 거부하고, 렌더 실패는 그 문항 하나에서 끝난다", () => {
+  const { maxDepth, maxTableColumns, maxMathChars } = MARKDOWN_LIMITS;
+  const heavy: [string, string, string][] = [
+    ["인용 중첩", `${">".repeat(maxDepth + 1)} x`, "markdown_too_deep"],
+    ["넓은 표", `|${"h|".repeat(maxTableColumns + 1)}\n|${"-|".repeat(maxTableColumns + 1)}\n`, "markdown_table_too_large"],
+    ["펜스 수식", "```math\n" + "x".repeat(maxMathChars + 1) + "\n```", "markdown_math_too_long"],
+    ["수식 합계", Array.from({ length: 4 }, () => `$${"x".repeat(900)}$`).join("\n\n"), "markdown_math_too_long"],
+  ];
+
+  it.each(heavy)("저장(추가·수정) 때 %s가 상한을 넘으면 400과 오류 코드·필드 이름이 있는 안내를 준다. 아무것도 저장되지 않는다", async (_label, md, code) => {
+    const unit = await makeUnit();
+    for (const field of ["bodyMd", "answerMd", "solutionMd"] as const) {
+      const res = await postProblem(sA, courseA, unit.id, { difficulty: "low", bodyMd: "본문", [field]: md });
+      expect(res.status, field).toBe(400);
+      const error = (await body(res)).error;
+      expect(error.code).toBe(code);
+      expect(error.message).toContain({ bodyMd: "문항 본문", answerMd: "정답", solutionMd: "해설" }[field]);
+    }
+    expect(await db.problem.count()).toBe(0);
+    const p = await makeProblem(unit.id, { bodyMd: "원래 본문" });
+    const res = await patchProblem(sA, courseA, unit.id, p.id, { bodyMd: md });
+    expect(res.status).toBe(400);
+    expect(await errorCode(res)).toBe(code);
+    expect((await db.problem.findUniqueOrThrow({ where: { id: p.id } })).bodyMd).toBe("원래 본문");
+  });
+
+  it("DB에 이미 들어 있는 무거운 글(저장 경로를 거치지 않은 것)이 있어도 단원 목록은 200이고 그 문항만 원문으로 나온다", async () => {
+    const unit = await makeUnit();
+    await db.unit.update({ where: { id: unit.id }, data: { solutionVisibleLow: true } });
+    const bad = await makeProblem(unit.id, { sort: 1, bodyMd: `${">".repeat(4000)} <b>x</b>`, answerMd: heavy[1][1], solutionMd: heavy[2][1] });
+    const good = await makeProblem(unit.id, { sort: 2, bodyMd: "정상 $x^2$" });
+    const student = await studentProblems(stA, courseA, unit.id);
+    expect(student.status).toBe(200);
+    const { problems } = await body(student);
+    expect(problems.map((p: Json) => p.id)).toEqual([bad.id, good.id]);
+    expect(problems[0].bodyHtml).toMatch(/^<pre><code>&#x3E;/);
+    expect(problems[0].bodyHtml).not.toContain("<b>");
+    expect(problems[1].bodyHtml).toContain('class="katex"');
+    const answer = await studentAnswer(stA, courseA, bad.id);
+    expect(answer.status).toBe(200);
+    expect((await body(answer)).answerHtml).toMatch(/^<pre><code>\|h\|/);
+    const teacher = await listAdminProblems(sA, courseA, unit.id);
+    expect(teacher.status).toBe(200);
+    expect(((await body(teacher)).problems as Json[])[1].bodyHtml).toContain('class="katex"');
   });
 });
 

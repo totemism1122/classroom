@@ -16,7 +16,7 @@ export const GET = apiRoute(async (_req: Request, { params }: Context) => {
   return jsonNoStore({ problems: await listProblems(teacherId, courseId, pathId(unitId, "소단원")) });
 });
 
-// 문항 추가: 비공개(published false)로 시작한다. 그림 참조는 저장할 때 검증한다(내가 올렸거나 이미 참조 중인 png·jpg·webp만, 아니면 400).
+// 문항 추가: published를 주지 않으면 비공개로 시작한다(true를 주면 바로 공개). 그림 참조는 저장할 때 검증한다(내가 올렸거나 이미 참조 중인 png·jpg·webp만, 아니면 400).
 export const POST = apiRoute(async (req: Request, { params }: Context) => {
   const { teacherId } = await requireTeacher((await params).courseId);
   const body = await readAuthJson(req, { maxBytes: PROBLEM_REQUEST_MAX_BYTES });

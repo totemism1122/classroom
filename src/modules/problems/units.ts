@@ -43,7 +43,20 @@ const toUnitView = (row: UnitRow): UnitView => ({
 });
 
 const unitNotFound = () => new HttpError(404, "소단원을 찾을 수 없습니다.");
-const conflict = () => new HttpError(409, "그 사이 바뀐 내용이 있습니다. 새로고침한 뒤 다시 시도해 주세요.", "conflict");
+export const conflict = () => new HttpError(409, "그 사이 바뀐 내용이 있습니다. 새로고침한 뒤 다시 시도해 주세요.", "conflict");
+
+/**
+ * 동시 요청과 부딪쳐 트랜잭션이 실패한 경우를 409로 바꾼다: 참조하려던 행이 그 사이 지워졌거나(FK 위반 P2003: 참조 행은 있는데 blob이 없는 상태는 생기지 않는다),
+ * 교착·쓰기 충돌로 PostgreSQL이 트랜잭션을 되돌렸을 때(P2034, 40P01·40001). 다시 시도하면 된다.
+ */
+export async function guardConflict<T>(run: () => Promise<T>): Promise<T> {
+  try {
+    return await run();
+  } catch (error) {
+    if (error instanceof Prisma.PrismaClientKnownRequestError && (error.code === "P2003" || error.code === "P2034")) throw conflict();
+    throw error;
+  }
+}
 
 /** 내 강좌의 소단원 한 개(행 전체). 없거나 남의 강좌 소속이면 404. 문항 서비스도 이것으로 소속을 확인한다. */
 export async function findOwnUnit(
@@ -72,12 +85,14 @@ export type UnitPatch = Partial<UnitInput> & { solutionVisibleLow?: boolean; sol
 
 export async function createUnit(teacherId: string, courseId: string, input: UnitInput): Promise<UnitView> {
   assertWritable(await loadOwnCourse(teacherId, courseId));
-  return db.$transaction(async (tx) => {
-    await lockCourse(tx, courseId); // 같은 강좌의 소단원 추가·순서 변경을 줄 세운다
-    const last = await tx.unit.aggregate({ where: { courseId }, _max: { sort: true } });
-    const row = await tx.unit.create({ data: { courseId, ...input, sort: (last._max.sort ?? 0) + 1 }, select: UNIT_SELECT });
-    return toUnitView(row);
-  });
+  return guardConflict(() =>
+    db.$transaction(async (tx) => {
+      await lockCourse(tx, courseId); // 같은 강좌의 소단원 추가·순서 변경을 줄 세운다
+      const last = await tx.unit.aggregate({ where: { courseId }, _max: { sort: true } });
+      const row = await tx.unit.create({ data: { courseId, ...input, sort: (last._max.sort ?? 0) + 1 }, select: UNIT_SELECT });
+      return toUnitView(row);
+    }),
+  );
 }
 
 export async function updateUnit(teacherId: string, courseId: string, unitId: string, patch: UnitPatch): Promise<UnitView> {
@@ -103,12 +118,14 @@ export async function deleteUnit(teacherId: string, courseId: string, unitId: st
 /** 순서 변경: 강좌의 모든 소단원 id를 새 순서로 보낸다. 빠졌거나 모르는 id가 있으면(그 사이 추가·삭제) 409. */
 export async function reorderUnits(teacherId: string, courseId: string, ids: string[]): Promise<void> {
   assertWritable(await loadOwnCourse(teacherId, courseId));
-  await db.$transaction(async (tx) => {
-    await lockCourse(tx, courseId);
-    const current = await tx.unit.findMany({ where: { courseId, course: { teacherId } }, select: { id: true } });
-    if (current.length !== ids.length || !current.every((row) => ids.includes(row.id))) throw conflict();
-    for (const [index, id] of ids.entries()) await tx.unit.update({ where: { id }, data: { sort: index + 1 } });
-  });
+  await guardConflict(() =>
+    db.$transaction(async (tx) => {
+      await lockCourse(tx, courseId);
+      const current = await tx.unit.findMany({ where: { courseId, course: { teacherId } }, select: { id: true } });
+      if (current.length !== ids.length || !current.every((row) => ids.includes(row.id))) throw conflict();
+      for (const [index, id] of ids.entries()) await tx.unit.update({ where: { id }, data: { sort: index + 1 } });
+    }),
+  );
 }
 
 /** 학생: 공개 문항이 하나라도 있는 소단원만, 난이도별 공개 문항 수와 함께. 비공개 문항만 있는 소단원은 보이지 않는다. 해설 공개 설정은 싣지 않는다(answer 응답이 정한다). */

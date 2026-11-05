@@ -18,7 +18,7 @@ import { unified, type Processor } from "unified";
 
 export const MATERIAL_BODY_MAX_CHARS = 50_000;
 export const PROBLEM_FIELD_MAX_CHARS = 20_000;
-/** 수식 하나의 길이 상한. 넘으면 수식으로 그리지 않고 원문을 코드로 보여 준다. */
+/** 수식 하나의 길이 상한(글자). 넘으면 수식으로 그리지 않고 원문을 코드로 보여 준다. */
 export const MATH_MAX_CHARS = 2_000;
 
 const UUID_LOWER = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
@@ -53,16 +53,21 @@ function remarkProblemSyntax(this: Processor) {
   (data.fromMarkdownExtensions ??= []).push(gfmTableFromMarkdown(), gfmStrikethroughFromMarkdown());
 }
 
-/** 제목은 h2부터(허용 목록에 h1이 없다), 너무 긴 수식은 원문을 코드로 보여 준다. */
+/**
+ * 제목은 h2부터(허용 목록에 h1이 없다). 수식 하나가 MATH_MAX_CHARS자를 넘으면 수식으로 그리지 않고 원문을 코드로 보여 준다.
+ * ```math 펜스도 수식이다(rehype-katex가 class language-math로 알아본다): 언어 표시를 지워 일반 코드 블록으로 만든다.
+ * 필드 전체의 수식 합계 상한은 findViolation이 파서 직후에 본다.
+ */
 function remarkLimits() {
   return (tree: TreeNode) => {
     walk(tree, (node) => {
       if (node.type === "heading" && typeof node.depth === "number" && node.depth < 2) node.depth = 2;
-      if ((node.type === "math" || node.type === "inlineMath") && typeof node.value === "string" && [...node.value].length > MATH_MAX_CHARS) {
+      if ((node.type === "math" || node.type === "inlineMath") && chars(node.value) > MATH_MAX_CHARS) {
         node.type = node.type === "math" ? "code" : "inlineCode";
         delete node.meta;
         delete node.data;
       }
+      if (node.type === "code" && node.lang === "math" && chars(node.value) > MATH_MAX_CHARS) node.lang = null;
     });
   };
 }
@@ -141,24 +146,106 @@ function createProcessor(resolve: ImageResolver) {
     .use(rehypeStringify);
 }
 
-/** 마크다운을 정화된 HTML 문자열로. 수식 오류·허용 밖 요소는 던지지 않고 원문 표시·제거로 처리한다. */
+// ---- 비용 상한 ----
+// 저장은 파싱만 하므로(그림 참조 계산) 파서가 받아 주는 입력이 렌더에서 서버를 죽일 수 있다: 열 2,500개 표는 모든 행이 열 수만큼 채워져 힙이 터지고,
+// 인용 4,000단계는 트리 순회가 스택을 넘기고, 큰 수식은 KaTeX가 오래 걸린다. 그래서 파싱한 트리를 한 번 재서(반복문, 재귀 없음) 상한을 넘으면
+// 저장을 400으로 거부하고, 렌더도 같은 검사를 다시 해 넘는 글은 렌더하지 않고 원문을 이스케이프해 보여 준다(저장 경로를 거치지 않은 글도 서버를 죽이지 못한다).
+export const MARKDOWN_LIMITS = {
+  /** 트리 중첩(인용·목록·강조 …) 단계 */
+  maxDepth: 32,
+  maxTableColumns: 20,
+  /** 필드 안 모든 표의 셀 수(행 × 열) 합 */
+  maxTableCells: 2_000,
+  /** 필드 안 모든 수식(인라인·디스플레이·```math 펜스)의 글자 수 합 */
+  maxMathChars: 3_000,
+} as const;
+
+export type MarkdownViolation = {
+  code: "markdown_too_deep" | "markdown_table_too_large" | "markdown_math_too_long";
+  /** 필드 이름 앞에 붙여 교사에게 보여 줄 안내 */
+  message: string;
+};
+
+const chars = (value: unknown) => (typeof value === "string" ? [...value].length : 0);
+
+/** 파싱한 마크다운 트리의 비용 상한 검사. 넘으면 위반 하나를 돌려준다. 재귀하지 않으므로 깊은 트리에서도 스택이 넘지 않는다. */
+function findViolation(root: TreeNode): MarkdownViolation | null {
+  let tableCells = 0;
+  let mathChars = 0;
+  const stack: [TreeNode, number][] = [[root, 0]];
+  while (stack.length > 0) {
+    const [node, depth] = stack.pop()!;
+    if (depth > MARKDOWN_LIMITS.maxDepth) {
+      return { code: "markdown_too_deep", message: `인용·목록 등의 중첩이 ${MARKDOWN_LIMITS.maxDepth}단계를 넘습니다. 중첩을 줄여 주세요.` };
+    }
+    if (node.type === "table") {
+      const rows = node.children ?? [];
+      const columns = Math.max(Array.isArray(node.align) ? node.align.length : 0, ...rows.map((row) => row.children?.length ?? 0));
+      tableCells += rows.length * columns; // 렌더는 모든 행을 열 수만큼 채운다
+      if (columns > MARKDOWN_LIMITS.maxTableColumns || tableCells > MARKDOWN_LIMITS.maxTableCells) {
+        return {
+          code: "markdown_table_too_large",
+          message: `표는 열 ${MARKDOWN_LIMITS.maxTableColumns}개, 칸 전체 ${MARKDOWN_LIMITS.maxTableCells.toLocaleString("en-US")}개 이하여야 합니다.`,
+        };
+      }
+    }
+    if (node.type === "math" || node.type === "inlineMath" || (node.type === "code" && node.lang === "math")) {
+      mathChars += chars(node.value);
+      if (mathChars > MARKDOWN_LIMITS.maxMathChars) {
+        return { code: "markdown_math_too_long", message: `수식은 한 필드에 모두 ${MARKDOWN_LIMITS.maxMathChars.toLocaleString("en-US")}자 이하여야 합니다.` };
+      }
+    }
+    for (const child of node.children ?? []) stack.push([child, depth + 1]);
+  }
+  return null;
+}
+
+function parseMarkdown(source: string): TreeNode {
+  return unified().use(remarkParse).use(remarkProblemSyntax).use(remarkMath).parse(source) as unknown as TreeNode;
+}
+
+const escapeHtml = (text: string) => text.replace(/[&<>"']/g, (c) => `&#x${c.charCodeAt(0).toString(16).toUpperCase()};`);
+
+/** 렌더하지 않고 원문을 그대로(이스케이프해서) 보여 주는 자리. 한 문항의 실패가 단원 전체의 실패가 되지 않게 한다. */
+const escapedSource = (source: string) => `<pre><code>${escapeHtml(source)}</code></pre>`;
+
+/**
+ * 마크다운을 정화된 HTML 문자열로. 수식 오류·허용 밖 요소는 던지지 않고 원문 표시·제거로 처리한다.
+ * 비용 상한을 넘거나 렌더 중에 오류가 나면 던지지 않고 원문을 이스케이프해 돌려준다(오류는 서버 로그에만 남긴다).
+ */
 export async function renderMarkdown(source: string, resolve: ImageResolver): Promise<string> {
-  return String(await createProcessor(resolve).process(source));
+  try {
+    const processor = createProcessor(resolve);
+    const tree = processor.parse(source) as unknown as TreeNode;
+    if (findViolation(tree)) return escapedSource(source);
+    return processor.stringify((await processor.run(tree as never)) as HastRoot);
+  } catch (error) {
+    console.error("마크다운 렌더 실패: 원문을 그대로 보여 줍니다.", error);
+    return escapedSource(source);
+  }
 }
 
 /**
- * 마크다운이 참조하는 그림(`![설명](blob:<id>)`)의 blob id. 문항 저장 때 problem_images를 다시 계산하는 데 쓴다.
- * 렌더러와 같은 파서로 읽으므로 코드·수식 안에 적은 글자는 참조가 아니고, 렌더되지 않는 참조는 저장되지 않는다.
- * `![설명][ref]` 꼴은 정의(`[ref]: blob:<id>`)의 주소를 본다.
+ * 저장 때 쓰는 검사. 비용 상한을 넘으면 위반을, 아니면 마크다운이 참조하는 그림(`![설명](blob:<id>)`)의 blob id를 돌려준다.
+ * 참조는 렌더러가 이미지로 그리는 것과 **같은 해석**(remark-rehype 뒤 hast의 img)에서 뽑는다: 코드·수식·일반 글자 안의 blob:은 참조가 아니고,
+ * 쓰이지 않은 정의·링크 전용 정의·같은 이름의 두 번째 정의(첫 정의가 이긴다)는 참조가 아니다.
  */
-export function extractBlobRefs(source: string): string[] {
-  const tree = unified().use(remarkParse).use(remarkProblemSyntax).use(remarkMath).parse(source) as unknown as TreeNode;
+export function inspectMarkdown(source: string): { violation: MarkdownViolation; refs: [] } | { violation: null; refs: string[] } {
+  let tree: TreeNode;
+  try {
+    tree = parseMarkdown(source);
+  } catch {
+    return { violation: { code: "markdown_too_deep", message: "글이 너무 복잡해 읽을 수 없습니다. 중첩을 줄여 주세요." }, refs: [] };
+  }
+  const violation = findViolation(tree);
+  if (violation) return { violation, refs: [] };
+  const hast = unified().use(remarkRehype).runSync(tree as never) as unknown as TreeNode;
   const ids = new Set<string>();
-  walk(tree, (node) => {
-    if ((node.type === "image" || node.type === "definition") && typeof node.url === "string") {
-      const id = parseBlobRef(node.url);
-      if (id) ids.add(id);
-    }
+  walk(hast, (node) => {
+    if (node.type !== "element" || node.tagName !== "img") return;
+    const src = (node.properties as Record<string, unknown>).src;
+    const id = typeof src === "string" ? parseBlobRef(src) : null;
+    if (id) ids.add(id);
   });
-  return [...ids];
+  return { violation: null, refs: [...ids] };
 }
