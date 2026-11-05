@@ -9,7 +9,9 @@ const END_OF_CHAIN = 0xfffffffe;
 const FREE = 0xffffffff;
 const HEADER_SIZE = 512;
 const DIFAT_IN_HEADER = 109;
-const MAX_DIRECTORY_SECTORS = 4096;
+// 체인 따라가기의 상한(섹터 수). 디렉터리와 미니 스트림 컨테이너 모두 정상 hwp는 수십 섹터이므로 여유 있게 둔다.
+// 상한이 없으면 FAT가 자기 자신을 가리키는 파일이 5×10^8번 도는 루프를 만든다(업로드 한 건으로 이벤트 루프가 멈춘다).
+const MAX_CHAIN_SECTORS = 4096;
 const DIRECTORY_ENTRY = 128;
 const TYPE_STREAM = 2;
 const TYPE_ROOT = 5;
@@ -61,7 +63,7 @@ export async function oleStreamHead(source: ByteSource, streamName: string, leng
   const directory: Buffer[] = [];
   let sector = firstDirectorySector;
   for (let steps = 0; sector !== END_OF_CHAIN; steps++) {
-    if (steps >= MAX_DIRECTORY_SECTORS || sector >= maxSectors) return null;
+    if (steps >= MAX_CHAIN_SECTORS || sector >= maxSectors) return null;
     const data = await readExact(source, sectorPosition(sector), sectorSize);
     if (!data) return null;
     directory.push(data);
@@ -70,14 +72,14 @@ export async function oleStreamHead(source: ByteSource, streamName: string, leng
     sector = next;
   }
   const entries = Buffer.concat(directory);
-  let root: { start: number } | undefined;
+  let root: { start: number; size: number } | undefined;
   let target: { start: number; size: number } | undefined;
   for (let offset = 0; offset + DIRECTORY_ENTRY <= entries.length; offset += DIRECTORY_ENTRY) {
     const type = entries[offset + 66];
     const nameBytes = entries.readUInt16LE(offset + 64);
     if (nameBytes < 2 || nameBytes > 64) continue;
     const name = entries.toString("utf16le", offset, offset + nameBytes - 2);
-    if (type === TYPE_ROOT && !root) root = { start: entries.readUInt32LE(offset + 116) };
+    if (type === TYPE_ROOT && !root) root = { start: entries.readUInt32LE(offset + 116), size: entries.readUInt32LE(offset + 120) };
     else if (type === TYPE_STREAM && name === streamName && !target) {
       target = { start: entries.readUInt32LE(offset + 116), size: entries.readUInt32LE(offset + 120) };
     }
@@ -85,9 +87,14 @@ export async function oleStreamHead(source: ByteSource, streamName: string, leng
   if (!root || !target || target.size < length || target.size >= miniCutoff) return null;
 
   // 미니 스트림은 루트 항목의 섹터 체인이다. 스트림의 첫 미니 섹터(64바이트)가 그 안 어디에 있는지 계산해 해당 섹터만 읽는다.
+  // 루프에 들어가기 전에 위치가 미니 스트림(루트 항목의 size) 안인지, 따라갈 걸음 수가 상한 안인지 본다.
+  // 시작 위치가 터무니없이 멀면(0xFFFFFFF0 등) 체인을 따라갈 필요 없이 거절한다.
   const miniOffset = target.start * (1 << miniShift);
+  if (miniOffset + length > root.size) return null;
+  const steps = Math.floor(miniOffset / sectorSize);
+  if (steps >= MAX_CHAIN_SECTORS || steps >= maxSectors) return null;
   let rootSector = root.start;
-  for (let step = Math.floor(miniOffset / sectorSize); step > 0; step--) {
+  for (let step = steps; step > 0; step--) {
     if (rootSector === END_OF_CHAIN || rootSector >= maxSectors) return null;
     const next = await nextSector(rootSector);
     if (next === null) return null;
