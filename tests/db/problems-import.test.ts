@@ -1,5 +1,4 @@
 import ExcelJS from "exceljs";
-import JSZip from "jszip";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { POST as importPost } from "@/app/api/admin/courses/[courseId]/units/[unitId]/problems/import/route";
 import { GET as templateGet } from "@/app/api/admin/courses/[courseId]/units/[unitId]/problems/template.xlsx/route";
@@ -9,6 +8,7 @@ import { XLSX_CONTENT_TYPE } from "@/lib/xlsx-type";
 import { createSession } from "@/modules/auth/session";
 import { PROBLEM_IMPORT_MAX_BYTES, PROBLEM_IMPORT_MAX_ROWS } from "@/modules/problems/import-limits";
 import { MARKDOWN_LIMITS, PROBLEM_FIELD_MAX_CHARS } from "@/modules/problems/render";
+import { definedName, FULL, listValidation, mergeCells, plainWorkbook, tamper } from "../support/xlsx-tamper";
 import { errorCode, json, routeCaller } from "./support/auth-http";
 import { makeWorld, type World } from "./support/builders";
 import { dbSnapshot, expectOtherTeacherForbidden } from "./support/isolation";
@@ -248,15 +248,17 @@ describe("요청 검사", () => {
     expect(await db.problem.count()).toBe(0);
   });
 
-  it("전체 범위 병합·데이터 유효성이 든 작은 파일은 ExcelJS에 가기 전에 400이다(서버가 죽지 않는다)", async () => {
+  it("전체 범위 병합·데이터 유효성·정의된 이름이 든 작은 파일도 서버가 죽지 않고 빠르게 읽힌다(값만 읽는다)", async () => {
     const unit = await makeUnit();
-    for (const body of [`<mergeCells count="1"><mergeCell ref="A1:XFD1048576"/></mergeCells>`, `<dataValidations count="1"><dataValidation sqref="A1:XFD1048576"/></dataValidations>`]) {
-      const zip = new JSZip();
-      zip.file("xl/worksheets/sheet1.xml", `<worksheet>${body}</worksheet>`);
-      const bytes = await zip.generateAsync({ type: "nodebuffer" });
-      for (const mode of ["preview", "apply"]) expect((await run(sA, unit.id, mode, bytes)).status).toBe(400);
-    }
-    expect(await db.problem.count()).toBe(0);
+    const bytes = await tamper(await plainWorkbook([["하", "범위 폭주 파일", "", ""]], ["난이도", "본문", "정답", "해설"]), {
+      sheet1: mergeCells([FULL]) + listValidation(FULL),
+      workbookAfterSheets: definedName(`'s'!$A$1:$XFD$1048576`),
+    });
+    const started = Date.now();
+    expect(((await json(await preview(unit.id, bytes))) as Json).canApply).toBe(true);
+    expect((await apply(unit.id, bytes)).status).toBe(200);
+    expect(Date.now() - started).toBeLessThan(10_000);
+    expect((await problemsOf(unit.id)).map((p) => p.bodyMd)).toEqual(["범위 폭주 파일"]);
   });
 
   it("다른 사이트의 요청은 403이다(CSRF)", async () => {
