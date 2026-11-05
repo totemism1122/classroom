@@ -159,10 +159,16 @@ export const MARKDOWN_LIMITS = {
   maxTableCells: 2_000,
   /** 필드 안 모든 수식(인라인·디스플레이·```math 펜스)의 글자 수 합 */
   maxMathChars: 3_000,
+  // 아래 둘은 **파서를 부르기 전에** 줄 단위로 센다(precheckLines). remark-parse(micromark)는 인용·목록 같은 컨테이너가 수천 개면 비선형으로 느려져
+  // (5만 자의 인용 5,500개가 2~7초) 파싱한 뒤에 세면 이미 늦다. 값은 측정해 정했다(ADR 0018 이력 #49).
+  /** 전체 줄 수. 줄바꿈은 `\n`, `\r\n`, `\r` 모두 줄 끝이다(micromark와 같다). */
+  maxLines: 2_000,
+  /** 줄 앞부분의 컨테이너 표지를 **줄마다 모두 세어 합한** 수: 인용(`>`), 목록 표지(`-` `*` `+` `1.` `1)`), 코드 펜스, 표 구분선. 한 줄의 중첩(`> - ` × 30)도 표지 수만큼 센다. */
+  maxContainerMarkers: 2000,
 } as const;
 
 export type MarkdownViolation = {
-  code: "markdown_too_deep" | "markdown_table_too_large" | "markdown_math_too_long" | "markdown_math_macro";
+  code: "markdown_too_deep" | "markdown_table_too_large" | "markdown_math_too_long" | "markdown_math_macro" | "markdown_too_many_blocks";
   /** 필드 이름 앞에 붙여 교사에게 보여 줄 안내 */
   message: string;
 };
@@ -188,6 +194,8 @@ function definesMacro(math: string): boolean {
 
 const chars = (value: unknown) => (typeof value === "string" ? [...value].length : 0);
 
+const tooDeep = (): MarkdownViolation => ({ code: "markdown_too_deep", message: `인용·목록 등의 중첩이 ${MARKDOWN_LIMITS.maxDepth}단계를 넘습니다. 중첩을 줄여 주세요.` });
+
 /** 파싱한 마크다운 트리의 비용 상한 검사. 넘으면 위반 하나를 돌려준다. 재귀하지 않으므로 깊은 트리에서도 스택이 넘지 않는다. */
 function findViolation(root: TreeNode): MarkdownViolation | null {
   let tableCells = 0;
@@ -196,7 +204,7 @@ function findViolation(root: TreeNode): MarkdownViolation | null {
   while (stack.length > 0) {
     const [node, depth] = stack.pop()!;
     if (depth > MARKDOWN_LIMITS.maxDepth) {
-      return { code: "markdown_too_deep", message: `인용·목록 등의 중첩이 ${MARKDOWN_LIMITS.maxDepth}단계를 넘습니다. 중첩을 줄여 주세요.` };
+      return tooDeep();
     }
     if (node.type === "table") {
       const rows = node.children ?? [];
@@ -221,6 +229,75 @@ function findViolation(root: TreeNode): MarkdownViolation | null {
   return null;
 }
 
+const TABLE_DELIMITER = /^\|?[ \t]*:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)*\|?[ \t]*$/;
+
+/**
+ * 한 줄([start, end), 줄바꿈 제외) 앞부분의 컨테이너 표지 수: 앞 공백을 건너뛰며 `>`·목록 표지를 차례로 세고(`> - ` 같은 중첩은 둘), 코드 펜스나 표 구분선이면 하나를 더하고 끝낸다.
+ * 앞 들여쓰기가 코드 블록인지는 따지지 않는다(넉넉히 센다). 표지 뒤가 공백·줄 끝이 아니면(`-하이픈`, `*강조*`, `1.5`) 표지가 아니다.
+ */
+function leadingMarkers(source: string, start: number, end: number): number {
+  const blankAt = (index: number) => index >= end || source[index] === " " || source[index] === "\t";
+  let count = 0;
+  let i = start;
+  for (;;) {
+    while (i < end && (source[i] === " " || source[i] === "\t")) i++;
+    if (i >= end) return count;
+    const c = source[i];
+    if (c === ">") {
+      count++;
+      i++;
+    } else if ((c === "-" || c === "*" || c === "+") && blankAt(i + 1)) {
+      count++;
+      i++;
+    } else if (c >= "0" && c <= "9") {
+      let j = i;
+      while (j < end && source[j] >= "0" && source[j] <= "9" && j - i < 9) j++;
+      if ((source[j] !== "." && source[j] !== ")") || j >= end || !blankAt(j + 1)) return count;
+      count++;
+      i = j + 1;
+    } else if ((c === "`" || c === "~") && i + 2 < end && source[i + 1] === c && source[i + 2] === c) {
+      return count + 1;
+    } else {
+      const rest = source.slice(i, end);
+      return rest.includes("|") && TABLE_DELIMITER.test(rest) ? count + 1 : count;
+    }
+  }
+}
+
+/**
+ * 파서를 부르기 전의 줄 단위 사전 검사: 전체 줄 수와 컨테이너 표지 합계의 상한. 넘으면 위반을 돌려주고 호출한 쪽은 파서를 부르지 않는다.
+ * 한 번 훑는 선형 검사라 입력이 커도 싸다(상한을 넘는 즉시 멈춘다). 줄 끝은 `\n`·`\r\n`·`\r` 모두다: micromark가 `\r` 단독도 줄 끝으로 보므로 `\n`만 세면 `\r` 줄바꿈이 검사를 피한다.
+ * 줄 하나의 표지가 깊이 상한을 넘는 것도 여기서 거른다(markdown_too_deep). 줄 사이에 걸친 깊이는 파싱 뒤 findViolation이 본다.
+ */
+function precheckLines(source: string): MarkdownViolation | null {
+  let lines = 0;
+  let markers = 0;
+  let start = 0;
+  for (;;) {
+    let end = start;
+    while (end < source.length && source[end] !== "\n" && source[end] !== "\r") end++;
+    if (start === source.length && lines > 0) return null; // 마지막 줄바꿈 뒤의 빈 조각은 줄이 아니다
+    if (++lines > MARKDOWN_LIMITS.maxLines) {
+      return { code: "markdown_too_many_blocks", message: `글이 ${MARKDOWN_LIMITS.maxLines.toLocaleString("en-US")}줄을 넘습니다. 줄 수를 줄이거나 나누어 주세요.` };
+    }
+    const here = leadingMarkers(source, start, end);
+    // 한 줄에 표지가 maxDepth개를 넘으면 그 줄 하나로 중첩이 maxDepth단계를 넘으므로(인용 1단계, 목록은 목록+항목 2단계) 파싱 뒤에도 markdown_too_deep다.
+    // 깊이 검사는 파싱 뒤라 `- ` × 2,000 한 줄이 파서에서 2초 넘게 걸렸다. 같은 결과를 파서 없이 내 준다.
+    if (here > MARKDOWN_LIMITS.maxDepth) return tooDeep();
+    markers += here;
+    if (markers > MARKDOWN_LIMITS.maxContainerMarkers) {
+      return { code: "markdown_too_many_blocks", message: `인용·목록·표·코드 블록의 표지가 모두 ${MARKDOWN_LIMITS.maxContainerMarkers.toLocaleString("en-US")}개를 넘습니다. 줄이거나 중첩을 풀어 주세요.` };
+    }
+    if (end >= source.length) return null;
+    start = source[end] === "\r" && source[end + 1] === "\n" ? end + 2 : end + 1;
+  }
+}
+
+/** 마크다운 입력의 줄바꿈을 `\n`으로 통일한다. 저장 전에 모든 입력 경로가 쓴다(`\r`이 줄·컨테이너 검사와 렌더에서 다르게 읽히지 않게). */
+export function normalizeNewlines(text: string): string {
+  return text.replace(/\r\n?/g, "\n");
+}
+
 function parseMarkdown(source: string): TreeNode {
   return unified().use(remarkParse).use(remarkProblemSyntax).use(remarkMath).parse(source) as unknown as TreeNode;
 }
@@ -235,6 +312,7 @@ const escapedSource = (source: string) => `<pre><code>${escapeHtml(source)}</cod
  * 비용 상한을 넘거나 렌더 중에 오류가 나면 던지지 않고 원문을 이스케이프해 돌려준다(오류는 서버 로그에만 남긴다).
  */
 export async function renderMarkdown(source: string, resolve: ImageResolver): Promise<string> {
+  if (precheckLines(source)) return escapedSource(source); // 파서를 부르기 전에 거른다
   try {
     const processor = createProcessor(resolve);
     const tree = processor.parse(source) as unknown as TreeNode;
@@ -252,6 +330,8 @@ export async function renderMarkdown(source: string, resolve: ImageResolver): Pr
  * 쓰이지 않은 정의·링크 전용 정의·같은 이름의 두 번째 정의(첫 정의가 이긴다)는 참조가 아니다.
  */
 export function inspectMarkdown(source: string): { violation: MarkdownViolation; refs: [] } | { violation: null; refs: string[] } {
+  const tooBig = precheckLines(source); // 파서를 부르기 전에 거른다
+  if (tooBig) return { violation: tooBig, refs: [] };
   let tree: TreeNode;
   try {
     tree = parseMarkdown(source);

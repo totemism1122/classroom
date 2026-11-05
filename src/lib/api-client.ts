@@ -61,11 +61,6 @@ export function putJson<T = unknown>(path: string, body: unknown): Promise<ApiRe
   return send<T>("PUT", path, { body: JSON.stringify(body), contentType: "application/json" });
 }
 
-/** 본문이 없는 DELETE(응답 204). 서버가 같은 사이트 요청인지 Origin으로 확인한다. */
-export function deleteRequest(path: string): Promise<ApiResult<null>> {
-  return send<null>("DELETE", path, {});
-}
-
 export function getJson<T = unknown>(path: string): Promise<ApiResult<T>> {
   return send<T>("GET", path, {});
 }
@@ -75,7 +70,12 @@ export function postEmpty<T = unknown>(path: string): Promise<ApiResult<T>> {
   return send<T>("POST", path, {});
 }
 
-/** 파일 바이트를 그대로 보내는 POST(명단 xlsx). */
-export function postBytes<T = unknown>(path: string, bytes: ArrayBuffer, contentType: string): Promise<ApiResult<T>> {
+/** 파일 바이트를 그대로 보내는 POST(명단 xlsx, 자료 첨부). 고른 File을 그대로 넘기면 메모리에 따로 복사하지 않는다. */
+export function postBytes<T = unknown>(path: string, bytes: ArrayBuffer | Blob, contentType: string): Promise<ApiResult<T>> {
   return send<T>("POST", path, { body: bytes, contentType });
+}
+
+/** 본문이 없는 DELETE(응답 204 또는 `{ ok: true }`). 서버가 같은 사이트 요청인지 Origin으로 확인한다. */
+export function deleteRequest<T = null>(path: string): Promise<ApiResult<T>> {
+  return send<T>("DELETE", path, {});
 }

@@ -132,21 +132,18 @@ describe("proxy", () => {
 
   const EXCLUDED = [
     `/api/admin/courses/${ID}/files`, // 교수 자료 업로드
+    `/api/admin/courses/${ID}/materials/${ID}/files`, // 자료 첨부 업로드
     `/api/admin/courses/${ID}/problem-images`, // 문항 그림 업로드
     `/api/admin/files/${ID}`, // 교사 자료 파일 읽기
     `/api/courses/${ID}/files/${ID}`, // 학생 자료 파일 읽기
     `/api/admin/problems/${ID}/images/${ID}`, // 교사 문항 그림 읽기
     `/api/courses/${ID}/problems/${ID}/images/${ID}`, // 학생 문항 그림 읽기
   ];
-  const UPLOADS = EXCLUDED.slice(0, 2);
-  const READS = EXCLUDED.slice(2);
+  const UPLOADS = EXCLUDED.slice(0, 3);
+  const READS = EXCLUDED.slice(3);
 
-  it("matcher는 라우트가 있는 파일 경로 셋만 proxy에서 뺀다", () => {
+  it("matcher는 라우트가 있는 파일 경로만 proxy에서 뺀다", () => {
     for (const path of EXCLUDED) expect(matched(path), path).toBe(false);
-  });
-
-  it("라우트가 아직 없는 파일 경로(자료 첨부 업로드)는 proxy가 잡아 404 HTML에도 CSP가 붙는다", () => {
-    expect(matched(`/api/admin/courses/${ID}/materials/${ID}/files`)).toBe(true);
   });
 
   it("그 밖의 /api는 계속 proxy가 잡는다 (비슷한 경로·하위 경로·다른 리소스 포함)", () => {
@@ -162,6 +159,12 @@ describe("proxy", () => {
       `/api/admin/files/${ID}/extra`,
       `/api/courses/${ID}/files`,
       `/api/courses/${ID}/files/${ID}/extra`,
+      `/api/admin/courses/${ID}/materials`,
+      `/api/admin/courses/${ID}/materials/${ID}`,
+      `/api/admin/courses/${ID}/materials/${ID}/files/extra`,
+      `/api/admin/courses/${ID}/materials/${ID}/files/${ID}`,
+      `/api/admin/courses/${ID}/materials/${ID}/files/${ID}/recheck`,
+      `/api/courses/${ID}/materials`,
       `/api/courses/${ID}/problems/${ID}`,
       `/api/courses/${ID}/problems/${ID}/answer`,
       `/api/courses/${ID}/problems/${ID}/images`,

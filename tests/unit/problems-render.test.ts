@@ -306,6 +306,52 @@ describe("렌더 비용 상한: 넘으면 원문을 이스케이프해 보여 �
     expect((await render(formulas)).match(/class="katex"/g)).toHaveLength(30);
   });
 
+  // 컨테이너(인용·목록·표·펜스)가 많은 글은 remark-parse가 비선형으로 느려진다(5만 자 인용 5,500개가 2~7초). 줄 단위 사전 검사가 파서를 부르기 전에 거른다(#49).
+  it("(d) 컨테이너 표지 합계·전체 줄 상한: 넘으면 파서를 부르지 않고 원문이 나오며(100ms 이하), 저장은 markdown_too_many_blocks다", async () => {
+    const { maxContainerMarkers: M, maxLines } = MARKDOWN_LIMITS;
+    for (const md of [
+      "> 인용문입니다.\n\n".repeat(5_500), // 지난 2~7초 입력
+      "> > 인용\n".repeat(M / 2 + 1), // 줄마다 표지 2개
+      "- ".repeat(10).concat("항목\n").repeat(M / 10 + 1), // 한 줄 중첩 10단
+      "1) 항목\n".repeat(M + 1),
+      "```\nx\n```\n".repeat(M / 2 + 1),
+      "| a |\n| - |\n\n".repeat(M + 1),
+      "가\n".repeat(maxLines + 1),
+      // `\r` 단독·`\r\n`도 줄 끝이다(micromark와 같다): 줄 수·표지 검사를 피하지 못한다
+      "> a\r\r".repeat(4_000),
+      "> a\r".repeat(8_000),
+      "- a\r\n\r\n".repeat(3_000),
+    ]) {
+      const started = performance.now();
+      fallback(await render(md), md);
+      expect(performance.now() - started).toBeLessThan(100);
+      const inspected = inspectMarkdown(md);
+      expect(inspected.violation?.code).toBe("markdown_too_many_blocks");
+      expect(inspected.refs).toEqual([]);
+    }
+  });
+
+  it("(d') 줄 사이에 걸친 `\\r`·`\\r\\n` 줄바꿈도 표지·줄을 센다: 정상 크기의 `\\r\\n` 글은 그대로 통과한다", async () => {
+    expect(inspectMarkdown("- a\r\n".repeat(300)).violation).toBeNull();
+    expect(inspectMarkdown("가\r".repeat(MARKDOWN_LIMITS.maxLines)).violation).toBeNull();
+    expect(inspectMarkdown("가\r".repeat(MARKDOWN_LIMITS.maxLines + 1)).violation?.code).toBe("markdown_too_many_blocks");
+    expect(inspectMarkdown("가\r\n".repeat(MARKDOWN_LIMITS.maxLines + 1)).violation?.code).toBe("markdown_too_many_blocks");
+    expect(inspectMarkdown("가\n나\r다\r\n라").violation).toBeNull();
+  });
+
+  it("(d'') 표지 합계·전체 줄 상한 바로 아래(평평한 목록 2,000항목 포함)와 정상적인 문항(목록·표·수식·인용)은 그대로 렌더되고 저장된다", async () => {
+    const { maxContainerMarkers: M, maxLines } = MARKDOWN_LIMITS;
+    expect(inspectMarkdown("- 항목\n".repeat(M)).violation).toBeNull();
+    expect(inspectMarkdown("> 인용\n\n".repeat(M / 2)).violation).toBeNull();
+    expect(inspectMarkdown("가\n".repeat(maxLines - 1) + "가").violation).toBeNull();
+    const problem = "다음 중 옳은 것은?\n\n1. $x^2$\n2. $x^3$\n3. $\\frac{1}{2}$\n\n| 값 | 결과 |\n| - | - |\n| 1 | 2 |\n\n> 힌트: 인수분해\n";
+    expect(inspectMarkdown(problem).violation).toBeNull();
+    const html = await render(problem);
+    expect(html).toContain("<ol>");
+    expect(html).toContain("<table>");
+    expect(html).toContain("<blockquote>");
+  });
+
   it("렌더 중에 어떤 오류가 나도 던지지 않고 원문을 이스케이프해 보여 준다", async () => {
     const html = await renderMarkdown('![a](blob:0f8fad5b-d9cb-469f-a165-70867728950e) <b>&"x"</b>', () => {
       throw new Error("boom");

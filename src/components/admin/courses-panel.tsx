@@ -1,6 +1,6 @@
 "use client";
 
-import { ListChecks, Lock, Pencil, Users } from "lucide-react";
+import { BookOpen, ListChecks, Lock, Pencil, Users } from "lucide-react";
 import Link from "next/link";
 import { useState } from "react";
 import { getJson, patchJson, postJson } from "@/lib/api-client";
@@ -246,6 +246,10 @@ export function CoursesPanel({ initialCourses, initialYears, isOwner }: Props) {
                             <Link href={`/admin/courses/${course.id}/students`} aria-label={`${courseLabel(course)} 명단`} className={BTN}>
                               <Users aria-hidden className="size-5" />
                               명단
+                            </Link>
+                            <Link href={`/admin/courses/${course.id}/materials`} aria-label={`${courseLabel(course)} 자료`} className={BTN}>
+                              <BookOpen aria-hidden className="size-5" />
+                              자료
                             </Link>
                             <Link href={`/admin/courses/${course.id}/units`} aria-label={`${courseLabel(course)} 문항`} className={BTN}>
                               <ListChecks aria-hidden className="size-5" />
