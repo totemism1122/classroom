@@ -3,7 +3,7 @@ import type { FileBlob, Prisma, PrismaClient } from "@/generated/prisma/client";
 // blob 참조·해제(ADR 0018 "blob 참조·삭제"). 참조 수 열은 없다: 참조는 material_files.blob_id·problem_images.blob_id의 행이고 참조 수는 그 행 수다.
 // 참조를 추가하는 쪽은 FK(RESTRICT)가 직렬화해 주므로 여기서 하는 일은 해제와 "참조해도 되는 blob인가" 확인뿐이다.
 
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i; // guards·lookup과 같은 대소문자 규칙
 
 export type ReleasedBlob = { storageKey: string; previewKey: string | null };
 

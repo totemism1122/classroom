@@ -15,13 +15,19 @@ export const FILE_CSP = "sandbox; default-src 'none'";
 const INLINE_MIMES = new Set(["application/pdf", "image/png", "image/jpeg", "image/webp"]);
 const MAX_NAME_LENGTH = 200;
 
+/** 이름이 200자(코드 포인트)를 넘으면 뒤의 확장자(.pdf 등)를 남기고 앞을 자른다. 서로게이트 쌍을 가르지 않는다(가르면 인코딩이 URIError). */
+function truncateName(name: string): string {
+  if (Array.from(name).length <= MAX_NAME_LENGTH) return name;
+  const extension = /\.[^.\s]{1,16}$/.exec(name)?.[0] ?? "";
+  const stem = Array.from(name.slice(0, name.length - extension.length));
+  return stem.slice(0, MAX_NAME_LENGTH - Array.from(extension).length).join("").trim() + extension;
+}
+
 /** 표시용 파일 이름 정리: 제어 문자·경로 구분자·글자 방향 조작 문자를 지운다. 경로·헤더에는 이 값도 그대로 쓰지 않고 아래에서 인코딩한다. */
 export function sanitizeFileName(name: string): string {
-  const cleaned = name
-    .replace(/[\u0000-\u001f\u007f-\u009f/\\\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, "")
-    .trim()
-    .slice(0, MAX_NAME_LENGTH)
-    .trim();
+  const cleaned = truncateName(
+    name.replace(/[\u0000-\u001f\u007f-\u009f/\\\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, "").trim(),
+  ).trim();
   return cleaned === "" || /^\.+$/.test(cleaned) ? "file" : cleaned;
 }
 

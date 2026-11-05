@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { oleStreamHead } from "@/modules/files/ole";
 import { bufferSource, extensionOf, formatForExtension, sniffUpload, zipEntryNames, SERVABLE_MIMES } from "@/modules/files/sniff";
 
 // ADR 0018 3절: 확장자와 매직바이트를 둘 다 본다. 픽스처는 tests/fixtures/files/.
@@ -56,6 +57,11 @@ describe("확장자 위장·손상", () => {
     ["xlsx-as.docx", "xlsx를 docx로"],
     ["truncated.pdf", "매직바이트가 잘린 pdf"],
     ["truncated.docx", "중앙 디렉터리가 잘린 docx"],
+    ["word-as.hwp", ".doc 모양 OLE(FileHeader 스트림 없음)를 hwp로"],
+    ["wrong-header.hwp", "FileHeader는 있으나 HWP 시그니처가 아닌 OLE를 hwp로"],
+    ["ole-magic-only.hwp", "OLE 매직바이트만 있는 파일을 hwp로"],
+    ["epub-as.hwpx", "EPUB(mimetype 항목 있음)을 hwpx로"],
+    ["odt-as.hwpx", "ODT(mimetype 항목 있음)를 hwpx로"],
   ])("%s (%s)는 내용 불일치로 거부한다", async (name) => {
     expect(await sniff(name)).toEqual({ ok: false, reason: "content" });
   });
@@ -74,9 +80,13 @@ describe("확장자 위장·손상", () => {
     expect(await sniff("a.webp", Buffer.concat([Buffer.from("RIFF"), Buffer.alloc(4), Buffer.from("WAVEfmt ")]))).toEqual({ ok: false, reason: "content" });
   });
 
-  it("hwpx는 mimetype 항목만 있어도 받고, 둘 다 없으면 거부한다", async () => {
+  it("hwpx는 Contents/content.hpf가 있어야 한다 (mimetype 항목만으로는 EPUB·ODT가 통과한다)", async () => {
     expect((await sniff("a.hwpx", fixture("sample.hwpx"))).ok).toBe(true);
     expect(await sniff("a.hwpx", fixture("plain.zip.docx"))).toEqual({ ok: false, reason: "content" });
+  });
+
+  it("hwp는 FileHeader 스트림의 시그니처까지 본다 (진짜 hwp 모양만 통과)", async () => {
+    expect((await sniff("a.hwp", fixture("sample.hwp"))).ok).toBe(true);
   });
 });
 
@@ -94,6 +104,35 @@ describe("zipEntryNames", () => {
     const broken = Buffer.from(fixture("sample.docx"));
     broken.writeUInt32LE(broken.length + 10, broken.length - 22 + 16); // EOCD의 중앙 디렉터리 오프셋(주석 없는 22바이트 EOCD)
     expect(await zipEntryNames(bufferSource(broken))).toBeNull();
+  });
+});
+
+describe("oleStreamHead (OLE 해석은 깨진 입력에 안전하다)", () => {
+  const head = (bytes: Buffer, name = "FileHeader") => oleStreamHead(bufferSource(bytes), name, 17);
+
+  it("미니 스트림의 스트림 앞부분을 돌려준다 (루트 체인의 둘째 섹터에 있는 경우 포함)", async () => {
+    expect((await head(fixture("sample.hwp")))?.toString("latin1")).toBe("HWP Document File");
+    expect(await head(fixture("sample.hwp"), "NoSuchStream")).toBeNull();
+    expect((await head(fixture("word-as.hwp"), "WordDocument"))?.toString("latin1")).toBe("not a hwp documen");
+  });
+
+  it("잘리거나 값이 깨졌으면 null이다 (예외·무한 반복 없음)", async () => {
+    const good = fixture("sample.hwp");
+    expect(await head(good.subarray(0, 100))).toBeNull(); // 헤더가 잘림
+    expect(await head(good.subarray(0, 1100))).toBeNull(); // 디렉터리 섹터가 잘림
+    const brokenChain = Buffer.from(good);
+    brokenChain.writeUInt32LE(0x7fffffff, 512 + 4 * 1); // FAT[1](디렉터리 다음 섹터)이 파일 밖을 가리킴
+    expect(await head(brokenChain)).toBeNull();
+    const loop = Buffer.from(good);
+    loop.writeUInt32LE(1, 512 + 4 * 1); // 디렉터리 섹터가 자기 자신을 가리키는 순환
+    expect(await head(loop)).toBeNull();
+    const badShift = Buffer.from(good);
+    badShift.writeUInt16LE(31, 0x1e);
+    expect(await head(badShift)).toBeNull();
+    const badFatCount = Buffer.from(good);
+    badFatCount.writeUInt32LE(0xffffffff, 0x2c);
+    expect(await head(badFatCount)).toBeNull();
+    expect(await head(Buffer.alloc(0))).toBeNull();
   });
 });
 

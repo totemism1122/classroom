@@ -38,6 +38,11 @@ describe("Range 파서", () => {
     }
   });
 
+  it("크기 0인 파일에는 어떤 범위도 줄 수 없다 (-n 포함, 오류 없이 416 대상)", () => {
+    for (const header of ["bytes=-5", "bytes=0-", "bytes=0-9", "bytes=-0"]) expect(parseRange(header, 0), header).toEqual({ kind: "unsatisfiable" });
+    expect(parseRange(null, 0)).toEqual({ kind: "full" });
+  });
+
   it("앞뒤 공백은 무시한다", () => {
     expect(range(" bytes=0-9 ")).toEqual({ kind: "partial", start: 0, end: 9 });
   });
