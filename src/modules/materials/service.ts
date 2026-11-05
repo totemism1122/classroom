@@ -4,7 +4,7 @@ import { db } from "@/lib/db";
 import { HttpError } from "@/lib/errors";
 import { record } from "@/modules/audit";
 import { assertWritable, loadOwnCourse } from "@/modules/courses/scope";
-import { findBlobReferenceableBy, releaseBlob } from "@/modules/files/refs";
+import { findBlobReferenceableBy, releaseBlob, uniqueBlobIds } from "@/modules/files/refs";
 import { sanitizeFileName } from "@/modules/files/serve";
 import { formatForExtension } from "@/modules/files/sniff";
 import { removeStored } from "@/modules/files/storage";
@@ -53,7 +53,7 @@ export type MaterialSummary = {
 };
 export type MaterialDetail = MaterialSummary & { bodyMd: string };
 
-const FILE_SELECT = {
+export const FILE_SELECT = {
   id: true,
   kind: true,
   title: true,
@@ -62,7 +62,7 @@ const FILE_SELECT = {
   linkPublic: true,
   blob: { select: { originalName: true, size: true, mime: true, status: true, previewKey: true } },
 } satisfies Prisma.MaterialFileSelect;
-const FILE_ORDER = [{ sort: "asc" }, { id: "asc" }] satisfies Prisma.MaterialFileOrderByWithRelationInput[];
+export const FILE_ORDER = [{ sort: "asc" }, { id: "asc" }] satisfies Prisma.MaterialFileOrderByWithRelationInput[];
 // 고정 글이 먼저, 그다음 최신순. id는 같은 시각의 순서를 고정한다.
 const MATERIAL_ORDER = [{ pinned: "desc" }, { createdAt: "desc" }, { id: "desc" }] satisfies Prisma.MaterialOrderByWithRelationInput[];
 
@@ -91,7 +91,7 @@ function linkOf(fileId: string, externalUrl: string | null): FileView["link"] {
   }
 }
 
-function toFileView(row: FileRow): FileView {
+export function toFileView(row: FileRow): FileView {
   return {
     id: row.id,
     kind: row.kind,
@@ -158,10 +158,10 @@ async function lockMaterial(tx: Prisma.TransactionClient, courseId: string, mate
 type ReleasedKeys = { storageKey: string; previewKey: string | null }[];
 const keysOf = (released: ReleasedKeys) => released.flatMap((r) => [r.storageKey, r.previewKey]);
 
-/** 참조를 지운 트랜잭션 안에서 blob 해제 절차를 돌린다(blob id 순서로 잠가 서로 다른 자료의 삭제가 교착하지 않게 한다). */
+/** 참조를 지운 트랜잭션 안에서 blob 해제 절차를 돌린다(blob id 순서(refs.ts)로 잠가 다른 삭제·복사와 교착하지 않게 한다). */
 async function releaseBlobs(tx: Prisma.TransactionClient, blobIds: (string | null)[]): Promise<ReleasedKeys> {
   const released: ReleasedKeys = [];
-  for (const blobId of [...new Set(blobIds.filter((id): id is string => id !== null))].sort()) released.push(...(await releaseBlob(tx, blobId)));
+  for (const blobId of uniqueBlobIds(blobIds)) released.push(...(await releaseBlob(tx, blobId)));
   return released;
 }
 

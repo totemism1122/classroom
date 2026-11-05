@@ -3,6 +3,7 @@
 import { ArrowDown, ArrowUp, FileText, Link2, RefreshCw, Trash2, TriangleAlert, Upload } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { deleteRequest, getJson, patchJson, postBytes, postEmpty, postJson, type ApiFailure } from "@/lib/api-client";
+import { KIND_LABELS } from "@/lib/material-kinds";
 import { useHydrated } from "@/lib/use-hydrated";
 import { MAX_BODY_LENGTH, MAX_FILE_TITLE_LENGTH, MAX_TITLE_LENGTH } from "@/modules/materials/limits";
 import type { FileView, MaterialDetail } from "@/modules/materials/service";
@@ -15,16 +16,6 @@ import { BTN, BTN_PRIMARY, CARD, INPUT, LABEL } from "./ui";
 const DOCUMENT_ACCEPT = ".pdf,.docx,.xlsx,.hwp,.hwpx";
 const DOCUMENT_EXTENSIONS = new Set(["pdf", "docx", "xlsx", "hwp", "hwpx"]);
 const MAX_UPLOAD_BYTES = 50 * 1024 * 1024; // ADR 0018 3절: 문서 50MiB
-const KIND_LABELS: Record<FileView["kind"], string> = {
-  pdf: "PDF",
-  hwp: "한글(hwp)",
-  docx: "워드(docx)",
-  xlsx: "엑셀(xlsx)",
-  video_link: "영상 링크",
-  gdoc_link: "구글 문서 링크",
-  video: "영상",
-  other: "기타",
-};
 
 const extensionOf = (name: string) => name.slice(name.lastIndexOf(".") + 1).toLowerCase();
 

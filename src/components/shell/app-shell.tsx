@@ -5,6 +5,7 @@ import {
   ClipboardCheck,
   GraduationCap,
   House,
+  Library,
   LogOut,
   Menu,
   NotebookPen,
@@ -38,6 +39,7 @@ const ICONS = {
   courses: GraduationCap,
   teachers: Users,
   audit: ScrollText,
+  library: Library,
 } satisfies Record<string, LucideIcon>;
 
 export type NavIcon = keyof typeof ICONS;

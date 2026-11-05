@@ -4,7 +4,7 @@ import { db } from "@/lib/db";
 import { HttpError } from "@/lib/errors";
 import { record } from "@/modules/audit";
 import { assertWritable, loadOwnCourse } from "@/modules/courses/scope";
-import { findBlobReferenceableBy, releaseBlob, type ReleasedBlob } from "@/modules/files/refs";
+import { compareBlobIds, findBlobReferenceableBy, releaseBlob, uniqueBlobIds, type ReleasedBlob } from "@/modules/files/refs";
 import { removeStored } from "@/modules/files/storage";
 import { IMAGE_MIMES } from "./images";
 import { fillImageUrls, RENDER_VERSION } from "./render";
@@ -114,7 +114,7 @@ async function lockProblem(tx: Tx, unitId: string, problemId: string): Promise<v
   if (rows.length === 0) throw problemNotFound();
 }
 
-async function nextSort(tx: Tx, unitId: string, difficulty: ProblemDifficulty): Promise<number> {
+export async function nextSort(tx: Tx, unitId: string, difficulty: ProblemDifficulty): Promise<number> {
   const last = await tx.problem.aggregate({ where: { unitId, difficulty }, _max: { sort: true } });
   return (last._max.sort ?? 0) + 1;
 }
@@ -138,7 +138,7 @@ async function syncImages(tx: Tx, teacherId: string, problemId: string, wanted: 
   const keyOf = (image: ImageRef) => `${image.field}:${image.blobId}`;
   const have = new Set(existing.map(keyOf));
   const want = new Set(wanted.map(keyOf));
-  const toAdd = wanted.filter((image) => !have.has(keyOf(image)));
+  const toAdd = wanted.filter((image) => !have.has(keyOf(image))).sort((a, b) => compareBlobIds(a.blobId, b.blobId)); // 참조 INSERT의 FK 검사(KEY SHARE)도 blob id 순서(refs.ts)
   const toRemove = existing.filter((image) => !want.has(keyOf(image)));
 
   await assertReferenceable(tx, teacherId, toAdd);
@@ -147,7 +147,7 @@ async function syncImages(tx: Tx, teacherId: string, problemId: string, wanted: 
   const released: ReleasedBlob[] = [];
   if (toRemove.length > 0) {
     await tx.problemImage.deleteMany({ where: { problemId, OR: toRemove.map((image) => ({ field: image.field, blobId: image.blobId })) } });
-    for (const blobId of new Set(toRemove.map((image) => image.blobId))) released.push(...(await releaseBlob(tx, blobId)));
+    for (const blobId of uniqueBlobIds(toRemove.map((image) => image.blobId))) released.push(...(await releaseBlob(tx, blobId)));
   }
   return released;
 }
@@ -296,7 +296,7 @@ export async function deleteProblem(teacherId: string, courseId: string, unitId:
       const deletedViews = await tx.problemView.count({ where: { problemId, problem: { unit: { course: { teacherId } } } } });
       await tx.problem.delete({ where: { id: problemId } });
       const keys: ReleasedBlob[] = [];
-      for (const blobId of new Set(images.map((image) => image.blobId))) keys.push(...(await releaseBlob(tx, blobId)));
+      for (const blobId of uniqueBlobIds(images.map((image) => image.blobId))) keys.push(...(await releaseBlob(tx, blobId)));
       await record({ actorType: "teacher", actorId: teacherId, courseId, action: "problem.delete", target: problemId, meta: { deletedViews } }, tx);
       return keys;
     }),

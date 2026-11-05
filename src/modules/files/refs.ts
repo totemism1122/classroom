@@ -5,6 +5,18 @@ import type { FileBlob, Prisma, PrismaClient } from "@/generated/prisma/client";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i; // guards·lookup과 같은 대소문자 규칙
 
+/**
+ * blob 행을 잠그거나(해제 절차의 FOR UPDATE) 참조 행을 넣어 FK 검사로 걸리는(KEY SHARE) 모든 코드가 같은 blob id 순서를 쓴다. 한 트랜잭션이 여러 blob을 다룰 때
+ * 순서가 다르면 한쪽은 b1 → b2, 다른 쪽은 b2 → b1 순으로 서로를 기다려 교착(40P01)한다. 대소문자는 가리지 않는다(DB의 uuid는 소문자).
+ */
+export const compareBlobIds = (a: string, b: string): number => {
+  const [x, y] = [a.toLowerCase(), b.toLowerCase()];
+  return x < y ? -1 : x > y ? 1 : 0;
+};
+
+/** 중복과 null을 없앤 blob id를 잠금 순서(compareBlobIds)로 */
+export const uniqueBlobIds = (ids: Iterable<string | null>): string[] => [...new Set([...ids].filter((id): id is string => id !== null))].sort(compareBlobIds);
+
 export type ReleasedBlob = { storageKey: string; previewKey: string | null };
 
 /**
