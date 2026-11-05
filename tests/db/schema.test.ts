@@ -8,7 +8,7 @@ import { resetDb } from "./support/reset";
 const root = join(import.meta.dirname, "..", "..");
 const prismaCli = join(root, "node_modules", "prisma", "build", "index.js");
 
-// 1단계(9개) + 2단계(ADR 0018, 6개). 단계가 늘면 이 목록에 더한다.
+// 1단계(9개) + 2단계(ADR 0018, 7개). 단계가 늘면 이 목록에 더한다.
 const APP_TABLES = [
   "audit_log",
   "file_blobs",
@@ -17,6 +17,7 @@ const APP_TABLES = [
   "material_files",
   "materials",
   "notifications",
+  "problem_images",
   "problem_views",
   "problems",
   "remember_tokens",
@@ -48,7 +49,7 @@ async function columnsOf(table: string): Promise<string[]> {
 }
 
 describe("마이그레이션 결과", () => {
-  it("1·2단계 테이블 15개가 모두 있다", async () => {
+  it("1·2단계 테이블 16개가 모두 있다", async () => {
     const rows = await db.$queryRaw<{ table_name: string }[]>`
       SELECT table_name FROM information_schema.tables
       WHERE table_schema = 'public' AND table_name <> '_prisma_migrations' ORDER BY table_name`;

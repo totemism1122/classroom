@@ -1,10 +1,10 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { db } from "@/lib/db";
 import { makeCourse, makeStudent, makeTeacher, makeWorld, type World } from "./support/builders";
-import { resetDb } from "./support/reset";
+import { resetDb, resetRuntime } from "./support/reset";
 
-// 2단계 스키마(ADR 0018): materials · material_files · file_blobs · units · problems · problem_views.
-// 삭제 정책(FK)과 CHECK 제약, 기본값을 본다. 마이그레이션은 global-setup이 빈 DB에 적용한다.
+// 2단계 스키마(ADR 0018): materials · material_files · file_blobs · units · problems · problem_images · problem_views.
+// 삭제 정책(FK)과 CHECK 제약, 기본값, blob 참조 수(참조 표의 행 수)와 경합을 본다. 마이그레이션은 global-setup이 빈 DB에 적용한다.
 
 let world: World;
 
@@ -16,14 +16,9 @@ afterAll(async () => {
   await db.$disconnect();
 });
 
-// 시험이 만든 2단계 행은 시험마다 자식부터 지운다(월드는 남긴다).
+// 월드(교사·학년도·강좌·학생)는 남기고 시험이 쌓은 행만 지운다.
 beforeEach(async () => {
-  await db.problemView.deleteMany();
-  await db.problem.deleteMany();
-  await db.unit.deleteMany();
-  await db.materialFile.deleteMany();
-  await db.material.deleteMany();
-  await db.fileBlob.deleteMany();
+  await resetRuntime();
 });
 
 const columnsOf = async (table: string) =>
@@ -33,19 +28,27 @@ const columnsOf = async (table: string) =>
   ).map((r) => r.column_name).sort();
 
 let blobSeq = 0;
-const makeBlob = (overrides: Partial<{ refCount: number; status: "none" | "queued" | "ready" | "failed"; size: number; sha256: string }> = {}) =>
+const makeBlob = (overrides: Partial<{ status: "none" | "queued" | "ready" | "failed"; size: number; sha256: string; mime: string }> = {}) =>
   db.fileBlob.create({
     data: {
       storageKey: `ab/blob-${++blobSeq}-${crypto.randomUUID()}`,
       originalName: "자료.pdf",
-      mime: "application/pdf",
+      mime: overrides.mime ?? "application/pdf",
       size: overrides.size ?? 1024,
       sha256: overrides.sha256 ?? "a".repeat(64),
       createdByTeacherId: world.teacherA.id,
-      ...(overrides.refCount === undefined ? {} : { refCount: overrides.refCount }),
       ...(overrides.status === undefined ? {} : { status: overrides.status }),
     },
   });
+
+const imageRef = (problemId: string, blobId: string, field: "body" | "answer" | "solution" = "body") => ({ problemId, blobId, field });
+
+// 마지막 참조를 지운 같은 트랜잭션에서 실행하는 조건부 삭제(ADR 0018). 지운 행의 저장 키를 돌려준다.
+const DELETE_IF_UNREFERENCED = (blobId: string) => db.$queryRaw<{ storage_key: string }[]>`
+  DELETE FROM file_blobs f WHERE f.id = ${blobId}::uuid
+    AND NOT EXISTS (SELECT 1 FROM material_files m WHERE m.blob_id = f.id)
+    AND NOT EXISTS (SELECT 1 FROM problem_images p WHERE p.blob_id = f.id)
+  RETURNING f.storage_key`;
 
 const makeMaterial = (courseId = world.courseA.id, extra: { copiedFromId?: string } = {}) =>
   db.material.create({ data: { courseId, title: "1주차 자료", ...extra } });
@@ -57,7 +60,7 @@ const makeProblem = (unitId: string, extra: { copiedFromId?: string; difficulty?
   db.problem.create({ data: { unitId, difficulty: extra.difficulty ?? "low", bodyMd: "$1+1$은?", copiedFromId: extra.copiedFromId } });
 
 describe("열 목록", () => {
-  it("2단계 표 여섯 개의 열이 ADR 0018과 같다", async () => {
+  it("2단계 표 일곱 개의 열이 ADR 0018과 같다 (file_blobs에 ref_count는 없다)", async () => {
     expect(await columnsOf("materials")).toEqual(
       ["body_md", "copied_from_id", "course_id", "created_at", "id", "pinned", "published", "title", "updated_at"],
     );
@@ -67,9 +70,10 @@ describe("열 목록", () => {
     expect(await columnsOf("file_blobs")).toEqual(
       [
         "created_at", "created_by_teacher_id", "id", "mime", "original_name", "preview_key",
-        "ref_count", "sha256", "size", "status", "storage_key",
+        "sha256", "size", "status", "storage_key",
       ],
     );
+    expect(await columnsOf("problem_images")).toEqual(["blob_id", "field", "problem_id"]);
     expect(await columnsOf("units")).toEqual(
       [
         "chapter", "copied_from_id", "course_id", "id", "section", "solution_visible_high", "solution_visible_low",
@@ -146,7 +150,7 @@ describe("삭제 정책", () => {
   });
 
   it("저장 파일(file_blobs)은 첨부가 가리키는 동안 삭제할 수 없다(RESTRICT)", async () => {
-    const blob = await makeBlob({ refCount: 1 });
+    const blob = await makeBlob();
     const material = await makeMaterial();
     await db.materialFile.create({ data: { materialId: material.id, kind: "pdf", title: "pdf", blobId: blob.id } });
     await expect(db.fileBlob.delete({ where: { id: blob.id } })).rejects.toMatchObject({ code: "P2003" });
@@ -210,9 +214,9 @@ describe("problem_views (학생 데이터, ADR 0018)", () => {
 });
 
 describe("file_blobs", () => {
-  it("ref_count 기본값은 0, status 기본값은 none이다", async () => {
+  it("status 기본값은 none이다", async () => {
     const blob = await makeBlob();
-    expect(blob).toMatchObject({ refCount: 0, status: "none", previewKey: null });
+    expect(blob).toMatchObject({ status: "none", previewKey: null });
     expect(blob.createdAt).toBeInstanceOf(Date);
   });
 
@@ -220,10 +224,6 @@ describe("file_blobs", () => {
     const rows = await db.$queryRaw<{ enumlabel: string }[]>`
       SELECT e.enumlabel FROM pg_enum e JOIN pg_type t ON t.oid = e.enumtypid WHERE t.typname = 'blob_status' ORDER BY e.enumsortorder`;
     expect(rows.map((r) => r.enumlabel)).toEqual(["none", "queued", "ready", "failed"]);
-  });
-
-  it("ref_count는 음수가 될 수 없다", async () => {
-    await expect(makeBlob({ refCount: -1 })).rejects.toThrow(/file_blobs_ref_count_nonneg/);
   });
 
   it("size는 양수, sha256은 소문자 16진 64자여야 한다", async () => {
@@ -275,6 +275,188 @@ describe("material_files", () => {
 
   it("없는 blob_id는 FK로 거부된다", async () => {
     await expect(file({ kind: "pdf", blobId: "00000000-0000-4000-8000-000000000002" })).rejects.toMatchObject({ code: "P2003" });
+  });
+});
+
+describe("problem_images · blob 참조 수는 참조 표의 행 수다 (ADR 0018)", () => {
+  const problemWithImage = async (blobId?: string, field: "body" | "answer" | "solution" = "body") => {
+    const problem = await makeProblem((await makeUnit()).id);
+    const blob = blobId ? { id: blobId } : await makeBlob({ mime: "image/png" });
+    await db.problemImage.create({ data: imageRef(problem.id, blob.id, field) });
+    return { problem, blobId: blob.id };
+  };
+
+  it("problem_image_field는 body·answer·solution 세 값이다", async () => {
+    const rows = await db.$queryRaw<{ enumlabel: string }[]>`
+      SELECT e.enumlabel FROM pg_enum e JOIN pg_type t ON t.oid = e.enumtypid WHERE t.typname = 'problem_image_field' ORDER BY e.enumsortorder`;
+    expect(rows.map((r) => r.enumlabel)).toEqual(["body", "answer", "solution"]);
+  });
+
+  it("기본 키는 (problem_id, blob_id, field)라 같은 그림을 다른 칸에 쓰는 것은 되고 같은 칸의 중복은 거부된다", async () => {
+    const { problem, blobId } = await problemWithImage();
+    await expect(db.problemImage.create({ data: imageRef(problem.id, blobId, "body") })).rejects.toMatchObject({ code: "P2002" });
+    await expect(db.problemImage.create({ data: imageRef(problem.id, blobId, "solution") })).resolves.toBeTruthy();
+  });
+
+  it("blob → problem_images는 RESTRICT: 참조되는 동안 blob 행을 직접 지울 수 없다", async () => {
+    const { blobId } = await problemWithImage();
+    await expect(db.fileBlob.delete({ where: { id: blobId } })).rejects.toMatchObject({ code: "P2003" });
+  });
+
+  it("problem → problem_images는 CASCADE: 문항을 지우면 참조 행만 사라지고 blob 행은 남는다", async () => {
+    const { problem, blobId } = await problemWithImage();
+    await db.problem.delete({ where: { id: problem.id } });
+    expect(await db.problemImage.count({ where: { problemId: problem.id } })).toBe(0);
+    expect(await db.fileBlob.count({ where: { id: blobId } })).toBe(1);
+  });
+
+  it("없는 문항·없는 blob 참조는 FK로 거부된다", async () => {
+    const { problem, blobId } = await problemWithImage();
+    const missing = "00000000-0000-4000-8000-000000000003";
+    await expect(db.problemImage.create({ data: imageRef(missing, blobId, "answer") })).rejects.toMatchObject({ code: "P2003" });
+    await expect(db.problemImage.create({ data: imageRef(problem.id, missing, "answer") })).rejects.toMatchObject({ code: "P2003" });
+  });
+
+  it("마지막 참조를 지운 같은 트랜잭션의 조건부 삭제는 blob 행을 지우고 저장 키를 돌려준다", async () => {
+    const { problem, blobId } = await problemWithImage();
+    const blob = await db.fileBlob.findUniqueOrThrow({ where: { id: blobId } });
+    const deleted = await db.$transaction(async (tx) => {
+      await tx.problem.delete({ where: { id: problem.id } }); // 참조 행은 CASCADE로 함께 사라진다
+      return tx.$queryRaw<{ storage_key: string }[]>`
+        DELETE FROM file_blobs f WHERE f.id = ${blobId}::uuid
+          AND NOT EXISTS (SELECT 1 FROM material_files m WHERE m.blob_id = f.id)
+          AND NOT EXISTS (SELECT 1 FROM problem_images p WHERE p.blob_id = f.id)
+        RETURNING f.storage_key`;
+    });
+    expect(deleted).toEqual([{ storage_key: blob.storageKey }]);
+    expect(await db.fileBlob.count({ where: { id: blobId } })).toBe(0);
+  });
+
+  it("다른 참조가 남아 있으면 조건부 삭제는 아무것도 지우지 않는다 (문항 둘, 또는 자료 첨부와 문항)", async () => {
+    const first = await problemWithImage();
+    const second = await makeProblem((await makeUnit()).id);
+    await db.problemImage.create({ data: imageRef(second.id, first.blobId, "answer") });
+    await db.problem.delete({ where: { id: first.problem.id } });
+    expect(await DELETE_IF_UNREFERENCED(first.blobId)).toEqual([]);
+    expect(await db.fileBlob.count({ where: { id: first.blobId } })).toBe(1);
+
+    await db.problem.delete({ where: { id: second.id } });
+    const shared = await makeBlob();
+    const material = await makeMaterial();
+    await db.materialFile.create({ data: { materialId: material.id, kind: "pdf", title: "pdf", blobId: shared.id } });
+    const problem = await makeProblem((await makeUnit()).id);
+    await db.problemImage.create({ data: imageRef(problem.id, shared.id) });
+    await db.problem.delete({ where: { id: problem.id } });
+    expect(await DELETE_IF_UNREFERENCED(shared.id)).toEqual([]); // 자료 첨부가 아직 가리킨다
+    await db.materialFile.deleteMany({ where: { materialId: material.id } });
+    expect(await DELETE_IF_UNREFERENCED(shared.id)).toHaveLength(1);
+  });
+
+  it("삭제된 blob에 참조를 추가하면 FK 위반이다 (24시간 뒤 정리된 blob을 참조해 저장하는 경우)", async () => {
+    const blob = await makeBlob({ mime: "image/png" });
+    expect(await DELETE_IF_UNREFERENCED(blob.id)).toHaveLength(1);
+    const problem = await makeProblem((await makeUnit()).id);
+    await expect(db.problemImage.create({ data: imageRef(problem.id, blob.id) })).rejects.toMatchObject({ code: "P2003" });
+    const material = await makeMaterial();
+    await expect(db.materialFile.create({ data: { materialId: material.id, kind: "pdf", title: "pdf", blobId: blob.id } })).rejects.toMatchObject({ code: "P2003" });
+  });
+
+  it("고아 blob 정리: 24시간이 지났고 참조가 없는 행만 한 문장으로 지운다", async () => {
+    const orphanOld = await makeBlob();
+    const orphanNew = await makeBlob();
+    const referencedOld = await makeBlob({ mime: "image/png" });
+    const problem = await makeProblem((await makeUnit()).id);
+    await db.problemImage.create({ data: imageRef(problem.id, referencedOld.id) });
+    const old = new Date(Date.now() - 25 * 3_600_000);
+    await db.fileBlob.updateMany({ where: { id: { in: [orphanOld.id, referencedOld.id] } }, data: { createdAt: old } });
+
+    const swept = await db.$queryRaw<{ id: string }[]>`
+      DELETE FROM file_blobs f WHERE f.created_at < now() - interval '24 hours'
+        AND NOT EXISTS (SELECT 1 FROM material_files m WHERE m.blob_id = f.id)
+        AND NOT EXISTS (SELECT 1 FROM problem_images p WHERE p.blob_id = f.id)
+      RETURNING f.id`;
+    expect(swept).toEqual([{ id: orphanOld.id }]);
+    expect(await db.fileBlob.count({ where: { id: { in: [orphanNew.id, referencedOld.id] } } })).toBe(2);
+  });
+
+  // 경합: 두 트랜잭션을 실제로 겹쳐 실행한다. 참조 추가의 FK 검사(KEY SHARE)와 blob 삭제의 행 잠금은 서로를 기다리므로
+  // 어느 쪽이 먼저든 끊어진 참조(참조 행은 있는데 blob이 없음)는 생기지 않는다.
+  const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+  async function waitUntilSomeoneWaitsForALock() {
+    for (let i = 0; i < 100; i++) {
+      const [{ n }] = await db.$queryRaw<{ n: number }[]>`SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`;
+      if (n > 0) return;
+      await sleep(50);
+    }
+    throw new Error("잠금을 기다리는 트랜잭션이 없다(경합이 만들어지지 않았다)");
+  }
+  const gate = () => {
+    let open!: () => void;
+    const opened = new Promise<void>((resolve) => (open = resolve));
+    return { open, opened };
+  };
+  const danglingRefs = async () =>
+    Number((await db.$queryRaw<{ n: bigint }[]>`SELECT count(*) AS n FROM problem_images p WHERE NOT EXISTS (SELECT 1 FROM file_blobs f WHERE f.id = p.blob_id)`)[0].n);
+
+  it("경합 1: 참조를 먼저 추가한 트랜잭션이 커밋 전이면, 동시에 도는 조건부 삭제는 blob을 지우지 못한다", async () => {
+    const blob = await makeBlob({ mime: "image/png" });
+    const problem = await makeProblem((await makeUnit()).id);
+    const inserted = gate();
+    const commit = gate();
+    const adder = db.$transaction(
+      async (tx) => {
+        await tx.problemImage.create({ data: imageRef(problem.id, blob.id) });
+        inserted.open();
+        await commit.opened;
+      },
+      { timeout: 20_000 },
+    );
+    await inserted.opened;
+    // 삭제는 blob 행 잠금에서 막힌다. 풀린 뒤에는 0행이거나 RESTRICT 위반으로 실패한다(둘 다 blob이 남는다).
+    const deleter = DELETE_IF_UNREFERENCED(blob.id).then(
+      (rows) => ({ rows, error: undefined as unknown }),
+      (error: unknown) => ({ rows: [] as unknown[], error }),
+    );
+    await waitUntilSomeoneWaitsForALock();
+    commit.open();
+    await adder;
+    const result = await deleter;
+    expect(result.rows).toEqual([]);
+    expect(await db.fileBlob.count({ where: { id: blob.id } })).toBe(1);
+    expect(await db.problemImage.count({ where: { blobId: blob.id } })).toBe(1);
+    expect(await danglingRefs()).toBe(0);
+  });
+
+  it("경합 2: 조건부 삭제가 먼저 blob을 지우고 커밋 전이면, 그 blob에 참조를 추가하는 쪽이 FK 위반으로 실패한다 (409)", async () => {
+    const blob = await makeBlob({ mime: "image/png" });
+    const problem = await makeProblem((await makeUnit()).id);
+    const deleted = gate();
+    const commit = gate();
+    const deleter = db.$transaction(
+      async (tx) => {
+        const rows = await tx.$queryRaw<{ storage_key: string }[]>`
+          DELETE FROM file_blobs f WHERE f.id = ${blob.id}::uuid
+            AND NOT EXISTS (SELECT 1 FROM material_files m WHERE m.blob_id = f.id)
+            AND NOT EXISTS (SELECT 1 FROM problem_images p WHERE p.blob_id = f.id)
+          RETURNING f.storage_key`;
+        deleted.open();
+        await commit.opened;
+        return rows;
+      },
+      { timeout: 20_000 },
+    );
+    await deleted.opened;
+    const adder = db.problemImage.create({ data: imageRef(problem.id, blob.id) }).then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+    await waitUntilSomeoneWaitsForALock();
+    commit.open();
+    expect(await deleter).toHaveLength(1);
+    expect(await adder).toMatchObject({ code: "P2003" });
+    expect(await db.fileBlob.count({ where: { id: blob.id } })).toBe(0);
+    expect(await db.problemImage.count({ where: { problemId: problem.id } })).toBe(0);
+    expect(await danglingRefs()).toBe(0);
   });
 });
 
