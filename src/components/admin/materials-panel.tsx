@@ -1,6 +1,6 @@
 "use client";
 
-import { Eye, EyeOff, Pencil, Pin, PinOff, Plus, Trash2, TriangleAlert } from "lucide-react";
+import { Eye, EyeOff, Monitor, Pencil, Pin, PinOff, Plus, Trash2, TriangleAlert } from "lucide-react";
 import { useCallback, useState } from "react";
 import { deleteRequest, getJson, patchJson } from "@/lib/api-client";
 import { courseLabel, formatSeoulDateTime } from "@/lib/format";
@@ -199,6 +199,10 @@ export function MaterialsPanel({ course, initialMaterials }: Props) {
                   <td className={TD}>{formatSeoulDateTime(material.updatedAt)}</td>
                   <td className={TD}>
                     <div className="flex flex-wrap gap-2">
+                      <GuardedLink href={`/admin/courses/${course.id}/materials/${material.id}`} className={BTN} aria-label={`${material.title} 미리보기`}>
+                        <Monitor aria-hidden className="size-5" />
+                        미리보기
+                      </GuardedLink>
                       <button type="button" disabled={busy || !hydrated} onClick={() => void openEdit(material)} className={BTN} aria-label={`${material.title} 수정`}>
                         <Pencil aria-hidden className="size-5" />
                         {readOnly ? "보기" : "수정"}
