@@ -11,7 +11,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 import { ConvertError, PROFILE_LOCKDOWN_XCU, runWithTimeout, sofficeArgs, sofficeConverter, sofficeEnv, type SofficePaths } from "../../worker/src/soffice";
 
 // LibreOffice 실행부(ADR 0018 3절): 시간 제한·프로필 격리·매크로 금지·출력 경로 고정·환경 격리.
-// 가짜 soffice(node 스크립트)로 실행부의 동작을 확인하고, 진짜 soffice가 있을 때만 실제 변환을 한다(없으면 건너뜀. CI check 잡은 설치한다).
+// 가짜 soffice(node 스크립트)로 실행부의 동작을 확인하고, 진짜 soffice가 있을 때만 실제 변환을 한다(없으면 건너뜀. CI에서 실제 변환은 soffice 잡이 하고 거기서는 REQUIRE_SOFFICE=1로 건너뜀을 실패로 바꾼다. check 잡에는 soffice가 없다).
 // 주의: CI(ubuntu-24.04)의 LibreOffice는 24.2이고 운영 worker 이미지(Debian bookworm)는 7.4다. 실제 변환 시험이 운영 버전의 동작을 보증하지는 않는다(설정 키가 버전마다 다를 수 있다).
 
 let dir: string;
@@ -147,6 +147,11 @@ describe("soffice 실행", () => {
 
 // 진짜 LibreOffice(없으면 건너뜀). 첫 실행은 프로필을 만드느라 느리다.
 const hasSoffice = spawnSync("soffice", ["--version"], { timeout: 30_000 }).status === 0;
+
+// CI soffice 잡은 REQUIRE_SOFFICE=1로 돈다: 설치·캐시가 조용히 깨져 아래 실제 변환 시험이 전부 건너뛰어진 채 초록불이 뜨는 것을 막는다.
+it.runIf(process.env.REQUIRE_SOFFICE === "1")("REQUIRE_SOFFICE=1이면 soffice가 설치되어 있어야 한다", () => {
+  expect(hasSoffice, "soffice를 실행할 수 없다: 실제 변환 시험이 건너뛰어진다").toBe(true);
+});
 
 async function minimalDocx(): Promise<Buffer> {
   const zip = new JSZip();
