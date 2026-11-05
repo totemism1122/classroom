@@ -56,7 +56,7 @@ ARCHITECTURE 1절의 "외부 호출은 Claude API뿐"을 "Claude API(서버 전�
 - 호스트는 `docs.google.com` 고정. 교사가 붙인 주소에서는 문서 종류(`document`·`spreadsheets`·`presentation`)와 문서 ID만 뽑고, ID는 `^[A-Za-z0-9_-]{25,100}$`를 통과한 것만 쓴다. 서버가 `https://docs.google.com/<종류>/d/<ID>/preview`를 직접 만들어 HEAD를 보낸다(교사 입력이 호스트·경로·쿼리에 들어가지 않는다).
 - 리다이렉트를 따라가지 않는다(`redirect: "manual"`). 200이면 `link_public = true`, 3xx(로그인 화면으로 가는 비공개 문서)·401·403·404는 false, 시간 초과(5초)·네트워크 오류는 null(검사 불가, 저장은 허용하고 교사에게 확인 안내).
 - 교사가 링크를 저장하거나 "다시 확인"을 누를 때만 보낸다. 학생이 자료를 여는 요청에서는 보내지 않는다. 교사별 분당 횟수 제한을 둔다(구현 이슈가 값을 정한다).
-- 임베드: 구글 문서는 `<iframe src=…/preview>`(새 창 열기 병행), 영상은 `youtube-nocookie.com/embed/<id>?rel=0&enablejsapi=1`, `player.vimeo.com/video/<id>`. CSP는 ADR 0019가 정한다: `frame-src`는 `www.youtube-nocookie.com`·`player.vimeo.com`·`docs.google.com` 세 호스트뿐이고, YouTube IFrame API·Vimeo Player SDK 스크립트는 nonce가 붙은 로더가 넣어 `strict-dynamic`으로 허용한다(호스트를 `script-src`에 더하지 않는다).
+- 임베드: 구글 문서는 `<iframe src=…/preview>`(새 창 열기 병행), 영상은 `youtube-nocookie.com/embed/<id>?rel=0&enablejsapi=1`, `player.vimeo.com/video/<id>`. CSP는 ADR 0019 "정책"·"열어 둔 것" 절이 정한다: `frame-src`는 `www.youtube-nocookie.com`·`player.vimeo.com`·`docs.google.com` 세 호스트뿐이고, YouTube IFrame API·Vimeo Player SDK 스크립트는 nonce가 붙은 로더가 넣어 `strict-dynamic`으로 허용한다(호스트를 `script-src`에 더하지 않는다).
 이유: 공개가 아닌 문서는 학생에게 로그인 화면이 떠서 쓸모가 없으므로 올리는 순간 알려야 한다. 호스트·ID·경로를 서버가 만들면 SSRF(서버가 내부 주소를 두드리게 하는 요청)가 막히고, 리다이렉트를 따르지 않으면 우회 경로가 없다.
 
 ## 5. 영상 이어보기
@@ -77,7 +77,7 @@ ARCHITECTURE 1절의 "외부 호출은 Claude API뿐"을 "Claude API(서버 전�
 - **서버에서 렌더하고 정화한 HTML만 클라이언트에 준다.** 해설 공개 조건(`solution_visible_*`)이 서버에서 걸러지므로 비공개 마크다운이 응답에 없고, 클라이언트에 마크다운 파서·정화기를 싣지 않는다. 교사 편집기 미리보기도 `POST`로 서버가 렌더한 결과를 쓴다(같은 파이프라인).
 - 라이브러리(이 이슈에서는 설치하지 않고 문서만, 설치할 때 정확한 버전을 고정하고 `npm audit`를 본다): **unified**, `remark-parse`, `remark-gfm`(표·취소선만, 각주·태스크 목록은 끈다), `remark-math`, `remark-rehype`(`allowDangerousHtml: false`), 자체 `rehype` 플러그인(blob 이미지 변환), **`rehype-sanitize`**, **`rehype-katex`**(KaTeX), `rehype-stringify`. 순서는 **sanitize를 KaTeX보다 앞**에 둔다: KaTeX가 만드는 마크업(class·style)은 정화 대상이 아니라 신뢰하는 출력이므로 허용 목록을 넓히지 않아도 된다.
 - 원시 HTML은 허용하지 않는다(`<script>`·`<iframe>`·`on*`·`style`은 모두 문자 그대로 이스케이프되거나 버려진다).
-- KaTeX는 0.16.21 이상으로 고정한다(그 아래 버전의 알려진 취약점). CSP `img-src`는 같은 출처와 `blob:`(canvas에 그리려고 받은 그림)만 두고 외부 이미지 호스트를 허용하지 않는다. 최종 값(`data:` 포함 여부)은 ADR 0019가 정한다.
+- KaTeX는 0.16.21 이상으로 고정한다(그 아래 버전의 알려진 취약점). CSP `img-src`는 `'self' blob:`(canvas에 그리려고 받은 그림)만 두고 `data:`와 외부 이미지 호스트를 허용하지 않는다(ADR 0019 "정책" 절의 `img-src` 항목).
 - sanitize 허용 목록(allowlist, 이것 밖은 모두 제거):
   - 태그: `p br hr strong em del code pre blockquote ul ol li h2 h3 h4 h5 h6 table thead tbody tr th td a img`와 수식을 위해 remark-math가 만드는 `code`(class `language-math math-inline`·`math-display`만)·`div`·`span`(같은 class만).
   - 속성: `a[href]`(프로토콜 `http`·`https`만, 렌더 때 `rel="noopener noreferrer"`·`target="_blank"` 강제), `img[src, alt]`(src는 아래 blob 변환 결과인 이 사이트의 상대 경로만), `th·td[align]`, 수식 요소의 `className`. `id`·`name`(DOM 덮어쓰기)·`style`·`class`(수식 외)·`on*`·`srcset`은 허용하지 않는다. `data:`·`javascript:`·`blob:` 프로토콜 거부.
