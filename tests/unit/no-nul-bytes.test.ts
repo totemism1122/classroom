@@ -9,7 +9,7 @@ import { describe, expect, it } from "vitest";
 const root = join(import.meta.dirname, "..", "..");
 const BINARY_EXTENSIONS = new Set([
   ".png", ".jpg", ".jpeg", ".gif", ".webp", ".avif", ".ico", ".pdf", ".woff", ".woff2", ".ttf", ".otf", ".eot",
-  ".xlsx", ".zip", ".gz", ".tgz", ".mp4", ".webm", ".mp3", ".wasm", ".node",
+  ".xlsx", ".docx", ".hwp", ".hwpx", ".zip", ".gz", ".tgz", ".mp4", ".webm", ".mp3", ".wasm", ".node",
 ]);
 
 const tracked = execFileSync("git", ["ls-files", "-z"], { cwd: root, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 })

@@ -84,6 +84,22 @@ const isAdminRoute = (route: string) => {
 const isCourseRoute = (route: string) => urlSegments(route).includes(COURSE_SEGMENT);
 const courseGuardFor = (route: string) => (isAdminRoute(route) ? "requireTeacher" : "requireStudent");
 
+// 강좌 밖([courseId]가 없는) 경로의 가드 종류 표. 위에서부터 처음 맞는 줄이 적용되고, 어느 줄에도 안 맞으면 위반이다.
+//  - api/admin/** 와 admin/** : 교사 전용(requireTeacher/requireOwner). requireStudent가 오면 위반이다.
+//  - api/auth/teacher/** : 비밀번호만 통과한 세션용 requireMfaPending만.
+//  - 학생 경로는 강좌 아래([courseId])가 원칙이다. 강좌 밖에 두는 학생 경로는 이 표의 정확한 일치(api/me)뿐이며, 늘리려면 ADR을 먼저 고친다.
+const OUTSIDE_COURSE_GUARDS: { name: string; matches: (route: string) => boolean; guards: string[] }[] = [
+  { name: "관리자 경로", matches: isAdminRoute, guards: ["requireTeacher", "requireOwner"] },
+  { name: "교사 로그인 단계 경로", matches: (route) => urlSegments(route).join("/").startsWith(MFA_ROUTE_PREFIX), guards: [MFA_GUARD] },
+  { name: "강좌 밖 학생 경로(api/me)", matches: (route) => urlSegments(route).join("/") === "api/me", guards: ["requireStudent"] },
+];
+
+function outsideCourseViolation(route: string, guard: string): string | undefined {
+  const row = OUTSIDE_COURSE_GUARDS.find((r) => r.matches(route));
+  if (!row) return `${guard}: 강좌 밖 경로의 가드 종류 표에 없는 경로. 학생 경로는 [courseId] 아래에만 둔다`;
+  return row.guards.includes(guard) ? undefined : `${guard}는 ${row.name}의 가드가 아님(허용: ${row.guards.join("·")})`;
+}
+
 // 강좌 id를 받는 동적 세그먼트는 [courseId]여야 한다. 아니면 isCourseRoute가 그 라우트를 못 알아봐서 규칙을 피해 간다.
 // 'courses' 바로 뒤의 동적 세그먼트([id]·[cid]·[...x]도 포함)와, 이름에 course가 든 동적 세그먼트가 대상이다.
 function courseSegmentViolations(route: string): string[] {
@@ -148,7 +164,8 @@ function isGenuineImport(spec: ts.ImportSpecifier): boolean {
   return decl.moduleSpecifier.text === expected;
 }
 
-function findViolations(fileName: string, source: string, route: string): string[] {
+// checkRouteTable=false는 라우트 모양(첫 문장·import·export) 검사만 하는 fixture용이다: 경로와 무관한 가드 종류를 섞어 쓰기 때문이다.
+function findViolations(fileName: string, source: string, route: string, checkRouteTable = true): string[] {
   const sf = ts.createSourceFile(fileName, source, ts.ScriptTarget.Latest, true);
   const violations: string[] = [];
   const imported = new Set<string>();
@@ -219,6 +236,9 @@ function findViolations(fileName: string, source: string, route: string): string
         else if (!imported.has(guard)) violations.push(`${name}: ${guard}가 ${GUARD_MODULE}에서 import되지 않음`);
         else if (courseScoped) {
           const bad = courseArgViolation(route, fn, call);
+          if (bad) violations.push(`${name}: ${bad}`);
+        } else if (checkRouteTable) {
+          const bad = outsideCourseViolation(route, guard);
           if (bad) violations.push(`${name}: ${bad}`);
         }
       }
@@ -295,6 +315,13 @@ describe("라우트 첫 문장 가드 (정적 검사, ADR 0010)", () => {
   it("Pages Router·루트 app 디렉터리가 없다 (Next가 서빙하지만 이 검사의 범위 밖이다)", () => {
     const root = join(import.meta.dirname, "..", "..");
     for (const dir of ["src/pages", "pages", "app"]) expect(existsSync(join(root, dir)), dir).toBe(false);
+  });
+
+  it("실제 라우트 중 강좌 밖 학생 경로는 api/me뿐이다 (표가 빈 집합이 아니다)", () => {
+    const studentOutside = files
+      .filter((f) => !ALLOWED_ROUTES.includes(f.route) && !isCourseRoute(f.route) && !isAdminRoute(f.route) && !f.route.startsWith(MFA_ROUTE_PREFIX))
+      .map((f) => f.route);
+    expect(studentOutside).toEqual(["api/me"]);
   });
 
   it("허용 목록은 정확한 일치다 (auth/ 아래 임의 경로는 예외가 아니다)", () => {
@@ -510,20 +537,61 @@ export const DELETE = apiRoute(async (_r: Request, { params }: Ctx) => { await r
     expect(findViolations("route.ts", constant, COURSE_ROUTE).length).toBeGreaterThan(0);
   });
 
+  // 강좌 밖 경로의 가드 종류 표(변이 시험): 가드 종류만 바꿔 끼워도 정적 검사가 실패해야 한다.
+  describe("강좌 밖 경로의 가드 종류 표", () => {
+    const handler = (guard: string) => withHead(`export const GET = apiRoute(async () => { await ${guard}(); return new Response(); });`);
+    const violations = (route: string, guard: string) => findViolations("route.ts", handler(guard), route);
+
+    it.each([
+      ["api/admin/teachers", "requireOwner"],
+      ["api/admin/me", "requireTeacher"],
+      ["api/admin/files/[fileId]", "requireTeacher"],
+      ["api/admin/(g)/school-years/[id]", "requireTeacher"],
+      ["admin/(panel)/export", "requireTeacher"],
+      ["api/auth/teacher/totp", "requireMfaPending"],
+      ["api/auth/teacher/setup/start", "requireMfaPending"],
+      ["api/me", "requireStudent"],
+    ])("통과: %s 의 %s", (route, guard) => {
+      expect(violations(route, guard)).toEqual([]);
+    });
+
+    it.each([
+      // 강좌 밖 admin 라우트에 학생 가드를 쓰면 실패한다
+      ["api/admin/me", "requireStudent"],
+      ["api/admin/files/[fileId]", "requireStudent"],
+      ["api/admin/school-years", "requireStudent"],
+      ["api/admin/(g)/teachers", "requireStudent"],
+      ["admin/(panel)/export", "requireStudent"],
+      ["api/admin/files/[fileId]", "requireMfaPending"],
+      // 교사 로그인 단계 경로는 그 가드뿐
+      ["api/auth/teacher/totp", "requireTeacher"],
+      ["api/auth/teacher/setup/finish", "requireStudent"],
+      // 학생 경로는 강좌 아래만: 강좌 밖 학생 가드는 api/me 말고는 실패한다
+      ["api/files/[fileId]", "requireStudent"],
+      ["api/problems", "requireStudent"],
+      ["api/me/extra", "requireStudent"],
+      ["api/me", "requireTeacher"],
+      // 어느 줄에도 안 맞는 강좌 밖 경로는 가드 종류와 무관하게 실패한다
+      ["api/reports", "requireTeacher"],
+    ])("위반을 잡는다: %s 의 %s", (route, guard) => {
+      expect(violations(route, guard).length).toBeGreaterThan(0);
+    });
+  });
+
   it.each(ok)("통과: %s", (_name, body) => {
-    expect(findViolations("route.ts", withHead(body), PLAIN_ROUTE)).toEqual([]);
+    expect(findViolations("route.ts", withHead(body), PLAIN_ROUTE, false)).toEqual([]);
   });
 
   it.each(bad)("위반을 잡는다: %s", (_name, source) => {
-    expect(findViolations("route.ts", source, PLAIN_ROUTE).length).toBeGreaterThan(0);
+    expect(findViolations("route.ts", source, PLAIN_ROUTE, false).length).toBeGreaterThan(0);
   });
 
   it("route.js·route.tsx 확장자의 파일도 같은 규칙으로 검사한다", () => {
     const good = withHead(`export const GET = apiRoute(async () => { await requireStudent(); return new Response(); });`);
     const evil = withHead(`export async function GET() { return new Response(); }`);
     for (const name of ["route.js", "route.jsx", "route.tsx"]) {
-      expect(findViolations(name, good, PLAIN_ROUTE), name).toEqual([]);
-      expect(findViolations(name, evil, PLAIN_ROUTE).length, name).toBeGreaterThan(0);
+      expect(findViolations(name, good, PLAIN_ROUTE, false), name).toEqual([]);
+      expect(findViolations(name, evil, PLAIN_ROUTE, false).length, name).toBeGreaterThan(0);
     }
   });
 });

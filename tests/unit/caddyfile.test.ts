@@ -50,15 +50,22 @@ describe("Caddyfile 본문 크기 한도", () => {
     expect(rest!.body).toContain("reverse_proxy app:3000");
   });
 
+  it("교수 자료 업로드 경로는 51MiB 제한이다 (앱 한도 50MiB보다 조금 크게: 넘으면 Caddy가 413)", () => {
+    const upload = blocks.find((b) => b.matcher === "/api/admin/courses/*/files");
+    expect(upload, "handle /api/admin/courses/*/files 블록").toBeDefined();
+    expect(upload!.body).toMatch(/request_body \{\s*max_size 51MiB\s*\}/);
+    expect(upload!.body).toContain("reverse_proxy app:3000");
+  });
+
   it("request_body는 handle 블록 안에만 있어 auth 한도를 전역 설정이 덮어쓰지 않는다", () => {
     const total = caddyfile.match(/request_body/g)?.length ?? 0;
     const inBlocks = blocks.reduce((n, b) => n + (b.body.match(/request_body/g)?.length ?? 0), 0);
-    expect(total).toBe(2);
+    expect(total).toBe(3);
     expect(inBlocks).toBe(total);
   });
 });
 
-// 보안 헤더(#10). 헤더 정의는 (security_headers) snippet 하나에 두고 두 handle 블록이 import한다.
+// 보안 헤더(#10). 헤더 정의는 (security_headers) snippet 하나에 두고 handle 블록들이 import한다.
 // CSP는 여기 없고 Next가 정한다(ADR 0019).
 describe("Caddyfile 보안 헤더", () => {
   const snippet = /^\(security_headers\) \{\n([\s\S]*?)\n\}$/m.exec(caddyfile)?.[1];
@@ -104,9 +111,9 @@ describe("Caddyfile 보안 헤더", () => {
     expect(snippet).toMatch(/^\s*-Server\s*$/m);
   });
 
-  it("두 handle 블록 모두 snippet을 import한다", () => {
+  it("모든 handle 블록이 snippet을 import한다", () => {
     const blocks = handleBlocks(caddyfile);
-    expect(blocks.map((b) => b.matcher).sort()).toEqual(["(default)", "/api/auth/*"]);
+    expect(blocks.map((b) => b.matcher).sort()).toEqual(["(default)", "/api/admin/courses/*/files", "/api/auth/*"]);
     for (const block of blocks) expect(block.body, `handle ${block.matcher}`).toMatch(/^\s*import security_headers\s*$/m);
   });
 

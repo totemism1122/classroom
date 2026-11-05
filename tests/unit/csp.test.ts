@@ -1,6 +1,8 @@
+import * as pageStaticInfo from "next/dist/build/analysis/get-page-static-info";
 import { NextRequest } from "next/server";
 import { describe, expect, it } from "vitest";
-import { API_CSP, buildCsp, createNonce } from "@/lib/csp";
+import { API_CSP, buildCsp, createNonce, withApiCsp } from "@/lib/csp";
+import { errorResponse } from "@/lib/errors";
 import { config, proxy } from "@/proxy";
 
 // ADR 0019: CSP는 Next의 src/proxy.ts가 요청마다 nonce를 붙여 정한다. 정책 문자열은 src/lib/csp.ts 한 곳에서만 만든다.
@@ -20,6 +22,11 @@ function parse(policy: string): Record<string, string[]> {
 const NONCE = "bm9uY2UtZm9yLXRlc3Q=";
 const prod = parse(buildCsp({ nonce: NONCE, dev: false }));
 const dev = parse(buildCsp({ nonce: NONCE, dev: true }));
+
+// Next가 matcher를 컴파일하는 내부 함수(공개 타입에는 없다). 시험은 서버가 실제로 쓰는 정규식으로 matcher를 확인하려고 쓴다. next를 올릴 때 이 시험이 깨지면 이 함수의 이름·서명을 다시 본다.
+const { getMiddlewareMatchers } = pageStaticInfo as unknown as {
+  getMiddlewareMatchers(matchers: string[], nextConfig: Record<string, unknown>): { regexp: string }[];
+};
 
 describe("buildCsp", () => {
   it("frame-src 허용 목록은 정확히 세 호스트다(ADR 0018 4절)", () => {
@@ -113,5 +120,81 @@ describe("proxy", () => {
     const re = new RegExp(`^${config.matcher[0]}$`);
     for (const path of ["/", "/login", "/admin/login", "/no-such-page", "/api/health", "/api/no-such", "/favicon.ico"]) expect(re.test(path), path).toBe(true);
     for (const path of ["/_next/static/chunks/a.js", "/_next/image"]) expect(re.test(path), path).toBe(false);
+  });
+
+  // 파일 경로는 proxy에서 뺀다: 업로드는 Next가 proxy를 지나는 본문을 메모리에 복사해 10MB에서 자르기 때문(node_modules/next/dist/server/body-streams.js),
+  // 읽기는 proxy의 헤더가 라우트의 파일용 CSP(sandbox)를 덮어쓰기 때문이다(E2E tests/e2e/files.spec.ts로 확인).
+  // 라우트가 실제로 있는 경로만 뺀다(라우트 없는 경로를 빼면 앱의 404 HTML이 CSP 없이 나간다). 새 파일 경로는 proxy.ts의 matcher와 아래 EXCLUDED에 함께 더한다.
+  // 시험은 Next가 matcher를 컴파일하는 함수(getMiddlewareMatchers)가 만든 정규식으로 한다: `.json`·`.rsc` 접미사 같은 Next의 덧붙임까지 반영된다.
+  const ID = "0b7e1a52-8f6c-4d0e-9a53-2f1c3d4e5f60";
+  const regexps = getMiddlewareMatchers(config.matcher, {}).map((m) => new RegExp(m.regexp));
+  const matched = (path: string) => regexps.some((re) => re.test(path));
+
+  const EXCLUDED = [
+    `/api/admin/courses/${ID}/files`, // 교수 자료 업로드
+    `/api/admin/files/${ID}`, // 교사 자료 파일 읽기
+    `/api/courses/${ID}/files/${ID}`, // 학생 자료 파일 읽기
+  ];
+
+  it("matcher는 라우트가 있는 파일 경로 셋만 proxy에서 뺀다", () => {
+    for (const path of EXCLUDED) expect(matched(path), path).toBe(false);
+  });
+
+  it("라우트가 아직 없는 파일 경로(문항 그림, 자료 첨부 업로드)는 proxy가 잡아 404 HTML에도 CSP가 붙는다", () => {
+    for (const path of [
+      `/api/admin/courses/${ID}/problem-images`,
+      `/api/admin/courses/${ID}/materials/${ID}/files`,
+      `/api/admin/problems/${ID}/images/${ID}`,
+      `/api/courses/${ID}/problems/${ID}/images/${ID}`,
+    ]) {
+      expect(matched(path), path).toBe(true);
+    }
+  });
+
+  it("그 밖의 /api는 계속 proxy가 잡는다 (비슷한 경로·하위 경로·다른 리소스 포함)", () => {
+    for (const path of [
+      "/api/health",
+      "/api/me",
+      "/api/admin/courses",
+      `/api/admin/courses/${ID}`,
+      `/api/admin/courses/${ID}/students`,
+      `/api/admin/courses/${ID}/files/extra`,
+      `/api/admin/courses/${ID}/files-x`,
+      "/api/admin/files",
+      `/api/admin/files/${ID}/extra`,
+      `/api/courses/${ID}/files`,
+      `/api/courses/${ID}/files/${ID}/extra`,
+      `/api/courses/${ID}/problems/${ID}`,
+      `/api/auth/student`,
+      `/x/api/admin/courses/${ID}/files`,
+      `/files/${ID}`,
+    ]) {
+      expect(matched(path), path).toBe(true);
+    }
+  });
+
+  it("끝 `/`가 붙은 경로는 제외되지 않는다 (Next가 슬래시 없는 주소로 보내므로 안전한 쪽으로 기운다)", () => {
+    for (const path of EXCLUDED) expect(matched(`${path}/`), `${path}/`).toBe(true);
+  });
+
+  it("`.json`·`.rsc` 접미사가 붙은 변형: 제외가 아닌 경로와 업로드 경로는 proxy가 잡고, id 조각으로 끝나는 읽기 경로는 id 조각이 접미사를 삼켜 제외된 채 라우트가 받는다", () => {
+    for (const path of ["/api/health", "/login", "/api/admin/courses", EXCLUDED[0]]) {
+      for (const suffix of [".json", ".rsc"]) expect(matched(`${path}${suffix}`), `${path}${suffix}`).toBe(true); // 업로드 변형은 라우트가 없어 404가 나가므로 CSP가 붙는 쪽이 안전하다
+    }
+    // 읽기 경로의 `<id>.json`은 라우트가 fileId로 받아 id 형식 오류로 거절한다. 그 오류 응답에는 앱이 API_CSP를 붙인다(tests/db/files.test.ts).
+    for (const path of EXCLUDED.slice(1)) for (const suffix of [".json", ".rsc"]) expect(matched(`${path}${suffix}`), `${path}${suffix}`).toBe(false);
+  });
+});
+
+describe("withApiCsp·errorResponse (proxy를 거치지 않는 업로드 경로용)", () => {
+  it("withApiCsp는 CSP가 없는 응답에 API_CSP를 붙이고, 이미 있으면 덮어쓰지 않는다 (CSP는 언제나 하나)", () => {
+    expect(withApiCsp(Response.json({})).headers.get("content-security-policy")).toBe(API_CSP);
+    const file = new Response("x", { headers: { "content-security-policy": "sandbox; default-src 'none'" } });
+    expect(withApiCsp(file).headers.get("content-security-policy")).toBe("sandbox; default-src 'none'");
+  });
+
+  it("오류 응답에는 기본으로 API_CSP가 붙고, 호출자가 정한 CSP가 있으면 그것이 이긴다", () => {
+    expect(errorResponse(403, "forbidden", "x").headers.get("content-security-policy")).toBe(API_CSP);
+    expect(errorResponse(416, "x", "x", { "Content-Security-Policy": "sandbox" }).headers.get("content-security-policy")).toBe("sandbox");
   });
 });

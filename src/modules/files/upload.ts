@@ -1,0 +1,95 @@
+import { createHash } from "node:crypto";
+import { createWriteStream } from "node:fs";
+import { open } from "node:fs/promises";
+import { Readable, Transform } from "node:stream";
+import { pipeline } from "node:stream/promises";
+import { db } from "@/lib/db";
+import { HttpError } from "@/lib/errors";
+import { sanitizeFileName } from "./serve";
+import { formatForExtension, sniffUpload, type ByteSource, type UploadKind } from "./sniff";
+import { commitTemp, newStorageKey, newTempPath, pathForKey, removePath } from "./storage";
+
+// 교수 자료 업로드(ADR 0018 3절). 본문은 원본 바이트 그대로이고 파일 이름은 쿼리(name)로 받는다.
+// 순서: 확장자로 크기 한도를 정한다 → 임시 경로에 받으며 크기·sha256을 센다(넘으면 즉시 끊는다) → 확장자+매직바이트 판정 →
+// 서버가 만든 키로 확정(rename)하고 file_blobs 행을 만든다. 어느 단계에서 실패해도 임시 파일·확정 파일은 남기지 않는다.
+// 허용 밖 형식·확장자 위장·손상 파일은 415, 빈 파일은 400, 한도 초과는 413이다.
+
+export type UploadedBlob = { id: string; name: string; kind: UploadKind; mime: string; size: number; status: "none" | "queued" };
+
+const tooLarge = () => new HttpError(413, "파일이 너무 큽니다.", "payload_too_large");
+const unsupported = (message: string) => new HttpError(415, message, "unsupported_media_type");
+
+/** 받은 바이트를 세고 해시하며 한도를 넘는 순간 끊는다. */
+function meter(maxBytes: number) {
+  const hash = createHash("sha256");
+  let size = 0;
+  const stream = new Transform({
+    transform(chunk: Buffer, _encoding, callback) {
+      size += chunk.length;
+      if (size > maxBytes) return callback(tooLarge());
+      hash.update(chunk);
+      callback(null, chunk);
+    },
+  });
+  return { stream, result: () => ({ size, sha256: hash.digest("hex") }) };
+}
+
+async function withFileSource<T>(path: string, size: number, run: (source: ByteSource) => Promise<T>): Promise<T> {
+  const handle = await open(path, "r");
+  try {
+    return await run({
+      size,
+      read: async (position, length) => {
+        const buffer = Buffer.alloc(length);
+        const { bytesRead } = await handle.read(buffer, 0, length, position);
+        return buffer.subarray(0, bytesRead);
+      },
+    });
+  } finally {
+    await handle.close();
+  }
+}
+
+export async function storeUpload(teacherId: string, req: Request, rawName: string | null): Promise<UploadedBlob> {
+  if (!rawName || rawName.trim() === "") throw new HttpError(400, "파일 이름(name)이 필요합니다.");
+  const name = sanitizeFileName(rawName);
+  const format = formatForExtension(name);
+  if (!format) throw unsupported("올릴 수 없는 파일 형식입니다. pdf·docx·xlsx·hwp·hwpx·png·jpg·webp만 받습니다.");
+  if (Number(req.headers.get("content-length")) > format.maxBytes) throw tooLarge();
+  if (!req.body) throw new HttpError(400, "빈 파일은 올릴 수 없습니다.");
+
+  const tempPath = await newTempPath();
+  try {
+    const counter = meter(format.maxBytes);
+    await pipeline(Readable.fromWeb(req.body as never), counter.stream, createWriteStream(tempPath));
+    const { size, sha256 } = counter.result();
+
+    const sniffed = await withFileSource(tempPath, size, (source) => sniffUpload(name, source));
+    if (!sniffed.ok) {
+      if (sniffed.reason === "empty") throw new HttpError(400, "빈 파일은 올릴 수 없습니다.");
+      throw unsupported("파일 내용이 확장자와 맞지 않습니다.");
+    }
+
+    const storageKey = newStorageKey();
+    await commitTemp(tempPath, storageKey);
+    try {
+      const blob = await db.fileBlob.create({
+        data: {
+          storageKey,
+          originalName: name,
+          mime: sniffed.format.mime,
+          size,
+          sha256,
+          status: sniffed.format.status,
+          createdByTeacherId: teacherId,
+        },
+      });
+      return { id: blob.id, name, kind: sniffed.format.kind, mime: blob.mime, size, status: sniffed.format.status };
+    } catch (error) {
+      await removePath(pathForKey(storageKey));
+      throw error;
+    }
+  } finally {
+    await removePath(tempPath); // 확정됐으면 이미 없다
+  }
+}
