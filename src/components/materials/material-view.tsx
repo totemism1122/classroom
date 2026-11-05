@@ -3,7 +3,7 @@ import type { StudentFileView } from "@/modules/materials/service";
 import { AttachmentViewer } from "./attachment-viewer";
 
 // 자료 한 건의 본문과 첨부(이슈 #50). 학생 화면과 교사 미리보기가 같은 컴포넌트를 쓴다(제목·공개 표시는 부르는 화면이 그린다).
-// bodyHtml은 서버가 렌더·정화한 HTML이어야 한다(renderMaterialBody의 결과, RenderedHtml 참조).
+// bodyHtml은 서버가 렌더·정화한 HTML이어야 한다(서버가 저장·렌더한 body_html, RenderedHtml 참조).
 
 type Props = {
   bodyHtml: string;

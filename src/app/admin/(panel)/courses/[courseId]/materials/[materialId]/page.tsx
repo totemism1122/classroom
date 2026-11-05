@@ -7,8 +7,8 @@ import { orNotFound } from "@/lib/page-errors";
 import { requireCoursePage } from "@/modules/auth/page-guards";
 import { getCourse } from "@/modules/courses/courses";
 import { pathId } from "@/modules/courses/input";
-import { renderMaterialBody } from "@/modules/materials/body";
 import { getMaterial } from "@/modules/materials/service";
+import { renderStaleMaterial } from "@/modules/problems/render-cache";
 
 export const metadata: Metadata = { title: "자료 미리보기" };
 
@@ -18,7 +18,8 @@ export default async function MaterialPreviewPage({ params }: { params: Promise<
   const { courseId, materialId } = await params;
   const { teacherId } = await requireCoursePage(courseId);
   const [course, material] = await Promise.all([getCourse(teacherId, courseId), orNotFound(() => getMaterial(teacherId, courseId, pathId(materialId, "자료")))]);
-  const bodyHtml = await renderMaterialBody(material.bodyMd);
+  // 저장해 둔 렌더 결과(body_html)를 읽고, 규칙이 바뀌어 낡았으면 채워 쓴다(ADR 0020). 학생 읽기와 같은 경로라 미리보기가 학생 화면과 다르지 않다. 소유 확인은 위 getMaterial이 했다.
+  const bodyHtml = await renderStaleMaterial(material.id);
 
   return (
     <>
