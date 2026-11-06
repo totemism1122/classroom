@@ -10,7 +10,7 @@ type Props = {
   student: WatermarkStudent;
   /** 서버 시각 − 내 시계(밀리초). 워터마크의 시각을 서버 시각으로 맞춘다. */
   serverOffsetMs: number;
-  /** 탭을 떠났거나 창이 비활성이면 true: 내용을 흐리게 한다(워터마크는 흐리지 않는다). */
+  /** 탭을 떠났거나 창이 비활성이면, 그리고 돌아온 뒤 유지 시간(HOLD_AFTER_RETURN_MS, 약 1초) 동안 true: 내용을 흐리게 한다(워터마크는 흐리지 않는다). */
   obscured: boolean;
   children: React.ReactNode;
 };
