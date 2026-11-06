@@ -59,6 +59,9 @@ const main = tableRows(checklist, "## 1. 7절 점검표");
 const isolation = tableRows(checklist, "## 2. 교사 간 격리 대응표");
 const later = tableRows(checklist, "## 3. 뒤 단계에서 검증하는 교사 간 격리 항목");
 
+/** 관문 판정을 마친 마지막 단계. 이 단계 이하의 [n] 표시는 판정에서 `통과`로 넘어가고, 더 큰 n만 `[n]단계에서 검증`으로 남는다. 단계 관문을 판정하는 PR이 올린다(2단계: 이슈 #57). */
+const PASSED_STAGE = 2;
+
 const STATUS = /^(통과|\[\d\](·\[\d\])*단계에서 검증|통과 \/ \[\d\](·\[\d\])*단계에서 검증)$/;
 const stagesOf = (text: string) => [...new Set([...text.matchAll(/\[(\d)\]/g)].map((m) => m[1]))].sort();
 
@@ -73,14 +76,14 @@ describe("보안 점검표 대응표 (docs/security-checklist.md)", () => {
     expect(main.map((row) => row[0])).toEqual(items.map((_, i) => String(i + 1)));
   });
 
-  it("판정은 `통과` 또는 `[n]단계에서 검증` 형식이고 항목의 [n] 표시와 맞는다", () => {
+  it("판정은 `통과` 또는 `[n]단계에서 검증` 형식이고 항목의 [n] 표시 중 아직 판정하지 않은 단계(PASSED_STAGE 초과)와 맞는다", () => {
     for (const row of main) {
       const [, item, status] = row;
       expect(status, item).toMatch(STATUS);
-      const marked = stagesOf(item);
+      const stillDeferred = stagesOf(item).filter((stage) => Number(stage) > PASSED_STAGE);
       const deferred = stagesOf(status);
-      expect(deferred, `${item}: 판정의 단계와 항목의 [n] 표시`).toEqual(marked);
-      if (marked.length === 0) expect(status, item).toBe("통과");
+      expect(deferred, `${item}: 판정의 단계와 항목의 [n] 표시(${PASSED_STAGE}단계까지 판정을 마쳤다)`).toEqual(stillDeferred);
+      if (stillDeferred.length === 0) expect(status, item).toBe("통과");
     }
   });
 
@@ -159,8 +162,17 @@ describe("보안 점검표 대응표 (docs/security-checklist.md)", () => {
   });
 
   it("뒤 단계에서 검증하는 교사 간 격리 항목은 3절에 [n]단계 표시로 있다", () => {
-    expect(later.length).toBeGreaterThanOrEqual(5);
+    expect(later.length).toBeGreaterThanOrEqual(4);
     for (const row of later) expect(row[1], row[0]).toMatch(/^\[\d\]단계에서 검증$/);
+  });
+
+  it("2·3절에도 이미 판정한 단계(PASSED_STAGE 이하)의 `[n]단계에서 검증` 행은 남지 않는다", () => {
+    const rows = [...isolation.map((row) => ({ label: row[0], status: row[1] })), ...later.map((row) => ({ label: row[0], status: row[1] }))];
+    for (const { label, status } of rows.filter((row) => row.status.includes("단계에서 검증"))) {
+      const stages = stagesOf(status);
+      expect(stages.length, label).toBeGreaterThan(0);
+      for (const stage of stages) expect(Number(stage), `${label}: ${stage}단계는 이미 판정을 마쳤다(통과로 바꾸고 2절로 옮긴다)`).toBeGreaterThan(PASSED_STAGE);
+    }
   });
 
   it("[n]단계에서 검증으로 표시한 모든 행(1~3절)은 표시한 단계마다 PLAN.md 그 단계 행에 근거 문구가 있다", () => {

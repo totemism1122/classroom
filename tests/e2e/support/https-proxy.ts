@@ -1,6 +1,7 @@
 import { request as httpRequest } from "node:http";
 import { createServer as createHttpsServer } from "node:https";
 import { generate } from "selfsigned";
+import { formatCspReport } from "./csp-report";
 
 // ADR 0011: 시험 전용 TLS 프록시. 운영의 Caddy처럼 TLS를 끝내고 운영과 같은 standalone 서버(`node .next/standalone/server.js`, http)로 그대로 전달한다.
 // Secure 쿠키를 WebKit도 페이지 요청에 싣도록 E2E를 https로 돌리기 위한 것이며, 앱에는 시험용 코드가 없다.
@@ -24,6 +25,17 @@ const SLOW_MS = 1000;
 const verbose = process.env.E2E_PROXY_VERBOSE === "1";
 const log = (message: string) => console.error(`[e2e-proxy] ${new Date().toISOString().slice(11, 23)} ${message}`);
 
+// 실기기 확인 장치(scripts/device-rig.ts)만 쓴다: 같은 LAN의 기기가 이 PC의 주소로 접속할 수 있게 인증서의 주소 목록에 더한다(쉼표로 구분). E2E는 비워 둔다.
+const extraIps = (process.env.E2E_PROXY_EXTRA_IPS ?? "").split(",").map((ip) => ip.trim()).filter((ip) => ip !== "");
+// LAN 모드(주소가 있을 때)만 모든 인터페이스에 연다. E2E는 이 PC 안(127.0.0.1)에서만 받고, LAN 모드에서는 접속 IP를 시험용 헤더로 위조할 수 없다.
+const lanMode = extraIps.length > 0;
+
+// 실기기 확인 장치만 쓴다(E2E_PROXY_CSP_REPORT=1): 앱이 보낸 CSP 헤더 끝에 report-uri를 덧붙이고(정책을 느슨하게 하지 않는다), 브라우저가 보내는 위반 보고를
+// 이 프록시가 받아 한 줄씩 출력한다. 원격 디버깅(Mac Safari 웹 속성)이 없는 기기에서 securitypolicyviolation을 보려는 용도다. E2E에서는 꺼져 있다.
+const cspReport = process.env.E2E_PROXY_CSP_REPORT === "1";
+const CSP_REPORT_PATH = "/__csp-report";
+const REPORT_BODY_MAX = 16 * 1024;
+
 const pems = await generate([{ name: "commonName", value: "localhost" }], {
   keyType: "ec",
   algorithm: "sha256",
@@ -36,6 +48,7 @@ const pems = await generate([{ name: "commonName", value: "localhost" }], {
         { type: 2, value: "localhost" },
         { type: 7, ip: "127.0.0.1" },
         { type: 7, ip: "::1" },
+        ...extraIps.map((ip) => ({ type: 7 as const, ip })),
       ],
     },
   ],
@@ -44,6 +57,17 @@ const pems = await generate([{ name: "commonName", value: "localhost" }], {
 const clientIpOverride = (value: string | string[] | undefined) => (typeof value === "string" && value !== "" ? value : undefined);
 
 const server = createHttpsServer({ key: pems.private, cert: pems.cert }, (req, res) => {
+  if (cspReport && req.method === "POST" && req.url === CSP_REPORT_PATH) {
+    let body = "";
+    req.on("data", (chunk: Buffer) => {
+      if (body.length < REPORT_BODY_MAX) body += chunk.toString();
+    });
+    req.on("end", () => {
+      console.log(formatCspReport(body));
+      res.writeHead(204).end();
+    });
+    return;
+  }
   const startedAt = performance.now();
   const elapsed = () => Math.round(performance.now() - startedAt);
   const label = `${req.method} ${req.url}`;
@@ -57,7 +81,7 @@ const server = createHttpsServer({ key: pems.private, cert: pems.cert }, (req, r
     "x-forwarded-proto": "https",
     "x-forwarded-host": req.headers.host ?? `localhost:${listenPort}`,
     // 시험이 접속 IP를 정해야 할 때(IP 잠금 시험, ADR 0016)만 x-e2e-client-ip로 바꾼다. 운영의 Caddy는 이런 헤더를 읽지 않는다.
-    "x-forwarded-for": clientIpOverride(e2eClientIp) ?? req.socket.remoteAddress ?? "",
+    "x-forwarded-for": (lanMode ? undefined : clientIpOverride(e2eClientIp)) ?? req.socket.remoteAddress ?? "",
   };
   const upstream = httpRequest(
     { host: targetHost, port: targetPort, method: req.method, path: req.url, headers },
@@ -65,7 +89,10 @@ const server = createHttpsServer({ key: pems.private, cert: pems.cert }, (req, r
       upstreamMs = elapsed();
       upstreamStatus = String(upstreamRes.statusCode ?? 502);
       // x-e2e-run-token: 하네스가 이 프록시가 이번 실행의 것임을 확인하는 표지다(다른 실행이 같은 포트에 띄운 프록시와 구분).
-      res.writeHead(upstreamRes.statusCode ?? 502, { ...upstreamRes.headers, "x-e2e-run-token": runToken });
+      const responseHeaders: Record<string, string | string[] | undefined> = { ...upstreamRes.headers, "x-e2e-run-token": runToken };
+      const policy = responseHeaders["content-security-policy"];
+      if (cspReport && typeof policy === "string") responseHeaders["content-security-policy"] = `${policy}; report-uri ${CSP_REPORT_PATH}`;
+      res.writeHead(upstreamRes.statusCode ?? 502, responseHeaders);
       upstreamRes.pipe(res);
     },
   );
@@ -98,7 +125,7 @@ server.on("tlsClientError", (err) => {
 });
 if (verbose) server.on("secureConnection", (socket) => log(`tls connected from port ${socket.remotePort} ${socket.getProtocol()} resumed=${socket.isSessionReused()}`));
 
-server.listen(listenPort, () => {
+server.listen(listenPort, lanMode ? undefined : "127.0.0.1", () => {
   console.log(`https proxy https://localhost:${listenPort} -> http://${targetHost}:${targetPort}`);
 });
 

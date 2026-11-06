@@ -3,7 +3,8 @@ import { join } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
 import { createTestDb } from "../db/helpers";
 import { loginAsTeacher, newGuestContext, workerClientIp } from "./support/admin";
-import { addStudentsTo, createCourseFor, createStudent, createTeacherAccount, ensureSchoolYear } from "./support/fixtures";
+import { hydrated, watchViolations } from "./support/csp-watch";
+import { addStudentsTo, createCourseFor, createStudent, createTeacherAccount, createUnitFor, ensureSchoolYear } from "./support/fixtures";
 import { pageFetch } from "./support/page-fetch";
 
 // 보안 점검표(ARCHITECTURE.md 7절) 중 실제 브라우저로 확인할 항목 (이슈 #11). 대응표: docs/security-checklist.md.
@@ -96,10 +97,10 @@ test("쿠키 속성: 학생·교사 세션과 기기 키 쿠키는 __Host-·Http
 });
 
 // ---------------------------------------------------------------------------------------------
-// 관리자 라우트 핸들러를 파일에서 모은다(src/app/api/admin과 화면 폴더 src/app/admin 아래의 route 파일, 후자는 지금 0개).
-// 새 라우트가 생기면 이 시험이 자동으로 같은 기준을 적용한다. (group) 폴더는 주소에 나타나지 않는다.
-type AdminRoute = { method: string; path: string };
-function adminRoutes(uuid: string): AdminRoute[] {
+// 라우트 핸들러를 파일에서 모은다(src/app/<top> 아래의 route 파일). 새 라우트가 생기면 이 시험들이 자동으로 같은 기준을 적용한다. (group) 폴더는 주소에 나타나지 않는다.
+// 관리자: src/app/api/admin과 화면 폴더 src/app/admin(후자는 지금 route 파일 0개). 학생: src/app/api/courses. [param]은 valueOf(param 이름)로 바꾼다.
+type ApiRoute = { method: string; path: string };
+function routesUnder(tops: string[], valueOf: (param: string) => string): ApiRoute[] {
   const app = join(root, "src", "app");
   const files = (dir: string): string[] =>
     existsSync(dir)
@@ -109,15 +110,16 @@ function adminRoutes(uuid: string): AdminRoute[] {
           return /^route\.(ts|tsx|js|jsx|mjs)$/.test(name) ? [path] : [];
         })
       : [];
-  return ["api/admin", "admin"].flatMap((top) =>
+  return tops.flatMap((top) =>
     files(join(app, top)).flatMap((file) => {
       const segments = file.slice(app.length + 1).split(/[\\/]/).slice(0, -1).filter((segment) => !/^\(.*\)$/.test(segment));
-      const path = "/" + segments.join("/").replace(/\[[A-Za-z]+\]/g, uuid);
+      const path = "/" + segments.join("/").replace(/\[([A-Za-z]+)\]/g, (_, param: string) => valueOf(param));
       const methods = [...readFileSync(file, "utf8").matchAll(/export const (GET|POST|PUT|PATCH|DELETE)\b/g)].map((m) => m[1]);
       return methods.map((method) => ({ method, path }));
     }),
   );
 }
+const adminRoutes = (uuid: string): ApiRoute[] => routesUnder(["api/admin", "admin"], () => uuid);
 
 test("admin 라우트: 세션이 없으면 401, 학생 세션이면 403이다 (모든 관리자 API 라우트와 메서드)", async ({ browser, baseURL }, testInfo) => {
   const routes = adminRoutes(crypto.randomUUID());
@@ -127,7 +129,7 @@ test("admin 라우트: 세션이 없으면 401, 학생 세션이면 403이다 (�
   try {
     const page = await guest.newPage();
     await page.goto("/");
-    const send = (route: AdminRoute) => pageFetch(page, route.path, { method: route.method, body: route.method === "GET" || route.method === "DELETE" ? undefined : {} });
+    const send = (route: ApiRoute) => pageFetch(page, route.path, { method: route.method, body: route.method === "GET" || route.method === "DELETE" ? undefined : {} });
 
     for (const route of routes) {
       const res = await send(route);
@@ -348,4 +350,356 @@ test("교사 간 격리: 목록 API(강좌 목록·내 정보)에는 다른 교�
   await page.goto("/admin/courses");
   await expect(page.getByRole("row", { name: new RegExp(`B전용${marker}`) })).toBeVisible();
   await expect(page.getByText(`A전용${marker}`)).toHaveCount(0);
+});
+
+// =============================================================================================
+// 2단계 관문(이슈 #57): ARCHITECTURE.md 7절 [2] 항목 중 브라우저로 확인할 것. 이미 다른 spec이 확인하는 것은 여기서 되풀이하지 않고 docs/security-checklist.md가 가리킨다:
+// 업로드 49MiB·응답 CSP(files.spec), 업로드 화면(admin-materials.spec), 라이브러리 복사 시연(admin-library.spec), CSP(csp.spec), 학생 자료 화면의 타 강좌·미공개 주소(student-materials.spec), 캡처 억제·워터마크(student-problems.spec).
+// 여기에 더한 것: 학생 API 전체의 401/403, 파일 URL의 강좌 소속·공개 검사, 업로드 허용 목록·경로 조작, 마크다운 sanitize의 실제 렌더, 교사 간 읽기 허용·수정 403, 열람 기록의 학생 간 403.
+
+const FILE_CSP = "sandbox; default-src 'none'";
+const samplePdf = () => readFileSync(join(root, "tests", "fixtures", "files", "sample.pdf"));
+const fixtureBytes = (name: string) => readFileSync(join(root, "tests", "fixtures", "files", name));
+
+/** 교사 세션의 page로 쓰기 요청을 보낸다(같은 출처 Origin을 붙인다). */
+function teacherApi(page: Page) {
+  const origin = new URL(page.url()).origin;
+  return {
+    send: (method: "POST" | "PATCH" | "DELETE", path: string, data?: unknown) => page.request.fetch(path, { method, data, headers: { origin } }),
+    upload: (path: string, name: string, bytes: Buffer) =>
+      page.request.post(`${path}?name=${encodeURIComponent(name)}`, { data: bytes, headers: { origin, "content-type": "application/octet-stream" } }),
+  };
+}
+
+/** 자료 하나를 교사 API로 만든다. pdf를 붙이고 published면 공개한다. */
+async function seedPdfMaterial(page: Page, courseId: string, title: string, published: boolean, bodyMd = ""): Promise<{ materialId: string; fileId: string }> {
+  const api = teacherApi(page);
+  const created = await api.send("POST", `/api/admin/courses/${courseId}/materials`, { title, bodyMd, pinned: false, published: false });
+  expect(created.status(), await created.text()).toBe(201);
+  const materialId = ((await created.json()) as { material: { id: string } }).material.id;
+  const attached = await api.upload(`/api/admin/courses/${courseId}/materials/${materialId}/files`, "자료.pdf", samplePdf());
+  expect(attached.status(), await attached.text()).toBe(201);
+  const fileId = ((await attached.json()) as { file: { id: string } }).file.id;
+  if (published) expect((await api.send("PATCH", `/api/admin/courses/${courseId}/materials/${materialId}`, { published: true })).status()).toBe(200);
+  return { materialId, fileId };
+}
+
+// ---------------------------------------------------------------------------------------------
+test("[2] 학생용 API 전체(src/app/api/courses): 무세션 401, 교사 세션 403, 다른 강좌 학생 403이다 (열람 기록·정답·자료·파일·그림 포함)", async ({ page, browser, baseURL }, testInfo) => {
+  const teacher = await createTeacherAccount("active");
+  const course = await createCourseFor(teacher.id, await ensureSchoolYear(YEAR));
+  const outsider = await createStudent(); // 다른 강좌(다른 교사)의 학생
+  expect(outsider.courseId).not.toBe(course.id);
+  const uuid = crypto.randomUUID();
+  const routes = routesUnder(["api/courses"], (param) => (param === "courseId" ? course.id : uuid));
+  expect(routes.length, "route 파일을 찾지 못했다").toBeGreaterThanOrEqual(8);
+  for (const required of [/\/files\/[^/]+$/, /\/materials$/, /\/problems\/[^/]+\/view$/, /\/problems\/[^/]+\/answer$/, /\/problems\/[^/]+\/images\/[^/]+$/]) {
+    expect(routes.some((route) => required.test(route.path)), `${required} 라우트가 목록에 있어야 한다`).toBe(true);
+  }
+  const send = (target: Page, route: ApiRoute) => pageFetch(target, route.path, { method: route.method, body: route.method === "GET" || route.method === "DELETE" ? undefined : {} });
+  const expectAll = async (target: Page, status: number, who: string, code: string) => {
+    for (const route of routes) {
+      const res = await send(target, route);
+      expect(res.status, `${route.method} ${route.path} ${who}`).toBe(status);
+      expect(errorCodeOf(res.body), `${route.method} ${route.path} ${who}`).toBe(code);
+    }
+  };
+
+  const guest = await newGuestContext(browser, baseURL!, testInfo, workerClientIp(testInfo));
+  try {
+    const guestPage = await guest.newPage();
+    await guestPage.goto("/");
+    await expectAll(guestPage, 401, "무세션", "unauthorized");
+    expect((await loginStudent(guestPage, outsider.code)).status).toBe(200);
+    await expectAll(guestPage, 403, "다른 강좌 학생", "forbidden");
+  } finally {
+    await guest.close();
+  }
+
+  await loginAsTeacher(page, teacher); // 교사는 자기 강좌 주소여도 학생용 라우트에서는 403이다
+  await expectAll(page, 403, "교사 세션", "forbidden");
+});
+
+// ---------------------------------------------------------------------------------------------
+test("[2] 파일 응답의 강좌 소속·공개 검사: 공개된 내 강좌 자료만 200이고, 미공개·남의 강좌·무세션·학생의 교사용 경로는 막힌다", async ({ page, browser, baseURL }, testInfo) => {
+  const [teacherA, teacherB] = [await createTeacherAccount("active"), await createTeacherAccount("active")];
+  const yearId = await ensureSchoolYear(YEAR);
+  const courseA = await createCourseFor(teacherA.id, yearId);
+  const courseB = await createCourseFor(teacherB.id, yearId);
+  const [studentA] = await addStudentsTo(courseA.id, [1]);
+  const [studentB] = await addStudentsTo(courseB.id, [1]);
+  await loginAsTeacher(page, teacherA);
+  const open = await seedPdfMaterial(page, courseA.id, "공개 자료", true);
+  const hidden = await seedPdfMaterial(page, courseA.id, "미공개 자료", false);
+
+  const [contextA, contextB, anonymous] = await Promise.all([1, 2, 3].map((slot) => newGuestContext(browser, baseURL!, testInfo, workerClientIp(testInfo, slot))));
+  try {
+    const [pageA, pageB, pageAnon] = await Promise.all([contextA, contextB, anonymous].map((context) => context.newPage()));
+    await Promise.all([pageA.goto("/"), pageB.goto("/"), pageAnon.goto("/")]);
+    expect((await loginStudent(pageA, studentA.code)).status).toBe(200);
+    expect((await loginStudent(pageB, studentB.code)).status).toBe(200);
+
+    // 양성 대조: 내 강좌의 공개 자료 파일은 받는다. 응답은 서버가 판정한 pdf이고 파일용 CSP(sandbox) 하나뿐이다.
+    const ok = await pageA.request.get(`/api/courses/${courseA.id}/files/${open.fileId}`);
+    expect(ok.status()).toBe(200);
+    expect(ok.headers()["content-type"]).toBe("application/pdf");
+    expect(ok.headers()["x-content-type-options"]).toBe("nosniff");
+    expect(ok.headersArray().filter((h) => h.name.toLowerCase() === "content-security-policy").map((h) => h.value)).toEqual([FILE_CSP]);
+    expect((await ok.body()).subarray(0, 5).toString()).toBe("%PDF-");
+
+    // 같은 강좌의 미공개 자료 파일
+    expect((await pageA.request.get(`/api/courses/${courseA.id}/files/${hidden.fileId}`)).status()).toBe(403);
+    // 남의 강좌 학생: 그 강좌 주소로도, 자기 강좌 주소에 남의 파일 id를 넣어도 403
+    for (const path of [`/api/courses/${courseA.id}/files/${open.fileId}`, `/api/courses/${courseB.id}/files/${open.fileId}`]) {
+      const res = await pageB.request.get(path);
+      expect(res.status(), path).toBe(403);
+      expect((await res.body()).subarray(0, 5).toString(), path).not.toBe("%PDF-");
+    }
+    // 무세션
+    expect((await pageAnon.request.get(`/api/courses/${courseA.id}/files/${open.fileId}`)).status()).toBe(401);
+    // 학생은 교사용 파일·자료·라이브러리 경로를 읽을 수 없다
+    for (const path of [`/api/admin/files/${open.fileId}`, `/api/admin/courses/${courseA.id}/materials/${open.materialId}`, `/api/admin/library`, `/api/admin/library/materials/${open.materialId}`]) {
+      expect((await pageA.request.get(path)).status(), path).toBe(403);
+    }
+  } finally {
+    await Promise.all([contextA.close(), contextB.close(), anonymous.close()]);
+  }
+});
+
+// ---------------------------------------------------------------------------------------------
+test("[2] 업로드 허용 목록·경로 조작: 허용 밖 확장자와 위장 파일은 415이고, 경로가 섞인 파일 이름과 파일 id는 저장 경로를 바꾸지 못한다", async ({ page, browser, baseURL }, testInfo) => {
+  const teacher = await createTeacherAccount("active");
+  const course = await createCourseFor(teacher.id, await ensureSchoolYear(YEAR));
+  const [student] = await addStudentsTo(course.id, [1]);
+  await loginAsTeacher(page, teacher);
+  const api = teacherApi(page);
+  const upload = (name: string, bytes: Buffer) => api.upload(`/api/admin/courses/${course.id}/files`, name, bytes);
+
+  // blob 행은 이 시험의 교사가 올린 것만 센다(fullyParallel에서 다른 worker의 업로드와 섞이지 않는다).
+  const db = createTestDb();
+  const mine = () => db.fileBlob.count({ where: { createdByTeacherId: teacher.id } });
+  expect(await mine()).toBe(0);
+
+  // 허용 밖 확장자와 확장자 위장(내용이 이름과 다르다)은 415이고 행을 남기지 않는다.
+  for (const [name, bytes] of [
+    ["page.html", Buffer.from("<script>alert(1)</script>")],
+    ["image.svg", Buffer.from("<svg onload=alert(1)/>")],
+    ["run.exe", Buffer.from("MZ")],
+    ["noext", samplePdf()],
+    ["html-as.pdf", fixtureBytes("html-as.pdf")],
+    ["png-as.pdf", fixtureBytes("png-as.pdf")],
+    ["text-as.png", fixtureBytes("text-as.png")],
+  ] as const) {
+    expect((await upload(name, bytes)).status(), name).toBe(415);
+  }
+  try {
+    expect(await mine(), "거부된 일곱 건은 행을 남기지 않았다").toBe(0);
+    // 경로가 섞인 이름: 201이어도 저장 키는 서버가 만든 것이고 표시용 이름에는 경로 구분자가 없다
+    const stored: { id: string; name: string }[] = [];
+    for (const name of ["../../evil.pdf", "..\\..\\evil.pdf", "/etc/passwd.pdf", "C:\\Windows\\x.pdf"]) {
+      const res = await upload(name, samplePdf());
+      expect(res.status(), name).toBe(201);
+      const { blob } = (await res.json()) as { blob: { id: string; name: string } };
+      expect(blob.name, name).not.toMatch(/[/\\]/);
+      stored.push(blob);
+    }
+    const rows = await db.fileBlob.findMany({ where: { id: { in: stored.map((blob) => blob.id) } } });
+    expect(rows).toHaveLength(4);
+    for (const row of rows) {
+      expect(row.storageKey).toMatch(/^[0-9a-f]{2}\/[0-9a-f-]{36}$/); // 서버가 만든 키: 이름의 어떤 글자도 들어 있지 않다
+      expect(row.originalName).not.toMatch(/[/\\]/);
+    }
+    expect(await mine()).toBe(4); // 경로가 섞인 이름 네 건만 행이 있다
+  } finally {
+    await db.$disconnect();
+  }
+
+  // 파일 id 자리의 경로 조작: 읽기 경로는 어느 것도 파일을 주지 않는다(교사 경로 404, 학생 경로 403).
+  const guest = await newGuestContext(browser, baseURL!, testInfo, workerClientIp(testInfo));
+  try {
+    const studentPage = await guest.newPage();
+    await studentPage.goto("/");
+    expect((await loginStudent(studentPage, student.code)).status).toBe(200);
+    for (const id of ["..%2f..%2f..%2fetc%2fpasswd", "%2e%2e%2f%2e%2e%2fpackage.json", "..%5c..%5cwindows%5cwin.ini", "ab%2f00000000-0000-4000-8000-000000000000"]) {
+      const asStudent = await studentPage.request.get(`/api/courses/${course.id}/files/${id}`);
+      expect(asStudent.status(), `학생 ${id}`).toBe(403);
+      const asTeacher = await page.request.get(`/api/admin/files/${id}`);
+      expect(asTeacher.status(), `교사 ${id}`).toBe(404);
+      expect(errorCodeOf(await asStudent.json()), `학생 ${id}`).toBe("forbidden");
+      expect(errorCodeOf(await asTeacher.json()), `교사 ${id}`).toBe("not_found");
+      for (const response of [asStudent, asTeacher]) expect(await response.text()).not.toMatch(/root:|\[fonts\]|"name": "classroom"/);
+    }
+  } finally {
+    await guest.close();
+  }
+});
+
+// ---------------------------------------------------------------------------------------------
+test("[2] 마크다운 sanitize: 스크립트·이벤트 속성·javascript:·data:·외부 그림·iframe은 학생 화면에서 실행도 요청도 되지 않고 CSP 위반도 없다. 렌더 비용 상한은 400이다", async ({ page, browser, baseURL }, testInfo) => {
+  const teacher = await createTeacherAccount("active");
+  const course = await createCourseFor(teacher.id, await ensureSchoolYear(YEAR));
+  const [student] = await addStudentsTo(course.id, [1]);
+  await loginAsTeacher(page, teacher);
+  const evil = [
+    "<script>window.__xss = 1</script>",
+    '<img src=x onerror="window.__xss = 2">',
+    "[클릭](javascript:window.__xss=3)",
+    "![외부](https://evil.example/x.png)",
+    "![스킴 없음](//evil.example/y.png)",
+    "![데이터](data:image/png;base64,iVBORw0KGgo=)",
+    '<iframe src="https://evil.example/frame"></iframe>',
+    '<a href="javascript:window.__xss=4" onclick="window.__xss=5">원시 링크</a>',
+    "정상 **굵게** 글씨",
+  ].join("\n\n");
+  const { materialId } = await seedPdfMaterial(page, course.id, "악성 본문 시험", true, evil);
+
+  // 렌더 비용 상한: 인용 중첩 40단계는 저장 자체가 400(markdown_too_deep)이다
+  const tooDeep = await teacherApi(page).send("POST", `/api/admin/courses/${course.id}/materials`, { title: "깊은 중첩", bodyMd: `${">".repeat(40)} x`, pinned: false, published: false });
+  expect(tooDeep.status()).toBe(400);
+  expect(((await tooDeep.json()) as { error: { code: string } }).error.code).toBe("markdown_too_deep");
+
+  const guest = await newGuestContext(browser, baseURL!, testInfo, workerClientIp(testInfo));
+  try {
+    const studentPage = await guest.newPage();
+    const external: string[] = [];
+    await studentPage.route((url) => !["localhost", "127.0.0.1"].includes(url.hostname), (route) => {
+      external.push(route.request().url());
+      return route.abort();
+    });
+    const settled = await watchViolations(studentPage);
+    await studentPage.goto("/login");
+    await studentPage.getByLabel("개별 코드").fill(student.code);
+    await studentPage.waitForURL(`**/courses/${course.id}`);
+    await hydrated(studentPage);
+    await studentPage.waitForLoadState("networkidle");
+    await studentPage.goto(`/courses/${course.id}/materials/${materialId}`);
+    const body = studentPage.getByTestId("material-body");
+    await expect(body.locator("strong")).toHaveText("굵게");
+    await hydrated(studentPage);
+
+    expect(await studentPage.evaluate(() => (window as unknown as { __xss?: number }).__xss), "스크립트가 실행되지 않았다").toBeUndefined();
+    expect(await body.locator("script, img, iframe, object, embed, [onerror], [onclick]").count(), "본문에는 실행·로드 요소가 없다").toBe(0);
+    const hrefs = await body.locator("a").evaluateAll((links) => links.map((link) => link.getAttribute("href") ?? ""));
+    expect(hrefs.filter((href) => /^\s*(javascript|data):/i.test(href))).toEqual([]);
+    await expect(body).toContainText("window.__xss = 1"); // 원시 HTML은 지워지지 않고 글자로 보인다(이스케이프)
+    expect(external, "외부 호스트로 나간 요청").toEqual([]);
+    expect(await settled(), "securitypolicyviolation").toEqual([]);
+  } finally {
+    await guest.close();
+  }
+});
+
+// ---------------------------------------------------------------------------------------------
+test("[2] 교사 간 자료·문항: 교사 B는 교사 A의 자료·소단원·문항·파일을 읽고 내 강좌로 복사할 수 있지만 수정·삭제는 모두 403이고 원본은 그대로다", async ({ page }) => {
+  const [teacherA, teacherB] = [await createTeacherAccount("active"), await createTeacherAccount("active")];
+  const yearId = await ensureSchoolYear(YEAR);
+  const courseA = await createCourseFor(teacherA.id, yearId, { classNo: 2 });
+  const courseB = await createCourseFor(teacherB.id, yearId, { classNo: 3 });
+  const unit = await createUnitFor(courseA.id);
+  const db = createTestDb();
+  let problemId: string;
+  try {
+    problemId = (await db.problem.create({ data: { unitId: unit.id, difficulty: "low", sort: 1, bodyMd: "원본 문항 $x^2$", answerMd: "정답", published: true } })).id;
+  } finally {
+    await db.$disconnect();
+  }
+  await loginAsTeacher(page, teacherA);
+  const material = await seedPdfMaterial(page, courseA.id, "교사 A의 자료", false); // 미공개여도 라이브러리에서 읽힌다
+  await page.context().clearCookies();
+  await loginAsTeacher(page, teacherB);
+  const api = teacherApi(page);
+  const course = `/api/admin/courses/${courseA.id}`;
+
+  // 읽기: 라이브러리 상세, 파일(미공개 자료의 파일도), 문항 그림 경로가 아닌 소단원 상세
+  expect((await page.request.get(`/api/admin/library/materials/${material.materialId}`)).status()).toBe(200);
+  expect((await page.request.get(`/api/admin/library/units/${unit.id}`)).status()).toBe(200);
+  const read = await page.request.get(`/api/admin/files/${material.fileId}`);
+  expect(read.status()).toBe(200);
+  expect(read.headers()["content-type"]).toBe("application/pdf");
+
+  // 수정·삭제·첨부 변경: 원본의 강좌 경로로는 모두 403
+  const attempts: { name: string; method: "POST" | "PATCH" | "DELETE"; path: string; data?: unknown }[] = [
+    { name: "자료 수정", method: "PATCH", path: `${course}/materials/${material.materialId}`, data: { title: "침입" } },
+    { name: "자료 삭제", method: "DELETE", path: `${course}/materials/${material.materialId}` },
+    { name: "첨부 삭제", method: "DELETE", path: `${course}/materials/${material.materialId}/files/${material.fileId}` },
+    { name: "소단원 수정", method: "PATCH", path: `${course}/units/${unit.id}`, data: { title: "침입" } },
+    { name: "소단원 삭제", method: "DELETE", path: `${course}/units/${unit.id}` },
+    { name: "문항 수정", method: "PATCH", path: `${course}/units/${unit.id}/problems/${problemId}`, data: { bodyMd: "침입" } },
+    { name: "문항 삭제", method: "DELETE", path: `${course}/units/${unit.id}/problems/${problemId}` },
+  ];
+  for (const attempt of attempts) {
+    const res = await api.send(attempt.method, attempt.path, attempt.data);
+    expect(res.status(), attempt.name).toBe(403);
+  }
+  // 복사: 내 강좌로는 된다(사본은 내 것이다)
+  expect((await api.send("POST", `/api/admin/courses/${courseB.id}/library-copy`, { kind: "material", id: material.materialId })).status()).toBe(201);
+  expect((await api.send("POST", `/api/admin/courses/${courseB.id}/library-copy`, { kind: "unit", id: unit.id })).status()).toBe(201);
+  // 내 강좌가 아닌 곳으로의 복사는 403
+  expect((await api.send("POST", `${course}/library-copy`, { kind: "material", id: material.materialId })).status()).toBe(403);
+
+  const check = createTestDb();
+  try {
+    expect(await check.material.findUniqueOrThrow({ where: { id: material.materialId } })).toMatchObject({ title: "교사 A의 자료", courseId: courseA.id });
+    expect(await check.materialFile.count({ where: { materialId: material.materialId } })).toBe(1);
+    expect(await check.unit.findUniqueOrThrow({ where: { id: unit.id } })).toMatchObject({ title: unit.title });
+    expect(await check.problem.findUniqueOrThrow({ where: { id: problemId } })).toMatchObject({ bodyMd: "원본 문항 $x^2$" });
+    expect(await check.material.count({ where: { courseId: courseA.id } })).toBe(1); // A의 강좌에는 아무것도 늘지 않았다
+    expect(await check.material.count({ where: { courseId: courseB.id, copiedFromId: material.materialId } })).toBe(1);
+  } finally {
+    await check.$disconnect();
+  }
+});
+
+// ---------------------------------------------------------------------------------------------
+test("[2] 학생 간 403(열람 기록): 기록은 세션의 학생 것으로만 남고, 본문의 학생 id·다른 강좌 학생·교사의 요청은 기록을 만들지 못한다", async ({ page, browser, baseURL }, testInfo) => {
+  const teacher = await createTeacherAccount("active");
+  const course = await createCourseFor(teacher.id, await ensureSchoolYear(YEAR));
+  const [one, two] = await addStudentsTo(course.id, [1, 2]);
+  const outsider = await createStudent();
+  const unit = await createUnitFor(course.id);
+  const db = createTestDb();
+  let problemId: string, oneId: string, twoId: string;
+  try {
+    problemId = (await db.problem.create({ data: { unitId: unit.id, difficulty: "low", sort: 1, bodyMd: "문항", answerMd: "정답", published: true } })).id;
+    oneId = (await db.student.findFirstOrThrow({ where: { courseId: course.id, number: one.number } })).id;
+    twoId = (await db.student.findFirstOrThrow({ where: { courseId: course.id, number: two.number } })).id;
+  } finally {
+    await db.$disconnect();
+  }
+  const view = `/api/courses/${course.id}/problems/${problemId}/view`;
+  const rows = async () => {
+    const check = createTestDb();
+    try {
+      return await check.problemView.findMany({ where: { problemId } });
+    } finally {
+      await check.$disconnect();
+    }
+  };
+
+  const [contextOne, contextOut] = await Promise.all([1, 2].map((slot) => newGuestContext(browser, baseURL!, testInfo, workerClientIp(testInfo, slot))));
+  try {
+    const [pageOne, pageOut] = await Promise.all([contextOne, contextOut].map((context) => context.newPage()));
+    await Promise.all([pageOne.goto("/"), pageOut.goto("/")]);
+    expect((await loginStudent(pageOne, one.code)).status).toBe(200);
+    expect((await loginStudent(pageOut, outsider.code)).status).toBe(200);
+
+    // 다른 강좌 학생과 교사는 기록을 만들지 못한다
+    expect((await pageFetch(pageOut, view, { method: "POST", body: { dwellMs: 1000 } })).status).toBe(403);
+    await loginAsTeacher(page, teacher);
+    expect((await pageFetch(page, view, { method: "POST", body: { dwellMs: 1000 } })).status).toBe(403);
+    expect(await rows()).toEqual([]);
+
+    // 본문에 다른 학생의 id를 실어도 400이고, 정상 요청은 세션의 학생 한 명의 행만 만든다
+    expect((await pageFetch(pageOne, view, { method: "POST", body: { dwellMs: 1000, studentId: twoId } })).status).toBe(400);
+    expect(await rows()).toEqual([]);
+    expect((await pageFetch(pageOne, view, { method: "POST", body: { dwellMs: 1000 } })).status).toBe(200);
+    const after = await rows();
+    expect(after).toHaveLength(1);
+    expect(after[0].studentId).toBe(oneId);
+    expect(after.some((row) => row.studentId === twoId)).toBe(false);
+    // 열람 기록을 읽는 학생 API는 없다(view 라우트는 POST만): 같은 주소의 GET은 405
+    expect((await pageOne.request.get(view)).status()).toBe(405);
+  } finally {
+    await Promise.all([contextOne.close(), contextOut.close()]);
+  }
 });
