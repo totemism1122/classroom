@@ -12,9 +12,9 @@ export type ResumeTarget = { storage: ResumeStorage; key: string };
 const HANDSHAKE_INTERVAL_MS = 1_000;
 const HANDSHAKE_MAX_TRIES = 30;
 
-/** iframe 쪽으로 보낸다. 대상 origin을 지정하므로 iframe이 다른 곳으로 이동했다면 전달되지 않는다. */
-function sendTo(iframe: HTMLIFrameElement, origin: string, message: object): void {
-  iframe.contentWindow?.postMessage(JSON.stringify(message), origin);
+/** iframe 쪽으로 보낸다. 대상 origin을 지정하므로 iframe이 다른 곳으로 이동했다면 전달되지 않는다. 유튜브는 JSON 문자열을, Vimeo는 객체를 받는다(trackVimeo). */
+function sendTo(iframe: HTMLIFrameElement, origin: string, message: object, asJson: boolean): void {
+  iframe.contentWindow?.postMessage(asJson ? JSON.stringify(message) : message, origin);
 }
 
 /** 이 iframe의 이 호스트에서 온 메시지만 통과시킨다. */
@@ -62,8 +62,8 @@ export function trackYouTube(iframe: HTMLIFrameElement, { storage, key }: Resume
   };
 
   const shake = handshake(iframe, () => {
-    sendTo(iframe, YOUTUBE_ORIGIN, { event: "listening", id: 1, channel: "widget" });
-    sendTo(iframe, YOUTUBE_ORIGIN, { event: "command", func: "addEventListener", args: ["onStateChange"], id: 1, channel: "widget" });
+    sendTo(iframe, YOUTUBE_ORIGIN, { event: "listening", id: 1, channel: "widget" }, true);
+    sendTo(iframe, YOUTUBE_ORIGIN, { event: "command", func: "addEventListener", args: ["onStateChange"], id: 1, channel: "widget" }, true);
   });
   const unlisten = listen(iframe, YOUTUBE_ORIGIN, (data) => {
     const update = parseYouTubeMessage(data);
@@ -93,7 +93,10 @@ export function trackYouTube(iframe: HTMLIFrameElement, { storage, key }: Resume
   };
 }
 
-/** Vimeo 플레이어: `addEventListener`로 timeupdate·pause·ended를 구독한다. timeupdate는 5초 간격으로만 쓴다(첫 이벤트는 바로). */
+/**
+ * Vimeo 플레이어: `addEventListener`로 timeupdate·pause·ended를 구독한다. timeupdate는 5초 간격으로만 쓴다(첫 이벤트는 바로).
+ * 구독은 공식 SDK처럼 객체로 보낸다. JSON 문자열로 보내면 Vimeo가 옛 이름(`playProgress`·`finish`)으로 답해 위치가 저장되지 않았다(#84).
+ */
 export function trackVimeo(iframe: HTMLIFrameElement, { storage, key }: ResumeTarget): () => void {
   let last: { seconds: number; duration: number } | null = null;
   let lastSavedAt = 0;
@@ -102,7 +105,7 @@ export function trackVimeo(iframe: HTMLIFrameElement, { storage, key }: ResumeTa
     if (last) saveResume(storage, key, last.seconds, last.duration);
   };
   const subscribe = () => {
-    for (const value of ["timeupdate", "pause", "ended", "finish"]) sendTo(iframe, VIMEO_ORIGIN, { method: "addEventListener", value });
+    for (const value of ["timeupdate", "pause", "ended"]) sendTo(iframe, VIMEO_ORIGIN, { method: "addEventListener", value }, false);
   };
 
   const shake = handshake(iframe, subscribe);
