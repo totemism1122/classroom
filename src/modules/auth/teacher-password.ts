@@ -11,6 +11,8 @@ import type { DeviceCookieAction } from "./teacher-device";
 
 export type PasswordChangeInput = {
   teacherId: string;
+  /** 가드를 통과한 세션의 id. 트랜잭션에서 아직 살아 있는지 다시 확인한다(가드 뒤에 reset이 폐기했을 수 있다). */
+  sessionId: string;
   /** 사용자가 입력한 그대로. 어디에도 저장·기록하지 않는다. */
   newPassword: string;
   /** 요청의 신뢰 표시 쿠키 값. 같은 교사의 낡은 표시를 지우는 데만 쓴다(교체 전 교사는 신뢰 기기가 아니다). */
@@ -28,7 +30,7 @@ export type PasswordChangeResult =
   | { kind: "not_required" }
   /** 로그인한 뒤 임시 비밀번호의 유효기간이 지났다 */
   | { kind: "expired" }
-  /** 검증하는 사이에 reset·비활성화가 끼어들었다 */
+  /** 검증하는 사이에 reset·비활성화가 끼어들었거나 이 세션이 폐기·만료됐다 */
   | { kind: "stale" };
 
 export async function changeTemporaryPassword(input: PasswordChangeInput): Promise<PasswordChangeResult> {
@@ -50,10 +52,13 @@ export async function changeTemporaryPassword(input: PasswordChangeInput): Promi
 
   // 비밀번호 해시·임시 상태 해제·세션 교체는 한 트랜잭션이다. 하나라도 실패하면 모두 되돌린다.
   const done = await db.$transaction(async (tx) => {
-    // 교사 행을 잡고 다시 확인한다: 비활성이 아니고, 아직 교체 전이고, 비교한 비밀번호 그대로여야 한다.
+    // 교사 행을 잡고 다시 확인한다: 비활성이 아니고, 아직 교체 전이고, 비교한 비밀번호 그대로이고, 이 세션이 살아 있어야 한다.
     // (그 사이 reset·비활성화가 커밋됐다면 건드리지 않는다. 잡고 있는 동안 reset·비활성화는 기다린다.)
     const row = await lockTeacherRow(tx, teacher.id);
     if (!row || row.disabledAt || !row.mustChangePassword || row.passwordHash !== teacher.passwordHash) return null;
+    // 가드를 통과한 뒤 reset이 커밋됐다면 해시는 reset의 값을 읽은 것이라 위 비교를 통과한다. 그 세션은 reset이 폐기했으므로 여기서 걸러진다.
+    const alive = await tx.session.count({ where: { id: input.sessionId, teacherId: teacher.id, revokedAt: null, expiresAt: { gt: at } } });
+    if (alive !== 1) return null;
     await tx.teacher.update({
       where: { id: teacher.id },
       data: { passwordHash: newHash, mustChangePassword: false, tempPasswordExpiresAt: null, passwordChangedAt: at },

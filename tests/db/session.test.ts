@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { db } from "@/lib/db";
 import {
+  PASSWORD_CHANGE_SESSION_SECONDS,
   STUDENT_SESSION_SECONDS,
   TEACHER_SESSION_SECONDS,
   createSession,
@@ -31,13 +32,15 @@ describe("세션 생성", () => {
     expect(Number(raw[0].n)).toBe(0);
   });
 
-  it("학생 12시간, 교사 8시간 (교사 세션은 교체 전 교사도 같다: 그 상태는 세션이 아니라 교사 행이 정한다)", async () => {
+  it("학생 12시간, 교사 8시간, 임시 비밀번호로 로그인만 한 교사 10분", async () => {
     const at = new Date("2094-04-01T00:00:00Z");
     const s = await createSession({ studentId: w.studentA1.id }, at);
     const t = await createSession({ teacherId: w.teacherA.id }, at);
     expect(s.expiresAt.getTime() - at.getTime()).toBe(STUDENT_SESSION_SECONDS * 1000);
     expect(t.expiresAt.getTime() - at.getTime()).toBe(TEACHER_SESSION_SECONDS * 1000);
     expect([s.maxAgeSeconds, t.maxAgeSeconds]).toEqual([43200, 28800]);
+    const p = await createSession({ teacherId: w.teacherA.id, passwordChange: true }, at);
+    expect([p.expiresAt.getTime() - at.getTime(), p.maxAgeSeconds]).toEqual([PASSWORD_CHANGE_SESSION_SECONDS * 1000, 600]);
   });
 
   it("서로 다른 세션은 서로 다른 토큰을 가진다", async () => {

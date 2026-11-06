@@ -252,7 +252,8 @@ export async function loginTeacher(input: TeacherLoginInput): Promise<TeacherLog
     const row = await lockTeacherRow(tx, teacher.id);
     if (!row || row.disabledAt || row.passwordHash !== teacher.passwordHash || row.mustChangePassword !== teacher.mustChangePassword) return null;
     if (input.previousSessionToken) await revokeSession(input.previousSessionToken, at, tx);
-    const session = await createSession({ teacherId: teacher.id }, at, tx);
+    // 임시 비밀번호로 들어온 세션만 10분이다(ADR 0021): 교체 라우트는 현재 비밀번호를 받지 않는다.
+    const session = await createSession({ teacherId: teacher.id, passwordChange: teacher.mustChangePassword }, at, tx);
     await record({ actorType: "teacher", actorId: teacher.id, action: "teacher.login", meta: { ua: input.deviceSummary } }, tx);
     if (teacher.mustChangePassword) return { next: "password" as const, session, deviceAction: { kind: "none" } as DeviceCookieAction };
     // 신뢰 표시는 정식 세션과 함께 정해 같은 트랜잭션에서 발급 수를 센다.

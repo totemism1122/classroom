@@ -127,6 +127,20 @@ describe("로그인 (POST /api/auth/teacher)", () => {
     expect((await me(undefined)).status).toBe(401);
   });
 
+  it("교체 전 로그인(next: password)만 10분 세션이다: 쿠키 Max-Age와 expiresAt이 같고, 10분이 지나면 교체는 401이다", async () => {
+    const res = await login(EMAILS.fresh, TEMP);
+    const pending = sessionOf(res)!;
+    expect(setCookie(res, "__Host-classroom_session")!.split("; ")).toContain("Max-Age=600");
+    const row = await db.session.findFirstOrThrow({ where: { teacherId: freshId } });
+    expect(row.expiresAt.getTime() - row.lastSeenAt.getTime()).toBe(10 * 60_000);
+    // 이미 비밀번호를 정한 교사의 로그인은 그대로 8시간이다
+    expect(setCookie(await login(EMAILS.ready, PASSWORD), "__Host-classroom_session")!.split("; ")).toContain("Max-Age=28800");
+    timeTravel(11 * 60_000);
+    const late = await change(pending, NEW_PASSWORD);
+    expect(late.status).toBe(401);
+    expect(await db.teacher.findUniqueOrThrow({ where: { id: freshId } })).toMatchObject({ mustChangePassword: true, passwordHash: tempHash });
+  });
+
   it("이메일은 앞뒤 공백과 대소문자를 무시한다", async () => {
     for (const email of ["TL-Ready@Example.TEST", "  tl-ready@example.test  "]) {
       const res = await login(email, PASSWORD);

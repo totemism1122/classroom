@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { createTestDb } from "../db/helpers";
 import { createTeacherAccount } from "./support/fixtures";
 import { pageFetch } from "./support/page-fetch";
 
@@ -154,6 +155,23 @@ test("초대된 교사: 임시 비밀번호 → 새 비밀번호 설정 → admi
   // 임시 비밀번호는 더 이상 통하지 않는다
   const reused = await pageFetch(page, "/api/auth/teacher", { method: "POST", body: { email: teacher.email, password: teacher.password } });
   expect(reused.status).toBe(401);
+});
+
+test("교체 화면에서 10분 세션이 끝났다면 401을 받아 로그인 단계로 돌아가고 안내가 나온다", async ({ page }) => {
+  const teacher = await createTeacherAccount("invited");
+  await submitCredentials(page, teacher.email, teacher.password);
+  await expect(page.getByRole("form", { name: "새 비밀번호 설정" })).toBeVisible();
+  const db = createTestDb(); // 10분이 지난 것과 같게 만료 시각을 과거로 돌린다
+  try {
+    await db.session.updateMany({ where: { teacherId: teacher.id }, data: { expiresAt: new Date(Date.now() - 1000) } });
+  } finally {
+    await db.$disconnect();
+  }
+  await page.getByLabel("새 비밀번호", { exact: true }).fill(NEW_PASSWORD);
+  await page.getByLabel("새 비밀번호 확인").fill(NEW_PASSWORD);
+  await page.getByRole("button", { name: "비밀번호 변경" }).click();
+  await expect(loginError(page)).toContainText("처음부터 다시");
+  await expect(page.getByLabel("이메일")).toBeVisible();
 });
 
 test("자바스크립트 없이(하이드레이션 전) Enter로 제출해도 주소에 이메일·비밀번호가 남지 않는다", async ({ browser, baseURL }) => {

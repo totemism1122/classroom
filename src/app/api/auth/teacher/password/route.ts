@@ -9,7 +9,7 @@ import { changeTemporaryPassword } from "@/modules/auth/teacher-password";
 
 // 임시 비밀번호 교체(ADR 0021): 교체 전 교사(must_change_password)만 들어온다. 성공하면 이 교사의 세션을 모두 폐기하고 새 정식 세션(8시간)을 준다.
 export const POST = apiRoute(async (req: Request) => {
-  const { teacherId } = await requirePasswordChange();
+  const { teacherId, sessionId } = await requirePasswordChange();
   const body = await readAuthJson(req);
   if (typeof body.newPassword !== "string") throw new HttpError(400, "새 비밀번호를 입력해 주세요.", "invalid_request");
   if (body.trustDevice !== undefined && typeof body.trustDevice !== "boolean") {
@@ -18,6 +18,7 @@ export const POST = apiRoute(async (req: Request) => {
 
   const result = await changeTemporaryPassword({
     teacherId,
+    sessionId,
     newPassword: body.newPassword,
     deviceCookie: parseCookieHeader(req.headers.get("cookie")).get(TEACHER_DEVICE_COOKIE)?.value,
     trustDevice: body.trustDevice === true,

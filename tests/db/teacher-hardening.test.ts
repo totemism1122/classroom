@@ -6,6 +6,7 @@ import { record } from "@/modules/audit";
 import { hashPassword, verifyPassword } from "@/modules/auth/password";
 import { limitKey } from "@/modules/auth/rate-limit";
 import { findActiveSession } from "@/modules/auth/session";
+import { changeTemporaryPassword } from "@/modules/auth/teacher-password";
 import { resetTeacher } from "@/modules/auth/teacher-accounts";
 import { EMAIL_RULE } from "@/modules/auth/teacher-login";
 import { TEST_SESSION_SECRET } from "../support/test-secrets";
@@ -76,6 +77,10 @@ async function call(handler: Handler, path: string, opts: RequestOptions = {}) {
 const login = (email: string, password: string) => call(loginRoute, "/api/auth/teacher", { body: { email, password } });
 const change = (session: string, newPassword: string) => call(passwordRoute, "/api/auth/teacher/password", { body: { newPassword }, session });
 const emailRow = (email: string) => db.loginAttempt.findUnique({ where: { key: limitKey("teacher:email", email) } });
+async function verifyPasswordReal(hash: string, password: string) {
+  const actual = await vi.importActual<typeof import("@/modules/auth/password")>("@/modules/auth/password");
+  return actual.verifyPassword(hash, password);
+}
 const delay = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 const tally = (statuses: number[]) => statuses.reduce<Record<number, number>>((acc, s) => ({ ...acc, [s]: (acc[s] ?? 0) + 1 }), {});
 
@@ -243,6 +248,21 @@ describe("비밀번호 교체는 검증한 상태가 그대로일 때만 확정�
     expect(await errorCode(res)).toBe("account_changed");
     expect(await db.teacher.findUniqueOrThrow({ where: { id: freshId } })).toMatchObject({ mustChangePassword: true, passwordHash: otherHash });
     expect(await findActiveSession(pending)).not.toBeNull(); // 아무것도 폐기하지 않았다(그 정리는 reset의 몫이다)
+  });
+
+  it("reset으로 폐기된 세션은 그 사이에 가드를 통과했더라도 교체하지 못한다 (stale, 해시는 reset의 것 그대로)", async () => {
+    const pending = await pendingSession();
+    const sessionId = (await findActiveSession(pending))!.id;
+    // 가드는 통과했지만 교체 함수가 교사 행을 읽기 전에 reset이 커밋된 상황을 그대로 만든다: reset 뒤에 그 세션 id로 직접 부른다.
+    const issued = await resetTeacher(adminId, freshId, new Date());
+    const afterReset = await db.teacher.findUniqueOrThrow({ where: { id: freshId } });
+    expect(await findActiveSession(pending)).toBeNull();
+    const result = await changeTemporaryPassword({ teacherId: freshId, sessionId, newPassword: NEW_PASSWORD, deviceCookie: undefined, trustDevice: false, at: new Date() });
+    expect(result.kind).toBe("stale");
+    expect(await db.teacher.findUniqueOrThrow({ where: { id: freshId } })).toEqual(afterReset);
+    expect(afterReset.mustChangePassword).toBe(true);
+    expect(await verifyPasswordReal(afterReset.passwordHash, issued.tempPassword)).toBe(true);
+    expect(await db.session.count({ where: { teacherId: freshId, revokedAt: null } })).toBe(0);
   });
 
   it("커밋 도중 실패하면 비밀번호·세션이 모두 그대로다 (원자성)", async () => {
