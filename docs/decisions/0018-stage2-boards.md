@@ -80,7 +80,7 @@ ARCHITECTURE 1절의 "외부 호출은 Claude API뿐"을 "Claude API(서버 전�
 웹에서 캡처를 막을 수는 없다. 목표는 "대량 유출을 번거롭게 하고 유출 시 출처를 식별"이다. 계층별 수단과 한계:
 - 복사 차단: 문항 영역에 `user-select: none`·`-webkit-touch-callout: none`, `contextmenu`·`copy`·`cut`·`dragstart` 차단, `@media print`로 빈 페이지, Ctrl+P·S 차단. 한계: 개발자 도구로 해제할 수 있다.
 - 렌더링: 문항은 한 번에 1문항만 DOM에 둔다. 그림은 `<img>`가 아니라 `<canvas>`에 그린다(이미지를 `fetch`로 받아 그린 뒤 객체 URL을 해제; 길게 눌러 저장·우클릭 저장 방지). 한계: 스크린샷은 못 막는다. 수식 텍스트는 KaTeX DOM이므로 복사는 위 차단에만 기댄다.
-- 노출 제한: `visibilitychange`·`blur`로 탭 이탈·창 비활성 때 내용을 흐리게 한다. 한계: 1문항씩은 찍힌다. (이슈 #85) 숨겨지는 순간(`visibilitychange`·`pagehide`)은 `flushSync`로 바로 그리고, 돌아와도(`visibilitychange`·`pageshow`·`focus`) 약 1초(`HOLD_AFTER_RETURN_MS`) 흐림을 유지한 뒤 푼다(유지 중 다시 숨겨지면 취소). 돌아온 순간 곧바로 풀면 사용자가 흐림을 볼 수 없었기 때문이다. 앱 전환 미리보기·화면 분할이 흐려진다는 보장은 없다.
+- 노출 제한: `visibilitychange`·`blur`로 탭 이탈·창 비활성 때 내용을 흐리게 한다. 한계: 1문항씩은 찍힌다. (이슈 #85) 숨겨지는 순간(`visibilitychange`·`pagehide`)은 `flushSync`로 DOM에 바로 반영하고, 돌아와도(`visibilitychange`·`pageshow`·`focus`) 약 1초(`HOLD_AFTER_RETURN_MS`) 흐림을 유지한 뒤 푼다(유지 중 다시 숨겨지면 취소). 돌아온 순간 곧바로 풀면 코드상 사용자가 흐림을 볼 수 없었기 때문이다. 돌아왔는데 문서에 초점이 있으면 `focus`가 오지 않아도 `blur` 상태를 푼다(흐림이 영영 안 풀리는 경우를 막는다). 앱 전환 미리보기·화면 분할이 흐려진다는 보장은 없다.
 - 워터마크(가장 실효적): 문항 위에 반투명 대각선 반복 문구를 겹친다. 문구는 **`번호 이름 MM-DD HH:mm`**(이름이 없으면 번호만, 예 `07 홍길동 10-21 10:52`), 불투명도 **10%**, `pointer-events: none`. 시각은 서버 응답 시각(Asia/Seoul)이다. 지워지면 `MutationObserver`가 되살린다. 한계: 편집으로 지울 수 있으나 번거롭다.
 - 로그: `problem_views`에 열람 시각·체류 시간을 남긴다(1절). 이상 패턴 알림은 4단계. 한계: 사후 확인이다.
 - 아이패드: `-webkit-user-select: none`. 화면 기록은 막을 수 없다(DRM 영상에만 해당).

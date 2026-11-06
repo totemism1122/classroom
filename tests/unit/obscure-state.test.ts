@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { HOLD_AFTER_RETURN_MS, INITIAL_OBSCURE_STATE, isObscured, obscureReducer, type ObscureEvent, type ObscureState } from "@/components/protect/obscure-state";
+import { HOLD_AFTER_RETURN_MS, INITIAL_OBSCURE_STATE, isObscured, obscureReducer, visibilityEvents, type ObscureEvent, type ObscureState } from "@/components/protect/obscure-state";
 
 // 흐림 판정(이슈 #85): 숨김·비활성이면 흐리고, 돌아와도 잠시 유지한 뒤 푼다. 브라우저 없이 순수 함수로 확인한다.
 const run = (events: ObscureEvent[], from: ObscureState = INITIAL_OBSCURE_STATE) => events.reduce(obscureReducer, from);
@@ -45,6 +45,17 @@ describe("obscureReducer", () => {
       expect(isObscured(again)).toBe(true);
       expect(obscureReducer(again, back).holding).toBe(true);
     }
+  });
+
+  it("보이게 돌아왔을 때 문서에 초점이 있으면 focus도 보내, focus가 오지 않아도 blur가 남지 않는다", () => {
+    expect(visibilityEvents(false, true)).toEqual(["hide"]);
+    expect(visibilityEvents(true, false)).toEqual(["show"]);
+    expect(visibilityEvents(true, true)).toEqual(["show", "focus"]);
+    const afterReturn = run(["blur", "hide", ...visibilityEvents(true, true)]);
+    expect(afterReturn.blurred).toBe(false);
+    expect(isObscured(obscureReducer(afterReturn, "holdEnd"))).toBe(false);
+    // 초점이 없으면(진짜 비활성) 계속 흐리다
+    expect(isObscured(obscureReducer(run(["blur", "hide", ...visibilityEvents(true, false)]), "holdEnd"))).toBe(true);
   });
 
   it("유지 중 오는 그 밖의 이벤트(이미 보임 등)는 유지를 풀지 않고, 늦게 온 holdEnd는 아무것도 바꾸지 않는다", () => {

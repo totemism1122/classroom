@@ -10,6 +10,15 @@ export type ObscureEvent = "hide" | "show" | "blur" | "focus" | "holdEnd";
 
 export const INITIAL_OBSCURE_STATE: ObscureState = { hidden: false, blurred: false, holding: false };
 
+/**
+ * 문서 가시성이 바뀌었을 때 보낼 이벤트. 보이게 돌아왔는데 문서에 초점이 있으면 focus도 함께 보낸다:
+ * 주소창 blur 뒤 bfcache 복원이나 iOS가 복귀 때 focus를 생략하는 경우에 blurred가 남아 흐림이 영영 안 풀리는 것을 막는다.
+ */
+export function visibilityEvents(visible: boolean, hasFocus: boolean): ObscureEvent[] {
+  if (!visible) return ["hide"];
+  return hasFocus ? ["show", "focus"] : ["show"];
+}
+
 export function isObscured(state: ObscureState): boolean {
   return state.hidden || state.blurred || state.holding;
 }
