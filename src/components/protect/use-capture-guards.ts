@@ -1,6 +1,8 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useReducer } from "react";
+import { flushSync } from "react-dom";
+import { HOLD_AFTER_RETURN_MS, INITIAL_OBSCURE_STATE, isObscured, obscureReducer, type ObscureEvent } from "./obscure-state";
 
 // 복사·저장·인쇄를 번거롭게 하고(ADR 0018 6절·이력 #54), 탭을 떠나거나 창이 비활성이면 내용을 가린다.
 // 문항 화면이 떠 있는 동안만 document에 건다. 선택이 없으면 복사 이벤트는 문항 요소가 아니라 초점 요소·body에서 일어나므로 문항 영역이 아니라 document에 거는 것이다.
@@ -28,30 +30,47 @@ function blockShortcut(event: KeyboardEvent) {
 
 /**
  * 막기 이벤트를 걸고, 문서가 숨겨졌거나 창이 비활성인지(= 흐려야 하는지)를 돌려준다.
- * 보이게 돌아오고 창이 다시 활성이 되면 풀린다.
+ * 숨겨지는 순간(visibilitychange·pagehide)은 flushSync로 바로 그려서, 백그라운드로 가며 스크립트가 멈추기 전에 반영한다.
+ * 돌아와도(보임·pageshow·focus) HOLD_AFTER_RETURN_MS 동안은 흐림을 유지한 뒤 푼다(obscure-state.ts). 처음 열 때는 흐리지 않는다(이미 숨겨진 채 열린 경우 제외).
  */
 export function useCaptureGuards(): { obscured: boolean } {
-  const [hidden, setHidden] = useState(false);
-  const [blurred, setBlurred] = useState(false);
+  const [state, dispatch] = useReducer(obscureReducer, INITIAL_OBSCURE_STATE);
 
   useEffect(() => {
     for (const name of CANCELED_EVENTS) document.addEventListener(name, cancel);
     document.addEventListener("keydown", blockShortcut);
-    const onVisibility = () => setHidden(document.visibilityState === "hidden");
-    const onBlur = () => setBlurred(true);
-    const onFocus = () => setBlurred(false);
+    const visibilityEvent = (): ObscureEvent => (document.visibilityState === "hidden" ? "hide" : "show");
+    // 이벤트 처리기에서는 동기로 반영한다. 첫 확인(이미 숨겨진 채 열린 경우)은 effect 안이라 flushSync 없이 보낸다.
+    const now = (event: ObscureEvent) => flushSync(() => dispatch(event));
+    const onVisibility = () => now(visibilityEvent());
+    const onPageHide = () => now("hide");
+    const onPageShow = () => now(visibilityEvent());
+    const onBlur = () => now("blur");
+    const onFocus = () => now("focus");
     document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("pagehide", onPageHide);
+    window.addEventListener("pageshow", onPageShow);
     window.addEventListener("blur", onBlur);
     window.addEventListener("focus", onFocus);
-    onVisibility(); // 이미 숨겨진 채로 열린 경우
+    dispatch(visibilityEvent());
     return () => {
       for (const name of CANCELED_EVENTS) document.removeEventListener(name, cancel);
       document.removeEventListener("keydown", blockShortcut);
       document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("pagehide", onPageHide);
+      window.removeEventListener("pageshow", onPageShow);
       window.removeEventListener("blur", onBlur);
       window.removeEventListener("focus", onFocus);
     };
   }, []);
 
-  return { obscured: hidden || blurred };
+  // 유지 중에만 타이머를 둔다. 다시 가려지거나 언마운트되면 cleanup이 취소한다.
+  const holding = state.holding;
+  useEffect(() => {
+    if (!holding) return;
+    const timer = setTimeout(() => dispatch("holdEnd"), HOLD_AFTER_RETURN_MS);
+    return () => clearTimeout(timer);
+  }, [holding]);
+
+  return { obscured: isObscured(state) };
 }

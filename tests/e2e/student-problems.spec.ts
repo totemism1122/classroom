@@ -251,26 +251,51 @@ test("복사·잘라내기·메뉴·끌기·선택·Ctrl+C·P·S를 막고, 탭�
   expect(css.select).toBe("none");
   if (css.callout !== "") expect(css.callout).toBe("none"); // WebKit만 이 속성을 안다
 
-  // visibilitychange로 문서가 숨겨지면 흐려지고, 다시 보이면 풀린다.
+  // 숨겨지거나 비활성이 되면 그 자리에서 곧바로 흐려지고(이벤트를 보낸 같은 틱에 DOM이 바뀐다: 백그라운드로 가며 스크립트가 멈추기 전에 그려야 한다),
+  // 돌아와도 잠시(복귀 유지 시간) 흐림이 남았다가 풀린다(이슈 #85: 돌아온 순간 곧바로 풀리면 사용자는 흐림을 보지 못한다).
+  // 고정 sleep 대신, 이벤트 직후 같은 틱의 값을 읽고(경쟁 없음) 풀림은 충분한 timeout의 단언으로 기다린다.
   await expect(surface).toHaveAttribute("data-obscured", "false");
   await expect(content).not.toHaveCSS("filter", /blur/);
+  const windowEvent = (type: "pagehide" | "pageshow" | "blur" | "focus") =>
+    page.evaluate((name) => {
+      window.dispatchEvent(new Event(name));
+      return document.querySelector('[data-testid="problem-surface"]')?.getAttribute("data-obscured");
+    }, type);
   const setVisibility = (state: "hidden" | "visible") =>
     page.evaluate((value) => {
       Object.defineProperty(document, "visibilityState", { configurable: true, get: () => value });
       document.dispatchEvent(new Event("visibilitychange"));
+      return document.querySelector('[data-testid="problem-surface"]')?.getAttribute("data-obscured");
     }, state);
-  await setVisibility("hidden");
-  await expect(surface).toHaveAttribute("data-obscured", "true");
-  await expect(content).toHaveCSS("filter", /blur/);
-  await setVisibility("visible");
-  await expect(surface).toHaveAttribute("data-obscured", "false");
-  await expect(content).not.toHaveCSS("filter", /blur/);
+  const HOLD_RELEASE = { timeout: 5_000 };
+  const expectReleased = async () => {
+    await expect(surface).toHaveAttribute("data-obscured", "false", HOLD_RELEASE);
+    await expect(content).not.toHaveCSS("filter", /blur/);
+  };
 
-  // 창이 비활성(blur)이어도 흐려지고, 다시 활성(focus)이 되면 풀린다.
-  await page.evaluate(() => window.dispatchEvent(new Event("blur")));
-  await expect(surface).toHaveAttribute("data-obscured", "true");
-  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
-  await expect(surface).toHaveAttribute("data-obscured", "false");
+  // visibilitychange: 숨김 → 즉시 흐림, 복귀 직후에도 흐림, 유지 시간 뒤 풀림
+  expect(await setVisibility("hidden")).toBe("true");
+  await expect(content).toHaveCSS("filter", /blur/);
+  expect(await setVisibility("visible")).toBe("true");
+  await expect(content).toHaveCSS("filter", /blur/);
+  await expectReleased();
+
+  // 유지 중 다시 숨겨지면 계속 흐리고, 다시 돌아오면 그때부터 다시 유지한 뒤 풀린다.
+  expect(await setVisibility("hidden")).toBe("true");
+  expect(await setVisibility("visible")).toBe("true");
+  expect(await setVisibility("hidden")).toBe("true");
+  expect(await setVisibility("visible")).toBe("true");
+  await expectReleased();
+
+  // pagehide(iOS가 visibilitychange를 놓치는 경우)도 숨김, pageshow는 복귀로 본다.
+  expect(await windowEvent("pagehide")).toBe("true");
+  expect(await windowEvent("pageshow")).toBe("true");
+  await expectReleased();
+
+  // 창이 비활성(blur)이어도 흐려지고, 다시 활성(focus)이 되어도 유지 시간 동안은 흐리다.
+  expect(await windowEvent("blur")).toBe("true");
+  expect(await windowEvent("focus")).toBe("true");
+  await expectReleased();
 
   // 인쇄 미디어: 문항 면과 화면 전체가 숨는다(빈 페이지).
   await expect(surface).toBeVisible();
