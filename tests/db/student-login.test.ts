@@ -105,7 +105,7 @@ describe("정상 로그인", () => {
     );
 
     const row = await findActiveSession(sessionOf(res)!);
-    expect(row).toMatchObject({ studentId: w.studentA1.id, mfaPending: false });
+    expect(row).toMatchObject({ studentId: w.studentA1.id });
   });
 
   it("소문자·공백·하이픈이 섞인 입력도 성공한다", async () => {

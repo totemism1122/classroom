@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { formatWait, setupFailureMessage, studentLoginFailureMessage, teacherPasswordFailureMessage, totpFailureMessage } from "@/lib/auth-messages";
+import { formatWait, passwordChangeFailureMessage, studentLoginFailureMessage, teacherPasswordFailureMessage } from "@/lib/auth-messages";
 
 const fail = (status: number, code: string | null = null, retryAfter: number | null = null, message: string | null = null) => ({ status, code, retryAfter, message });
 
@@ -39,16 +39,12 @@ describe("교사 로그인 문구", () => {
     expect(teacherPasswordFailureMessage(fail(401, "invalid_credentials"))).toBe("이메일 또는 비밀번호를 확인해 주세요.");
     expect(teacherPasswordFailureMessage(fail(429, "too_many_attempts", 120))).toContain("2분 뒤에");
   });
-  it("TOTP 단계: 코드 불일치와 로그인 시간 만료를 구분한다", () => {
-    expect(totpFailureMessage(fail(401, "invalid_totp"))).toBe("인증 코드를 다시 확인해 주세요.");
-    expect(totpFailureMessage(fail(401, "unauthorized"))).toContain("처음부터 다시");
-    expect(totpFailureMessage(fail(429, "too_many_attempts", 30))).toContain("30초 뒤에");
-  });
-  it("설정 단계: 정책 위반은 서버 메시지를 그대로, 등록 정보 변경은 다시 시작 안내", () => {
-    expect(setupFailureMessage(fail(400, "invalid_password", null, "비밀번호는 12자 이상이어야 합니다."))).toBe("비밀번호는 12자 이상이어야 합니다.");
-    expect(setupFailureMessage(fail(401, "invalid_totp"))).toBe("인증 코드를 다시 확인해 주세요.");
-    expect(setupFailureMessage(fail(401, "invalid_credentials", null, "임시 비밀번호가 만료되었습니다."))).toContain("만료");
-    expect(setupFailureMessage(fail(409, "setup_changed"))).toContain("다시");
-    expect(setupFailureMessage(fail(401, "unauthorized"))).toContain("처음부터 다시");
+  it("비밀번호 교체 단계: 정책 위반은 서버 메시지를 그대로, 계정 정보 변경·세션 종료는 처음부터 다시 안내", () => {
+    expect(passwordChangeFailureMessage(fail(400, "invalid_password", null, "비밀번호는 12자 이상이어야 합니다."))).toBe("비밀번호는 12자 이상이어야 합니다.");
+    expect(passwordChangeFailureMessage(fail(401, "invalid_credentials", null, "임시 비밀번호가 만료되었습니다."))).toContain("만료");
+    expect(passwordChangeFailureMessage(fail(409, "account_changed"))).toContain("다시 로그인");
+    expect(passwordChangeFailureMessage(fail(401, "unauthorized"))).toContain("처음부터 다시");
+    expect(passwordChangeFailureMessage(fail(403, "forbidden"))).toContain("처음부터 다시");
+    expect(passwordChangeFailureMessage(fail(0, "network"))).toContain("네트워크");
   });
 });

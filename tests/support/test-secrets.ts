@@ -2,4 +2,3 @@
 export const TEST_SESSION_SECRET = "test-session-secret-0123456789abcdef-xyz";
 export const TEST_CODE_PEPPER = "test-code-pepper-0123456789abcdef-uvw";
 // AES-256-GCM 키(32바이트, base64). 시험 전용이다.
-export const TEST_TOTP_ENC_KEY = Buffer.from("test-totp-enc-key-0123456789abcd").toString("base64");

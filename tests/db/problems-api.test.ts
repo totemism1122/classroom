@@ -23,7 +23,7 @@ import { pathForKey } from "@/modules/files/storage";
 import { getProblem, listProblemSummaries, previewProblem } from "@/modules/problems/problems";
 import { MARKDOWN_LIMITS } from "@/modules/problems/render";
 import { errorCode, json, routeCaller } from "./support/auth-http";
-import { makeWorld, type World } from "./support/builders";
+import { makeWorld, whilePasswordChangePending, type World } from "./support/builders";
 import { expectOtherTeacherForbidden } from "./support/isolation";
 import { resetDb, resetRuntime } from "./support/reset";
 
@@ -67,8 +67,8 @@ beforeEach(async () => {
   await resetRuntime();
   rmSync(filesDir, { recursive: true, force: true });
   mkdirSync(filesDir, { recursive: true });
-  sA = (await createSession({ teacherId: world.teacherA.id, mfaPending: false })).token;
-  sB = (await createSession({ teacherId: world.teacherB.id, mfaPending: false })).token;
+  sA = (await createSession({ teacherId: world.teacherA.id })).token;
+  sB = (await createSession({ teacherId: world.teacherB.id })).token;
   stA = (await createSession({ studentId: world.studentA1.id })).token;
   stB = (await createSession({ studentId: world.studentB1.id })).token;
 });
@@ -787,11 +787,12 @@ describe("문항 미리보기: 저장 없이 서버 렌더러로 (#52)", () => {
     expect((await previewProblem(world.teacherA.id, courseA, md)).bodyHtml).toContain("katex");
   });
 
-  it("권한: 무세션 401, 학생·TOTP 전 단계 세션 403, 남의 강좌 403, 다른 사이트의 요청 403", async () => {
-    const pending = (await createSession({ teacherId: world.teacherA.id, mfaPending: true })).token;
+  it("권한: 무세션 401, 학생·임시 비밀번호 교체 전 교사 403, 남의 강좌 403, 다른 사이트의 요청 403", async () => {
     expect((await preview(undefined, courseA, { bodyMd: "x" })).status).toBe(401);
     expect((await preview(stA, courseA, { bodyMd: "x" })).status).toBe(403);
-    expect((await preview(pending, courseA, { bodyMd: "x" })).status).toBe(403);
+    await whilePasswordChangePending(world.teacherA.id, async () => {
+      expect((await preview(sA, courseA, { bodyMd: "x" })).status).toBe(403);
+    });
     expect((await preview(sB, courseA, { bodyMd: "x" })).status).toBe(403);
     const cross = await call(previewPost, "POST", `${adminA}/problems/preview`, { as: sA, params: { courseId: courseA }, origin: "https://evil.example", body: { bodyMd: "x" } });
     expect(cross.status).toBe(403);
@@ -871,18 +872,19 @@ describe("교사 간 격리: 교사 B는 교사 A의 소단원·문항을 읽지
     expect(await db.problem.count({ where: { id: pB.id } })).toBe(1);
   });
 
-  it("무세션 401, 학생 세션 403, TOTP 전 단계 세션 403 - admin 문항 라우트 전체", async () => {
+  it("무세션 401, 학생 세션 403, 임시 비밀번호 교체 전 교사 403 - admin 문항 라우트 전체", async () => {
     const unit = await makeUnit();
     const p = await makeProblem(unit.id);
-    const pending = (await createSession({ teacherId: world.teacherA.id, mfaPending: true })).token;
-    for (const [as, status] of [[undefined, 401], [stA, 403], [pending, 403]] as const) {
-      expect((await postUnit(as, courseA, { chapter: "c", section: "1", title: "t" })).status).toBe(status);
-      expect((await patchUnit(as, courseA, unit.id, { title: "x" })).status).toBe(status);
-      expect((await listAdminProblems(as, courseA, unit.id)).status).toBe(status);
-      expect((await postProblem(as, courseA, unit.id, { difficulty: "low", bodyMd: "x" })).status).toBe(status);
-      expect((await patchProblem(as, courseA, unit.id, p.id, { published: true })).status).toBe(status);
-      expect((await deleteProblem(as, courseA, unit.id, p.id)).status).toBe(status);
-    }
+    await whilePasswordChangePending(world.teacherA.id, async () => {
+      for (const [as, status] of [[undefined, 401], [stA, 403], [sA, 403]] as const) {
+        expect((await postUnit(as, courseA, { chapter: "c", section: "1", title: "t" })).status).toBe(status);
+        expect((await patchUnit(as, courseA, unit.id, { title: "x" })).status).toBe(status);
+        expect((await listAdminProblems(as, courseA, unit.id)).status).toBe(status);
+        expect((await postProblem(as, courseA, unit.id, { difficulty: "low", bodyMd: "x" })).status).toBe(status);
+        expect((await patchProblem(as, courseA, unit.id, p.id, { published: true })).status).toBe(status);
+        expect((await deleteProblem(as, courseA, unit.id, p.id)).status).toBe(status);
+      }
+    });
     expect(await db.problem.count()).toBe(1);
   });
 

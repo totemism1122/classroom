@@ -34,7 +34,7 @@ export type AuditEvent = {
 
 const SECRET_WORDS = new Set([
   "token", "password", "passwords", "passwd", "passphrase", "secret", "secrets", "pepper", "validator", "selector",
-  "totp", "otp", "cookie", "cookies", "authorization", "hash", "hashes",
+  "otp", "cookie", "cookies", "authorization", "hash", "hashes",
   "key", "apikey", "credential", "credentials", "pin", "pwd", "codes",
 ]);
 // code 바로 뒤에 이 단어가 오면 코드 값 자체를 담는 키로 본다: codeValue, codePlain

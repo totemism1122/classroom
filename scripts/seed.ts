@@ -131,6 +131,7 @@ async function main() {
     await tx.schoolYear.deleteMany({ where: { year: SEED_YEAR, courses: { none: {} } } });
 
     const teachers = new Map<string, string>();
+    // 시드 교사는 must_change_password=false로 만든다: 비밀번호 교체 없이 이메일·비밀번호로 바로 들어간다(실기기 장치의 비밀번호가 실행마다 새로 만들어진다, ADR 0021).
     for (const { email, role } of SEED_TEACHERS) {
       const teacher = await tx.teacher.upsert({
         where: { email },
@@ -138,9 +139,7 @@ async function main() {
         update: {
           passwordHash,
           role,
-          totpSecretEnc: null,
-          totpEnabledAt: null,
-          totpPendingSecretEnc: null,
+          passwordChangedAt: new Date(),
           mustChangePassword: false,
           tempPasswordExpiresAt: null,
           disabledAt: null,

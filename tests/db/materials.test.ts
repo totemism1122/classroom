@@ -21,7 +21,7 @@ import { MAX_FILES_PER_MATERIAL } from "@/modules/materials/limits";
 import { MARKDOWN_LIMITS } from "@/modules/problems/render";
 import type { FileView, MaterialDetail, MaterialSummary, StudentMaterialDetail, StudentMaterialSummary } from "@/modules/materials/service";
 import { errorCode, json, routeCaller } from "./support/auth-http";
-import { makeCourse, makeSchoolYear, makeWorld, type World } from "./support/builders";
+import { makeCourse, makeSchoolYear, makeWorld, whilePasswordChangePending, type World } from "./support/builders";
 import { dbSnapshot, expectOtherTeacherForbidden } from "./support/isolation";
 import { TEST_SESSION_SECRET } from "../support/test-secrets";
 import { resetDb, resetRuntime } from "./support/reset";
@@ -79,8 +79,8 @@ beforeEach(async () => {
   headFetch.mockReset();
   headFetch.mockImplementation(async () => new Response(null, { status: 200 }));
   vi.stubGlobal("fetch", headFetch);
-  sA = (await createSession({ teacherId: world.teacherA.id, mfaPending: false })).token;
-  sB = (await createSession({ teacherId: world.teacherB.id, mfaPending: false })).token;
+  sA = (await createSession({ teacherId: world.teacherA.id })).token;
+  sB = (await createSession({ teacherId: world.teacherB.id })).token;
   stA = (await createSession({ studentId: world.studentA1.id })).token;
   stB = (await createSession({ studentId: world.studentB1.id })).token;
 });
@@ -342,17 +342,20 @@ describe("권한", () => {
     expect(await db.materialFile.count()).toBe(0);
   });
 
-  it("무세션 401, 학생 세션 403, TOTP 전 단계 세션 403", async () => {
+  it("무세션 401, 학생 세션 403, 임시 비밀번호 교체 전 교사 403", async () => {
     const m = await seedMaterial(world.courseA.id);
-    const pending = (await createSession({ teacherId: world.teacherA.id, mfaPending: true })).token;
-    for (const as of [undefined, stA, pending]) {
-      const status = as === undefined ? 401 : 403;
-      expect((await listReq(as, world.courseA.id)).status).toBe(status);
-      expect((await createReq(as, world.courseA.id, { title: "x" })).status).toBe(status);
-      expect((await patchReq(as, world.courseA.id, m.id, { title: "x" })).status).toBe(status);
-      expect((await deleteReq(as, world.courseA.id, m.id)).status).toBe(status);
-      expect((await attachReq(as, world.courseA.id, m.id, { url: YT_URL })).status).toBe(status);
-    }
+    const denied = async () => {
+      for (const as of [undefined, stA, sA]) {
+        const status = as === undefined ? 401 : 403;
+        expect((await listReq(as, world.courseA.id)).status).toBe(status);
+        expect((await createReq(as, world.courseA.id, { title: "x" })).status).toBe(status);
+        expect((await patchReq(as, world.courseA.id, m.id, { title: "x" })).status).toBe(status);
+        expect((await deleteReq(as, world.courseA.id, m.id)).status).toBe(status);
+        expect((await attachReq(as, world.courseA.id, m.id, { url: YT_URL })).status).toBe(status);
+      }
+    };
+    // 무세션·학생은 그대로, sA는 교체 전 상태인 동안만 403이다(소유 교사인데도)
+    await whilePasswordChangePending(world.teacherA.id, denied);
     expect(await db.material.count()).toBe(1);
   });
 

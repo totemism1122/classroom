@@ -1,15 +1,12 @@
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { PrismaClient } from "@/generated/prisma/client";
 import { verifyPassword } from "@/modules/auth/password";
 import { createSession, findActiveSession } from "@/modules/auth/session";
-import { verifyTotpCode } from "@/modules/auth/totp";
-import { decryptSecret } from "@/modules/auth/totp-secret";
-import { TEST_SESSION_SECRET, TEST_TOTP_ENC_KEY } from "../support/test-secrets";
+import { TEST_SESSION_SECRET } from "../support/test-secrets";
 import { createTestDb } from "./helpers";
 import { resetDb } from "./support/reset";
-import { codeFor, secretFromUri } from "./support/totp";
 
 const root = join(import.meta.dirname, "..", "..");
 const EMAIL = "ct-owner@example.test";
@@ -20,19 +17,17 @@ function run(args: string[], env: Record<string, string | undefined> = {}) {
   return spawnSync(process.execPath, ["--import", "tsx", "scripts/create-teacher.ts", ...args], {
     cwd: root,
     encoding: "utf8",
-    env: { ...process.env, SESSION_SECRET: TEST_SESSION_SECRET, TOTP_ENC_KEY: TEST_TOTP_ENC_KEY, TEACHER_PASSWORD: PASSWORD, ...env },
+    env: { ...process.env, SESSION_SECRET: TEST_SESSION_SECRET, TEACHER_PASSWORD: PASSWORD, ...env },
   });
 }
 
 beforeAll(async () => {
-  vi.stubEnv("TOTP_ENC_KEY", TEST_TOTP_ENC_KEY);
   db = createTestDb();
   await resetDb(db); // 이 테스트의 전제는 owner 0명이다
   expect(await db.teacher.count({ where: { role: "owner" } })).toBe(0);
 });
 afterAll(async () => {
   await db.$disconnect();
-  vi.unstubAllEnvs();
 });
 
 describe("scripts/create-teacher.ts", () => {
@@ -45,40 +40,24 @@ describe("scripts/create-teacher.ts", () => {
     expect(await db.teacher.count({ where: { email: { startsWith: "ct-" } } })).toBe(0);
   });
 
-  it("TOTP_ENC_KEY가 없으면 DB를 건드리기 전에 멈춘다", async () => {
-    const result = run(["--email", EMAIL], { TOTP_ENC_KEY: "" });
-    expect(result.status).toBe(1);
-    expect(await db.teacher.count({ where: { email: EMAIL } })).toBe(0);
-  });
-
-  it("owner를 만들고 otpauth URI를 한 번 출력한다", async () => {
+  it("owner를 비밀번호 교체 없이 바로 쓸 수 있게 만들고, 비밀번호 평문은 출력하지도 저장하지도 않는다", async () => {
     const result = run(["--email", ` ${EMAIL.toUpperCase()} `]);
     expect(result.status, result.stderr).toBe(0);
-    const uris = result.stdout.match(/otpauth:\/\/\S+/g) ?? [];
-    expect(uris).toHaveLength(1);
     expect(result.stdout).not.toContain(PASSWORD);
 
     const row = await db.teacher.findUniqueOrThrow({ where: { email: EMAIL } });
-    expect(row).toMatchObject({ role: "owner", mustChangePassword: false, disabledAt: null, totpPendingSecretEnc: null });
-    expect(row.totpEnabledAt).not.toBeNull();
+    expect(row).toMatchObject({ role: "owner", mustChangePassword: false, tempPasswordExpiresAt: null, disabledAt: null });
     expect(row.passwordHash).toMatch(/^\$argon2id\$/);
     expect(await verifyPassword(row.passwordHash, PASSWORD)).toBe(true);
-
-    // 출력한 URI의 비밀이 DB의 암호문과 같고, 그 비밀의 코드가 통과한다. 평문은 DB에 없다.
-    const secret = secretFromUri(uris[0] as string);
-    expect(decryptSecret(row.totpSecretEnc!, row.id)).toBe(secret);
-    expect(JSON.stringify(row)).not.toContain(secret);
-    expect(verifyTotpCode(secret, codeFor(secret), new Date()).valid).toBe(true);
     const audit = await db.auditLog.findMany({ where: { action: "teacher.create_owner" } });
     expect(audit).toHaveLength(1);
-    expect(JSON.stringify(audit)).not.toContain(secret);
+    expect(JSON.stringify(audit)).not.toContain(PASSWORD);
   });
 
   it("이미 owner가 있으면 거부한다 (다른 이메일이어도)", async () => {
     const result = run(["--email", "ct-second@example.test"]);
     expect(result.status).toBe(1);
     expect(result.stderr).toContain("이미 owner");
-    expect(result.stdout).not.toContain("otpauth://");
     expect(await db.teacher.count({ where: { email: "ct-second@example.test" } })).toBe(0);
   });
 });
@@ -86,9 +65,10 @@ describe("scripts/create-teacher.ts", () => {
 describe("scripts/create-teacher.ts --recover (ADR 0014: owner 복구는 서버 셸에서만)", () => {
   const tempOf = (stdout: string) => /임시 비밀번호: (\S{16})\s*$/m.exec(stdout)?.[1];
 
-  it("새 임시 비밀번호를 한 번 출력하고 TOTP·세션을 폐기하며 must_change_password를 켠다", async () => {
+  it("새 임시 비밀번호를 한 번 출력하고 세션을 폐기하며 must_change_password를 켜고 비밀번호 변경 시각을 갱신한다", async () => {
     const owner = await db.teacher.findUniqueOrThrow({ where: { email: EMAIL } });
-    const { token } = await createSession({ teacherId: owner.id, mfaPending: false });
+    const { token } = await createSession({ teacherId: owner.id });
+    await new Promise((resolve) => setTimeout(resolve, 20)); // 비밀번호 변경 시각이 달라졌는지 보려고
     expect(await findActiveSession(token)).not.toBeNull();
 
     const result = run(["--recover", EMAIL.toUpperCase()]);
@@ -99,7 +79,8 @@ describe("scripts/create-teacher.ts --recover (ADR 0014: owner 복구는 서버 
     expect(result.stdout).not.toContain(PASSWORD);
 
     const row = await db.teacher.findUniqueOrThrow({ where: { id: owner.id } });
-    expect(row).toMatchObject({ role: "owner", mustChangePassword: true, totpSecretEnc: null, totpEnabledAt: null, totpPendingSecretEnc: null, disabledAt: null });
+    expect(row).toMatchObject({ role: "owner", mustChangePassword: true, disabledAt: null });
+    expect(row.passwordChangedAt.getTime()).toBeGreaterThan(owner.passwordChangedAt.getTime()); // 옛 신뢰 기기 표시가 모두 무효가 된다(ADR 0021)
     expect(row.tempPasswordExpiresAt!.getTime()).toBeGreaterThan(Date.now() + 6 * 24 * 3600_000);
     expect(await verifyPassword(row.passwordHash, temp as string)).toBe(true);
     expect(await verifyPassword(row.passwordHash, PASSWORD)).toBe(false);

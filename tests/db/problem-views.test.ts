@@ -46,7 +46,7 @@ afterAll(async () => {
 beforeEach(async () => {
   cookie.token = undefined;
   await resetRuntime();
-  teacherA = (await createSession({ teacherId: world.teacherA.id, mfaPending: false })).token;
+  teacherA = (await createSession({ teacherId: world.teacherA.id })).token;
   stA1 = (await createSession({ studentId: world.studentA1.id })).token;
   stA2 = (await createSession({ studentId: world.studentA2.id })).token;
   stB1 = (await createSession({ studentId: world.studentB1.id })).token;

@@ -4,7 +4,7 @@ import { GET as health } from "@/app/api/health/route";
 import { GET as me } from "@/app/api/me/route";
 import { db } from "@/lib/db";
 import { createSession } from "@/modules/auth/session";
-import { makeWorld, type World } from "./support/builders";
+import { makeWorld, whilePasswordChangePending, type World } from "./support/builders";
 import { resetDb } from "./support/reset";
 
 const cookie = vi.hoisted(() => ({ token: undefined as string | undefined }));
@@ -23,8 +23,7 @@ beforeEach(() => {
 });
 
 const asStudent = async (studentId: string) => (cookie.token = (await createSession({ studentId })).token);
-const asTeacher = async (teacherId: string, mfaPending = false) =>
-  (cookie.token = (await createSession({ teacherId, mfaPending })).token);
+const asTeacher = async (teacherId: string) => (cookie.token = (await createSession({ teacherId })).token);
 
 describe("GET /api/me (학생)", () => {
   it("본인의 번호·이름·강좌만 돌려주고 code_hash는 없다", async () => {
@@ -72,7 +71,7 @@ describe("GET /api/admin/me (교사)", () => {
       teacher: { email: w.teacherA.email, role: "owner" },
       courses: [{ id: w.courseA.id, year: 2094, subject: "수학", grade: 1, classNo: 1 }],
     });
-    expect(JSON.stringify(body)).not.toMatch(/password|totp/i);
+    expect(JSON.stringify(body)).not.toMatch(/password/i);
   });
 
   it("다른 교사의 강좌는 보이지 않는다", async () => {
@@ -81,12 +80,15 @@ describe("GET /api/admin/me (교사)", () => {
     expect(body.courses.map((c) => c.id)).toEqual([w.courseB.id]);
   });
 
-  it("무세션 401, 학생 세션 403, mfa_pending 교사 403", async () => {
+  it("무세션 401, 학생 세션 403, 임시 비밀번호 교체 전 교사 403", async () => {
     expect((await adminMe()).status).toBe(401);
     await asStudent(w.studentA1.id);
     expect((await adminMe()).status).toBe(403);
-    await asTeacher(w.teacherA.id, true);
-    expect((await adminMe()).status).toBe(403);
+    await asTeacher(w.teacherA.id);
+    await whilePasswordChangePending(w.teacherA.id, async () => {
+      expect((await adminMe()).status).toBe(403);
+    });
+    expect((await adminMe()).status).toBe(200);
   });
 });
 

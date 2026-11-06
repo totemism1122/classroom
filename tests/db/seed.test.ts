@@ -94,7 +94,7 @@ describe("시드", () => {
     firstStdout = result.stdout;
   });
 
-  it("교사 2명(owner teacher@example.test, teacher teacher2@example.test)이 Argon2id 해시로 만들어지고 TOTP는 비어 있다", async () => {
+  it("교사 2명(owner teacher@example.test, teacher teacher2@example.test)이 Argon2id 해시로 만들어지고 비밀번호 교체 없이 바로 로그인할 수 있다(ADR 0021)", async () => {
     const teachers = await db.teacher.findMany({ orderBy: { email: "asc" } });
     expect(teachers.map((t) => [t.email, t.role])).toEqual([
       ["teacher2@example.test", "teacher"],
@@ -103,8 +103,7 @@ describe("시드", () => {
     for (const teacher of teachers) {
       expect(teacher.passwordHash).toMatch(/^\$argon2id\$/);
       expect(teacher.passwordHash).not.toContain(TEST_PASSWORD);
-      expect(teacher.totpSecretEnc).toBeNull();
-      expect(teacher.totpEnabledAt).toBeNull();
+      expect(teacher).toMatchObject({ mustChangePassword: false, tempPasswordExpiresAt: null, disabledAt: null });
     }
   });
 

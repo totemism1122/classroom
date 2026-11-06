@@ -8,7 +8,7 @@ import { normalizeEmail } from "@/modules/auth/teacher-login";
 const MAX_EMAIL_LENGTH = 254;
 const EMAIL_SHAPE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
-// 교사 목록 (owner 전용, ADR 0014). 비밀번호 해시·TOTP 비밀은 내보내지 않는다.
+// 교사 목록 (owner 전용, ADR 0014). 비밀번호 해시는 내보내지 않는다.
 export const GET = apiRoute(async () => {
   await requireOwner();
   return Response.json({ teachers: await listTeachers() }, { headers: { "Cache-Control": "no-store" } });

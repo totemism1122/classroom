@@ -78,19 +78,17 @@ describe("마이그레이션 결과", () => {
     expect(column.column_default).toContain("'teacher'");
   });
 
-  it("teachers에 교사 계정 열이 있다 (ADR 0014)", async () => {
+  it("teachers에 교사 계정 열이 정확히 이것뿐이다 (ADR 0014, 0021)", async () => {
     expect(await columnsOf("teachers")).toEqual(
       [
         "disabled_at",
         "email",
         "id",
         "must_change_password",
+        "password_changed_at",
         "password_hash",
         "role",
         "temp_password_expires_at",
-        "totp_enabled_at",
-        "totp_pending_secret_enc",
-        "totp_secret_enc",
       ],
     );
   });
@@ -212,7 +210,6 @@ describe("제약", () => {
 
   describe("CHECK 제약 (ADR 0009)", () => {
     const day = (iso: string) => new Date(iso);
-    const base = () => ({ tokenHash: `token-${Math.random()}`, expiresAt: new Date(Date.now() + 3_600_000) });
 
     afterEach(async () => {
       await db.schoolYear.deleteMany({ where: { year: { in: [2096, 2097] } } });
@@ -261,16 +258,6 @@ describe("제약", () => {
       ).rejects.toThrow(/remember_tokens_expiry_order/);
       await expect(
         db.rememberToken.create({ data: token("sel-eq", "2030-02-01T00:00:00Z", "2030-02-01T00:00:00Z") }),
-      ).resolves.toBeTruthy();
-    });
-
-    it("sessions: mfa_pending이면 교사 세션이어야 한다", async () => {
-      const s = await db.student.create({ data: student(1, "hash-mfa") });
-      await expect(db.session.create({ data: { ...base(), studentId: s.id, mfaPending: true } })).rejects.toThrow(
-        /sessions_mfa_requires_teacher/,
-      );
-      await expect(
-        db.session.create({ data: { ...base(), teacherId: ids.teacherId!, mfaPending: true } }),
       ).resolves.toBeTruthy();
     });
 

@@ -13,7 +13,7 @@ async function firstLoginStep(page: Page, email: string, password: string) {
   await page.goto("/admin/login");
   await page.getByLabel("이메일").fill(email);
   await page.getByLabel("비밀번호").fill(password);
-  await page.getByRole("button", { name: "다음" }).click();
+  await page.getByRole("button", { name: "로그인" }).click();
 }
 
 test("owner 초대 흐름: 임시 비밀번호는 한 번만 보이고 복사되며, 새로고침하면 사라지고, 재발급·비활성화는 확인 대화상자를 거친다", async ({ page, browser, baseURL }) => {
@@ -58,11 +58,11 @@ test("owner 초대 흐름: 임시 비밀번호는 한 번만 보이고 복사되
   expect(stored).not.toContain(firstPassword);
   expect(page.url()).not.toContain(firstPassword);
 
-  // 초대받은 교사는 임시 비밀번호로 첫 로그인 설정 화면에 들어간다
+  // 초대받은 교사는 임시 비밀번호로 새 비밀번호 설정 화면에 들어간다
   const guest = await browser.newContext({ baseURL: baseURL!, ignoreHTTPSErrors: true });
   const guestPage = await guest.newPage();
   await firstLoginStep(guestPage, invitee, firstPassword);
-  await expect(guestPage.getByRole("form", { name: "첫 로그인 설정" })).toBeVisible();
+  await expect(guestPage.getByRole("form", { name: "새 비밀번호 설정" })).toBeVisible();
   await guest.close();
 
   // 새로고침하면 임시 비밀번호는 다시 볼 수 없다. 이탈 경고(beforeunload)가 걸려 있었다.
@@ -88,8 +88,8 @@ test("owner 초대 흐름: 임시 비밀번호는 한 번만 보이고 복사되
   await firstLoginStep(guest2Page, invitee, firstPassword);
   await expect(guest2Page.locator("#login-error")).toHaveText("이메일 또는 비밀번호를 확인해 주세요.");
   await guest2Page.getByLabel("비밀번호").fill(secondPassword);
-  await guest2Page.getByRole("button", { name: "다음" }).click();
-  await expect(guest2Page.getByRole("form", { name: "첫 로그인 설정" })).toBeVisible();
+  await guest2Page.getByRole("button", { name: "로그인" }).click();
+  await expect(guest2Page.getByRole("form", { name: "새 비밀번호 설정" })).toBeVisible();
   await guest2.close();
 
   // 비활성화

@@ -33,17 +33,10 @@ export function teacherPasswordFailureMessage(f: Failure): string {
   return common(f) ?? GENERIC;
 }
 
-export function totpFailureMessage(f: Failure): string {
-  if (f.status === 401 && f.code === "invalid_totp") return "인증 코드를 다시 확인해 주세요.";
-  if (f.status === 401 || f.status === 403) return SESSION_EXPIRED;
-  return common(f) ?? GENERIC;
-}
-
-export function setupFailureMessage(f: Failure): string {
+export function passwordChangeFailureMessage(f: Failure): string {
   if (f.code === "invalid_password" && f.message) return f.message;
-  if (f.code === "invalid_totp") return "인증 코드를 다시 확인해 주세요.";
   if (f.code === "invalid_credentials") return f.message ?? "임시 비밀번호가 만료되었습니다. 관리자에게 다시 발급을 요청해 주세요.";
-  if (f.status === 409) return "등록 정보가 바뀌었습니다. 새 QR 코드로 인증 앱을 다시 등록해 주세요.";
+  if (f.status === 409) return "계정 정보가 바뀌었습니다. 처음부터 다시 로그인해 주세요.";
   if (f.status === 401 || f.status === 403) return SESSION_EXPIRED;
   return common(f) ?? GENERIC;
 }

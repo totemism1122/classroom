@@ -79,15 +79,15 @@ test("링크로 이동(RSC 요청 + 청크 동적 로드)해도 위반이 없다
   expect(await settled()).toEqual([]);
 });
 
-test("초대된 교사의 첫 로그인 설정 화면(QR 코드)에서도 위반이 없다: img-src에 data:가 없어도 된다", async ({ page }) => {
+test("초대된 교사의 비밀번호 설정 화면에서도 위반이 없다: img-src에 data:가 없어도 된다", async ({ page }) => {
   const settled = await watchViolations(page);
   const teacher = await createTeacherAccount("invited");
   await page.goto("/admin/login");
   await hydrated(page);
   await page.getByLabel("이메일").fill(teacher.email);
   await page.getByLabel("비밀번호").fill(teacher.password);
-  await page.getByRole("button", { name: "다음" }).click();
-  await expect(page.getByRole("img", { name: "인증 앱 등록용 QR 코드" })).toBeVisible();
+  await page.getByRole("button", { name: "로그인" }).click();
+  await expect(page.getByRole("form", { name: "새 비밀번호 설정" })).toBeVisible();
   expect(await settled()).toEqual([]);
 });
 

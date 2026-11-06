@@ -5,7 +5,7 @@ import { addStudentsTo, createCourseFor, createTeacherAccount, createStudent, en
 import { pageFetch } from "./support/page-fetch";
 
 // 관리자 강좌·명단 화면 E2E (이슈 #9, ADR 0007·0016). iPad 1024×768과 크롬북 1366×768 모두에서 돈다.
-// 교사 로그인은 실제 이메일·비밀번호·TOTP 흐름이고, 학생 로그인도 화면에서 코드를 쳐서 한다. 쿠키는 로그인 응답의 Set-Cookie만 쓴다.
+// 교사 로그인은 실제 이메일·비밀번호 흐름이고, 학생 로그인도 화면에서 코드를 쳐서 한다. 쿠키는 로그인 응답의 Set-Cookie만 쓴다.
 
 // 슬롯 발급(Argon2id 여러 번)과 교사·학생 로그인이 이어지는 시험이라 기본 30초로는 모자란다.
 test.describe.configure({ timeout: 150_000 });

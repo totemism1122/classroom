@@ -1,9 +1,9 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { db } from "@/lib/db";
 import { HttpError } from "@/lib/errors";
-import { requireMfaPending, requireOwner, requireStudent, requireTeacher } from "@/modules/auth/guards";
+import { requireOwner, requirePasswordChange, requireStudent, requireTeacher } from "@/modules/auth/guards";
 import { createSession, revokeAllForStudent, revokeSession } from "@/modules/auth/session";
-import { makeWorld, type World } from "./support/builders";
+import { makeTeacher, makeWorld, type World } from "./support/builders";
 import { resetDb } from "./support/reset";
 
 // 쿠키 읽기(next/headers)만 대체한다. 가드와 세션 로직은 실제 DB로 시험한다.
@@ -11,9 +11,12 @@ const cookie = vi.hoisted(() => ({ token: undefined as string | undefined }));
 vi.mock("@/modules/auth/request-session", () => ({ readSessionToken: async () => cookie.token }));
 
 let w: World;
+/** 임시 비밀번호를 아직 바꾸지 않은 교사(ADR 0021). 강좌를 소유한 교사에 대한 시험은 whilePasswordChangePending(teacherA)으로 따로 한다. */
+let fresh: { id: string };
 beforeAll(async () => {
   await resetDb();
   w = await makeWorld();
+  fresh = await makeTeacher({ mustChangePassword: true });
 });
 afterAll(async () => {
   await db.$disconnect();
@@ -31,8 +34,7 @@ async function rejection(promise: Promise<unknown>) {
   return error as HttpError;
 }
 const asStudent = async (studentId: string, at?: Date) => (cookie.token = (await createSession({ studentId }, at)).token);
-const asTeacher = async (teacherId: string, mfaPending = false, at?: Date) =>
-  (cookie.token = (await createSession({ teacherId, mfaPending }, at)).token);
+const asTeacher = async (teacherId: string, at?: Date) => (cookie.token = (await createSession({ teacherId }, at)).token);
 
 describe("401: 세션 없음·만료·폐기", () => {
   it("쿠키가 없으면 두 가드 모두 401", async () => {
@@ -50,7 +52,7 @@ describe("401: 세션 없음·만료·폐기", () => {
   it("만료된 세션은 401 (학생 12시간, 교사 8시간)", async () => {
     await asStudent(w.studentA1.id, new Date(Date.now() - 12 * 3600_000 - 1000));
     expect(await rejection(requireStudent(w.courseA.id))).toMatchObject({ status: 401 });
-    await asTeacher(w.teacherA.id, false, new Date(Date.now() - 8 * 3600_000 - 1000));
+    await asTeacher(w.teacherA.id, new Date(Date.now() - 8 * 3600_000 - 1000));
     expect(await rejection(requireTeacher())).toMatchObject({ status: 401 });
   });
 
@@ -69,8 +71,8 @@ describe("401: 세션 없음·만료·폐기", () => {
     expect(await rejection(requireStudent())).toMatchObject({ status: 401 });
   });
 
-  it("만료된 mfa_pending 세션(10분)은 403이 아니라 401", async () => {
-    await asTeacher(w.teacherA.id, true, new Date(Date.now() - 11 * 60_000));
+  it("만료된 교사 세션(8시간)은 403이 아니라 401", async () => {
+    await asTeacher(w.teacherA.id, new Date(Date.now() - 9 * 3600_000));
     expect(await rejection(requireTeacher())).toMatchObject({ status: 401 });
   });
 });
@@ -127,10 +129,23 @@ describe("requireTeacher", () => {
     expect([missing.message, malformed.message]).toEqual([other.message, other.message]);
   });
 
-  it("TOTP 전(mfa_pending) 교사 세션은 courseId 유무와 관계없이 403", async () => {
-    await asTeacher(w.teacherA.id, true);
-    expect(await rejection(requireTeacher())).toMatchObject({ status: 403 });
+  it("임시 비밀번호를 아직 바꾸지 않은 교사는 세션이 유효해도 courseId 유무와 관계없이 403", async () => {
+    await asTeacher(fresh.id);
+    expect(await rejection(requireTeacher())).toMatchObject({ status: 403, code: "forbidden" });
     expect(await rejection(requireTeacher(w.courseA.id))).toMatchObject({ status: 403 });
+  });
+
+  it("강좌를 소유한 교사도 교체 전이면 403이고, 바꾼 뒤에는 같은 세션이 통과한다 (세션이 아니라 DB 값을 요청마다 읽는다)", async () => {
+    await asTeacher(w.teacherA.id);
+    expect(await requireTeacher(w.courseA.id)).toBeDefined();
+    await db.teacher.update({ where: { id: w.teacherA.id }, data: { mustChangePassword: true } }); // reset이 이미 발급된 세션에도 즉시 적용된다
+    try {
+      expect(await rejection(requireTeacher(w.courseA.id))).toMatchObject({ status: 403 });
+      expect(await rejection(requireTeacher())).toMatchObject({ status: 403 });
+    } finally {
+      await db.teacher.update({ where: { id: w.teacherA.id }, data: { mustChangePassword: false } });
+    }
+    expect(await requireTeacher(w.courseA.id)).toBeDefined();
   });
 });
 
@@ -146,9 +161,10 @@ describe("requireOwner (ADR 0014)", () => {
     expect(await rejection(requireOwner())).toMatchObject({ status: 403, code: "forbidden" });
   });
 
-  it("mfa_pending·학생 세션은 owner여도 403, 무세션은 401", async () => {
+  it("교체 전 교사·학생 세션은 403, 무세션은 401", async () => {
     expect(await rejection(requireOwner())).toMatchObject({ status: 401 });
-    await asTeacher(w.teacherA.id, true);
+    const owner = await makeTeacher({ role: "owner", mustChangePassword: true });
+    await asTeacher(owner.id);
     expect(await rejection(requireOwner())).toMatchObject({ status: 403 });
     await asStudent(w.studentA1.id);
     expect(await rejection(requireOwner())).toMatchObject({ status: 403 });
@@ -160,37 +176,46 @@ describe("비활성 교사 (방어 심층화)", () => {
     await db.teacher.update({ where: { id: w.teacherA.id }, data: { disabledAt: null } });
   });
 
-  it("세션이 살아 있어도 requireTeacher·requireOwner·requireMfaPending 모두 403", async () => {
+  it("세션이 살아 있어도 requireTeacher·requireOwner 모두 403", async () => {
     await asTeacher(w.teacherA.id);
     expect(await requireTeacher(w.courseA.id)).toBeDefined();
     await db.teacher.update({ where: { id: w.teacherA.id }, data: { disabledAt: new Date() } });
     expect(await rejection(requireTeacher())).toMatchObject({ status: 403 });
     expect(await rejection(requireTeacher(w.courseA.id))).toMatchObject({ status: 403 });
     expect(await rejection(requireOwner())).toMatchObject({ status: 403 });
-    await asTeacher(w.teacherA.id, true);
-    expect(await rejection(requireMfaPending())).toMatchObject({ status: 403 });
+  });
+
+  it("교체 전 상태의 비활성 교사도 requirePasswordChange가 403", async () => {
+    await asTeacher(fresh.id);
+    expect(await requirePasswordChange()).toBeDefined();
+    await db.teacher.update({ where: { id: fresh.id }, data: { disabledAt: new Date() } });
+    try {
+      expect(await rejection(requirePasswordChange())).toMatchObject({ status: 403 });
+    } finally {
+      await db.teacher.update({ where: { id: fresh.id }, data: { disabledAt: null } });
+    }
   });
 });
 
-describe("requireMfaPending (auth/teacher/totp·setup용)", () => {
-  it("유효한 mfa_pending 교사 세션만 통과한다", async () => {
-    await asTeacher(w.teacherA.id, true);
-    expect(await requireMfaPending()).toMatchObject({ teacherId: w.teacherA.id });
+describe("requirePasswordChange (auth/teacher/password용, ADR 0021)", () => {
+  it("임시 비밀번호를 아직 바꾸지 않은 교사의 유효한 세션만 통과한다", async () => {
+    await asTeacher(fresh.id);
+    expect(await requirePasswordChange()).toMatchObject({ teacherId: fresh.id });
   });
 
-  it("정식 교사 세션과 학생 세션은 403", async () => {
-    await asTeacher(w.teacherA.id, false);
-    expect(await rejection(requireMfaPending())).toMatchObject({ status: 403 });
+  it("이미 바꾼 교사의 세션과 학생 세션은 403", async () => {
+    await asTeacher(w.teacherA.id);
+    expect(await rejection(requirePasswordChange())).toMatchObject({ status: 403, code: "forbidden" });
     await asStudent(w.studentA1.id);
-    expect(await rejection(requireMfaPending())).toMatchObject({ status: 403 });
+    expect(await rejection(requirePasswordChange())).toMatchObject({ status: 403 });
   });
 
-  it("무세션·만료(10분)·폐기는 401", async () => {
-    expect(await rejection(requireMfaPending())).toMatchObject({ status: 401 });
-    await asTeacher(w.teacherA.id, true, new Date(Date.now() - 11 * 60_000));
-    expect(await rejection(requireMfaPending())).toMatchObject({ status: 401 });
-    const token = await asTeacher(w.teacherA.id, true);
+  it("무세션·만료·폐기는 401", async () => {
+    expect(await rejection(requirePasswordChange())).toMatchObject({ status: 401 });
+    await asTeacher(fresh.id, new Date(Date.now() - 9 * 3600_000));
+    expect(await rejection(requirePasswordChange())).toMatchObject({ status: 401 });
+    const token = await asTeacher(fresh.id);
     await revokeSession(token);
-    expect(await rejection(requireMfaPending())).toMatchObject({ status: 401 });
+    expect(await rejection(requirePasswordChange())).toMatchObject({ status: 401 });
   });
 });

@@ -2,7 +2,7 @@ import { AppShell, type NavItem } from "@/components/shell/app-shell";
 import { getTeacherContext } from "./teacher-context";
 
 export default async function AdminPanelLayout({ children }: { children: React.ReactNode }) {
-  const me = await getTeacherContext(); // 가드: 로그아웃·TOTP 전 상태면 /admin/login으로
+  const me = await getTeacherContext(); // 가드: 로그아웃·임시 비밀번호 교체 전이면 /admin/login으로
   const nav: NavItem[] = [
     { key: "home", label: "관리자 홈", icon: "home", href: "/admin" },
     { key: "courses", label: "강좌", icon: "courses", href: "/admin/courses", prefix: true },

@@ -16,18 +16,18 @@ import { TEST_SESSION_SECRET } from "../support/test-secrets";
 // ADR 0017: 교사 신뢰 표시의 서명·검증. DB 없이 서명 규칙만 본다.
 const TEACHER_A = "11111111-1111-4111-8111-111111111111";
 const TEACHER_B = "22222222-2222-4222-8222-222222222222";
-const ENROLLED = new Date("2026-09-01T00:00:00.000Z");
+const CHANGED_AT = new Date("2026-09-01T00:00:00.000Z");
 const TODAY = 20_000;
 
 beforeEach(() => vi.stubEnv("SESSION_SECRET", TEST_SESSION_SECRET));
 afterEach(() => vi.unstubAllEnvs());
 
-const valueFor = (overrides: { tdid?: string; teacherId?: string; day?: number; enrolledAt?: Date } = {}) =>
-  signTeacherDevice(overrides.tdid ?? generateTeacherDeviceId(), overrides.teacherId ?? TEACHER_A, overrides.day ?? TODAY, overrides.enrolledAt ?? ENROLLED);
-const expectA = { teacherId: TEACHER_A, enrolledAt: ENROLLED };
+const valueFor = (overrides: { tdid?: string; teacherId?: string; day?: number; passwordChangedAt?: Date } = {}) =>
+  signTeacherDevice(overrides.tdid ?? generateTeacherDeviceId(), overrides.teacherId ?? TEACHER_A, overrides.day ?? TODAY, overrides.passwordChangedAt ?? CHANGED_AT);
+const expectA = { teacherId: TEACHER_A, passwordChangedAt: CHANGED_AT };
 
 describe("parseTeacherDevice", () => {
-  it("서명한 값은 그 교사·같은 TOTP 등록 세대에서 통과하고 기기 식별자와 발급일을 돌려준다", () => {
+  it("서명한 값은 그 교사·같은 비밀번호 변경 세대에서 통과하고 기기 식별자와 발급일을 돌려준다", () => {
     const tdid = generateTeacherDeviceId();
     expect(parseTeacherDevice(valueFor({ tdid }), expectA, TODAY)).toEqual({ tdid, issuedDay: TODAY });
   });
@@ -35,15 +35,15 @@ describe("parseTeacherDevice", () => {
   it("다른 교사의 표시는 통과하지 않는다 (서명이 맞아도 교사 id가 다르면 거부)", () => {
     const forB = valueFor({ teacherId: TEACHER_B });
     expect(parseTeacherDevice(forB, expectA, TODAY)).toBeUndefined();
-    expect(parseTeacherDevice(forB, { teacherId: TEACHER_B, enrolledAt: ENROLLED }, TODAY)).toBeDefined();
+    expect(parseTeacherDevice(forB, { teacherId: TEACHER_B, passwordChangedAt: CHANGED_AT }, TODAY)).toBeDefined();
     // B의 서명 앞부분에서 교사 id만 A로 바꿔도 tag가 맞지 않는다
     const [tdid, , day, tag] = forB.split(".");
     expect(parseTeacherDevice([tdid, TEACHER_A, day, tag].join("."), expectA, TODAY)).toBeUndefined();
   });
 
-  it("TOTP를 다시 등록하면(enrolledAt이 바뀌면) 이전 표시는 모두 무효다", () => {
+  it("비밀번호가 바뀌면(passwordChangedAt이 바뀌면) 이전 표시는 모두 무효다", () => {
     const value = valueFor();
-    expect(parseTeacherDevice(value, { teacherId: TEACHER_A, enrolledAt: new Date(ENROLLED.getTime() + 1) }, TODAY)).toBeUndefined();
+    expect(parseTeacherDevice(value, { teacherId: TEACHER_A, passwordChangedAt: new Date(CHANGED_AT.getTime() + 1) }, TODAY)).toBeUndefined();
   });
 
   it("tag 변조·형식 오류·빈 값은 거부한다", () => {
@@ -83,9 +83,9 @@ describe("parseTeacherDevice", () => {
 });
 
 describe("claimedTeacherId (서명 확인 없이 가리키는 교사만 읽는다)", () => {
-  it("형식이 맞으면 서명이 틀리거나 만료·재등록 전이어도 교사 id를 돌려준다", () => {
+  it("형식이 맞으면 서명이 틀리거나 만료·비밀번호 변경 전이어도 교사 id를 돌려준다", () => {
     expect(claimedTeacherId(valueFor())).toBe(TEACHER_A);
-    expect(claimedTeacherId(valueFor({ teacherId: TEACHER_B, enrolledAt: new Date(0), day: 1 }))).toBe(TEACHER_B);
+    expect(claimedTeacherId(valueFor({ teacherId: TEACHER_B, passwordChangedAt: new Date(0), day: 1 }))).toBe(TEACHER_B);
   });
 
   it("형식이 틀리면 undefined다 (학생 did 값 포함)", () => {

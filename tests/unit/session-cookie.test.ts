@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import {
-  MFA_SESSION_SECONDS,
   SESSION_COOKIE,
   STUDENT_SESSION_SECONDS,
   TEACHER_SESSION_SECONDS,
@@ -11,10 +10,9 @@ import {
 } from "@/modules/auth/session";
 
 describe("세션 쿠키 속성 (ARCHITECTURE 4절)", () => {
-  it("유효 시간: 학생 12h, 교사 8h, mfa_pending 10분", () => {
+  it("유효 시간: 학생 12h, 교사 8h", () => {
     expect(STUDENT_SESSION_SECONDS).toBe(12 * 3600);
     expect(TEACHER_SESSION_SECONDS).toBe(8 * 3600);
-    expect(MFA_SESSION_SECONDS).toBe(10 * 60);
   });
 
   it("HttpOnly · Secure · SameSite=Lax · Path=/ 이고 Domain은 없다", () => {
