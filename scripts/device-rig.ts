@@ -1,6 +1,8 @@
 import { randomBytes } from "node:crypto";
+import { existsSync, readFileSync } from "node:fs";
 import { networkInterfaces } from "node:os";
 import { join } from "node:path";
+import { parseEnv } from "node:util";
 import { Harness, httpProbe } from "../tests/e2e/support/harness";
 import { assertPortsFree, pickFreePort } from "../tests/e2e/support/ports";
 import { prepareStandalone, runToEnd } from "../tests/e2e/support/run";
@@ -8,11 +10,20 @@ import { prepareStandalone, runToEnd } from "../tests/e2e/support/run";
 // 실기기 확인 장치(docs/gate-2-device-check.md). docker·PostgreSQL 설치 없이 이 PC 한 대에서
 // 임시 DB → 시드 → 운영과 같은 standalone 앱 → LAN에서 접속할 수 있는 HTTPS 프록시를 띄우고, 접속 주소와 교사 계정을 출력한다.
 // 세션 쿠키가 Secure(__Host-)이므로 http://LAN주소로는 로그인되지 않는다(ADR 0011). 그래서 E2E와 같은 TLS 프록시를 LAN 주소를 담은 자체 서명 인증서로 띄운다.
-// 끝나면(Ctrl+C) DB·앱·프록시·업로드 파일이 모두 지워진다. 시드는 켤 때마다 새로 돌아 학생 코드도 새로 발급된다.
+// 끝나면(Ctrl+C) DB·앱·프록시·업로드 파일·학생 코드 파일(seed-codes.json)이 모두 지워진다. 시드는 켤 때마다 새로 돌아 학생 코드도 새로 발급된다.
 // 사용: node --import tsx scripts/device-rig.ts [--skip-build] [--port=8443]   (--skip-build: 이미 만든 .next/standalone을 그대로 쓴다)
-// 시드 링크는 SEED_YOUTUBE_URL 등 환경변수로 바꾼다(scripts/seed-links.ts).
+// 시드 링크는 SEED_YOUTUBE_URL 등 환경변수(또는 저장소 .env의 같은 이름)로 바꾼다(scripts/seed-links.ts).
+// 같은 LAN의 다른 기기가 접속하는 장치이므로 자식 프로세스에는 필요한 환경변수만 넘긴다: OS 기본 변수와 SEED_*_URL뿐이다.
+// .env 전체를 읽어 넘기지 않는다(ANTHROPIC_API_KEY 같은 실제 키가 임시 앱에 닿지 않게). 앱이 쓰는 비밀 값은 아래에서 새로 만든다.
 
 const root = join(import.meta.dirname, "..");
+
+// ---- 환경 정리: 허용한 변수만 남긴다. Harness는 process.env를 자식에게 물려주므로 여기서 걸러 둔다. ----
+const OS_ENV = /^(path|pathext|systemroot|systemdrive|windir|comspec|temp|tmp|tmpdir|home|homedrive|homepath|userprofile|username|userdomain|computername|appdata|localappdata|programdata|programfiles|programfiles\(x86\)|programw6432|commonprogramfiles|commonprogramfiles\(x86\)|commonprogramw6432|allusersprofile|public|os|number_of_processors|processor_\w+|lang|lc_all|tz|shell|term|sessionname|logonserver|driverdata)$/i;
+const SEED_LINK_ENV = /^SEED_[A-Z_]+_URL$/;
+const fromDotEnv = existsSync(join(root, ".env")) ? parseEnv(readFileSync(join(root, ".env"), "utf8")) : {};
+for (const name of Object.keys(process.env)) if (!OS_ENV.test(name) && !SEED_LINK_ENV.test(name)) delete process.env[name];
+for (const [name, value] of Object.entries(fromDotEnv)) if (SEED_LINK_ENV.test(name) && process.env[name] === undefined && value !== undefined) process.env[name] = value;
 const args = process.argv.slice(2);
 const skipBuild = args.includes("--skip-build");
 const portArg = args.find((arg) => arg.startsWith("--port="));
@@ -54,9 +65,9 @@ try {
   const filesDir = join(harness.runDir, "files");
   const teacherPassword = randomBytes(9).toString("base64url");
 
-  // 시드 먼저: 앱이 뜨기 전에 DB를 채워 둔다. 시드 링크 환경변수(SEED_*_URL)는 이 프로세스의 환경에서 그대로 이어받는다.
+  // 시드 먼저: 앱이 뜨기 전에 DB를 채워 둔다. 시드 링크 환경변수(SEED_*_URL)는 위에서 걸러 둔 이 프로세스의 환경에서 이어받는다. 코드 파일은 실행 폴더에 두어 종료할 때 함께 지워진다.
   const seed = harness.spawn("seed", process.execPath, ["--import", "tsx", "scripts/seed.ts"], {
-    env: { DATABASE_URL: databaseUrl, FILES_DIR: filesDir, SEED_TEACHER_PASSWORD: teacherPassword, ...secrets },
+    env: { DATABASE_URL: databaseUrl, FILES_DIR: filesDir, SEED_TEACHER_PASSWORD: teacherPassword, SEED_CODES_PATH: join(harness.runDir, "seed-codes.json"), ...secrets },
   });
   const seedCode = await seed.exited;
   console.log(seed.output().trim());
@@ -90,7 +101,7 @@ try {
   for (const address of lanAddresses) console.log(`기기에서 열 주소: https://${address}:${httpsPort}/   (인증서 경고는 "계속"으로 넘깁니다)`);
   console.log(`교사: teacher@example.test (owner), teacher2@example.test, 비밀번호(이번 실행에서만 유효): ${teacherPassword}`);
   console.log("처음 로그인하면 인증 앱(TOTP) 등록 화면이 나옵니다. 교사마다 따로 등록합니다.");
-  console.log("학생 코드: 위 시드 출력의 표(강좌별 번호·코드). 파일 .seed-codes.json에도 있습니다.");
+  console.log("학생 코드: 위 시드 출력의 표(강좌별 번호·코드). 끝나면 코드 파일도 지워지므로 필요하면 표를 따로 적어 두세요.");
   console.log("CSP 위반이 생기면 이 터미널에 \"CSP 위반 ...\" 줄이 나옵니다(아무 줄도 없으면 위반 0).");
   console.log("끝내려면 Ctrl+C. 끝나면 DB와 업로드 파일이 모두 사라집니다.");
 
@@ -99,8 +110,7 @@ try {
   console.error("서비스가 종료되었습니다.");
   process.exitCode = 1;
 } catch (error) {
-  console.error(`
-장치 오류: ${error instanceof Error ? error.message : String(error)}`);
+  console.error(`\n장치 오류: ${error instanceof Error ? error.message : String(error)}`);
   process.exitCode = 1;
 } finally {
   await harness.shutdown();

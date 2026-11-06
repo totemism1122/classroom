@@ -166,6 +166,15 @@ describe("보안 점검표 대응표 (docs/security-checklist.md)", () => {
     for (const row of later) expect(row[1], row[0]).toMatch(/^\[\d\]단계에서 검증$/);
   });
 
+  it("2·3절에도 이미 판정한 단계(PASSED_STAGE 이하)의 `[n]단계에서 검증` 행은 남지 않는다", () => {
+    const rows = [...isolation.map((row) => ({ label: row[0], status: row[1] })), ...later.map((row) => ({ label: row[0], status: row[1] }))];
+    for (const { label, status } of rows.filter((row) => row.status.includes("단계에서 검증"))) {
+      const stages = stagesOf(status);
+      expect(stages.length, label).toBeGreaterThan(0);
+      for (const stage of stages) expect(Number(stage), `${label}: ${stage}단계는 이미 판정을 마쳤다(통과로 바꾸고 2절로 옮긴다)`).toBeGreaterThan(PASSED_STAGE);
+    }
+  });
+
   it("[n]단계에서 검증으로 표시한 모든 행(1~3절)은 표시한 단계마다 PLAN.md 그 단계 행에 근거 문구가 있다", () => {
     const plan = read("docs/PLAN.md");
     const stageRow = (stage: string) => plan.split("\n").find((line) => line.startsWith(`| ${stage} |`));

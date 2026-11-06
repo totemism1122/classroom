@@ -475,7 +475,12 @@ test("[2] 업로드 허용 목록·경로 조작: 허용 밖 확장자와 위장
   const api = teacherApi(page);
   const upload = (name: string, bytes: Buffer) => api.upload(`/api/admin/courses/${course.id}/files`, name, bytes);
 
-  // 허용 밖 확장자와 확장자 위장(내용이 이름과 다르다)은 415. 대조로 같은 내용의 진짜 파일은 201.
+  // blob 행은 이 시험의 교사가 올린 것만 센다(fullyParallel에서 다른 worker의 업로드와 섞이지 않는다).
+  const db = createTestDb();
+  const mine = () => db.fileBlob.count({ where: { createdByTeacherId: teacher.id } });
+  expect(await mine()).toBe(0);
+
+  // 허용 밖 확장자와 확장자 위장(내용이 이름과 다르다)은 415이고 행을 남기지 않는다.
   for (const [name, bytes] of [
     ["page.html", Buffer.from("<script>alert(1)</script>")],
     ["image.svg", Buffer.from("<svg onload=alert(1)/>")],
@@ -487,9 +492,8 @@ test("[2] 업로드 허용 목록·경로 조작: 허용 밖 확장자와 위장
   ] as const) {
     expect((await upload(name, bytes)).status(), name).toBe(415);
   }
-  const db = createTestDb();
   try {
-    const before = await db.fileBlob.count();
+    expect(await mine(), "거부된 일곱 건은 행을 남기지 않았다").toBe(0);
     // 경로가 섞인 이름: 201이어도 저장 키는 서버가 만든 것이고 표시용 이름에는 경로 구분자가 없다
     const stored: { id: string; name: string }[] = [];
     for (const name of ["../../evil.pdf", "..\\..\\evil.pdf", "/etc/passwd.pdf", "C:\\Windows\\x.pdf"]) {
@@ -505,7 +509,7 @@ test("[2] 업로드 허용 목록·경로 조작: 허용 밖 확장자와 위장
       expect(row.storageKey).toMatch(/^[0-9a-f]{2}\/[0-9a-f-]{36}$/); // 서버가 만든 키: 이름의 어떤 글자도 들어 있지 않다
       expect(row.originalName).not.toMatch(/[/\\]/);
     }
-    expect(await db.fileBlob.count()).toBe(before + 4); // 거부된 일곱 건은 행을 남기지 않았다
+    expect(await mine()).toBe(4); // 경로가 섞인 이름 네 건만 행이 있다
   } finally {
     await db.$disconnect();
   }
@@ -521,6 +525,8 @@ test("[2] 업로드 허용 목록·경로 조작: 허용 밖 확장자와 위장
       expect(asStudent.status(), `학생 ${id}`).toBe(403);
       const asTeacher = await page.request.get(`/api/admin/files/${id}`);
       expect(asTeacher.status(), `교사 ${id}`).toBe(404);
+      expect(errorCodeOf(await asStudent.json()), `학생 ${id}`).toBe("forbidden");
+      expect(errorCodeOf(await asTeacher.json()), `교사 ${id}`).toBe("not_found");
       for (const response of [asStudent, asTeacher]) expect(await response.text()).not.toMatch(/root:|\[fonts\]|"name": "classroom"/);
     }
   } finally {

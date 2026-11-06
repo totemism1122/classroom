@@ -15,7 +15,7 @@ docs/PLAN.md 2단계 관문의 "아이패드 Safari·크롬북 실기기에서 p
 ```
 corepack pnpm install --frozen-lockfile        # 처음 한 번
 corepack pnpm device:rig                       # pnpm이 있으면 pnpm device:rig
-# pnpm이 없으면: node --env-file-if-exists=.env --import tsx scripts/device-rig.ts
+# pnpm이 없으면: node --import tsx scripts/device-rig.ts
 # 이미 빌드했으면 빌드를 건너뛴다: ... scripts/device-rig.ts --skip-build
 ```
 
@@ -24,15 +24,15 @@ corepack pnpm device:rig                       # pnpm이 있으면 pnpm device:r
 - 교사 두 계정의 비밀번호(이번 실행에서만 유효)
 - "CSP 위반이 생기면 이 터미널에 `CSP 위반 ...` 줄이 나옵니다": 4절 참조
 
-끄려면 Ctrl+C. 끄면 DB와 업로드 파일이 모두 사라진다(점검 중에 올린 PDF 포함). 다시 켜면 시드가 새로 돌아 학생 코드도 새로 발급되므로 이전 코드는 쓸 수 없다. `.seed-codes.json`은 `.gitignore`에 있고 장치가 끝난 뒤에도 남으니, 점검이 끝나면 지운다.
+끄려면 Ctrl+C. 끄면 DB, 업로드 파일, 학생 코드 파일이 모두 사라진다(점검 중에 올린 PDF 포함). 코드 평문은 터미널 출력의 표에만 남으므로 필요하면 그 창을 닫기 전에 적어 둔다. 다시 켜면 시드가 새로 돌아 학생 코드도 새로 발급되므로 이전 코드는 쓸 수 없다.
 
 이 PC에서 확인한 것(2026-11-06, 이 PC의 LAN 주소 192.168.50.98): 장치가 뜨고, 같은 PC에서 LAN 주소의 https로 학생 로그인 뒤 `/api/me`가 200(Chromium·WebKit), 교사 첫 로그인 화면(새 비밀번호·인증 앱 등록)이 나온다. 종료하면 8443 포트와 DB가 정리된다. **다른 기기에서의 접속은 이 PC 한 대로는 확인할 수 없었다**: 아래 1.3의 방화벽과 와이파이 격리가 막을 수 있으므로 점검 A1에서 먼저 확인한다.
 
 ### 1.3 네트워크
 - iPad·크롬북·이 PC가 같은 와이파이(같은 공유기)에 있어야 한다. 학교 와이파이는 기기끼리의 통신을 막는 경우(AP 격리)가 많다. 접속이 안 되면 휴대폰 핫스팟이나 개인 공유기에 세 기기를 모두 연결한다. 실제 학교망에서의 접속 가능 여부는 이 점검의 범위가 아니다(운영은 서버가 인터넷에 있다).
-- Windows 방화벽: 장치를 처음 켜면 "Windows 방화벽이 Node.js의 일부 기능을 차단했습니다" 창이 뜰 수 있다. 사용 중인 네트워크 종류(개인/공용)에 맞게 "액세스 허용"을 누른다. 이 PC의 와이파이는 현재 "공용"으로 분류되어 있고, 공용 프로필에 Node.js 수신 허용 규칙이 이미 있다. 그래도 안 되면 `netsh advfirewall firewall add rule name="classroom-rig" dir=in action=allow protocol=TCP localport=8443`를 관리자 PowerShell에서 실행하고, 점검이 끝나면 `netsh advfirewall firewall delete rule name="classroom-rig"`로 지운다.
+- Windows 방화벽: 장치를 처음 켜면 "Windows 방화벽이 Node.js의 일부 기능을 차단했습니다" 창이 뜰 수 있다. 사용 중인 네트워크 종류(개인/공용)에 맞게 "액세스 허용"을 누른다. 이 PC의 와이파이는 현재 "공용"으로 분류되어 있고, 공용 프로필에 Node.js 수신 허용 규칙이 이미 있다. 그래도 안 되면 `netsh advfirewall firewall add rule name="classroom-rig" dir=in action=allow protocol=TCP localport=8443 remoteip=localsubnet`를 관리자 PowerShell에서 실행하고, 점검이 끝나면 `netsh advfirewall firewall delete rule name="classroom-rig"`로 지운다.
 - 이 PC의 LAN 주소는 와이파이를 다시 붙이면 바뀔 수 있다. 장치가 켤 때마다 현재 주소를 출력한다.
-- 장치는 DB(127.0.0.1)와 앱(127.0.0.1)은 이 PC 안에서만 열고, 8443 하나만 LAN에 연다. 점검이 끝나면 끈다.
+- 장치는 DB(127.0.0.1)와 앱(127.0.0.1)은 이 PC 안에서만 열고, 8443 하나만 LAN에 연다. 같은 와이파이의 누구나 이 주소에 닿을 수 있으므로 공용 와이파이에서는 점검하는 시간만 켜고 바로 끈다. 로그인은 시드 계정(비밀번호는 매번 새로 만든 값)뿐이고, 장치의 앱에는 `.env`의 실제 키(`ANTHROPIC_API_KEY` 등)를 넘기지 않는다. 환경변수는 OS 기본 변수와 `SEED_*_URL`만 자식 프로세스에 간다.
 
 ### 1.4 인증서 경고
 자체 서명 인증서라서 기기마다 경고가 한 번 나온다(장치를 다시 켜면 인증서가 새로 만들어져 다시 나온다).
@@ -58,10 +58,10 @@ corepack pnpm device:rig                       # pnpm이 있으면 pnpm device:r
 | `SEED_GDOC_SHEET_URL` | 구글 시트 | 구글 개발자 예제 시트 |
 | `SEED_GDOC_SLIDES_URL` | 구글 슬라이드 | 구글 개발자 예제 슬라이드 |
 
-바꾸는 방법: 저장소 폴더의 `.env`(git에 올라가지 않는다)에 한 줄씩 적고 장치를 켠다(`device:rig`가 `.env`를 읽는다). 또는 PowerShell에서 `$env:SEED_YOUTUBE_URL = "https://www.youtube.com/watch?v=..."` 한 뒤 같은 창에서 장치를 켠다. 값이 틀리면(영상 칸에 문서 주소 등) 어느 변수인지 알려 주고 멈춘다. 이어보기 점검(C3)에는 1분 이상의 영상을 쓴다(위치는 5초마다 저장하고 끝 5초 안이면 기록을 지운다). 구글 링크는 "링크가 있는 누구나 보기"로 공개된 것이어야 한다. 비공개면 학생 화면에 안내가 나오는 것이 정상이다.
+바꾸는 방법: 저장소 폴더의 `.env`(git에 올라가지 않는다)에 한 줄씩 적고 장치를 켠다(`device:rig`는 `.env`에서 `SEED_*_URL`만 읽는다). 또는 PowerShell에서 `$env:SEED_YOUTUBE_URL = "https://www.youtube.com/watch?v=..."` 한 뒤 같은 창에서 장치를 켠다. 값이 틀리면(영상 칸에 문서 주소 등) 어느 변수인지 알려 주고 멈춘다. 이어보기 점검(C3)에는 1분 이상의 영상을 쓴다(위치는 5초마다 저장하고 끝 5초 안이면 기록을 지운다). 구글 링크는 "링크가 있는 누구나 보기"로 공개된 것이어야 한다. 비공개면 학생 화면에 안내가 나오는 것이 정상이다.
 
 ### 1.6 로그인 계정
-- 학생 코드: 장치 출력의 표(번호·이름·코드)와 `.seed-codes.json`에 있다. 코드 평문은 여기에만 있고 DB에는 해시만 있다. 점검에는 교사 1의 1반 학생01~학생25 중 아무 코드나 쓴다(iPad에 하나, 크롬북에 다른 하나). 로그인 화면(`/login`)에서 8자를 입력하면 자동 제출된다.
+- 학생 코드: 장치 출력의 표(번호·이름·코드)에 있다. 같은 내용의 파일(`seed-codes.json`)은 장치의 임시 실행 폴더에만 두고 끌 때 함께 지운다. 코드 평문은 여기에만 있고 DB에는 해시만 있다. 점검에는 교사 1의 1반 학생01~학생25 중 아무 코드나 쓴다(iPad에 하나, 크롬북에 다른 하나). 로그인 화면(`/login`)에서 8자를 입력하면 자동 제출된다.
 - 교사: `teacher@example.test`(수업 자료 점검, 소단원 소유자), `teacher2@example.test`(복사 시연). 비밀번호는 장치 출력에 한 번 나온다. 처음 로그인하면 새 비밀번호(12자 이상, 받은 것과 다르게)를 정하고 인증 앱(Google Authenticator 등)에 QR 코드를 스캔하거나 수동 입력 키로 등록한 뒤 6자리를 입력한다. 두 교사를 같은 인증 앱에 따로 등록한다. 교사 화면은 이 PC에서 해도 되고, D 항목(편집 폼)은 iPad·크롬북에서 한다. 장치를 다시 켜면 두 계정의 등록이 초기화된다.
 
 ## 2. 점검 항목
@@ -161,5 +161,5 @@ corepack pnpm device:rig                       # pnpm이 있으면 pnpm device:r
 ## 5. 결과가 나온 뒤
 
 - 이 표를 채워 PR로 올리거나 이슈 #57에 붙인다(코드 평문·비밀번호는 적지 않는다).
-- 점검이 끝나면 장치를 끄고(Ctrl+C) `.seed-codes.json`을 지운다.
+- 점검이 끝나면 장치를 끈다(Ctrl+C). 학생 코드 파일은 장치가 함께 지운다.
 - 실패 항목은 이슈로 연다. 관문 통과는 모든 칸이 통과일 때다.
