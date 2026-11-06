@@ -408,7 +408,7 @@ test("이어보기: 재생 위치를 iframe 메시지로만 받아 5초마다 �
   await emit(vimeoFrame, { event: "timeupdate", data: { seconds: 80, duration: 600, percent: 0.1 } });
   await sp.waitForTimeout(300);
   expect(await read(vimeoKey), "5초 안의 두 번째 이벤트는 쓰지 않는다").toBe("77");
-  // 끝나면 지운다(끝 5초 안의 위치 저장은 tests/unit/video-players.test.ts가 본다)
+  // ended를 받으면 지운다. 시드 기본 영상은 반복 재생이라 실제로는 ended가 오지 않고 끝 5초 안의 위치가 기록을 지운다(그 경로는 tests/unit/video-players.test.ts가 본다)
   await emit(vimeoFrame, { event: "ended" });
   await expect.poll(() => read(vimeoKey)).toBeNull();
 

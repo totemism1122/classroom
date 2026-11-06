@@ -46,18 +46,21 @@ describe("메시지 해석", () => {
     expect(parseVimeoMessage({ event: "timeupdate" })).toBeNull();
   });
 
-  it("Vimeo: 문자열로 온 같은 메시지도 받고, 모르는 이벤트·배열·함수·순환 객체·너무 큰 객체는 무시한다", () => {
+  it("Vimeo: 문자열로 온 같은 메시지도 받고(10,000자 상한), 모르는 이벤트·배열·함수는 무시하며, 객체는 직렬화하지 않고 필요한 필드만 읽는다", () => {
     expect(parseVimeoMessage(JSON.stringify({ event: "timeupdate", data: { seconds: 77.4, duration: 600 } }))).toEqual({ kind: "timeupdate", seconds: 77.4, duration: 600 });
     expect(parseVimeoMessage({ event: "playProgress", data: { seconds: 5, duration: 60 } })).toBeNull(); // 문자열 모드의 옛 이름: 우리는 객체로만 말하므로 오지 않는다
     expect(parseVimeoMessage({ event: "loaded", data: { id: 76979871 } })).toBeNull();
     expect(parseVimeoMessage([{ event: "ended" }])).toBeNull();
     expect(parseVimeoMessage(() => ({ event: "ended" }))).toBeNull();
+    expect(parseVimeoMessage("x".repeat(10_001))).toBeNull();
+    expect(parseVimeoMessage(JSON.stringify({ event: "ended", padding: "x".repeat(10_000) }))).toBeNull();
+    // 큰 값이 실려 와도 event·data만 읽으므로 지연이 없다(JSON으로 바꾸면 20MB Uint8Array가 수 초 걸렸다)
+    const started = performance.now();
+    expect(parseVimeoMessage({ event: "timeupdate", data: { seconds: 5, duration: 60 }, padding: new Uint8Array(20_000_000) })).toEqual({ kind: "timeupdate", seconds: 5, duration: 60 });
+    expect(performance.now() - started).toBeLessThan(500);
     const cyclic: Record<string, unknown> = { event: "ended" };
-    cyclic.self = cyclic;
-    expect(parseVimeoMessage(cyclic)).toBeNull();
-    const withPadding = (length: number) => ({ event: "timeupdate", data: { seconds: 5, duration: 60 }, padding: "x".repeat(length) });
-    expect(parseVimeoMessage(withPadding(10_001))).toBeNull(); // 문자열 메시지와 같은 크기 상한(10,000자)
-    expect(parseVimeoMessage(withPadding(9_000))).toEqual({ kind: "timeupdate", seconds: 5, duration: 60 });
+    cyclic.self = cyclic; // 구조화 복제는 순환도 보존하지만 순회하지 않으므로 상관없다
+    expect(parseVimeoMessage(cyclic)).toEqual({ kind: "ended" });
   });
 
   it("유튜브는 문자열 메시지만 받는다(객체로 오면 무시)", () => {
@@ -196,7 +199,9 @@ describe("trackVimeo", () => {
     // 문자열로 보내면 플레이어가 옛 이름(playProgress·finish)으로 답해 저장이 되지 않았다(#84). 공식 SDK처럼 객체로 보낸다.
     const sent = contentWindow.posted.map((p) => p.data);
     for (const message of sent) expect(typeof message).toBe("object");
-    expect(sent).toEqual(expect.arrayContaining([{ method: "addEventListener", value: "timeupdate" }, { method: "addEventListener", value: "pause" }, { method: "addEventListener", value: "ended" }]));
+    const subscribed = new Set(sent.map((message) => (message as { value: string }).value));
+    expect([...subscribed].sort()).toEqual(["ended", "pause", "timeupdate"]); // finish(옛 이름)를 되살리지 않는다
+    for (const message of sent) expect(message).toEqual({ method: "addEventListener", value: expect.any(String) });
     for (const p of contentWindow.posted) expect(p.origin).toBe(VIMEO_ORIGIN);
 
     fromVimeo("timeupdate", { seconds: 77.4, duration: 600 });
@@ -220,6 +225,29 @@ describe("trackVimeo", () => {
     expect(data.has(KEY)).toBe(false);
     stop();
     expect(data.has(KEY)).toBe(false);
+  });
+
+  // 시드 기본 영상(61.853초)은 반복 재생이라 ended가 오지 않는다(실제 플레이어 관찰). 끝 5초 경로만 기록을 지운다.
+  it("끝 5초 안(58초/61.853초)에서는 기록을 지우고 pause·정리에서도 되살리지 않으며, ended 없이 한 바퀴 돌면 다음 바퀴 3초 뒤부터 다시 쓴다", () => {
+    const { data, storage } = memoryStorage();
+    data.set(KEY, "30");
+    const stop = trackVimeo(iframe, { storage, key: KEY });
+    fromVimeo("timeupdate", { seconds: 58, duration: 61.853, percent: 0.94 });
+    expect(data.has(KEY)).toBe(false);
+    fromVimeo("pause", { seconds: 58, duration: 61.853, percent: 0.94 });
+    expect(data.has(KEY)).toBe(false);
+    stop();
+    expect(data.has(KEY)).toBe(false);
+
+    // 반복 재생: 한 바퀴 돌아 처음으로 간다. 처음 3초는 쓰지 않고, 그 뒤 간격마다 다시 쓴다.
+    const again = trackVimeo(iframe, { storage, key: KEY });
+    fromVimeo("timeupdate", { seconds: 61.8, duration: 61.853 });
+    fromVimeo("timeupdate", { seconds: 0.2, duration: 61.853 });
+    expect(data.has(KEY)).toBe(false);
+    vi.advanceTimersByTime(5_000);
+    fromVimeo("timeupdate", { seconds: 5.2, duration: 61.853 });
+    expect(data.get(KEY)).toBe("5");
+    again();
   });
 
   it("origin·source가 다르거나 값이 숫자가 아니면 무시한다", () => {

@@ -60,6 +60,21 @@ describe("XSS 벡터 표: 위험한 입력은 실행 가능한 요소·속성으
     expectInert(await render(md, ID), label);
   });
 
+  it("CSP img-src가 여는 영상 썸네일 호스트의 이미지도 본문에서는 지워진다: 허용 목록이 넓어져도 외부 이미지가 열리지 않는다(#83)", async () => {
+    const hosts = ["https://i.ytimg.com/vi/jNQXAC9IVRw/mqdefault.jpg", "https://i.vimeocdn.com/video/452001751-d?w=640"];
+    for (const url of hosts) {
+      for (const md of [`![a](${url})`, `![a][r]
+
+[r]: ${url}`, `<img src="${url}">`, `[![a](${url})](https://example.com)`]) {
+        const html = await render(`앞 ${md}
+
+뒤`, ID);
+        expect(html, md).not.toMatch(/<img/i);
+        expect(html, md).toContain("앞");
+      }
+    }
+  });
+
   it("태그처럼 생긴 글자는 사라지지 않고 이스케이프된 글자로 나온다", async () => {
     const html = await render("<script>alert(1)</script>");
     expect(html).toBe("<p>&#x3C;script>alert(1)&#x3C;/script></p>");

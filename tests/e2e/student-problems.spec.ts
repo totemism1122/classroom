@@ -251,26 +251,86 @@ test("복사·잘라내기·메뉴·끌기·선택·Ctrl+C·P·S를 막고, 탭�
   expect(css.select).toBe("none");
   if (css.callout !== "") expect(css.callout).toBe("none"); // WebKit만 이 속성을 안다
 
-  // visibilitychange로 문서가 숨겨지면 흐려지고, 다시 보이면 풀린다.
+  // 숨겨지거나 비활성이 되면 그 자리에서 곧바로 흐려지고(이벤트를 보낸 같은 틱에 DOM이 바뀐다: 백그라운드로 가며 스크립트가 멈추기 전에 반영해야 한다),
+  // 돌아와도 잠시(복귀 유지 시간) 흐림이 남았다가 풀린다(이슈 #85: 돌아온 순간 곧바로 풀리면 사용자는 흐림을 보지 못한다).
+  // 이벤트를 보낸 같은 evaluate 안에서 data-obscured와 computed filter를 함께 읽으므로 러너가 멈춰도 유지 시간 안의 값이다.
+  // 풀림만 기다리는 단언(설정 기본 timeout)을 쓴다.
   await expect(surface).toHaveAttribute("data-obscured", "false");
   await expect(content).not.toHaveCSS("filter", /blur/);
-  const setVisibility = (state: "hidden" | "visible") =>
-    page.evaluate((value) => {
+  type Fire = "hidden" | "visible" | "pagehide" | "pageshow" | "blur" | "focus";
+  const fire = (kind: Fire) =>
+    page.evaluate((name) => {
+      if (name === "hidden" || name === "visible") {
+        Object.defineProperty(document, "visibilityState", { configurable: true, get: () => name });
+        document.dispatchEvent(new Event("visibilitychange"));
+      } else {
+        window.dispatchEvent(new Event(name));
+      }
+      const surfaceEl = document.querySelector('[data-testid="problem-surface"]');
+      const contentEl = document.querySelector('[data-testid="problem-content"]');
+      return { obscured: surfaceEl?.getAttribute("data-obscured"), blurred: contentEl ? /blur/.test(getComputedStyle(contentEl).filter) : null };
+    }, kind);
+  const BLURRED = { obscured: "true", blurred: true };
+  const expectReleased = async () => {
+    await expect(surface).toHaveAttribute("data-obscured", "false");
+    await expect(content).not.toHaveCSS("filter", /blur/);
+  };
+
+  // visibilitychange: 숨김 → 즉시 흐림, 복귀 직후에도 흐림, 유지 시간 뒤 풀림
+  expect(await fire("hidden")).toEqual(BLURRED);
+  expect(await fire("visible")).toEqual(BLURRED);
+  await expectReleased();
+
+  // 유지 중 다시 숨겨지면 계속 흐리고, 다시 돌아오면 그때부터 다시 유지한 뒤 풀린다.
+  expect(await fire("hidden")).toEqual(BLURRED);
+  expect(await fire("visible")).toEqual(BLURRED);
+  expect(await fire("hidden")).toEqual(BLURRED);
+  expect(await fire("visible")).toEqual(BLURRED);
+  await expectReleased();
+
+  // 유지 시간과 타이머 취소: 첫 복귀의 타이머가 남아 있으면 두 번째 복귀 뒤 400ms쯤에 풀린다.
+  // 마지막 복귀부터 풀릴 때까지의 시간이 유지 시간 이상이어야 한다(하한 단언이라 부하로 거짓 실패하지 않는다).
+  const heldMs = await page.evaluate(async () => {
+    const surfaceEl = document.querySelector('[data-testid="problem-surface"]')!;
+    const setVisibility = (value: string) => {
       Object.defineProperty(document, "visibilityState", { configurable: true, get: () => value });
       document.dispatchEvent(new Event("visibilitychange"));
-    }, state);
-  await setVisibility("hidden");
-  await expect(surface).toHaveAttribute("data-obscured", "true");
-  await expect(content).toHaveCSS("filter", /blur/);
-  await setVisibility("visible");
-  await expect(surface).toHaveAttribute("data-obscured", "false");
-  await expect(content).not.toHaveCSS("filter", /blur/);
+    };
+    setVisibility("hidden");
+    setVisibility("visible");
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    setVisibility("hidden");
+    setVisibility("visible");
+    const returnedAt = performance.now();
+    return await new Promise<number>((resolve) => {
+      const check = () => {
+        if (surfaceEl.getAttribute("data-obscured") !== "false") return;
+        observer.disconnect();
+        resolve(performance.now() - returnedAt);
+      };
+      const observer = new MutationObserver(check);
+      observer.observe(surfaceEl, { attributes: true });
+      check();
+    });
+  });
+  expect(heldMs).toBeGreaterThanOrEqual(950);
 
-  // 창이 비활성(blur)이어도 흐려지고, 다시 활성(focus)이 되면 풀린다.
-  await page.evaluate(() => window.dispatchEvent(new Event("blur")));
-  await expect(surface).toHaveAttribute("data-obscured", "true");
-  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
-  await expect(surface).toHaveAttribute("data-obscured", "false");
+  // pagehide(iOS가 visibilitychange를 놓치는 경우)도 숨김, pageshow는 복귀로 본다.
+  expect(await fire("pagehide")).toEqual(BLURRED);
+  expect(await fire("pageshow")).toEqual(BLURRED);
+  await expectReleased();
+
+  // 창이 비활성(blur)이어도 흐려지고, 다시 활성(focus)이 되어도 유지 시간 동안은 흐리다.
+  expect(await fire("blur")).toEqual(BLURRED);
+  expect(await fire("focus")).toEqual(BLURRED);
+  await expectReleased();
+
+  // focus가 오지 않는 복귀(주소창 blur 뒤 bfcache 복원, iOS가 복귀 때 focus를 생략): 돌아왔을 때 문서에 초점이 있으면 focus로 본다.
+  // 실제 bfcache 복원은 E2E에서 재현되지 않으므로 blur·숨김·보임 이벤트로 같은 상태를 만든다.
+  expect(await fire("blur")).toEqual(BLURRED);
+  expect(await fire("hidden")).toEqual(BLURRED);
+  expect(await fire("visible")).toEqual(BLURRED);
+  await expectReleased();
 
   // 인쇄 미디어: 문항 면과 화면 전체가 숨는다(빈 페이지).
   await expect(surface).toBeVisible();

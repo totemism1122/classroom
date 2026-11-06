@@ -50,16 +50,12 @@ export type VimeoEvent = { kind: "ready" } | { kind: "timeupdate"; seconds: numb
 
 /**
  * Vimeo는 보낸 쪽의 형식을 따라 답한다(실제 플레이어로 확인, #84): 객체로 말 걸면 객체로 `timeupdate`·`pause`·`ended`를, JSON 문자열로 말 걸면
- * 문자열로 옛 이름(`playProgress`·`finish`)을 보낸다. 우리는 공식 SDK처럼 객체로 말 걸므로 객체를 받는다. `ready`만 항상 문자열이다.
- * 객체는 문자열과 같은 크기 상한(10,000자)을 JSON으로 바꿔 재고, 함수·순환 구조처럼 바꿀 수 없는 값은 버린다.
+ * 문자열로 옛 이름(`playProgress`·`finish`)을 보낸다. 우리는 객체로 말 걸므로 객체를 받는다. `ready`만 항상 문자열이다.
+ * 객체는 직렬화하지 않고 `event`와 `data`의 값만 직접 읽는다: postMessage로 온 값은 구조화 복제본이라 getter·함수가 없고, 읽는 필드가 정해져 있어 크기 상한이 필요 없다
+ * (큰 값을 JSON으로 바꾸면 오히려 지연된다). 문자열은 10,000자 상한 안에서 JSON으로 해석한다.
  */
 function parseVimeoRecord(data: unknown): Record<string, unknown> | null {
-  if (typeof data !== "object" || data === null) return parseJson(data);
-  try {
-    return parseJson(JSON.stringify(data));
-  } catch {
-    return null;
-  }
+  return typeof data === "object" && data !== null && !Array.isArray(data) ? (data as Record<string, unknown>) : parseJson(data);
 }
 
 /** Vimeo 플레이어의 메시지: ready·timeupdate(data.seconds·duration)·pause·ended만 받는다. */
