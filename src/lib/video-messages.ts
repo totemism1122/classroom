@@ -48,9 +48,23 @@ export function parseYouTubeMessage(data: unknown): YouTubeUpdate | null {
 
 export type VimeoEvent = { kind: "ready" } | { kind: "timeupdate"; seconds: number; duration: number } | { kind: "pause" } | { kind: "ended" };
 
+/**
+ * Vimeo는 보낸 쪽의 형식을 따라 답한다(실제 플레이어로 확인, #84): 객체로 말 걸면 객체로 `timeupdate`·`pause`·`ended`를, JSON 문자열로 말 걸면
+ * 문자열로 옛 이름(`playProgress`·`finish`)을 보낸다. 우리는 공식 SDK처럼 객체로 말 걸므로 객체를 받는다. `ready`만 항상 문자열이다.
+ * 객체는 문자열과 같은 크기 상한(10,000자)을 JSON으로 바꿔 재고, 함수·순환 구조처럼 바꿀 수 없는 값은 버린다.
+ */
+function parseVimeoRecord(data: unknown): Record<string, unknown> | null {
+  if (typeof data !== "object" || data === null) return parseJson(data);
+  try {
+    return parseJson(JSON.stringify(data));
+  } catch {
+    return null;
+  }
+}
+
 /** Vimeo 플레이어의 메시지: ready·timeupdate(data.seconds·duration)·pause·ended만 받는다. */
 export function parseVimeoMessage(data: unknown): VimeoEvent | null {
-  const message = parseJson(data);
+  const message = parseVimeoRecord(data);
   if (!message) return null;
   switch (message.event) {
     case "ready":
@@ -58,7 +72,6 @@ export function parseVimeoMessage(data: unknown): VimeoEvent | null {
     case "pause":
       return { kind: "pause" };
     case "ended":
-    case "finish":
       return { kind: "ended" };
     case "timeupdate": {
       const payload = message.data;

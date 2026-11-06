@@ -33,15 +33,35 @@ describe("메시지 해석", () => {
     }
   });
 
-  it("Vimeo: ready·pause·ended(finish)·timeupdate", () => {
+  // 실제 Vimeo 플레이어(2026-11-07 관찰, #84): 보낸 쪽이 객체로 말하면 객체로 `timeupdate`·`pause`·`ended`를, 문자열로 말하면 문자열로 옛 이름(`playProgress`·`finish`)을 보낸다.
+  // `ready`만 항상 문자열이다. timeupdate·pause·ended의 data는 `{ seconds, percent, duration }`이다.
+  it("Vimeo: 객체 메시지(timeupdate·pause·ended)와 문자열 ready를 받는다", () => {
     expect(parseVimeoMessage(JSON.stringify({ event: "ready" }))).toEqual({ kind: "ready" });
-    expect(parseVimeoMessage(JSON.stringify({ event: "pause" }))).toEqual({ kind: "pause" });
-    expect(parseVimeoMessage(JSON.stringify({ event: "ended" }))).toEqual({ kind: "ended" });
-    expect(parseVimeoMessage(JSON.stringify({ event: "finish" }))).toEqual({ kind: "ended" });
-    expect(parseVimeoMessage(JSON.stringify({ event: "timeupdate", data: { seconds: 77.4, duration: 600, percent: 0.1 } }))).toEqual({ kind: "timeupdate", seconds: 77.4, duration: 600 });
-    expect(parseVimeoMessage(JSON.stringify({ event: "timeupdate", data: { seconds: "77" } }))).toBeNull();
-    expect(parseVimeoMessage(JSON.stringify({ event: "timeupdate", data: { seconds: -1 } }))).toBeNull();
-    expect(parseVimeoMessage(JSON.stringify({ event: "timeupdate" }))).toBeNull();
+    expect(parseVimeoMessage({ event: "pause", data: { seconds: 8.083, percent: 0.131, duration: 61.853 } })).toEqual({ kind: "pause" });
+    expect(parseVimeoMessage({ event: "ended", data: { seconds: 9, percent: 1, duration: 9 } })).toEqual({ kind: "ended" });
+    expect(parseVimeoMessage({ event: "timeupdate", data: { seconds: 77.4, duration: 600, percent: 0.1 } })).toEqual({ kind: "timeupdate", seconds: 77.4, duration: 600 });
+    expect(parseVimeoMessage({ event: "timeupdate", data: { seconds: 0.005, percent: 0.001, duration: 9 } })).toEqual({ kind: "timeupdate", seconds: 0.005, duration: 9 });
+    expect(parseVimeoMessage({ event: "timeupdate", data: { seconds: "77" } })).toBeNull();
+    expect(parseVimeoMessage({ event: "timeupdate", data: { seconds: -1 } })).toBeNull();
+    expect(parseVimeoMessage({ event: "timeupdate" })).toBeNull();
+  });
+
+  it("Vimeo: 문자열로 온 같은 메시지도 받고, 모르는 이벤트·배열·함수·순환 객체·너무 큰 객체는 무시한다", () => {
+    expect(parseVimeoMessage(JSON.stringify({ event: "timeupdate", data: { seconds: 77.4, duration: 600 } }))).toEqual({ kind: "timeupdate", seconds: 77.4, duration: 600 });
+    expect(parseVimeoMessage({ event: "playProgress", data: { seconds: 5, duration: 60 } })).toBeNull(); // 문자열 모드의 옛 이름: 우리는 객체로만 말하므로 오지 않는다
+    expect(parseVimeoMessage({ event: "loaded", data: { id: 76979871 } })).toBeNull();
+    expect(parseVimeoMessage([{ event: "ended" }])).toBeNull();
+    expect(parseVimeoMessage(() => ({ event: "ended" }))).toBeNull();
+    const cyclic: Record<string, unknown> = { event: "ended" };
+    cyclic.self = cyclic;
+    expect(parseVimeoMessage(cyclic)).toBeNull();
+    const withPadding = (length: number) => ({ event: "timeupdate", data: { seconds: 5, duration: 60 }, padding: "x".repeat(length) });
+    expect(parseVimeoMessage(withPadding(10_001))).toBeNull(); // 문자열 메시지와 같은 크기 상한(10,000자)
+    expect(parseVimeoMessage(withPadding(9_000))).toEqual({ kind: "timeupdate", seconds: 5, duration: 60 });
+  });
+
+  it("유튜브는 문자열 메시지만 받는다(객체로 오면 무시)", () => {
+    expect(parseYouTubeMessage({ event: "infoDelivery", info: { currentTime: 5 } })).toBeNull();
   });
 });
 
@@ -159,14 +179,24 @@ describe("trackYouTube", () => {
 });
 
 describe("trackVimeo", () => {
-  const fromVimeo = (event: string, data?: unknown, extra: Partial<{ origin: string; source: unknown }> = {}) =>
-    deliver({ origin: VIMEO_ORIGIN, source: contentWindow, ...extra, data: JSON.stringify({ event, data }) });
+  // 실제 플레이어처럼 답한다(#84, 2026-11-07 관찰): 마지막으로 받은 메시지가 객체면 객체로(timeupdate·pause·ended), 문자열이면 문자열로 옛 이름(playProgress·finish)으로 답한다. ready는 항상 문자열.
+  const LEGACY_NAMES: Record<string, string> = { timeupdate: "playProgress", ended: "finish" };
+  const fromVimeo = (event: string, data?: unknown, extra: Partial<{ origin: string; source: unknown }> = {}) => {
+    const lastReceived = contentWindow.posted.at(-1)?.data;
+    const message =
+      event === "ready" || typeof lastReceived === "string"
+        ? JSON.stringify({ event: typeof lastReceived === "string" ? (LEGACY_NAMES[event] ?? event) : event, data })
+        : { event, data };
+    deliver({ origin: VIMEO_ORIGIN, source: contentWindow, ...extra, data: message });
+  };
 
-  it("구독 메시지를 Vimeo origin으로만 보내고, timeupdate는 5초 간격으로 쓴다(첫 이벤트는 바로)", () => {
+  it("구독 메시지를 객체로, Vimeo origin으로만 보내고, timeupdate는 5초 간격으로 쓴다(첫 이벤트는 바로)", () => {
     const { data, storage } = memoryStorage();
     const stop = trackVimeo(iframe, { storage, key: KEY });
-    const sent = contentWindow.posted.map((p) => JSON.parse(p.data as string));
-    expect(sent).toContainEqual({ method: "addEventListener", value: "timeupdate" });
+    // 문자열로 보내면 플레이어가 옛 이름(playProgress·finish)으로 답해 저장이 되지 않았다(#84). 공식 SDK처럼 객체로 보낸다.
+    const sent = contentWindow.posted.map((p) => p.data);
+    for (const message of sent) expect(typeof message).toBe("object");
+    expect(sent).toEqual(expect.arrayContaining([{ method: "addEventListener", value: "timeupdate" }, { method: "addEventListener", value: "pause" }, { method: "addEventListener", value: "ended" }]));
     for (const p of contentWindow.posted) expect(p.origin).toBe(VIMEO_ORIGIN);
 
     fromVimeo("timeupdate", { seconds: 77.4, duration: 600 });

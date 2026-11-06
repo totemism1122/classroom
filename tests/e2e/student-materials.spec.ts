@@ -11,7 +11,7 @@ import { pdfWithKoreanCMapFont, pdfWithPages } from "./support/pdf-fixtures";
 // 확인할 것: PDF.js가 첫 쪽을 canvas에 그린다(쪽 이동·확대·한글 cMap 포함), iframe 주소(nocookie·rel=0), 영상 이어보기가 외부 SDK 없이 iframe postMessage만으로 동작하고
 // securitypolicyviolation이 0이다, 미공개 글 주소는 막힌다, 교사 미리보기가 같은 뷰어를 쓴다.
 // 외부망 없이 돌린다: 유튜브·Vimeo·구글 문서 호스트는 Playwright route로 같은 호스트의 가짜 문서(메시지를 받고 보내는 작은 페이지)를 준다.
-// CSP는 요청을 보내기 전에 판정하므로 frame-src 위반 여부는 진짜와 같게 나온다. 실제 재생과 실제 플레이어의 메시지 형식은 실기기 관문(#57)에서 확인한다.
+// CSP는 요청을 보내기 전에 판정하므로 frame-src 위반 여부는 진짜와 같게 나온다. 실제 재생은 실기기 관문(#57)에서 확인한다. Vimeo 가짜 문서는 실제 플레이어에서 관찰한 형식을 따른다(VIMEO_STUB, #84).
 
 test.describe.configure({ timeout: 180_000 });
 
@@ -26,8 +26,22 @@ const VIMEO_ORIGIN = "https://player.vimeo.com";
 // 영상 iframe 문서: 부모가 보낸 메시지를 window.__received에 쌓고, 시험이 window.__emit(...)으로 부모에게 메시지를 보낸다(진짜 플레이어의 역할).
 const PLAYER_STUB = `<!doctype html><title>stub</title><script>
 window.__received = [];
-window.addEventListener("message", function (e) { window.__received.push({ origin: e.origin, data: e.data }); });
+window.addEventListener("message", function (e) { window.__received.push({ origin: e.origin, type: typeof e.data, data: e.data }); });
 window.__emit = function (message) { parent.postMessage(typeof message === "string" ? message : JSON.stringify(message), "*"); };
+</script>`;
+
+// Vimeo iframe 문서: 실제 플레이어(2026-11-07 관찰, #84)처럼 보낸 쪽의 형식을 따라 답한다. 부모가 객체로 말 걸면 객체로(timeupdate·ended), JSON 문자열로 말 걸면 문자열로 옛 이름(playProgress·finish)으로 답하고,
+// ready는 로드 때 항상 문자열로 보낸다. 시험은 window.__emit({ event: "timeupdate", data })처럼 객체 형식의 이벤트를 주면 된다.
+const VIMEO_STUB = `<!doctype html><title>stub</title><script>
+window.__received = [];
+var lastType = "object";
+var LEGACY = { timeupdate: "playProgress", ended: "finish" };
+window.addEventListener("message", function (e) { lastType = typeof e.data; window.__received.push({ origin: e.origin, type: lastType, data: e.data }); });
+window.__emit = function (message) {
+  if (lastType === "string") parent.postMessage(JSON.stringify(Object.assign({}, message, { event: LEGACY[message.event] || message.event })), "*");
+  else parent.postMessage(message, "*");
+};
+parent.postMessage(JSON.stringify({ event: "ready" }), "*");
 </script>`;
 
 async function stubExternalHosts(page: Page): Promise<{ scripts: string[] }> {
@@ -35,7 +49,7 @@ async function stubExternalHosts(page: Page): Promise<{ scripts: string[] }> {
   await page.route((url) => !local.has(url.hostname), (route) => route.abort()); // 먼저 등록: 뒤에 등록한 route가 우선한다
   const html = (body: string) => (route: Route) => route.fulfill({ contentType: "text/html", body });
   await page.route(`${YOUTUBE_ORIGIN}/**`, html(PLAYER_STUB));
-  await page.route(`${VIMEO_ORIGIN}/video/**`, html(PLAYER_STUB));
+  await page.route(`${VIMEO_ORIGIN}/video/**`, html(VIMEO_STUB));
   await page.route("https://docs.google.com/**", html("<!doctype html><title>stub</title>"));
   // 이 앱이 외부 호스트의 스크립트를 부르면 여기에 남는다(영상 SDK는 불러오지 않는다)
   const scripts: string[] = [];
@@ -50,7 +64,7 @@ async function waitForFrame(page: Page, origin: string): Promise<Frame> {
   await expect.poll(() => playerFrame(page, origin) !== undefined, { message: `${origin} iframe` }).toBe(true);
   return playerFrame(page, origin)!;
 }
-const received = (frame: Frame) => frame.evaluate(() => (window as unknown as { __received: { origin: string; data: string }[] }).__received);
+const received = (frame: Frame) => frame.evaluate(() => (window as unknown as { __received: { origin: string; type: string; data: unknown }[] }).__received);
 const emit = (frame: Frame, message: unknown) => frame.evaluate((m) => (window as unknown as { __emit(m: unknown): void }).__emit(m), message);
 
 /** 로그인 직후 화면이 하이드레이션을 끝내고 prefetch(RSC) 요청이 잠잠해질 때까지 기다린다. 진행 중인 요청이 있는 채 goto하면 WebKit이 끊긴 fetch를 미처리 오류로 올린다. */
@@ -212,10 +226,11 @@ test("학생: 본문·pdf(canvas)·변환 안내·hwp 안내·구글 문서·영
   // 이어보기는 iframe과의 postMessage로만 한다: 유튜브에는 listening 인사, Vimeo에는 이벤트 구독을 보내고(대상 origin은 이 사이트의 iframe 문서가 받은 값),
   // 외부 호스트의 스크립트는 하나도 부르지 않는다
   const ytFrame = await waitForFrame(sp, YOUTUBE_ORIGIN);
-  await expect.poll(async () => (await received(ytFrame)).map((m) => JSON.parse(m.data).event), { message: "유튜브 iframe이 받은 메시지" }).toContain("listening");
+  await expect.poll(async () => (await received(ytFrame)).map((m) => JSON.parse(m.data as string).event), { message: "유튜브 iframe이 받은 메시지" }).toContain("listening");
   expect((await received(ytFrame))[0].origin).toBe(new URL(sp.url()).origin);
   const vimeoFrame = await waitForFrame(sp, VIMEO_ORIGIN);
-  await expect.poll(async () => (await received(vimeoFrame)).map((m) => JSON.parse(m.data)), { message: "Vimeo iframe이 받은 메시지" }).toContainEqual({ method: "addEventListener", value: "timeupdate" });
+  await expect.poll(async () => (await received(vimeoFrame)).map((m) => m.data), { message: "Vimeo iframe이 받은 메시지" }).toContainEqual({ method: "addEventListener", value: "timeupdate" });
+  expect((await received(vimeoFrame)).map((m) => m.type), "Vimeo에는 객체로 말 건다(문자열이면 옛 이름으로 답해 이어보기가 안 된다)").toEqual(expect.not.arrayContaining(["string"]));
   expect(external.scripts, "외부 스크립트 요청").toEqual([]);
 
   expect(await settled(), "securitypolicyviolation").toEqual([]);
