@@ -2,10 +2,12 @@ import { randomBytes } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { networkInterfaces } from "node:os";
 import { join } from "node:path";
+import { dirname } from "node:path";
 import { parseEnv } from "node:util";
 import { Harness, httpProbe } from "../tests/e2e/support/harness";
 import { assertPortsFree, pickFreePort } from "../tests/e2e/support/ports";
 import { prepareStandalone, runToEnd } from "../tests/e2e/support/run";
+import { removeStandaloneEnvFiles } from "../tests/e2e/support/standalone-env";
 
 // 실기기 확인 장치(docs/gate-2-device-check.md). docker·PostgreSQL 설치 없이 이 PC 한 대에서
 // 임시 DB → 시드 → 운영과 같은 standalone 앱 → LAN에서 접속할 수 있는 HTTPS 프록시를 띄우고, 접속 주소와 교사 계정을 출력한다.
@@ -14,7 +16,9 @@ import { prepareStandalone, runToEnd } from "../tests/e2e/support/run";
 // 사용: node --import tsx scripts/device-rig.ts [--skip-build] [--port=8443]   (--skip-build: 이미 만든 .next/standalone을 그대로 쓴다)
 // 시드 링크는 SEED_YOUTUBE_URL 등 환경변수(또는 저장소 .env의 같은 이름)로 바꾼다(scripts/seed-links.ts).
 // 같은 LAN의 다른 기기가 접속하는 장치이므로 자식 프로세스에는 필요한 환경변수만 넘긴다: OS 기본 변수와 SEED_*_URL뿐이다.
-// .env 전체를 읽어 넘기지 않는다(ANTHROPIC_API_KEY 같은 실제 키가 임시 앱에 닿지 않게). 앱이 쓰는 비밀 값은 아래에서 새로 만든다.
+// 루트 .env는 SEED_*_URL만 읽는다(ANTHROPIC_API_KEY 같은 실제 키가 임시 앱에 닿지 않게). 앱이 쓰는 비밀 값은 아래에서 새로 만든다.
+// next build가 루트 .env를 .next/standalone/에 복사하고 standalone server.js가 그것을 다시 읽으므로(--skip-build여도 이전 빌드의 복사본이 남는다),
+// 앱을 띄우기 직전에 .next/standalone의 .env·.env.*를 지운다(removeStandaloneEnvFiles).
 
 const root = join(import.meta.dirname, "..");
 
@@ -39,6 +43,9 @@ if (lanAddresses.length === 0) throw new Error("LAN IPv4 주소를 찾지 못했
 await assertPortsFree({ HTTPS_PORT: httpsPort });
 const harness = new Harness();
 harness.installSignalHandlers();
+// Ctrl+C 등으로 끝내는 중이면 서비스가 죽는 것은 정상이다. Harness의 신호 처리기가 정리를 끝내고 130 등의 코드로 나가므로 이 흐름은 거기서 비켜선다(같은 신호 이벤트에서 이 처리기가 먼저 동기로 표시한다).
+let stopping = false;
+for (const signal of ["SIGINT", "SIGTERM", "SIGHUP", "SIGBREAK"] as const) process.on(signal, () => (stopping = true));
 try {
   const dbPort = await pickFreePort(new Set([httpsPort]));
   const db = harness.spawn("db", process.execPath, ["--import", "tsx", "tests/e2e/support/db-server.ts"], {
@@ -74,7 +81,9 @@ try {
   if (seedCode !== 0) throw new Error(`시드가 실패했습니다(종료 코드 ${seedCode}).`);
 
   const appPort = await pickFreePort(new Set([httpsPort, dbPort]));
-  const app = harness.spawn("app", process.execPath, [prepareStandalone()], {
+  const standaloneServer = prepareStandalone();
+  removeStandaloneEnvFiles(dirname(standaloneServer));
+  const app = harness.spawn("app", process.execPath, [standaloneServer], {
     env: { PORT: String(appPort), HOSTNAME: "127.0.0.1", DATABASE_URL: databaseUrl, FILES_DIR: filesDir, ...secrets },
   });
   await harness.waitReady("app", app, async () => (await httpProbe(`http://127.0.0.1:${appPort}/api/health`)).status === 200, { timeoutMs: 180_000 });
@@ -107,7 +116,8 @@ try {
 
   // 어느 서비스든 죽으면 알리고 끝낸다.
   await Promise.race([db.exited, app.exited, proxy.exited]);
-  console.error("서비스가 종료되었습니다.");
+  if (stopping) await new Promise(() => {}); // 신호 처리기가 정리를 마치고 종료 코드와 함께 프로세스를 끝낸다
+  console.error("서비스가 예상보다 일찍 종료되었습니다.");
   process.exitCode = 1;
 } catch (error) {
   console.error(`\n장치 오류: ${error instanceof Error ? error.message : String(error)}`);
