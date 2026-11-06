@@ -106,11 +106,11 @@ docx·xlsx는 worker가 LibreOffice로 pdf 변환본을 만든다. `file_blobs.s
 - 서버 로그에 `render_busy`(503)가 반복되면 렌더 대기열(8)이 찬 것이다. 한 교사가 아주 복잡한 글을 연달아 저장하고 있는지 본다(시간 제한 1.5초가 지나면 그 글은 400 `markdown_too_expensive`로 거절된다).
 
 ## 8. 마이그레이션이 든 배포의 순서 (ADR 0021)
-`20261107090000_remove_teacher_totp`는 `sessions.mfa_pending`이 켜진 행을 먼저 지운 뒤 열을 삭제한다. **옛 앱이 떠 있는 동안 적용하면 안 된다**: 옛 앱이 지워지기 전의 비밀번호만 통과한 세션을 승격하거나, 사라진 열을 읽다가 실패한다. 반드시 이 순서로 한다. 서비스 이름은 `docker-compose.yml`의 `app`·`worker`·`db`·`caddy`다.
+`20261107090000_remove_teacher_totp`는 `sessions.mfa_pending`이 켜진 행을 먼저 지운 뒤 열을 삭제한다. **옛 앱이 떠 있는 동안 적용하면 안 된다**: DELETE 뒤에 옛 앱이 넣은 비밀번호만 통과한 세션 행은 열이 삭제되면 정식 세션과 구별되지 않게 되고, 옛 코드는 사라진 열을 읽다가 실패한다. 반드시 이 순서로 한다. 서비스 이름은 `docker-compose.yml`의 `app`·`worker`·`db`·`caddy`다.
 1. 백업을 먼저 받는다(4절). 이 마이그레이션은 되돌릴 수 없다(저장된 TOTP 비밀이 삭제된다).
 2. 새 이미지를 만든다: `docker compose build`.
 3. 옛 앱과 worker를 멈춘다(db·caddy는 둔다. 이 동안 caddy는 502를 낸다): `docker compose stop app worker`.
-4. 마이그레이션을 적용한다. app·worker 이미지에는 Prisma CLI가 없고(standalone) DB 포트는 호스트에 열려 있지 않으므로, 빌드 단계 이미지를 compose 네트워크에서 돌린다(저장소에 마이그레이션 적용 절차가 따로 없어 이 명령을 적었다. 첫 배포 때 네트워크 이름을 `docker network ls`로 확인한다):
+4. 마이그레이션을 적용한다. app 이미지에는 Prisma CLI가 없고(standalone) DB 포트는 호스트에 열려 있지 않으므로, 빌드 단계 이미지를 compose 네트워크에서 돌린다(저장소에 마이그레이션 적용 절차가 따로 없어 이 명령을 적었다. **아직 실행해 보지 않은 명령이다. 첫 배포 전에 복구 리허설 환경(5절)에서 먼저 돌려 본다.** 네트워크 이름은 `docker network ls`로 확인한다):
    ```
    docker build --target build -t classroom-migrate .
    docker run --rm --network <프로젝트이름>_default --env-file .env classroom-migrate pnpm db:deploy
