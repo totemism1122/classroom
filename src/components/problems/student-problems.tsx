@@ -108,15 +108,7 @@ export function StudentProblems({ courseId, student }: Props) {
   const answer = currentId ? answers[currentId] : undefined;
 
   // 열람 로그(ADR 0018 1절): 문항을 가려지지 않은 채 보는 동안을 한 번 보낸다. 문항이 바뀌거나 가려지거나 화면이 닫히면 보낸다.
-  // bfcache에서 되살아나면(pageshow persisted) 다시 잰다.
-  const [revived, setRevived] = useState(0);
-  useEffect(() => {
-    const onShow = (event: PageTransitionEvent) => {
-      if (event.persisted) setRevived((n) => n + 1);
-    };
-    window.addEventListener("pageshow", onShow);
-    return () => window.removeEventListener("pageshow", onShow);
-  }, []);
+  // 돌아온 뒤 흐림 유지 중(obscured)은 재지 않는다. bfcache 복원도 pagehide에서 가려졌다가 풀리며 새로 재므로 따로 다루지 않는다.
   useEffect(() => {
     if (!currentId || obscured) return;
     const startedAt = performance.now();
@@ -131,7 +123,7 @@ export function StudentProblems({ courseId, student }: Props) {
       window.removeEventListener("pagehide", flush);
       flush();
     };
-  }, [courseId, currentId, obscured, revived]);
+  }, [courseId, currentId, obscured]);
 
   const select = (next: Selection) => {
     setSelection(next);
