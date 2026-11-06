@@ -62,6 +62,8 @@ describe("자료 본문 렌더: 그림은 모두 지운다", () => {
     ["blob 참조", `![그림](blob:${UUID})`],
     ["https 외부 그림", "![추적](https://evil.example/pixel.png)"],
     ["http 외부 그림", "![추적](http://evil.example/pixel.png)"],
+    ["CSP img-src에 열린 유튜브 썸네일 호스트", "![t](https://i.ytimg.com/vi/jNQXAC9IVRw/mqdefault.jpg)"],
+    ["CSP img-src에 열린 Vimeo 썸네일 호스트", "![t](https://i.vimeocdn.com/video/452001751-d?w=640)"],
     ["data 그림", "![d](data:image/png;base64,AAAA)"],
     ["스킴 없는 외부 주소", "![x](//evil.example/x.png)"],
     ["상대 경로", "![x](/api/admin/files/abc)"],
@@ -77,8 +79,15 @@ describe("자료 본문 렌더: 그림은 모두 지운다", () => {
     expect(html).not.toMatch(/<img/i);
     expect(html).not.toContain("blob:");
     expect(html).not.toContain("evil.example");
+    expect(html).not.toMatch(/ytimg|vimeocdn/);
     expect(html).not.toContain("data:");
     expect(html).toContain("앞");
+  });
+
+  it("원시 HTML img는 요소가 되지 않고 글자로 이스케이프된다 (CSP가 여는 썸네일 호스트도 마찬가지)", async () => {
+    const html = await renderBody(`<img src="https://i.ytimg.com/vi/jNQXAC9IVRw/mqdefault.jpg">`);
+    expect(html).not.toMatch(/<img/i);
+    expect(html).toContain("&#x3C;img");
   });
 
   it("같은 본문을 문항 렌더러에 그림 해석기를 주면 그림이 남는다 (자료만 그림을 막는다)", async () => {

@@ -22,7 +22,9 @@ export function buildCsp({ nonce, dev }: CspOptions): string {
     ["script-src", ["'self'", `'nonce-${nonce}'`, "'strict-dynamic'", ...(dev ? ["'unsafe-eval'"] : [])]],
     // 'unsafe-inline': KaTeX가 수식 요소에 인라인 style을 쓴다. 스크립트가 아니라 스타일만 열어 둔다.
     ["style-src", ["'self'", "'unsafe-inline'"]],
-    ["img-src", ["'self'", "blob:"]], // data:는 두지 않는다(ADR 0019). 앱 화면에 data: 이미지가 없고(QR은 인라인 SVG), 마크다운의 data: 이미지는 정화 단계에서 지운다
+    // data:는 두지 않는다(ADR 0019). 앱 화면에 data: 이미지가 없고(QR은 인라인 SVG), 마크다운의 data: 이미지는 정화 단계에서 지운다.
+    // 영상 썸네일 두 호스트(#83): 재생 때 이 두 호스트의 이미지가 이 문서의 img-src에 막혔다는 위반 보고가 났다(위반 보고 기준, 원인은 추정, ADR 0019). 마크다운의 외부 이미지는 이 허용과 상관없이 정화 단계가 지운다.
+    ["img-src", ["'self'", "blob:", "https://i.ytimg.com", "https://i.vimeocdn.com"]],
     ["font-src", ["'self'"]], // data:는 두지 않는다(ADR 0019). KaTeX·Pretendard CSS의 글꼴은 모두 파일 주소(url(fonts/…))다
     ["connect-src", ["'self'"]],
     // PDF.js 워커: 번들러가 /_next/static/media로 내보내는 같은 출처 파일이다(blob: 워커는 쓰지 않는다, ADR 0019).
