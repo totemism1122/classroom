@@ -30,6 +30,10 @@ export function StudentLoginForm() {
   const inFlight = useRef(false);
   // 자동 제출 무장: 입력을 8자 미만으로 고쳐야 다시 켜진다(실패한 값을 같은 채로 반복 제출하지 않는다).
   const armed = useRef(true);
+  // 확인이 끝나면 화면이 입력 폼으로 바뀌며 "다른 학생으로 로그인" 버튼이 아래로 밀린다. 포인터(손가락)가 버튼을 누르고 있는 사이에 밀리면 뗄 때의 대상이 달라
+  // click이 일어나지 않고 눌림이 사라진다(이슈 #78). 누르고 있는 동안은 전환을 미루고 뗀 뒤에 한다.
+  const pressing = useRef(false);
+  const formWaiting = useRef(false);
 
   useEffect(() => {
     cancelled.current = false;
@@ -40,6 +44,7 @@ export function StudentLoginForm() {
     void request.then((result) => {
       if (cancelled.current) return;
       if (result.ok) router.replace(`/courses/${encodeURIComponent(result.data.courseId)}?notice=auto-login`);
+      else if (pressing.current) formWaiting.current = true;
       else setPhase("form");
     });
     // 화면을 떠난 뒤(언마운트)에 늦게 온 성공 응답으로 이동하지 않는다. 개발 모드의 이중 실행은 위에서 cancelled를 되돌려 받는다.
@@ -111,6 +116,23 @@ export function StudentLoginForm() {
     setPhase("form");
   };
 
+  const onPressStart = () => {
+    pressing.current = true;
+    const stop = new AbortController();
+    const onPressEnd = () => {
+      stop.abort();
+      // click은 pointerup 직후 같은 입력에서 이어서 일어난다. 같은 틱에 바꾸면 click이 눌린 버튼에 닿지 못하므로 그 뒤로 미룬다.
+      setTimeout(() => {
+        pressing.current = false;
+        if (!formWaiting.current) return;
+        formWaiting.current = false;
+        setPhase("form");
+      }, 0);
+    };
+    window.addEventListener("pointerup", onPressEnd, { signal: stop.signal });
+    window.addEventListener("pointercancel", onPressEnd, { signal: stop.signal });
+  };
+
   if (phase === "checking") {
     return (
       <div className="flex flex-col gap-4">
@@ -123,7 +145,7 @@ export function StudentLoginForm() {
         <p role="alert" className={error ? "font-semibold text-danger" : "sr-only"}>
           {error ?? ""}
         </p>
-        <SwitchButton onClick={switchStudent} disabled={pending || !hydrated} />
+        <SwitchButton onClick={switchStudent} onPressStart={onPressStart} disabled={pending || !hydrated} />
       </div>
     );
   }
@@ -193,9 +215,9 @@ export function StudentLoginForm() {
   );
 }
 
-function SwitchButton({ onClick, disabled }: { onClick: () => void; disabled: boolean }) {
+function SwitchButton({ onClick, onPressStart, disabled }: { onClick: () => void; onPressStart?: () => void; disabled: boolean }) {
   return (
-    <button type="button" onClick={onClick} disabled={disabled} className="min-h-touch rounded px-2 text-head font-normal text-accent underline disabled:text-fg-muted">
+    <button type="button" onClick={onClick} onPointerDown={onPressStart} disabled={disabled} className="min-h-touch rounded px-2 text-head font-normal text-accent underline disabled:text-fg-muted">
       다른 학생으로 로그인
     </button>
   );

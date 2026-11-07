@@ -436,3 +436,34 @@ test("학생 로그인 화면의 다른 학생으로 로그인은 JS가 오기 �
   expect((await loggedOut).ok()).toBe(true);
   await expect(page.getByLabel("개별 코드")).toBeVisible();
 });
+
+// 이슈 #78: 이 기기의 로그인 확인(remember) 응답이 오면 화면이 "확인 중"에서 입력 폼으로 바뀌고, 버튼이 아래로 밀린다.
+// 손가락이 버튼을 누르고 있는 사이에 밀리면 뗄 때의 대상이 달라 click이 일어나지 않고 눌림이 조용히 사라진다(로그아웃 요청이 나가지 않는다).
+// 일반 click은 눌림과 뗌 사이가 몇 ms라 드물게만 걸린다. 눌러 둔 채로 remember 응답을 보내 그 순간을 결정적으로 만든다.
+test("학생 로그인 화면의 다른 학생으로 로그인은 누르고 있는 사이에 확인이 끝나도 눌림이 유실되지 않는다", async ({ page }) => {
+  let releaseRemember!: () => void;
+  const rememberGate = new Promise<void>((resolve) => (releaseRemember = resolve));
+  await page.route("**/api/auth/remember", async (route) => {
+    await rememberGate;
+    await route.continue();
+  });
+  await page.goto("/login");
+  const switchStudent = page.getByRole("button", { name: "다른 학생으로 로그인" });
+  await expect(switchStudent).toBeEnabled();
+  await page.evaluate(() => {
+    document.addEventListener("pointerdown", () => ((window as unknown as { __down: boolean }).__down = true), true);
+  });
+
+  const rememberAnswered = page.waitForResponse((response) => response.url().endsWith("/api/auth/remember"));
+  const loggedOut = page.waitForResponse((response) => response.url().endsWith("/api/auth/logout"), { timeout: 10_000 });
+  loggedOut.catch(() => undefined); // 아래에서 기다리기 전에 시간 초과가 나도 처리되지 않은 거부로 남지 않게 한다
+  const pressed = switchStudent.click({ delay: 2_000 }); // 눌렀다가 2초 뒤에 뗀다
+  await page.waitForFunction(() => (window as unknown as { __down?: boolean }).__down);
+  releaseRemember(); // 누르고 있는 동안 remember 응답(401)이 온다
+  await rememberAnswered;
+  await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))); // 응답을 받은 화면이 그려질 때까지
+  await pressed;
+
+  expect((await loggedOut).ok()).toBe(true);
+  await expect(page.getByLabel("개별 코드")).toBeVisible();
+});
