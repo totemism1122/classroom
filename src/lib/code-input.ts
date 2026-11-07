@@ -15,13 +15,6 @@ export function codeEntryProblem(code: string): string | null {
   return null;
 }
 
-export const TOTP_LENGTH = 6;
-
-/** 교사 인증 코드 입력창: 숫자만, 6자리까지. 인증 앱의 "123 456" 형태를 붙여넣어도 된다. */
-export function formatTotpInput(raw: string): string {
-  return raw.replace(/\D+/g, "").slice(0, TOTP_LENGTH);
-}
-
 /**
  * 자동 제출 판정(기획서 4.1). 입력이 바뀔 때마다 부른다.
  * - 8자 미만이면 다시 "무장"한다(다음에 8자가 되면 제출할 수 있다).

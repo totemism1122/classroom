@@ -7,9 +7,9 @@ import { listAppTables } from "./reset";
 // 교사 간 격리 표 헬퍼. 교사 A 소유 강좌의 라우트 핸들러를 교사 B 세션으로 부르면 모두 403(forbidden)이고 DB가 바뀌지 않는지 본다.
 // 2~4단계의 새 라우트도 표에 한 줄씩 더해 같은 헬퍼로 확인한다. 한 줄은 라우트 모듈의 핸들러·메서드·경로·params·본문이다.
 //
-// 앱의 403은 이유와 상관없이 모두 code가 forbidden이다(mfa_pending·비활성 교사·학생 세션·UUID 오류·비소유·출처 검사). 그래서 403만 보면
+// 앱의 403은 이유와 상관없이 모두 code가 forbidden이다(임시 비밀번호 교체 전 교사·비활성 교사·학생 세션·UUID 오류·비소유·출처 검사). 그래서 403만 보면
 // "소유권 때문에 거부됐다"를 증명하지 못한다. 이 헬퍼는 세 가지로 그 이유를 좁힌다.
-//  1. 넘긴 세션이 정상 교사 세션인지(env.teacherId의 것, mfa_pending 아님, 비활성 아님, 학생 아님)
+//  1. 넘긴 세션이 정상 교사 세션인지(env.teacherId의 것, 교체 전 아님, 비활성 아님, 학생 아님)
 //  2. 각 줄의 강좌가 그 교사 소유가 아닌지
 //  3. ownerSession을 주면 같은 줄을 소유 교사로 불러 403이 아닌지(양성 대조: 핸들러·메서드·경로가 어긋나 항상 403이 나는 줄을 잡는다)
 
@@ -59,7 +59,7 @@ async function expectProperTeacherSession(env: IsolationEnv): Promise<void> {
   expect(session, "세션이 유효하지 않다(401이 아니라 소유권 403을 보려는 시험이다)").not.toBeNull();
   expect(session!.studentId, "학생 세션이다").toBeNull();
   expect(session!.teacherId, "env.teacherId의 세션이 아니다").toBe(env.teacherId);
-  expect(session!.mfaPending, "mfa_pending 세션은 소유권과 상관없이 403이다").toBe(false);
+  expect(session!.teacher?.mustChangePassword ?? false, "임시 비밀번호 교체 전 교사는 소유권과 상관없이 403이다").toBe(false);
   expect(session!.teacher?.disabledAt ?? null, "비활성 교사는 소유권과 상관없이 403이다").toBeNull();
 }
 

@@ -1,7 +1,5 @@
 import type { TeacherRole } from "@/generated/prisma/enums";
 import { db } from "@/lib/db";
-import { generateTotpSecret } from "@/modules/auth/totp";
-import { encryptSecret } from "@/modules/auth/totp-secret";
 
 // 조립형 빌더. 시험이 필요한 만큼만 지정하고 나머지는 겹치지 않는 값으로 채운다.
 // 카운터는 시험 파일(모듈 인스턴스)마다 따로 돈다. 파일 시작에서 resetDb()를 부르므로 이름·번호가 앞 파일과 겹칠 일이 없다.
@@ -15,8 +13,6 @@ export type TeacherSpec = {
   passwordHash?: string;
   /** 기본 teacher. owner 권한이 필요한 시험만 owner로 만든다. */
   role?: TeacherRole;
-  /** 있으면 TOTP를 등록한 교사로 만든다 (비밀은 base32 평문, 암호화해서 저장. TOTP_ENC_KEY가 환경에 있어야 한다) */
-  totpSecret?: string;
   mustChangePassword?: boolean;
   tempPasswordExpiresAt?: Date | null;
   disabledAt?: Date | null;
@@ -30,8 +26,6 @@ export async function makeTeacher(spec: TeacherSpec = {}) {
       email: spec.email ?? `teacher-${next()}@example.test`,
       passwordHash: spec.passwordHash ?? "x",
       role: spec.role ?? "teacher",
-      totpSecretEnc: spec.totpSecret ? encryptSecret(spec.totpSecret, id) : null,
-      totpEnabledAt: spec.totpSecret ? new Date() : null,
       mustChangePassword: spec.mustChangePassword ?? false,
       tempPasswordExpiresAt: spec.tempPasswordExpiresAt ?? null,
       disabledAt: spec.disabledAt ?? null,
@@ -39,7 +33,18 @@ export async function makeTeacher(spec: TeacherSpec = {}) {
   });
 }
 
-export const newSecret = generateTotpSecret;
+/**
+ * 교사가 임시 비밀번호를 아직 바꾸지 않은 상태(must_change_password, ADR 0021)에서 fn을 실행하고, 끝나면 원래대로 돌린다.
+ * 그동안 이 교사의 세션은 모두 "교체 전 세션"이다: 강좌 소유자인데도 교사 가드가 403으로 거부하는지 볼 때 쓴다.
+ */
+export async function whilePasswordChangePending<T>(teacherId: string, fn: () => Promise<T>): Promise<T> {
+  await db.teacher.update({ where: { id: teacherId }, data: { mustChangePassword: true } });
+  try {
+    return await fn();
+  } finally {
+    await db.teacher.update({ where: { id: teacherId }, data: { mustChangePassword: false } });
+  }
+}
 
 export type YearSpec = { year?: number; readOnly?: boolean };
 

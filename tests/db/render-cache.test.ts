@@ -106,7 +106,7 @@ beforeEach(async () => {
   await resetRuntime();
   rmSync(filesDir, { recursive: true, force: true });
   mkdirSync(filesDir, { recursive: true });
-  sA = (await createSession({ teacherId: world.teacherA.id, mfaPending: false })).token;
+  sA = (await createSession({ teacherId: world.teacherA.id })).token;
   stA = (await createSession({ studentId: world.studentA1.id })).token;
 });
 

@@ -69,7 +69,7 @@ CSP는 Caddy가 아니라 Next(`src/proxy.ts`, ADR 0019)가 내보내므로 두 
    - 암호문이라 외부에 둬도 되지만, **비밀키**는 외부 저장소에도 두지 않는다.
    - **훅이 계속 실패하면 오래된 백업 정리(prune)가 멈춰 서버 디스크가 찬다.** 실패한 날에 오래된 백업까지 잃지 않으려는 의도적인 동작이지만, 방치하면 디스크 15% 미만 경고(기획서 탭 4)에 이른다. cron 로그에 `서버 밖 복사 훅 실패`가 이틀 연속 보이면 원인(외부 저장소 키 만료·용량·네트워크)을 바로 고친다. 고친 뒤 첫 실행은 폴더 단위 copy라 밀린 파일을 한꺼번에 올리고, 이어서 정리가 재개된다.
    - [ ] 실제로 복사됐는지 확인한다. 첫 실행 후 외부 저장소에 오늘 날짜의 `db-*.dump.age`와 `files-*.tar.age`가 있고 크기가 서버의 파일과 같은지 본다. 훅이 실패하면 cron 로그에 `서버 밖 복사 훅 실패`가 남는다.
-8. **`.env`도 별도로 보관한다.** 백업에는 `.env`가 들어 있지 않다. `CODE_PEPPER`·`TOTP_ENC_KEY`·`SESSION_SECRET`을 잃으면 DB를 복원해도 학생 코드 로그인과 교사 TOTP가 모두 동작하지 않는다. 비밀 관리 방식(교사 PC의 비밀번호 관리자)으로 `.env` 사본을 비밀키와 같은 수준으로 보관한다.
+8. **`.env`도 별도로 보관한다.** 백업에는 `.env`가 들어 있지 않다. `CODE_PEPPER`를 잃으면 DB를 복원해도 학생 코드 로그인이 동작하지 않고, `SESSION_SECRET`을 잃으면 신뢰 기기 표시와 로그인 잠금 기록이 모두 무효가 된다. 비밀 관리 방식(교사 PC의 비밀번호 관리자)으로 `.env` 사본을 비밀키와 같은 수준으로 보관한다.
 
 월별 점검: 외부 저장소에 어제 날짜 백업이 있는지, 서버의 `backups/` 크기가 보관 개수에 맞게 유지되는지(정리가 멈추지 않았는지) 본다. 이 점검이 빠지면 실패한 cron을 모른 채 지나간다.
 
@@ -86,7 +86,7 @@ CSP는 Caddy가 아니라 Next(`src/proxy.ts`, ADR 0019)가 내보내므로 두 
    - 비대화 실행은 `--yes`를 붙인다.
    - docker 모드에서 app 또는 worker가 실행 중이거나 재시작 중(restarting)이면 스크립트가 거부한다. 먼저 `docker compose stop app worker`.
    - **실제 장애 복구처럼 이미 객체가 있는 DB에 덮어써야 할 때만** `--clean`을 붙인다. 이때는 `restore` 대신 화면에 보인 이 컴퓨터 이름(`hostname`)을 직접 입력해야 한다. 운영과 리허설이 같은 `.env`(같은 DB 이름)를 쓸 수 있어 DB 이름으로는 구분이 되지 않기 때문이다.
-5. `docker compose up -d` 로 전체를 올리고 확인한다: 학생 코드 로그인, 교사 로그인(TOTP), 강좌·명단 열람, 파일이 있으면 내려받기.
+5. `docker compose up -d` 로 전체를 올리고 확인한다: 학생 코드 로그인, 교사 로그인(이메일·비밀번호), 강좌·명단 열람, 파일이 있으면 내려받기.
 6. 소요 시간과 막힌 곳을 운영 노트에 적는다. 새 서버로 옮기는 실제 장애 복구 목표는 DNS 변경 포함 1시간이다.
 
 복원에 실패하면: DB 복원은 한 트랜잭션이라 DB는 복원 전 상태로 남는다. 복호화 오류면 비밀키 파일과 백업 파일을 확인하고, `age -d -i 키 파일 > /dev/null` 로 따로 시험한다. 비밀키가 맞는데 열리지 않으면 같은 날짜의 다른 백업으로 시도한다.
@@ -104,3 +104,16 @@ docx·xlsx는 worker가 LibreOffice로 pdf 변환본을 만든다. `file_blobs.s
 - 백필을 건너뛰어도 서비스는 동작한다: 캐시가 없는 행은 처음 읽을 때 한 번 렌더해 저장한다(그 요청이 첫 렌더 비용을 치른다, 풀 안에서 1.5초 이하). 다만 첫 읽기가 느리므로 수업 시간 전에 백필을 끝내 둔다.
 - 확인 SQL: `SELECT count(*) FROM problems WHERE render_version <> <RENDER_VERSION>;` 와 `materials`가 0이어야 한다.
 - 서버 로그에 `render_busy`(503)가 반복되면 렌더 대기열(8)이 찬 것이다. 한 교사가 아주 복잡한 글을 연달아 저장하고 있는지 본다(시간 제한 1.5초가 지나면 그 글은 400 `markdown_too_expensive`로 거절된다).
+
+## 8. 마이그레이션이 든 배포의 순서 (ADR 0021)
+`20261107090000_remove_teacher_totp`는 `sessions.mfa_pending`이 켜진 행을 먼저 지운 뒤 열을 삭제한다. **옛 앱이 떠 있는 동안 적용하면 안 된다**: DELETE 뒤에 옛 앱이 넣은 비밀번호만 통과한 세션 행은 열이 삭제되면 정식 세션과 구별되지 않게 되고, 옛 코드는 사라진 열을 읽다가 실패한다. 반드시 이 순서로 한다. 서비스 이름은 `docker-compose.yml`의 `app`·`worker`·`db`·`caddy`다.
+1. 백업을 먼저 받는다(4절). 이 마이그레이션은 되돌릴 수 없다(저장된 TOTP 비밀이 삭제된다).
+2. 새 이미지를 만든다: `docker compose build`.
+3. 옛 앱과 worker를 멈춘다(db·caddy는 둔다. 이 동안 caddy는 502를 낸다): `docker compose stop app worker`.
+4. 마이그레이션을 적용한다. app 이미지에는 Prisma CLI가 없고(standalone) DB 포트는 호스트에 열려 있지 않으므로, 빌드 단계 이미지를 compose 네트워크에서 돌린다(저장소에 마이그레이션 적용 절차가 따로 없어 이 명령을 적었다. **아직 실행해 보지 않은 명령이다. 첫 배포 전에 복구 리허설 환경(5절)에서 먼저 돌려 본다.** 네트워크 이름은 `docker network ls`로 확인한다):
+   ```
+   docker build --target build -t classroom-migrate .
+   docker run --rm --network <프로젝트이름>_default --env-file .env classroom-migrate pnpm db:deploy
+   ```
+5. 새 이미지를 기동한다: `docker compose up -d`.
+6. 확인한다: `docker compose exec db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "\d teachers"'`에 `totp_` 열이 없고 `password_changed_at`이 있어야 한다. 교사 로그인(이메일·비밀번호)이 되는지 본다.

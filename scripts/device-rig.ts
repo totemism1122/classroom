@@ -67,7 +67,6 @@ try {
   const secrets = {
     SESSION_SECRET: randomBytes(32).toString("base64url"),
     CODE_PEPPER: randomBytes(32).toString("base64url"),
-    TOTP_ENC_KEY: randomBytes(32).toString("base64"),
   };
   const filesDir = join(harness.runDir, "files");
   const teacherPassword = randomBytes(9).toString("base64url");
@@ -109,7 +108,7 @@ try {
   console.log("\n==== 실기기 확인 장치 준비 완료 ====");
   for (const address of lanAddresses) console.log(`기기에서 열 주소: https://${address}:${httpsPort}/   (인증서 경고는 "계속"으로 넘깁니다)`);
   console.log(`교사: teacher@example.test (owner), teacher2@example.test, 비밀번호(이번 실행에서만 유효): ${teacherPassword}`);
-  console.log("처음 로그인하면 인증 앱(TOTP) 등록 화면이 나옵니다. 교사마다 따로 등록합니다.");
+  console.log("이메일과 비밀번호만으로 로그인됩니다(시드 교사는 비밀번호 교체 화면이 나오지 않습니다).");
   console.log("학생 코드: 위 시드 출력의 표(강좌별 번호·코드). 끝나면 코드 파일도 지워지므로 필요하면 표를 따로 적어 두세요.");
   console.log("CSP 위반이 생기면 이 터미널에 \"CSP 위반 ...\" 줄이 나옵니다(아무 줄도 없으면 위반 0).");
   console.log("끝내려면 Ctrl+C. 끝나면 DB와 업로드 파일이 모두 사라집니다.");

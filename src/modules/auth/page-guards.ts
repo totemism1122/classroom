@@ -33,7 +33,7 @@ export async function requireTeacherPage() {
 
 /**
  * 교사 세션은 있지만 이 화면의 권한이 없을 때(남의 강좌, owner 아님)는 로그인으로 보내지 않고 403 안내 화면을 보여 준다(ADR 0016).
- * 교사 세션이 아닌 경우(무세션·학생·TOTP 전·비활성)는 먼저 requireTeacherPage()가 로그인으로 보낸다.
+ * 교사 세션이 아닌 경우(무세션·학생·임시 비밀번호 교체 전·비활성)는 먼저 requireTeacherPage()가 로그인으로 보낸다.
  */
 async function requireTeacherScope<T>(guard: () => Promise<T>): Promise<T> {
   await requireTeacherPage();

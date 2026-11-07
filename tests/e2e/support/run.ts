@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import { cpSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { testDbUrl } from "../../support/test-db-url";
-import { TEST_CODE_PEPPER, TEST_SESSION_SECRET, TEST_TOTP_ENC_KEY } from "../../support/test-secrets";
+import { TEST_CODE_PEPPER, TEST_SESSION_SECRET } from "../../support/test-secrets";
 import { Harness, httpProbe } from "./harness";
 import { assertPortsFree, pickFreePort } from "./ports";
 import { killTreeSync } from "./process-tree";
@@ -95,7 +95,6 @@ export async function runE2e(playwrightArgs: string[]): Promise<number> {
         DATABASE_URL: databaseUrl,
         SESSION_SECRET: TEST_SESSION_SECRET,
         CODE_PEPPER: TEST_CODE_PEPPER,
-        TOTP_ENC_KEY: TEST_TOTP_ENC_KEY,
         FILES_DIR: join(harness.runDir, "files"), // 업로드 저장소(실행이 끝나면 실행 폴더째 지워진다)
       },
     });

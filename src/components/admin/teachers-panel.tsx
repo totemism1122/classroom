@@ -19,7 +19,6 @@ export type TeacherRow = {
   role: "owner" | "teacher";
   mustChangePassword: boolean;
   tempPasswordExpiresAt: string | null;
-  totpEnabledAt: string | null;
   disabledAt: string | null;
 };
 
@@ -197,7 +196,7 @@ export function TeachersPanel({ initialTeachers, selfId }: Props) {
         onConfirm={confirmPending}
         onCancel={() => setPending(null)}
       >
-        <p>{pending?.teacher.email}의 비밀번호와 인증 앱 등록이 지워지고, 로그인된 기기는 모두 로그아웃됩니다. 새 임시 비밀번호로 첫 로그인을 다시 해야 합니다.</p>
+        <p>{pending?.teacher.email}의 기존 비밀번호가 지워지고, 로그인된 기기는 모두 로그아웃됩니다. 새 임시 비밀번호로 첫 로그인을 다시 해야 합니다.</p>
       </ConfirmDialog>
 
       <ConfirmDialog

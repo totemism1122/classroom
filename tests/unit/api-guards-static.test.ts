@@ -11,16 +11,16 @@ import { describe, expect, it } from "vitest";
 // 같은 이름을 다시 선언·재바인딩하면 위반이다.
 
 // 예외는 ADR 0010의 정확한 일치 목록(src/app 기준 경로). 늘리려면 ADR을 먼저 고친다.
-// auth/teacher/totp·setup/*는 예외가 아니다: requireMfaPending이 일반 규칙의 가드 중 하나다.
+// auth/teacher/password는 예외가 아니다: requirePasswordChange(임시 비밀번호를 아직 바꾸지 않은 교사의 세션, ADR 0021)가 일반 규칙의 가드 중 하나다.
 const ALLOWED_ROUTES = ["api/health", "api/auth/student", "api/auth/remember", "api/auth/teacher", "api/auth/logout"];
-// requireMfaPending(비밀번호만 통과한 mfa_pending 세션을 받는다)을 쓸 수 있는 곳: auth/teacher 아래뿐
-const MFA_ROUTE_PREFIX = "api/auth/teacher/";
-const MFA_GUARD = "requireMfaPending";
+// requirePasswordChange를 쓸 수 있는 곳: auth/teacher 아래뿐(지금은 password 하나)
+const PASSWORD_ROUTE_PREFIX = "api/auth/teacher/";
+const PASSWORD_GUARD = "requirePasswordChange";
 
 const METHODS = new Set(["GET", "POST", "PATCH", "PUT", "DELETE", "HEAD", "OPTIONS"]);
 const GUARD_MODULE = "@/modules/auth/guards";
 const WRAPPER_MODULE = "@/lib/errors";
-const GUARDS = new Set(["requireStudent", "requireTeacher", "requireOwner", MFA_GUARD]);
+const GUARDS = new Set(["requireStudent", "requireTeacher", "requireOwner", PASSWORD_GUARD]);
 const WRAPPER = "apiRoute";
 const WATCHED = new Set([...GUARDS, WRAPPER]);
 
@@ -86,11 +86,11 @@ const courseGuardFor = (route: string) => (isAdminRoute(route) ? "requireTeacher
 
 // 강좌 밖([courseId]가 없는) 경로의 가드 종류 표. 위에서부터 처음 맞는 줄이 적용되고, 어느 줄에도 안 맞으면 위반이다.
 //  - api/admin/** 와 admin/** : 교사 전용(requireTeacher/requireOwner). requireStudent가 오면 위반이다.
-//  - api/auth/teacher/** : 비밀번호만 통과한 세션용 requireMfaPending만.
+//  - api/auth/teacher/** : 임시 비밀번호 교체 전 교사용 requirePasswordChange만.
 //  - 학생 경로는 강좌 아래([courseId])가 원칙이다. 강좌 밖에 두는 학생 경로는 이 표의 정확한 일치(api/me)뿐이며, 늘리려면 ADR을 먼저 고친다.
 const OUTSIDE_COURSE_GUARDS: { name: string; matches: (route: string) => boolean; guards: string[] }[] = [
   { name: "관리자 경로", matches: isAdminRoute, guards: ["requireTeacher", "requireOwner"] },
-  { name: "교사 로그인 단계 경로", matches: (route) => urlSegments(route).join("/").startsWith(MFA_ROUTE_PREFIX), guards: [MFA_GUARD] },
+  { name: "교사 로그인 단계 경로", matches: (route) => urlSegments(route).join("/").startsWith(PASSWORD_ROUTE_PREFIX), guards: [PASSWORD_GUARD] },
   { name: "강좌 밖 학생 경로(api/me)", matches: (route) => urlSegments(route).join("/") === "api/me", guards: ["requireStudent"] },
 ];
 
@@ -288,20 +288,20 @@ describe("라우트 첫 문장 가드 (정적 검사, ADR 0010)", () => {
     }
   });
 
-  it("MFA 경로(totp·setup)는 허용 목록 없이 일반 규칙으로 검사받고, 가드는 requireMfaPending이다", () => {
-    const mfaRoutes = ["api/auth/teacher/totp", "api/auth/teacher/setup/start", "api/auth/teacher/setup/finish"];
-    for (const route of mfaRoutes) {
-      const f = files.find((x) => x.route === route);
-      expect(f, route).toBeDefined();
-      expect(ALLOWED_ROUTES.includes(route), route).toBe(false);
-      // 일반 규칙이 첫 문장이 어떤 가드든 통과시키므로, 이 경로들의 가드가 requireMfaPending인지는 여기서 따로 확인한다.
-      expect(readFileSync(f!.file, "utf8"), route).toMatch(/=> \{\s*(const \{[^}]*\} = )?await requireMfaPending\(\);/);
-    }
+  it("비밀번호 교체 경로(auth/teacher/password)는 허용 목록 없이 일반 규칙으로 검사받고, 가드는 requirePasswordChange다 (ADR 0021)", () => {
+    const route = "api/auth/teacher/password";
+    const f = files.find((x) => x.route === route);
+    expect(f, route).toBeDefined();
+    expect(ALLOWED_ROUTES.includes(route), route).toBe(false);
+    // 일반 규칙이 첫 문장이 어떤 가드든 통과시키므로, 이 경로의 가드가 requirePasswordChange인지는 여기서 따로 확인한다.
+    expect(readFileSync(f!.file, "utf8"), route).toMatch(/=> \{\s*(const \{[^}]*\} = )?await requirePasswordChange\(\);/);
   });
 
-  it("requireMfaPending은 api/auth/teacher/ 아래 라우트에서만 쓴다", () => {
-    const misuse = files.filter((f) => !f.route.startsWith(MFA_ROUTE_PREFIX) && readFileSync(f.file, "utf8").includes(MFA_GUARD));
+  it("requirePasswordChange는 api/auth/teacher/ 아래 라우트에서만 쓰고, 그 아래 라우트는 password 하나뿐이다", () => {
+    const misuse = files.filter((f) => !f.route.startsWith(PASSWORD_ROUTE_PREFIX) && readFileSync(f.file, "utf8").includes(PASSWORD_GUARD));
     expect(misuse.map((f) => f.route)).toEqual([]);
+    // auth/teacher 아래 라우트는 비밀번호 교체 하나뿐이다(2차 인증·첫 로그인 설정 라우트는 없다, ADR 0021)
+    expect(files.map((f) => f.route).filter((route) => route.startsWith(PASSWORD_ROUTE_PREFIX))).toEqual(["api/auth/teacher/password"]);
   });
 
   it("강좌 id를 받는 동적 세그먼트는 [courseId]다 (courses 바로 뒤의 [id]·[cid] 등은 규칙을 피해 간다)", () => {
@@ -319,7 +319,7 @@ describe("라우트 첫 문장 가드 (정적 검사, ADR 0010)", () => {
 
   it("실제 라우트 중 강좌 밖 학생 경로는 api/me뿐이다 (표가 빈 집합이 아니다)", () => {
     const studentOutside = files
-      .filter((f) => !ALLOWED_ROUTES.includes(f.route) && !isCourseRoute(f.route) && !isAdminRoute(f.route) && !f.route.startsWith(MFA_ROUTE_PREFIX))
+      .filter((f) => !ALLOWED_ROUTES.includes(f.route) && !isCourseRoute(f.route) && !isAdminRoute(f.route) && !f.route.startsWith(PASSWORD_ROUTE_PREFIX))
       .map((f) => f.route);
     expect(studentOutside).toEqual(["api/me"]);
   });
@@ -329,9 +329,8 @@ describe("라우트 첫 문장 가드 (정적 검사, ADR 0010)", () => {
     for (const r of [
       "api/auth/anything/admin-dump",
       "api/auth",
-      "api/auth/teacher/totp",
-      "api/auth/teacher/setup/start",
-      "api/auth/teacher/setup/finish",
+      "api/auth/teacher/anything",
+      "api/auth/teacher/password",
       "api/health/deep",
       "api/me",
       "api/admin/me",
@@ -349,7 +348,7 @@ describe("라우트 첫 문장 가드 (정적 검사, ADR 0010)", () => {
 });
 
 describe("검사기 자체 (fixture)", () => {
-  const HEAD = `import { apiRoute } from "@/lib/errors";\nimport { requireMfaPending, requireOwner, requireStudent, requireTeacher } from "@/modules/auth/guards";\n`;
+  const HEAD = `import { apiRoute } from "@/lib/errors";\nimport { requirePasswordChange, requireOwner, requireStudent, requireTeacher } from "@/modules/auth/guards";\n`;
   const withHead = (body: string) => HEAD + body;
 
   const ok: [string, string][] = [
@@ -360,7 +359,7 @@ describe("검사기 자체 (fixture)", () => {
     ["await params 인자", `export const GET = apiRoute(async (_r: Request, { params }: Ctx) => { const s = await requireStudent((await params).courseId); return Response.json(s); });`],
     ["function 표현식 콜백", `export const DELETE = apiRoute(async function () { await requireTeacher(); return new Response(); });`],
     ["owner 가드", `export const POST = apiRoute(async () => { const { teacherId } = await requireOwner(); return Response.json({ teacherId }); });`],
-    ["MFA 가드", `export const POST = apiRoute(async (req: Request) => { const { teacherId } = await requireMfaPending(); return Response.json({ teacherId }); });`],
+    ["비밀번호 교체 가드", `export const POST = apiRoute(async (req: Request) => { const { teacherId } = await requirePasswordChange(); return Response.json({ teacherId }); });`],
     ["여러 핸들러 + 다른 export", `export const dynamic = "force-dynamic";\nexport const GET = apiRoute(async () => { await requireStudent(); return new Response(); });\nexport const POST = apiRoute(async () => { await requireTeacher(); return new Response(); });`],
   ];
   const bad: [string, string][] = [
@@ -404,14 +403,14 @@ describe("검사기 자체 (fixture)", () => {
     ["owner 가드를 엉뚱한 모듈에서 import", `import { apiRoute } from "@/lib/errors";
 import { requireOwner } from "./fake";
 export const POST = apiRoute(async () => { await requireOwner(); return new Response(); });`],
-    ["MFA 가드를 엉뚱한 모듈에서 import", `import { apiRoute } from "@/lib/errors";
-import { requireMfaPending } from "./fake";
-export const POST = apiRoute(async () => { await requireMfaPending(); return new Response(); });`],
-    ["MFA 가드를 두 번째 문장으로", withHead(`export const POST = apiRoute(async (req: Request) => { assertSameSiteRequest(req); await requireMfaPending(); return new Response(); });`)],
-    ["MFA 가드 await 없음", withHead(`export const POST = apiRoute(async () => { requireMfaPending(); return new Response(); });`)],
-    ["MFA 가드를 로컬로 선언", `import { apiRoute } from "@/lib/errors";
-const requireMfaPending = async () => ({});
-export const POST = apiRoute(async () => { await requireMfaPending(); return new Response(); });`],
+    ["비밀번호 교체 가드를 엉뚱한 모듈에서 import", `import { apiRoute } from "@/lib/errors";
+import { requirePasswordChange } from "./fake";
+export const POST = apiRoute(async () => { await requirePasswordChange(); return new Response(); });`],
+    ["비밀번호 교체 가드를 두 번째 문장으로", withHead(`export const POST = apiRoute(async (req: Request) => { assertSameSiteRequest(req); await requirePasswordChange(); return new Response(); });`)],
+    ["비밀번호 교체 가드 await 없음", withHead(`export const POST = apiRoute(async () => { requirePasswordChange(); return new Response(); });`)],
+    ["비밀번호 교체 가드를 로컬로 선언", `import { apiRoute } from "@/lib/errors";
+const requirePasswordChange = async () => ({});
+export const POST = apiRoute(async () => { await requirePasswordChange(); return new Response(); });`],
     ["가드 인자 두 개", withHead(`export const POST = apiRoute(async () => { await requireTeacher("a", sideEffect()); return new Response(); });`)],
   ];
 
@@ -450,7 +449,7 @@ export const POST = apiRoute(async () => { await requireMfaPending(); return new
     ["ctx 객체에서 다른 이름", `export const GET = apiRoute(async (_r: Request, ctx: Ctx) => { await requireTeacher((await other.params).courseId); return new Response(); });`],
     ["ctx.params를 await하지 않음", `export const GET = apiRoute(async (_r: Request, ctx: Ctx) => { await requireTeacher(ctx.params.courseId); return new Response(); });`],
     ["requireOwner (courseId 라우트의 가드가 아님)", `export const POST = apiRoute(async () => { await requireOwner(); return new Response(); });`],
-    ["requireMfaPending", `export const POST = apiRoute(async () => { await requireMfaPending(); return new Response(); });`],
+    ["requirePasswordChange (courseId 라우트의 가드가 아님)", `export const POST = apiRoute(async () => { await requirePasswordChange(); return new Response(); });`],
     ["여러 핸들러 중 하나만 상수", `export const GET = apiRoute(async (_r: Request, { params }: Ctx) => { await requireTeacher((await params).courseId); return new Response(); });
 export const DELETE = apiRoute(async (_r: Request, { params }: Ctx) => { await requireTeacher("x"); return new Response(); });`],
     ["학생 가드도 같은 규칙", `export const GET = apiRoute(async (_r: Request, { params }: Ctx) => { await requireStudent((await params).id); return new Response(); });`],
@@ -548,8 +547,7 @@ export const DELETE = apiRoute(async (_r: Request, { params }: Ctx) => { await r
       ["api/admin/files/[fileId]", "requireTeacher"],
       ["api/admin/(g)/school-years/[id]", "requireTeacher"],
       ["admin/(panel)/export", "requireTeacher"],
-      ["api/auth/teacher/totp", "requireMfaPending"],
-      ["api/auth/teacher/setup/start", "requireMfaPending"],
+      ["api/auth/teacher/password", "requirePasswordChange"],
       ["api/me", "requireStudent"],
     ])("통과: %s 의 %s", (route, guard) => {
       expect(violations(route, guard)).toEqual([]);
@@ -562,10 +560,11 @@ export const DELETE = apiRoute(async (_r: Request, { params }: Ctx) => { await r
       ["api/admin/school-years", "requireStudent"],
       ["api/admin/(g)/teachers", "requireStudent"],
       ["admin/(panel)/export", "requireStudent"],
-      ["api/admin/files/[fileId]", "requireMfaPending"],
+      ["api/admin/files/[fileId]", "requirePasswordChange"],
       // 교사 로그인 단계 경로는 그 가드뿐
-      ["api/auth/teacher/totp", "requireTeacher"],
-      ["api/auth/teacher/setup/finish", "requireStudent"],
+      ["api/auth/teacher/password", "requireTeacher"],
+      ["api/auth/teacher/password", "requireOwner"],
+      ["api/auth/teacher/password", "requireStudent"],
       // 학생 경로는 강좌 아래만: 강좌 밖 학생 가드는 api/me 말고는 실패한다
       ["api/files/[fileId]", "requireStudent"],
       ["api/problems", "requireStudent"],

@@ -2,36 +2,36 @@ import { timingSafeEqual } from "node:crypto";
 import { TRUST_DAYS, generateDid, isValidDid } from "./device";
 import { hmacSha256 } from "./secret";
 
-// ADR 0017: 교사 신뢰 기기 표시. 학생의 did 쿠키(ADR 0012)와 쿠키·서명 범위가 모두 따로다.
-// 값은 `<tdid>.<teacherId>.<issuedDay>.<tag>`. tag = HMAC("trusted-teacher-device", tdid.teacherId.issuedDay.enrolledAt).
-// enrolledAt은 teachers.totp_enabled_at(밀리초)이라 reset·복구로 TOTP를 다시 등록하면 이전 표시는 모두 무효가 된다.
-// 쿠키에는 enrolledAt을 싣지 않는다: 서버가 DB 값으로 다시 계산해 비교한다.
+// ADR 0017, 0021: 교사 신뢰 기기 표시. 학생의 did 쿠키(ADR 0012)와 쿠키·서명 범위가 모두 따로다.
+// 값은 `<tdid>.<teacherId>.<issuedDay>.<tag>`. tag = HMAC("trusted-teacher-device", tdid.teacherId.issuedDay.passwordChangedAt).
+// passwordChangedAt은 teachers.password_changed_at(밀리초)이라 비밀번호를 바꾸거나 reset·복구하면 이전 표시는 모두 무효가 된다.
+// 쿠키에는 passwordChangedAt을 싣지 않는다: 서버가 DB 값으로 다시 계산해 비교한다.
 export const TEACHER_DEVICE_COOKIE = "__Host-classroom_tdev";
 export const TEACHER_DEVICE_MAX_AGE_SECONDS = TRUST_DAYS * 24 * 3600;
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const ISSUED_DAY = /^(0|[1-9][0-9]{0,6})$/;
 
-const tagOf = (tdid: string, teacherId: string, issuedDay: number, enrolledAt: Date) =>
-  hmacSha256("trusted-teacher-device", `${tdid}.${teacherId}.${issuedDay}.${enrolledAt.getTime()}`, "base64url");
+const tagOf = (tdid: string, teacherId: string, issuedDay: number, passwordChangedAt: Date) =>
+  hmacSha256("trusted-teacher-device", `${tdid}.${teacherId}.${issuedDay}.${passwordChangedAt.getTime()}`, "base64url");
 
 /** 기기 식별자: 학생 did와 같은 형식의 CSPRNG 16바이트. 값이 같아도 키 종류(teacher:device)와 서명 용도가 달라 서로 통하지 않는다. */
 export const generateTeacherDeviceId = generateDid;
 
-export function signTeacherDevice(tdid: string, teacherId: string, issuedDay: number, enrolledAt: Date): string {
-  return `${tdid}.${teacherId}.${issuedDay}.${tagOf(tdid, teacherId, issuedDay, enrolledAt)}`;
+export function signTeacherDevice(tdid: string, teacherId: string, issuedDay: number, passwordChangedAt: Date): string {
+  return `${tdid}.${teacherId}.${issuedDay}.${tagOf(tdid, teacherId, issuedDay, passwordChangedAt)}`;
 }
 
 export type TeacherDeviceMark = { tdid: string; issuedDay: number };
 
 /**
  * 쿠키 값이 이 교사의 유효한 신뢰 표시이면 기기 식별자와 발급일을, 아니면 undefined를 돌려준다.
- * 형식 오류, 다른 교사의 표시, 서명 불일치(위조·TOTP 재등록 전 발급), 미래 발급일, 발급 후 TRUST_DAYS일 경과는 모두 undefined다.
+ * 형식 오류, 다른 교사의 표시, 서명 불일치(위조·비밀번호를 바꾸기 전 발급), 미래 발급일, 발급 후 TRUST_DAYS일 경과는 모두 undefined다.
  * tag 비교는 상수 시간이다. today는 서울 기준 epoch 일수(seoulEpochDay).
  */
 export function parseTeacherDevice(
   value: string | undefined,
-  expected: { teacherId: string; enrolledAt: Date },
+  expected: { teacherId: string; passwordChangedAt: Date },
   today: number,
 ): TeacherDeviceMark | undefined {
   if (value === undefined) return undefined;
@@ -41,7 +41,7 @@ export function parseTeacherDevice(
   const issuedDay = Number(day);
   if (issuedDay > today || today - issuedDay > TRUST_DAYS) return undefined;
   const given = Buffer.from(tag, "utf8");
-  const wanted = Buffer.from(tagOf(tdid, expected.teacherId, issuedDay, expected.enrolledAt), "utf8");
+  const wanted = Buffer.from(tagOf(tdid, expected.teacherId, issuedDay, expected.passwordChangedAt), "utf8");
   return given.length === wanted.length && timingSafeEqual(given, wanted) ? { tdid, issuedDay } : undefined;
 }
 

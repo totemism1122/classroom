@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { CODE_LENGTH } from "@/modules/auth/code-format";
-import { codeEntryProblem, formatCodeInput, formatTotpInput, nextAutoSubmit } from "@/lib/code-input";
+import { codeEntryProblem, formatCodeInput, nextAutoSubmit } from "@/lib/code-input";
 
 describe("formatCodeInput", () => {
   it("대문자로 바꾸고 공백·하이픈을 무시한다", () => {
@@ -24,14 +24,6 @@ describe("codeEntryProblem", () => {
   it("코드에 쓰지 않는 글자(0 O 1 I L)가 있으면 서버에 보내기 전에 알려 준다(실패 횟수를 아끼기 위해)", () => {
     expect(codeEntryProblem("ABCD2340")).toContain("0, O, 1, I, L");
     expect(codeEntryProblem("ABCD234L")).toContain("0, O, 1, I, L");
-  });
-});
-
-describe("formatTotpInput", () => {
-  it("숫자만 남기고 6자리까지", () => {
-    expect(formatTotpInput("123 456")).toBe("123456");
-    expect(formatTotpInput("12-34a5678")).toBe("123456");
-    expect(formatTotpInput("abc")).toBe("");
   });
 });
 

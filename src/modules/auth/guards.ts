@@ -27,8 +27,7 @@ export type StudentContext = { studentId: string; courseId: string; sessionId: s
 
 export async function requireStudent(courseId?: string): Promise<StudentContext> {
   const session = await currentSession();
-  // 방어 심층화: 교사용(mfa_pending) 세션 표지가 붙은 세션은 학생 가드를 통과할 수 없다.
-  if (!session.studentId || !session.student || session.mfaPending) throw forbidden();
+  if (!session.studentId || !session.student) throw forbidden();
   if (session.student.status !== "active") throw forbidden();
   if (courseId !== undefined && courseId !== session.student.courseId) throw forbidden();
   return { studentId: session.studentId, courseId: session.student.courseId, sessionId: session.id };
@@ -44,9 +43,11 @@ export type TeacherContext = {
 
 export async function requireTeacher(courseId?: string): Promise<TeacherContext> {
   const session = await currentSession();
-  // TOTP 전 단계(mfa_pending) 세션은 교사 기능을 쓸 수 없다.
   // 방어 심층화: 학생 id가 붙은 세션은 교사 가드를 통과할 수 없다.
-  if (!session.teacherId || !session.teacher || session.studentId || session.mfaPending) throw forbidden();
+  if (!session.teacherId || !session.teacher || session.studentId) throw forbidden();
+  // 임시 비밀번호를 아직 바꾸지 않은 교사는 교사 기능을 쓸 수 없다(ADR 0021). 세션이 아니라 DB의 값을 요청마다 읽으므로
+  // reset이 true로 쓰는 즉시 이미 발급된 세션에도 적용된다.
+  if (session.teacher.mustChangePassword) throw forbidden();
   // 방어 심층화: 비활성화하면 세션도 폐기하지만, 폐기에서 빠진 세션이 있어도 비활성 교사는 통과할 수 없다.
   if (session.teacher.disabledAt) throw forbidden();
   if (courseId !== undefined) {
@@ -67,15 +68,15 @@ export async function requireOwner(): Promise<TeacherContext> {
   return context;
 }
 
-export type MfaPendingContext = { teacherId: string; sessionId: string };
+export type PasswordChangeContext = { teacherId: string; sessionId: string };
 
 /**
- * auth/teacher/totp·setup 전용: 비밀번호만 통과한 유효한 mfa_pending 교사 세션만 통과시킨다.
- * 정식 교사 세션·학생 세션은 403, 무세션·만료·폐기는 401.
+ * auth/teacher/password 전용: 임시 비밀번호를 아직 바꾸지 않은(must_change_password) 활성 교사의 유효한 세션만 통과시킨다(ADR 0021).
+ * 이미 바꾼 교사·학생 세션은 403, 무세션·만료·폐기는 401.
  */
-export async function requireMfaPending(): Promise<MfaPendingContext> {
+export async function requirePasswordChange(): Promise<PasswordChangeContext> {
   const session = await currentSession();
-  if (!session.teacherId || !session.teacher || session.studentId || !session.mfaPending) throw forbidden();
+  if (!session.teacherId || !session.teacher || session.studentId || !session.teacher.mustChangePassword) throw forbidden();
   if (session.teacher.disabledAt) throw forbidden();
   return { teacherId: session.teacherId, sessionId: session.id };
 }
