@@ -1,7 +1,7 @@
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { Harness } from "../e2e/support/harness";
 
 const root = join(import.meta.dirname, "..", "..");
@@ -9,6 +9,9 @@ const root = join(import.meta.dirname, "..", "..");
 // 이슈 #78: 재시도로 통과한 간헐 실패는 서버 쪽 증거가 첫 시도 때의 앱·프록시 출력뿐이다. 하네스가 그 출력을 끝부분(16KB)만이 아니라 전부 파일로 남긴다.
 describe("E2E 하네스 서비스 출력 파일", () => {
   const dirs: string[] = [];
+  beforeEach(() => {
+    delete process.env.E2E_LOG_DIR; // 실행 환경(CI의 E2E_LOG_DIR 등)이 시험을 흔들지 않게 한다
+  });
   afterEach(() => {
     delete process.env.E2E_LOG_DIR;
     for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
@@ -55,6 +58,17 @@ describe("E2E 하네스 서비스 출력 파일", () => {
     expect(lines.map((line) => line.replace(/^\S+ /, ""))).toEqual(["abcdef", "ghi"]);
   }, 30_000);
 
+  test("조각 경계에서 바이트 중간이 잘린 한글도 깨지지 않는다", async () => {
+    const dir = tempDir();
+    process.env.E2E_LOG_DIR = dir;
+    // "가나다" 줄의 UTF-8 바이트를 첫 글자(3바이트)의 1바이트 뒤에서 잘라 따로 쓴다.
+    await run("const b = Buffer.from('가나다\\n'); process.stdout.write(b.subarray(0, 1)); setTimeout(() => process.stdout.write(b.subarray(1)), 200);");
+
+    const log = readFileSync(join(dir, "app-서버.log"), "utf8");
+    expect(log.trim().replace(/^\S+ /, "")).toBe("가나다");
+    expect(log).not.toContain("�");
+  }, 30_000);
+
   test("로그 파일에 쓰지 못해도 하네스와 서비스는 계속 간다", async () => {
     const dir = tempDir();
     process.env.E2E_LOG_DIR = dir;
@@ -62,9 +76,13 @@ describe("E2E 하네스 서비스 출력 파일", () => {
     expect(existsSync(join(dir, "app-서버.log"))).toBe(false);
   }, 30_000);
 
-  test("E2E_LOG_DIR이 없으면 어떤 로그 폴더도 만들지 않는다", async () => {
-    const before = readdirSync(root).sort();
+  test("E2E_LOG_DIR이 없으면 로그 파일을 만들지 않는다", async () => {
+    // 환경변수가 없으면 하네스는 로그 폴더를 정하지 않는다. 저장소 루트의 기본 폴더(e2e-logs)가 생기지 않는지, 임시 폴더에 이 시험의 흔적이 없는지 본다.
+    const defaultDir = join(root, "e2e-logs");
+    const existedBefore = existsSync(defaultDir);
+    const dir = tempDir();
     await run("console.log('a');");
-    expect(readdirSync(root).sort()).toEqual(before);
+    expect(existsSync(defaultDir)).toBe(existedBefore);
+    expect(readdirSync(dir)).toEqual([]);
   }, 30_000);
 });

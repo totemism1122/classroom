@@ -4,6 +4,7 @@ import { request as httpRequest, type IncomingHttpHeaders } from "node:http";
 import { request as httpsRequest } from "node:https";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { StringDecoder } from "node:string_decoder";
 import { hasListener } from "./ports";
 import { killTreeSync, terminateTree } from "./process-tree";
 
@@ -111,9 +112,10 @@ export class Harness {
     // 파이프 조각은 줄 중간에서 끊길 수 있으므로 스트림마다 아직 끝나지 않은 줄을 모아 두었다가 줄바꿈이 오면 한 줄로 쓴다.
     const capturer = () => {
       let partial = "";
+      const decoder = new StringDecoder("utf8"); // 조각 경계에서 잘린 멀티바이트 문자(한글)를 이어 붙인다
       return {
         push: (chunk: Buffer) => {
-          const text = chunk.toString();
+          const text = decoder.write(chunk);
           tail = (tail + text).slice(-OUTPUT_TAIL_BYTES);
           if (verbose) for (const line of text.split("\n")) if (line.trim() !== "") process.stderr.write(`[${name}] ${line}\n`);
           const lines = (partial + text).split("\n");
@@ -121,7 +123,7 @@ export class Harness {
           for (const line of lines) writeLog(line);
         },
         flush: () => {
-          writeLog(partial);
+          writeLog(partial + decoder.end());
           partial = "";
         },
       };
