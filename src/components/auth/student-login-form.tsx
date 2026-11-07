@@ -30,11 +30,6 @@ export function StudentLoginForm() {
   const inFlight = useRef(false);
   // 자동 제출 무장: 입력을 8자 미만으로 고쳐야 다시 켜진다(실패한 값을 같은 채로 반복 제출하지 않는다).
   const armed = useRef(true);
-  // 확인이 끝나면 화면이 입력 폼으로 바뀌며 "다른 학생으로 로그인" 버튼이 아래로 밀린다. 포인터(손가락)가 버튼을 누르고 있는 사이에 밀리면 뗄 때의 대상이 달라
-  // click이 일어나지 않고 눌림이 사라진다(이슈 #78). 누르고 있는 동안은 전환을 미루고 뗀 뒤에 한다.
-  const pressing = useRef(false);
-  const formWaiting = useRef(false);
-
   useEffect(() => {
     cancelled.current = false;
     if (started.current) return; // 개발 모드의 이중 실행에서 remember를 두 번 부르지 않는다(회전 경쟁, ADR 0013)
@@ -44,7 +39,6 @@ export function StudentLoginForm() {
     void request.then((result) => {
       if (cancelled.current) return;
       if (result.ok) router.replace(`/courses/${encodeURIComponent(result.data.courseId)}?notice=auto-login`);
-      else if (pressing.current) formWaiting.current = true;
       else setPhase("form");
     });
     // 화면을 떠난 뒤(언마운트)에 늦게 온 성공 응답으로 이동하지 않는다. 개발 모드의 이중 실행은 위에서 cancelled를 되돌려 받는다.
@@ -53,8 +47,14 @@ export function StudentLoginForm() {
     };
   }, [router]);
 
+  // 입력란은 확인 중에 숨겨져 있어 autoFocus가 듣지 않는다. 폼으로 바뀌면 입력란에 포커스를 준다.
+  useEffect(() => {
+    if (phase === "form") inputRef.current?.focus();
+  }, [phase]);
+
   const send = async (value: string) => {
-    if (inFlight.current) return;
+    // 확인 중에는 입력 영역이 보이지 않지만(invisible) 제출도 막는다: remember 확인·로그아웃(폐기) 전에 코드로 들어가면 안 된다.
+    if (inFlight.current || phase !== "form") return;
     const problem = codeEntryProblem(value);
     if (problem) {
       setError(problem);
@@ -116,108 +116,93 @@ export function StudentLoginForm() {
     setPhase("form");
   };
 
-  const onPressStart = () => {
-    pressing.current = true;
-    const stop = new AbortController();
-    const onPressEnd = () => {
-      stop.abort();
-      // click은 pointerup 직후 같은 입력에서 이어서 일어난다. 같은 틱에 바꾸면 click이 눌린 버튼에 닿지 못하므로 그 뒤로 미룬다.
-      setTimeout(() => {
-        pressing.current = false;
-        if (!formWaiting.current) return;
-        formWaiting.current = false;
-        setPhase("form");
-      }, 0);
-    };
-    window.addEventListener("pointerup", onPressEnd, { signal: stop.signal });
-    window.addEventListener("pointercancel", onPressEnd, { signal: stop.signal });
-  };
-
-  if (phase === "checking") {
-    return (
-      <div className="flex flex-col gap-4">
-        {error === null && (
-          <p role="status" className="flex items-center gap-2 text-fg-muted">
-            <LoaderCircle aria-hidden className="size-5 animate-spin motion-reduce:animate-none" />
-            이 기기에 저장된 로그인을 확인하는 중입니다.
-          </p>
-        )}
-        <p role="alert" className={error ? "font-semibold text-danger" : "sr-only"}>
-          {error ?? ""}
-        </p>
-        <SwitchButton onClick={switchStudent} onPressStart={onPressStart} disabled={pending || !hydrated} />
-      </div>
-    );
-  }
-
+  // "확인 중"과 입력 폼은 한 트리다. 입력 영역은 확인 중에도 invisible로 자리를 잡아 "다른 학생으로 로그인" 버튼이 같은 요소·같은 좌표에 머문다(이슈 #78).
+  // 전환 때 버튼이 아래로 밀리거나 새로 만들어지면, 누르는 도중(눌림과 뗌 사이)에 전환된 눌림은 뗄 때의 대상이 달라 click이 일어나지 않고 사라진다.
+  const checking = phase === "checking";
   return (
-    <form method="post" onSubmit={submit} noValidate className="flex flex-col gap-5">
-      <div className="flex flex-col gap-1">
-        <label className="flex min-h-touch items-center gap-3">
-          <input type="checkbox" checked={remember} onChange={(event) => setRemember(event.target.checked)} className="size-6 shrink-0 accent-accent" />
-          이 기기 기억
-        </label>
-        <p className="text-head font-normal text-fg-muted">내 기기에서만 선택하세요. 학교 공용 기기에서는 선택하지 마세요. 코드를 입력하기 전에 골라 주세요.</p>
+    <div className="flex flex-col gap-5">
+      <div className="relative">
+        {checking && (
+          <div className="absolute inset-x-0 top-0 flex flex-col gap-4">
+            {error === null && (
+              <p role="status" className="flex items-center gap-2 text-fg-muted">
+                <LoaderCircle aria-hidden className="size-5 animate-spin motion-reduce:animate-none" />
+                이 기기에 저장된 로그인을 확인하는 중입니다.
+              </p>
+            )}
+            <p role="alert" className={error ? "font-semibold text-danger" : "sr-only"}>
+              {error ?? ""}
+            </p>
+          </div>
+        )}
+        <form method="post" onSubmit={submit} noValidate className={checking ? "invisible flex flex-col gap-5" : "flex flex-col gap-5"}>
+          <div className="flex flex-col gap-1">
+            <label className="flex min-h-touch items-center gap-3">
+              <input type="checkbox" checked={remember} onChange={(event) => setRemember(event.target.checked)} className="size-6 shrink-0 accent-accent" />
+              이 기기 기억
+            </label>
+            <p className="text-head font-normal text-fg-muted">내 기기에서만 선택하세요. 학교 공용 기기에서는 선택하지 마세요. 코드를 입력하기 전에 골라 주세요.</p>
+          </div>
+
+          <div className="flex flex-col gap-2">
+            <label htmlFor="code" className="font-semibold">
+              개별 코드
+            </label>
+            <input
+              ref={inputRef}
+              id="code"
+              name="code"
+              type="text"
+              value={code}
+              onChange={(event) => onCodeChange(event.target.value)}
+              readOnly={pending}
+              aria-readonly={pending}
+              autoComplete="off"
+              autoCapitalize="characters"
+              autoCorrect="off"
+              spellCheck={false}
+              inputMode="text"
+              enterKeyHint="go"
+              aria-describedby="code-help login-error"
+              aria-invalid={error !== null}
+              className="h-14 w-full rounded border border-line-strong bg-bg px-4 text-center font-mono text-2xl uppercase tracking-widest"
+            />
+            <p id="code-help" className="text-head font-normal text-fg-muted">
+              선생님께 받은 8자리 코드를 입력하세요. 8자가 되면 자동으로 들어갑니다. 붙여넣어도 됩니다.
+            </p>
+          </div>
+
+          <p role="status" aria-live="polite" className="sr-only">
+            {pending && !checking ? "확인 중입니다." : ""}
+          </p>
+
+          <p id="login-error" role="alert" className={error && !checking ? "font-semibold text-danger" : "sr-only"}>
+            {checking ? "" : (error ?? "")}
+          </p>
+
+          <button
+            type="submit"
+            disabled={pending}
+            className="min-h-touch w-full rounded bg-accent px-4 font-semibold text-white hover:bg-accent-hover disabled:bg-fg-muted"
+          >
+            {pending ? "확인하는 중" : "들어가기"}
+          </button>
+        </form>
       </div>
-
-      <div className="flex flex-col gap-2">
-        <label htmlFor="code" className="font-semibold">
-          개별 코드
-        </label>
-        <input
-          ref={inputRef}
-          id="code"
-          name="code"
-          type="text"
-          value={code}
-          onChange={(event) => onCodeChange(event.target.value)}
-          readOnly={pending}
-          aria-readonly={pending}
-          autoFocus
-          autoComplete="off"
-          autoCapitalize="characters"
-          autoCorrect="off"
-          spellCheck={false}
-          inputMode="text"
-          enterKeyHint="go"
-          aria-describedby="code-help login-error"
-          aria-invalid={error !== null}
-          className="h-14 w-full rounded border border-line-strong bg-bg px-4 text-center font-mono text-2xl uppercase tracking-widest"
-        />
-        <p id="code-help" className="text-head font-normal text-fg-muted">
-          선생님께 받은 8자리 코드를 입력하세요. 8자가 되면 자동으로 들어갑니다. 붙여넣어도 됩니다.
-        </p>
-      </div>
-
-      <p role="status" aria-live="polite" className="sr-only">
-        {pending ? "확인 중입니다." : ""}
-      </p>
-
-      <p id="login-error" role="alert" className={error ? "font-semibold text-danger" : "sr-only"}>
-        {error ?? ""}
-      </p>
-
-      <button
-        type="submit"
-        disabled={pending}
-        className="min-h-touch w-full rounded bg-accent px-4 font-semibold text-white hover:bg-accent-hover disabled:bg-fg-muted"
-      >
-        {pending ? "확인하는 중" : "들어가기"}
-      </button>
 
       <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line pt-3">
         <SwitchButton onClick={switchStudent} disabled={pending || !hydrated} />
-        <Link href="/admin/login" className="inline-flex min-h-touch items-center px-2 text-head font-normal text-fg-muted underline">
+        <Link href="/admin/login" className={checking ? "invisible inline-flex min-h-touch items-center px-2 text-head font-normal text-fg-muted underline" : "inline-flex min-h-touch items-center px-2 text-head font-normal text-fg-muted underline"}>
           교사 로그인
         </Link>
       </div>
-    </form>
+    </div>
   );
 }
 
-function SwitchButton({ onClick, onPressStart, disabled }: { onClick: () => void; onPressStart?: () => void; disabled: boolean }) {
+function SwitchButton({ onClick, disabled }: { onClick: () => void; disabled: boolean }) {
   return (
-    <button type="button" onClick={onClick} onPointerDown={onPressStart} disabled={disabled} className="min-h-touch rounded px-2 text-head font-normal text-accent underline disabled:text-fg-muted">
+    <button type="button" onClick={onClick} disabled={disabled} className="min-h-touch rounded px-2 text-head font-normal text-accent underline disabled:text-fg-muted">
       다른 학생으로 로그인
     </button>
   );

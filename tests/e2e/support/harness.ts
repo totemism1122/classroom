@@ -98,18 +98,42 @@ export class Harness {
     // 시험이 재시도로 통과해도 남는다: 간헐 실패의 서버 쪽 증거는 실패한 첫 시도 때의 출력뿐이다(이슈 #78).
     const logFile = this.logDir && !options.inherit ? join(this.logDir, `${name.replace(/[^\w가-힣-]+/g, "-")}.log`) : undefined;
     let tail = "";
-    const capture = (chunk: Buffer) => {
-      const text = chunk.toString();
-      tail = (tail + text).slice(-OUTPUT_TAIL_BYTES);
-      if (logFile) {
-        const stamp = new Date().toISOString();
-        const lines = text.split("\n").filter((line) => line.trim() !== "");
-        if (lines.length > 0) appendFileSync(logFile, lines.map((line) => `${stamp} ${line}\n`).join(""));
+    let logFailed = false;
+    const writeLog = (line: string) => {
+      if (!logFile || logFailed || line.trim() === "") return;
+      try {
+        appendFileSync(logFile, `${new Date().toISOString()} ${line.replace(/\r$/, "")}\n`);
+      } catch (error) {
+        logFailed = true; // 파일을 쓰지 못해도(디스크·권한) 하네스는 계속 간다. 한 번만 알린다.
+        process.stderr.write(`[harness] ${name} 출력을 ${logFile}에 쓰지 못했습니다: ${error instanceof Error ? error.message : String(error)}\n`);
       }
-      if (verbose) for (const line of text.split("\n")) if (line.trim() !== "") process.stderr.write(`[${name}] ${line}\n`);
     };
-    child.stdout?.on("data", capture);
-    child.stderr?.on("data", capture);
+    // 파이프 조각은 줄 중간에서 끊길 수 있으므로 스트림마다 아직 끝나지 않은 줄을 모아 두었다가 줄바꿈이 오면 한 줄로 쓴다.
+    const capturer = () => {
+      let partial = "";
+      return {
+        push: (chunk: Buffer) => {
+          const text = chunk.toString();
+          tail = (tail + text).slice(-OUTPUT_TAIL_BYTES);
+          if (verbose) for (const line of text.split("\n")) if (line.trim() !== "") process.stderr.write(`[${name}] ${line}\n`);
+          const lines = (partial + text).split("\n");
+          partial = lines.pop() ?? "";
+          for (const line of lines) writeLog(line);
+        },
+        flush: () => {
+          writeLog(partial);
+          partial = "";
+        },
+      };
+    };
+    const out = capturer();
+    const err = capturer();
+    child.stdout?.on("data", out.push);
+    child.stderr?.on("data", err.push);
+    child.on("close", () => {
+      out.flush();
+      err.flush();
+    });
 
     let exitCode: number | null | undefined;
     const exited = new Promise<number | null>((resolve) => {

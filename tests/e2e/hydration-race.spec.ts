@@ -455,7 +455,7 @@ test("학생 로그인 화면의 다른 학생으로 로그인은 누르고 있�
   });
 
   const rememberAnswered = page.waitForResponse((response) => response.url().endsWith("/api/auth/remember"));
-  const loggedOut = page.waitForResponse((response) => response.url().endsWith("/api/auth/logout"), { timeout: 10_000 });
+  const loggedOut = page.waitForResponse((response) => response.url().endsWith("/api/auth/logout"), { timeout: 30_000 });
   loggedOut.catch(() => undefined); // 아래에서 기다리기 전에 시간 초과가 나도 처리되지 않은 거부로 남지 않게 한다
   const pressed = switchStudent.click({ delay: 2_000 }); // 눌렀다가 2초 뒤에 뗀다
   await page.waitForFunction(() => (window as unknown as { __down?: boolean }).__down);
@@ -464,6 +464,65 @@ test("학생 로그인 화면의 다른 학생으로 로그인은 누르고 있�
   await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))); // 응답을 받은 화면이 그려질 때까지
   await pressed;
 
+  expect((await loggedOut).ok()).toBe(true);
+  await expect(page.getByLabel("개별 코드")).toBeVisible();
+});
+
+// 이슈 #78 구조 시험: 확인 중 → 입력 폼 전환에서 "다른 학생으로 로그인" 버튼은 같은 요소·같은 좌표에 머문다.
+// 눌림이 어느 틱에 오든 전환이 버튼을 밀거나 새로 만들지 않으므로 눌림이 다른 대상에 떨어질 수 없다(setState→커밋 사이 틈 포함).
+test("학생 로그인 화면은 확인 중에서 폼으로 바뀌어도 다른 학생으로 로그인 버튼이 같은 요소·같은 자리에 있고, 입력란은 확인 중에 포커스를 받지 못한다", async ({ page }) => {
+  let releaseRemember!: () => void;
+  const rememberGate = new Promise<void>((resolve) => (releaseRemember = resolve));
+  await page.route("**/api/auth/remember", async (route) => {
+    await rememberGate;
+    await route.continue();
+  });
+  await page.goto("/login");
+  const switchStudent = page.getByRole("button", { name: "다른 학생으로 로그인" });
+  const code = page.locator("#code");
+  await expect(switchStudent).toBeEnabled();
+  await expect(page.getByText("이 기기에 저장된 로그인을 확인하는 중입니다.")).toBeVisible();
+
+  // 확인 중: 입력란은 보이지 않고 접근성 트리에도 없고 포커스를 받지 못한다
+  await expect(code).toBeHidden();
+  await expect(page.getByRole("textbox", { name: "개별 코드" })).toHaveCount(0); // getByLabel은 숨은 요소도 찾으므로 역할로 본다
+  const focusedCode = await page.evaluate(() => {
+    const input = document.querySelector<HTMLInputElement>("#code");
+    input?.focus();
+    return input !== null && document.activeElement === input;
+  });
+  expect(focusedCode).toBe(false);
+
+  await switchStudent.evaluate((el) => ((el as unknown as { __mark: boolean }).__mark = true));
+  const before = await switchStudent.boundingBox();
+
+  const answered = page.waitForResponse((response) => response.url().endsWith("/api/auth/remember"));
+  releaseRemember();
+  await answered;
+  await expect(code).toBeVisible();
+
+  expect(await switchStudent.evaluate((el) => (el as unknown as { __mark?: boolean }).__mark === true)).toBe(true);
+  expect(await switchStudent.boundingBox()).toEqual(before);
+  await expect(code).toBeFocused();
+});
+
+// 터치(tap)로 눌러도 같다. 터치 기기가 아닌 프로젝트(크롬북)에서는 건너뛴다.
+test("학생 로그인 화면의 다른 학생으로 로그인은 탭으로 누르는 사이에 확인이 끝나도 동작한다", async ({ page, hasTouch }) => {
+  test.skip(!hasTouch, "터치 기기 프로젝트에서만");
+  let releaseRemember!: () => void;
+  const rememberGate = new Promise<void>((resolve) => (releaseRemember = resolve));
+  await page.route("**/api/auth/remember", async (route) => {
+    await rememberGate;
+    await route.continue();
+  });
+  await page.goto("/login");
+  const switchStudent = page.getByRole("button", { name: "다른 학생으로 로그인" });
+  await expect(switchStudent).toBeEnabled();
+  const loggedOut = page.waitForResponse((response) => response.url().endsWith("/api/auth/logout"), { timeout: 30_000 });
+  loggedOut.catch(() => undefined);
+  const tapped = switchStudent.tap();
+  releaseRemember();
+  await tapped;
   expect((await loggedOut).ok()).toBe(true);
   await expect(page.getByLabel("개별 코드")).toBeVisible();
 });

@@ -6,7 +6,8 @@ import { TEST_CODE_PEPPER } from "../../support/test-secrets";
 // DATABASE_URL과 포트는 그 스크립트가 환경변수로 넘기고, 워커도 그대로 상속한다.
 export default async function globalSetup() {
   // 학생 1명(가상 데이터). 세션은 테스트마다 새로 만든다.
-  // 코드 평문은 이 테스트 프로세스의 메모리(환경변수)에만 두고 파일·DB에는 쓰지 않는다. DB에는 해시만 들어간다.
+  // 코드 평문은 이 테스트 프로세스의 메모리(환경변수)에만 두고 DB에는 쓰지 않는다. DB에는 해시만 들어간다.
+  // 단 시험이 실패하면 Playwright trace(test-results/, CI 아티팩트)에 시험 코드가 읽은 값이 평문으로 남을 수 있다. 가상 데이터이고 실행마다 새로 만든 값이다.
   process.env.CODE_PEPPER = TEST_CODE_PEPPER;
   const code = generateCode();
   const db = createTestDb();
