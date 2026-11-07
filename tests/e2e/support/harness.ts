@@ -1,9 +1,9 @@
 import { spawn as nodeSpawn, type ChildProcess, type StdioOptions } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { request as httpRequest, type IncomingHttpHeaders } from "node:http";
 import { request as httpsRequest } from "node:https";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { hasListener } from "./ports";
 import { killTreeSync, terminateTree } from "./process-tree";
 
@@ -64,6 +64,7 @@ function spawnDetached(command: string, args: string[], options: { env?: SpawnOp
 // 정리는 동기여야 한다: 신호·exit 핸들러 안에서도, 감시자에서도 돌아야 하기 때문이다.
 export class Harness {
   readonly runDir: string;
+  private readonly logDir: string | undefined;
   private readonly reaper: ChildProcess;
   private readonly tracked: Tracked[] = [];
   private finished = false;
@@ -71,6 +72,9 @@ export class Harness {
 
   constructor() {
     this.runDir = mkdtempSync(join(tmpdir(), "classroom-e2e-"));
+    const logDir = process.env.E2E_LOG_DIR;
+    this.logDir = logDir ? resolve(root, logDir) : undefined;
+    if (this.logDir) mkdirSync(this.logDir, { recursive: true });
     // 감시자는 하네스와 별개 프로세스(POSIX: 새 세션)로 둔다. 하네스가 죽어도 살아서 EOF를 받아야 한다.
     this.reaper = spawnDetached(process.execPath, ["--import", "tsx", join(import.meta.dirname, "reaper.ts")], { stdio: ["pipe", "ignore", "ignore"] });
     this.reaper.on("error", () => {});
@@ -90,10 +94,18 @@ export class Harness {
       ? nodeSpawn(command, args, { cwd: root, env: { ...process.env, ...options.env }, stdio: "inherit", detached: process.platform !== "win32" })
       : spawnDetached(command, args, { env: options.env, stdio: ["ignore", "pipe", "pipe"] });
 
+    // E2E_LOG_DIR이 있으면 서비스 출력을 끝부분만이 아니라 전부 <이름>.log에 남긴다(줄마다 시각을 붙여 Playwright trace와 맞춰 볼 수 있다).
+    // 시험이 재시도로 통과해도 남는다: 간헐 실패의 서버 쪽 증거는 실패한 첫 시도 때의 출력뿐이다(이슈 #78).
+    const logFile = this.logDir && !options.inherit ? join(this.logDir, `${name.replace(/[^\w가-힣-]+/g, "-")}.log`) : undefined;
     let tail = "";
     const capture = (chunk: Buffer) => {
       const text = chunk.toString();
       tail = (tail + text).slice(-OUTPUT_TAIL_BYTES);
+      if (logFile) {
+        const stamp = new Date().toISOString();
+        const lines = text.split("\n").filter((line) => line.trim() !== "");
+        if (lines.length > 0) appendFileSync(logFile, lines.map((line) => `${stamp} ${line}\n`).join(""));
+      }
       if (verbose) for (const line of text.split("\n")) if (line.trim() !== "") process.stderr.write(`[${name}] ${line}\n`);
     };
     child.stdout?.on("data", capture);
