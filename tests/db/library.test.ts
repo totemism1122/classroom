@@ -22,7 +22,7 @@ import { createSession } from "@/modules/auth/session";
 import { releaseBlob } from "@/modules/files/refs";
 import { pathForKey } from "@/modules/files/storage";
 import { errorCode, json, routeCaller } from "./support/auth-http";
-import { makeCourse, makeSchoolYear, makeWorld, type World } from "./support/builders";
+import { makeCourse, makeSchoolYear, makeWorld, whilePasswordChangePending, type World } from "./support/builders";
 import { dbSnapshot, expectOtherTeacherForbidden, type IsolationRoute } from "./support/isolation";
 import { resetDb, resetRuntime } from "./support/reset";
 
@@ -78,8 +78,8 @@ beforeEach(async () => {
   await db.materialFile.deleteMany();
   await db.material.deleteMany();
   await db.fileBlob.deleteMany();
-  sA = (await createSession({ teacherId: world.teacherA.id, mfaPending: false })).token;
-  sB = (await createSession({ teacherId: world.teacherB.id, mfaPending: false })).token;
+  sA = (await createSession({ teacherId: world.teacherA.id })).token;
+  sB = (await createSession({ teacherId: world.teacherB.id })).token;
   stA = (await createSession({ studentId: world.studentA1.id })).token;
   stB = (await createSession({ studentId: world.studentB1.id })).token;
 });
@@ -174,7 +174,6 @@ describe("권한 표: 무세션 401, 학생 403, 교사만 통과", () => {
   it("라이브러리 목록·상세·복사 라우트", async () => {
     const material = await makeSourceMaterial();
     const { unit } = await makeSourceUnit();
-    const mfaPending = (await createSession({ teacherId: world.teacherB.id, mfaPending: true })).token;
     const requests: ((as: string | undefined) => Promise<Response>)[] = [
       (as) => list(as),
       (as) => materialDetail(as, material.id),
@@ -184,8 +183,10 @@ describe("권한 표: 무세션 401, 학생 403, 교사만 통과", () => {
     for (const run of requests) {
       expect((await run(undefined)).status).toBe(401);
       expect((await run(stB)).status).toBe(403);
-      expect((await run(mfaPending)).status).toBe(403);
     }
+    await whilePasswordChangePending(world.teacherB.id, async () => {
+      for (const run of requests) expect((await run(sB)).status).toBe(403);
+    });
     expect((await list(sB)).status).toBe(200);
     expect((await materialDetail(sB, material.id)).status).toBe(200);
     expect((await unitDetail(sB, unit.id)).status).toBe(200);

@@ -14,7 +14,7 @@ import { API_CSP } from "@/lib/csp";
 import { FILE_CSP } from "@/modules/files/serve";
 import { isStorageKey, newStorageKey, pathForKey, removeStored } from "@/modules/files/storage";
 import { errorCode, json, routeCaller } from "./support/auth-http";
-import { makeCourse, makeSchoolYear, makeWorld, type World } from "./support/builders";
+import { makeCourse, makeSchoolYear, makeWorld, whilePasswordChangePending, type World } from "./support/builders";
 import { expectOtherTeacherForbidden } from "./support/isolation";
 import { resetDb, resetRuntime } from "./support/reset";
 
@@ -56,8 +56,8 @@ beforeEach(async () => {
   await resetRuntime();
   rmSync(filesDir, { recursive: true, force: true });
   mkdirSync(filesDir, { recursive: true });
-  sA = (await createSession({ teacherId: world.teacherA.id, mfaPending: false })).token;
-  sB = (await createSession({ teacherId: world.teacherB.id, mfaPending: false })).token;
+  sA = (await createSession({ teacherId: world.teacherA.id })).token;
+  sB = (await createSession({ teacherId: world.teacherB.id })).token;
   stA = (await createSession({ studentId: world.studentA1.id })).token;
   stB = (await createSession({ studentId: world.studentB1.id })).token;
 });
@@ -262,11 +262,12 @@ describe("업로드: 거부 (행도 파일도 남지 않는다)", () => {
 });
 
 describe("업로드: 권한", () => {
-  it("무세션 401, 학생 403, TOTP 전 단계 세션 403", async () => {
+  it("무세션 401, 학생 403, 임시 비밀번호 교체 전 교사 403", async () => {
     expect((await upload(undefined, world.courseA.id, "a.pdf", fixture("sample.pdf"))).status).toBe(401);
     expect((await upload(stA, world.courseA.id, "a.pdf", fixture("sample.pdf"))).status).toBe(403);
-    const pending = (await createSession({ teacherId: world.teacherA.id, mfaPending: true })).token;
-    expect((await upload(pending, world.courseA.id, "a.pdf", fixture("sample.pdf"))).status).toBe(403);
+    await whilePasswordChangePending(world.teacherA.id, async () => {
+      expect((await upload(sA, world.courseA.id, "a.pdf", fixture("sample.pdf"))).status).toBe(403);
+    });
     await noLeftovers();
   });
 

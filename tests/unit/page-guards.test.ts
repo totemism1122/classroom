@@ -139,7 +139,7 @@ describe("redirectSignedInStudent", () => {
     expect(requireStudent).toHaveBeenCalledWith();
   });
 
-  it.each([401, 403])("가드가 %i이면(무세션·교사 세션·TOTP 전 세션) 로그인 화면을 그대로 보여 준다", async (status) => {
+  it.each([401, 403])("가드가 %i이면(무세션·교사 세션·교체 전 교사) 로그인 화면을 그대로 보여 준다", async (status) => {
     requireStudent.mockRejectedValue(new HttpError(status as 401 | 403, "거부"));
     await expect(redirectSignedInStudent()).resolves.toBeUndefined();
     expect(redirect).not.toHaveBeenCalled();

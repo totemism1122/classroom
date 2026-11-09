@@ -1,7 +1,5 @@
 import { generateCode, hashCode } from "@/modules/auth/code";
 import { hashPassword } from "@/modules/auth/password";
-import { generateTotpSecret } from "@/modules/auth/totp";
-import { encryptSecret } from "@/modules/auth/totp-secret";
 import { createTestDb } from "../../db/helpers";
 
 // 화면 시험이 쓰는 계정 만들기. DB·환경변수는 global-setup.ts와 scripts/e2e.ts가 준비한다.
@@ -36,14 +34,13 @@ export async function createStudent(course: "remember" | "no-remember" = "rememb
   }
 }
 
-export type TestTeacher = { id: string; email: string; password: string; totpSecret: string | null };
+export type TestTeacher = { id: string; email: string; password: string };
 
-/** 두 뷰포트 프로젝트가 병렬로 돌아도 같은 TOTP step 코드를 재사용하지 않도록 계정은 시험마다 따로 만든다. */
+/** 두 뷰포트 프로젝트가 병렬로 돌아도 서로의 로그인 잠금(이메일 키)에 걸리지 않도록 계정은 시험마다 따로 만든다. active는 비밀번호를 이미 정한 교사, invited는 임시 비밀번호를 받은(교체 전) 교사다. */
 export async function createTeacherAccount(kind: "active" | "invited", role: "teacher" | "owner" = "teacher"): Promise<TestTeacher> {
   const email = `e2e-ui-${kind}-${crypto.randomUUID().slice(0, 8)}@example.test`;
   const password = kind === "active" ? "e2e-Teacher-Password-1" : "e2e-Temp-Password-9";
   const id = crypto.randomUUID();
-  const totpSecret = kind === "active" ? generateTotpSecret() : null;
   const db = createTestDb();
   try {
     await db.teacher.create({
@@ -52,15 +49,13 @@ export async function createTeacherAccount(kind: "active" | "invited", role: "te
         email,
         passwordHash: await hashPassword(password),
         role,
-        ...(kind === "active"
-          ? { totpSecretEnc: encryptSecret(totpSecret!, id), totpEnabledAt: new Date() }
-          : { mustChangePassword: true, tempPasswordExpiresAt: new Date(Date.now() + 7 * 24 * 3600_000) }),
+        ...(kind === "invited" ? { mustChangePassword: true, tempPasswordExpiresAt: new Date(Date.now() + 7 * 24 * 3600_000) } : {}),
       },
     });
   } finally {
     await db.$disconnect();
   }
-  return { id, email, password, totpSecret };
+  return { id, email, password };
 }
 
 /** 화면 시험용 학년도. 같은 연도를 병렬 시험이 함께 쓰므로 있으면 그대로 쓴다. readOnly는 처음 만들 때만 정해진다. */

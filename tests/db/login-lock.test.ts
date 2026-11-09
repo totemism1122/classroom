@@ -7,7 +7,7 @@ import { normalizeIp } from "@/modules/auth/request-info";
 import { createSession } from "@/modules/auth/session";
 import { TEST_SESSION_SECRET } from "../support/test-secrets";
 import { json, routeCaller, type RouteHandler } from "./support/auth-http";
-import { makeCourse, makeSchoolYear, makeTeacher } from "./support/builders";
+import { makeCourse, makeSchoolYear, makeTeacher, whilePasswordChangePending } from "./support/builders";
 import { expectOtherTeacherForbidden } from "./support/isolation";
 import { resetRows } from "./support/reset";
 
@@ -63,8 +63,8 @@ beforeEach(async () => {
   const year = await makeSchoolYear();
   courseA = await makeCourse({ teacher: tA, year, classNo: 1 });
   courseB = await makeCourse({ teacher: tB, year, classNo: 2 });
-  sA = (await createSession({ teacherId: tA.id, mfaPending: false })).token;
-  sB = (await createSession({ teacherId: tB.id, mfaPending: false })).token;
+  sA = (await createSession({ teacherId: tA.id })).token;
+  sB = (await createSession({ teacherId: tB.id })).token;
 });
 
 describe("GET login-lock (현재 상태)", () => {
@@ -97,15 +97,16 @@ describe("GET login-lock (현재 상태)", () => {
 });
 
 describe("권한", () => {
-  it("무세션 401, 남의 강좌 403(GET·POST 모두), 형식이 틀린 강좌 id·mfa_pending 세션 403", async () => {
-    const pending = (await createSession({ teacherId: tA.id, mfaPending: true })).token;
+  it("무세션 401, 남의 강좌 403(GET·POST 모두), 형식이 틀린 강좌 id·임시 비밀번호 교체 전 교사 403", async () => {
     for (const [handler, method] of [
       [lockGet, "GET"],
       [lockRelease, "POST"],
     ] as const) {
       expect((await call(handler, method, courseA.id)).status).toBe(401);
       expect((await call(handler, method, "not-a-uuid", { as: sA })).status).toBe(403);
-      expect((await call(handler, method, courseA.id, { as: pending })).status).toBe(403);
+      await whilePasswordChangePending(tA.id, async () => {
+        expect((await call(handler, method, courseA.id, { as: sA })).status).toBe(403);
+      });
     }
     // 교사 B가 교사 A의 강좌로 연 요청은 403이고, 잠금을 풀지 않으며 B의 기록도 남기지 않는다(DB 전체 스냅샷이 같다)
     await lockRow(ipKey(MY_IP));

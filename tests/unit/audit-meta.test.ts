@@ -9,7 +9,7 @@ describe("감사 로그 meta 방어 장치: 키 이름 (단어 단위)", () => {
     for (const key of [
       "code", "newCode", "studentCode", "login_code", "token", "sessionToken", "access_token", "password", "newPassword",
       "key", "apiKey", "api_key", "apikey", "credential", "credentials", "pin", "pwd", "codeValue", "codePlain", "code_plain", "codes",
-      "validator", "totp", "totpSecret", "secret", "pepper", "codeHash", "passwordHash", "cookie", "authorization", "otp",
+      "validator", "secret", "pepper", "codeHash", "passwordHash", "cookie", "authorization", "otp",
     ]) {
       expect(() => assertNoSecrets({ [key]: secret }), key).toThrow(/meta/);
       try {

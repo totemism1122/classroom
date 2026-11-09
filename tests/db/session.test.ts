@@ -1,13 +1,12 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { db } from "@/lib/db";
 import {
-  MFA_SESSION_SECONDS,
+  PASSWORD_CHANGE_SESSION_SECONDS,
   STUDENT_SESSION_SECONDS,
   TEACHER_SESSION_SECONDS,
   createSession,
   findActiveSession,
   hashSessionToken,
-  promoteMfaSession,
   revokeAllForStudent,
   revokeSession,
 } from "@/modules/auth/session";
@@ -33,17 +32,15 @@ describe("세션 생성", () => {
     expect(Number(raw[0].n)).toBe(0);
   });
 
-  it("학생 12시간, 교사 8시간, mfa_pending 10분", async () => {
+  it("학생 12시간, 교사 8시간, 임시 비밀번호로 로그인만 한 교사 10분", async () => {
     const at = new Date("2094-04-01T00:00:00Z");
     const s = await createSession({ studentId: w.studentA1.id }, at);
-    const t = await createSession({ teacherId: w.teacherA.id, mfaPending: false }, at);
-    const m = await createSession({ teacherId: w.teacherA.id, mfaPending: true }, at);
+    const t = await createSession({ teacherId: w.teacherA.id }, at);
     expect(s.expiresAt.getTime() - at.getTime()).toBe(STUDENT_SESSION_SECONDS * 1000);
     expect(t.expiresAt.getTime() - at.getTime()).toBe(TEACHER_SESSION_SECONDS * 1000);
-    expect(m.expiresAt.getTime() - at.getTime()).toBe(MFA_SESSION_SECONDS * 1000);
-    expect([s.maxAgeSeconds, t.maxAgeSeconds, m.maxAgeSeconds]).toEqual([43200, 28800, 600]);
-    const rows = await db.session.findMany({ where: { tokenHash: { in: [s, t, m].map((x) => hashSessionToken(x.token)) } } });
-    expect(rows.map((r) => r.mfaPending).sort()).toEqual([false, false, true]);
+    expect([s.maxAgeSeconds, t.maxAgeSeconds]).toEqual([43200, 28800]);
+    const p = await createSession({ teacherId: w.teacherA.id, passwordChange: true }, at);
+    expect([p.expiresAt.getTime() - at.getTime(), p.maxAgeSeconds]).toEqual([PASSWORD_CHANGE_SESSION_SECONDS * 1000, 600]);
   });
 
   it("서로 다른 세션은 서로 다른 토큰을 가진다", async () => {
@@ -100,45 +97,5 @@ describe("만료 경계", () => {
     expect(await findActiveSession(token, new Date(expiresAt.getTime() - 1))).not.toBeNull();
     expect(await findActiveSession(token, expiresAt)).toBeNull();
     expect(await findActiveSession(token, new Date(expiresAt.getTime() + 1))).toBeNull();
-  });
-});
-
-describe("promoteMfaSession", () => {
-  const teacherPending = () => createSession({ teacherId: w.teacherA.id, mfaPending: true });
-
-  it("pending 세션을 폐기하고 새 토큰의 정식 교사 세션(8시간)을 발급한다", async () => {
-    const pending = await teacherPending();
-    const at = new Date();
-    const full = await promoteMfaSession(pending.token, at);
-    expect(full).not.toBeNull();
-    expect(full!.token).not.toBe(pending.token);
-    expect(full!.maxAgeSeconds).toBe(TEACHER_SESSION_SECONDS);
-    expect(full!.expiresAt.getTime() - at.getTime()).toBe(TEACHER_SESSION_SECONDS * 1000);
-
-    expect(await findActiveSession(pending.token)).toBeNull(); // 구 토큰은 더 못 쓴다
-    const session = await findActiveSession(full!.token);
-    expect(session).toMatchObject({ teacherId: w.teacherA.id, mfaPending: false, studentId: null });
-  });
-
-  it("같은 pending 토큰으로 두 번 승격할 수 없고, 동시에 불러도 하나만 성공한다", async () => {
-    const first = await teacherPending();
-    expect(await promoteMfaSession(first.token)).not.toBeNull();
-    expect(await promoteMfaSession(first.token)).toBeNull();
-
-    const race = await teacherPending();
-    const results = await Promise.all([promoteMfaSession(race.token), promoteMfaSession(race.token), promoteMfaSession(race.token)]);
-    expect(results.filter((r) => r !== null)).toHaveLength(1);
-  });
-
-  it("만료된 pending, 정식 교사 세션, 학생 세션, 모르는 토큰은 null이고 새 세션도 만들지 않는다", async () => {
-    const before = await db.session.count({ where: { teacherId: w.teacherA.id } });
-    const expired = await createSession({ teacherId: w.teacherA.id, mfaPending: true }, new Date(Date.now() - 11 * 60_000));
-    const full = await createSession({ teacherId: w.teacherA.id, mfaPending: false });
-    const student = await createSession({ studentId: w.studentA1.id });
-    const created = before + 2; // expired와 full 두 개만 늘었다
-    for (const token of [expired.token, full.token, student.token, "unknown-token"]) {
-      expect(await promoteMfaSession(token), token).toBeNull();
-    }
-    expect(await db.session.count({ where: { teacherId: w.teacherA.id } })).toBe(created);
   });
 });

@@ -99,7 +99,7 @@ describe("expectOtherTeacherForbidden", () => {
     const other = await makeTeacher({ role: "teacher" });
     const course = await makeCourse({ teacher: owner });
     const rows = [{ name: "강좌 조회", handler: courseGet as RouteHandler, method: "GET", path: `/api/admin/courses/${course.id}`, params: { courseId: course.id } }];
-    const sessionFor = async (teacher: { id: string }, mfaPending = false) => (await createSession({ teacherId: teacher.id, mfaPending })).token;
+    const sessionFor = async (teacher: { id: string }) => (await createSession({ teacherId: teacher.id })).token;
     return { rows, owner, other, course, sessionFor, ownerSession: await sessionFor(owner), otherSession: await sessionFor(other) };
   }
 
@@ -114,9 +114,10 @@ describe("expectOtherTeacherForbidden", () => {
     await expect(expectOtherTeacherForbidden(rows, { call, session: ownerSession, teacherId: owner.id })).rejects.toThrow(/env.teacherId 소유/);
   });
 
-  it("mfa_pending 세션이면 실패한다 (그 세션은 소유권과 상관없이 403이다)", async () => {
-    const { rows, other, sessionFor } = await setup();
-    await expect(expectOtherTeacherForbidden(rows, { call, session: await sessionFor(other, true), teacherId: other.id })).rejects.toThrow(/mfa_pending/);
+  it("임시 비밀번호 교체 전 교사의 세션이면 실패한다 (그 세션은 소유권과 상관없이 403이다)", async () => {
+    const { rows, other, otherSession } = await setup();
+    await db.teacher.update({ where: { id: other.id }, data: { mustChangePassword: true } });
+    await expect(expectOtherTeacherForbidden(rows, { call, session: otherSession, teacherId: other.id })).rejects.toThrow(/교체 전/);
   });
 
   it("비활성 교사 세션이면 실패한다", async () => {

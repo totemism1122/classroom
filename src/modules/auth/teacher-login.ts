@@ -15,7 +15,7 @@ import {
   type LimitTarget,
 } from "./rate-limit";
 import { hashPassword, verifyPassword } from "./password";
-import { createSession, promoteMfaSession, revokeSession, type CreatedSession } from "./session";
+import { createSession, revokeSession, type CreatedSession } from "./session";
 import {
   claimedTeacherId,
   generateTeacherDeviceId,
@@ -24,17 +24,15 @@ import {
   type DeviceCookieAction,
   type TeacherDeviceMark,
 } from "./teacher-device";
-import { claimTotpStep, isWellFormedTotpCode, verifyTotpCode } from "./totp";
-import { decryptSecret } from "./totp-secret";
 
-// 교사 로그인의 본체 (ADR 0012 재사용, ADR 0014). HTTP 처리(Origin·본문·쿠키)는 app/api/auth/teacher/**가 맡는다.
-// 흐름: 비밀번호(auth/teacher) → mfa_pending 세션 → TOTP(auth/teacher/totp) 또는 첫 로그인 설정(setup/finish) → 정식 세션.
-// 잠금은 이메일 키 5회/15분 + IP 상한이며, 비밀번호 실패와 TOTP 실패를 합산한다.
+// 교사 로그인의 본체 (ADR 0012 재사용, ADR 0014, 0021). HTTP 처리(Origin·본문·쿠키)는 app/api/auth/teacher/**가 맡는다.
+// 흐름: 이메일·비밀번호(auth/teacher)가 맞으면 곧바로 정식 세션이다. 임시 비밀번호를 아직 바꾸지 않은 교사(must_change_password)는
+// 세션을 받지만 requireTeacher가 거부하므로 비밀번호 교체(teacher-password.ts)를 마치기 전에는 교사 화면·API를 쓸 수 없다.
+// 잠금은 이메일 키 5회/15분 + IP 상한이다.
 // 정식 로그인을 마친 기기에 준 교사 전용 신뢰 표시(teacher-device.ts, ADR 0017)가 유효하면 이메일 키 대신 교사+기기 키가 같은 자리를 맡는다:
 // 이메일만 아는 사람이 이메일 키를 잠가도 그 교사의 신뢰 기기는 로그인된다. 표시가 없거나 무효인 기기는 아래 규칙을 그대로 따른다.
-// 비밀번호·TOTP·finish는 검증 전에 시도 키(이메일 키, 신뢰 기기면 기기 키)를 먼저 올린다(선차감). "확인 → 검증 → 실패 기록" 순서면 동시 요청이 한도를 넘어 검증된다.
-// IP 키는 실패했을 때만 센다. 비밀번호 단계 성공은 올려 둔 카운트를 지우지 않는다: 지우면 비밀번호를 아는 사람이 TOTP를 무제한 추측할 수 있다.
-// 정식 세션을 받은 뒤(TOTP 또는 finish 성공)에만 그 시도 키의 기록을 지운다. 신뢰 기기의 성공은 이메일 키를 지우지 않는다(ADR 0017).
+// 비밀번호 검증 전에 시도 키(이메일 키, 신뢰 기기면 기기 키)를 먼저 올린다(선차감). "확인 → 검증 → 실패 기록" 순서면 동시 요청이 한도를 넘어 검증된다.
+// IP 키는 실패했을 때만 센다. 로그인에 성공하면 그 시도 키의 기록을 지운다. 신뢰 기기의 성공은 이메일 키를 지우지 않는다(ADR 0017).
 
 export const EMAIL_RULE = DEVICE_RULE; // 5회 / 15분 / 잠금 15분
 
@@ -62,18 +60,15 @@ export function teacherLimitTargets(
 
 /**
  * 요청에 실려 온 신뢰 표시가 이 교사의 것으로 유효한가. 유효하면 기기 식별자를 돌려준다.
- * 비활성이거나 첫 로그인 설정을 마치지 않은 교사, TOTP 등록 시각이 없는 교사에게는 표시가 있어도 신뢰하지 않는다.
+ * 비활성이거나 임시 비밀번호를 아직 바꾸지 않은 교사에게는 표시가 있어도 신뢰하지 않는다.
  */
 export function trustedDeviceOf(
-  teacher:
-    | { id: string; mustChangePassword: boolean; totpSecretEnc: string | null; totpEnabledAt: Date | null; disabledAt: Date | null }
-    | null
-    | undefined,
+  teacher: { id: string; mustChangePassword: boolean; passwordChangedAt: Date; disabledAt: Date | null } | null | undefined,
   cookie: string | undefined,
   at: Date,
 ): TeacherDeviceMark | undefined {
-  if (!teacher || teacher.disabledAt || needsSetup(teacher) || !teacher.totpEnabledAt) return undefined;
-  return parseTeacherDevice(cookie, { teacherId: teacher.id, enrolledAt: teacher.totpEnabledAt }, seoulEpochDay(at));
+  if (!teacher || teacher.disabledAt || teacher.mustChangePassword) return undefined;
+  return parseTeacherDevice(cookie, { teacherId: teacher.id, passwordChangedAt: teacher.passwordChangedAt }, seoulEpochDay(at));
 }
 
 /**
@@ -82,7 +77,7 @@ export function trustedDeviceOf(
  */
 export async function decideDeviceCookie(
   tx: Prisma.TransactionClient,
-  teacher: { id: string; enrolledAt: Date },
+  teacher: { id: string; passwordChangedAt: Date },
   request: { trust: boolean; mark: TeacherDeviceMark | undefined; cookie: string | undefined },
   at: Date,
 ): Promise<DeviceCookieAction> {
@@ -99,11 +94,11 @@ export async function decideDeviceCookie(
  */
 export async function issueDeviceMark(
   tx: Prisma.TransactionClient,
-  teacher: { id: string; enrolledAt: Date },
+  teacher: { id: string; passwordChangedAt: Date },
   existing: TeacherDeviceMark | undefined,
   at: Date,
 ): Promise<string | null> {
-  if (existing) return signTeacherDevice(existing.tdid, teacher.id, existing.issuedDay, teacher.enrolledAt);
+  if (existing) return signTeacherDevice(existing.tdid, teacher.id, existing.issuedDay, teacher.passwordChangedAt);
   const [issued] = await recordFailure([limitTarget("teacher:trust-issue", teacher.id, TEACHER_TRUST_ISSUE_RULE, "trust-issue")], at, tx);
   if (issued.failCount > TEACHER_TRUST_ISSUE_MAX) {
     // 발급이 처음 거부되는 순간만 남긴다(동시 로그인에도 센 값이 모두 달라 한 번뿐). 입력값 없이 어느 교사인지만 적는다.
@@ -112,12 +107,7 @@ export async function issueDeviceMark(
     }
     return null;
   }
-  return signTeacherDevice(generateTeacherDeviceId(), teacher.id, seoulEpochDay(at), teacher.enrolledAt);
-}
-
-/** 정식 세션을 받기 전에 첫 로그인 설정(비밀번호 변경 + TOTP 등록)을 마쳐야 하는 교사인가 */
-export function needsSetup(teacher: { mustChangePassword: boolean; totpSecretEnc: string | null; totpEnabledAt: Date | null }): boolean {
-  return teacher.mustChangePassword || !teacher.totpSecretEnc || !teacher.totpEnabledAt;
+  return signTeacherDevice(generateTeacherDeviceId(), teacher.id, seoulEpochDay(at), teacher.passwordChangedAt);
 }
 
 /**
@@ -149,9 +139,9 @@ export type AttemptCharge =
   | { allowed: false; retryAfterSeconds: number };
 
 /**
- * 비밀번호·TOTP·finish 검증 직전의 선차감: 시도 키(이메일 키 또는 신뢰 기기 키)를 먼저 올린다(한 문장 upsert라 동시 요청도 서로 다른 값을 받는다).
+ * 비밀번호 검증 직전의 선차감: 시도 키(이메일 키 또는 신뢰 기기 키)를 먼저 올린다(한 문장 upsert라 동시 요청도 서로 다른 값을 받는다).
  * 올린 값이 한도(max)를 넘으면 검증하지 않고 거부한다. 따라서 한 창에서 검증은 최대 max번뿐이다.
- * 검증까지 가지 않는 요청(형식 오류, 정책 위반 등)은 이 함수를 부르지 않는다.
+ * 검증까지 가지 않는 요청(형식 오류 등)은 이 함수를 부르지 않는다.
  */
 export async function chargeAttempt(targets: { attempt: LimitTarget }, at: Date): Promise<AttemptCharge> {
   const [charged] = await recordFailure([targets.attempt], at);
@@ -177,31 +167,19 @@ export async function clearTeacherFailures(attempt: LimitTarget): Promise<void> 
   await clearDevice(attempt.key).catch((error: unknown) => console.error(error));
 }
 
-export type LockedTeacherRow = {
-  totpSecretEnc: string | null;
-  totpPendingSecretEnc: string | null;
-  mustChangePassword: boolean;
-  disabledAt: Date | null;
-};
+export type LockedTeacherRow = { passwordHash: string; mustChangePassword: boolean; disabledAt: Date | null };
 
 /**
- * 정식 세션 승격 트랜잭션의 첫 단계: 교사 행을 FOR NO KEY UPDATE로 잡고 현재 값을 읽는다.
+ * 정식 세션 발급 트랜잭션의 첫 단계: 교사 행을 FOR NO KEY UPDATE로 잡고 현재 값을 읽는다.
  * reset·disable은 같은 행을 UPDATE하므로 이 트랜잭션이 끝날 때까지 기다린다. 그래서 아직 커밋되지 않은 새 세션이
- * 그들의 세션 폐기에서 빠지는 일이 없고, 호출한 쪽은 검증 이후 바뀐 값(비밀·비활성)을 다시 확인할 수 있다.
+ * 그들의 세션 폐기에서 빠지는 일이 없고, 호출한 쪽은 검증 이후 바뀐 값(비밀번호·비활성)을 다시 확인할 수 있다.
  */
 export async function lockTeacherRow(tx: Prisma.TransactionClient, teacherId: string): Promise<LockedTeacherRow | null> {
-  const rows = await tx.$queryRaw<
-    { totp_secret_enc: string | null; totp_pending_secret_enc: string | null; must_change_password: boolean; disabled_at: Date | null }[]
-  >`SELECT totp_secret_enc, totp_pending_secret_enc, must_change_password, disabled_at
-    FROM teachers WHERE id = ${teacherId}::uuid FOR NO KEY UPDATE`;
+  const rows = await tx.$queryRaw<{ password_hash: string; must_change_password: boolean; disabled_at: Date | null }[]>`
+    SELECT password_hash, must_change_password, disabled_at FROM teachers WHERE id = ${teacherId}::uuid FOR NO KEY UPDATE`;
   const row = rows[0];
   if (!row) return null;
-  return {
-    totpSecretEnc: row.totp_secret_enc,
-    totpPendingSecretEnc: row.totp_pending_secret_enc,
-    mustChangePassword: row.must_change_password,
-    disabledAt: row.disabled_at,
-  };
+  return { passwordHash: row.password_hash, mustChangePassword: row.must_change_password, disabledAt: row.disabled_at };
 }
 
 // 없는 이메일도 같은 시간이 걸리도록 검증할 더미 해시. 모듈을 읽을 때 미리 만들어 첫 요청만 해시를 두 번 하는 일이 없게 한다
@@ -227,13 +205,20 @@ export type TeacherLoginInput = {
   ip: string;
   /** 요청의 신뢰 표시 쿠키 값(__Host-classroom_tdev). 이 이메일 교사의 유효한 표시일 때만 신뢰 기기로 센다. */
   deviceCookie: string | undefined;
+  /** "이 기기 기억" 체크 여부. 켰을 때만 신뢰 표시를 발급·재전송한다(잠금 판정에는 영향 없음). */
+  trustDevice: boolean;
   /** 요청에 실려 온 기존 세션 토큰. 성공하면 폐기한다(세션 고정 방지). */
   previousSessionToken: string | undefined;
+  deviceSummary: string;
   at: Date;
 };
 
 export type TeacherLoginResult =
-  | { kind: "ok"; next: "totp" | "setup"; session: CreatedSession }
+  /**
+   * next: "admin"이면 교사 화면으로, "password"이면 임시 비밀번호를 바꾸는 단계로 간다(그 전에는 requireTeacher가 403).
+   * deviceAction: 응답의 신뢰 표시 쿠키 처리. "password"이거나 발급 상한을 넘었으면 none (로그인은 성공한다).
+   */
+  | { kind: "ok"; next: "admin" | "password"; session: CreatedSession; deviceAction: DeviceCookieAction }
   | { kind: "invalid" }
   | { kind: "locked"; retryAfterSeconds: number };
 
@@ -241,15 +226,7 @@ export async function loginTeacher(input: TeacherLoginInput): Promise<TeacherLog
   const { at, email } = input;
   const teacher = await db.teacher.findUnique({
     where: { email },
-    select: {
-      id: true,
-      passwordHash: true,
-      mustChangePassword: true,
-      tempPasswordExpiresAt: true,
-      totpSecretEnc: true,
-      totpEnabledAt: true,
-      disabledAt: true,
-    },
+    select: { id: true, passwordHash: true, passwordChangedAt: true, mustChangePassword: true, tempPasswordExpiresAt: true, disabledAt: true },
   });
   // 신뢰 표시가 이 교사의 것으로 유효하면 이메일 키 대신 교사+기기 키로 센다. 그 밖에는 모두 이메일 키다(없는 이메일 포함).
   const mark = trustedDeviceOf(teacher, input.deviceCookie, at);
@@ -268,88 +245,26 @@ export async function loginTeacher(input: TeacherLoginInput): Promise<TeacherLog
     await settleFailedCharge(targets, charge, at);
     return { kind: "invalid" };
   }
-  // 비밀번호가 맞아도 이번 선차감으로 한도에 닿았다면(앞서 4번 틀림) 시도 키가 잠겼다. 이어질 TOTP가 어차피 429가 되므로
-  // pending 세션을 만들지 않고 지금 잠금을 알린다.
-  if (charge.attempt.newlyLocked) {
-    await auditNewLocks([charge.attempt]);
-    const locked = await checkLocked([targets.attempt], at);
-    return { kind: "locked", retryAfterSeconds: locked?.retryAfterSeconds ?? Math.ceil(targets.attempt.lockMs / 1000) };
-  }
 
-  const session = await db.$transaction(async (tx) => {
+  const outcome = await db.$transaction(async (tx) => {
+    // 검증 이후 reset·비활성화·비밀번호 변경이 끼어들었다면 세션을 남기지 않는다. 행을 잡고 있는 동안 그들은 기다린다.
+    // (남기면 reset 뒤의 새 임시 비밀번호를 모르는 세션이 비밀번호 교체 라우트를 쓸 수 있다.)
+    const row = await lockTeacherRow(tx, teacher.id);
+    if (!row || row.disabledAt || row.passwordHash !== teacher.passwordHash || row.mustChangePassword !== teacher.mustChangePassword) return null;
     if (input.previousSessionToken) await revokeSession(input.previousSessionToken, at, tx);
-    return createSession({ teacherId: teacher.id, mfaPending: true }, at, tx);
+    // 임시 비밀번호로 들어온 세션만 10분이다(ADR 0021): 교체 라우트는 현재 비밀번호를 받지 않는다.
+    const session = await createSession({ teacherId: teacher.id, passwordChange: teacher.mustChangePassword }, at, tx);
+    await record({ actorType: "teacher", actorId: teacher.id, action: "teacher.login", meta: { ua: input.deviceSummary } }, tx);
+    if (teacher.mustChangePassword) return { next: "password" as const, session, deviceAction: { kind: "none" } as DeviceCookieAction };
+    // 신뢰 표시는 정식 세션과 함께 정해 같은 트랜잭션에서 발급 수를 센다.
+    const deviceAction = await decideDeviceCookie(
+      tx,
+      { id: teacher.id, passwordChangedAt: teacher.passwordChangedAt },
+      { trust: input.trustDevice, mark, cookie: input.deviceCookie },
+      at,
+    );
+    return { next: "admin" as const, session, deviceAction };
   });
-  return { kind: "ok", next: needsSetup(teacher) ? "setup" : "totp", session };
-}
-
-export type TeacherTotpInput = {
-  teacherId: string;
-  /** 가드를 통과한 mfa_pending 세션의 토큰 */
-  sessionToken: string;
-  code: string;
-  ip: string;
-  /** 요청의 신뢰 표시 쿠키 값. 세션의 교사에게 유효한 표시일 때만 신뢰 기기로 센다. */
-  deviceCookie: string | undefined;
-  /** "이 기기 기억" 체크 여부. 켰을 때만 신뢰 표시를 발급·재전송한다(잠금 판정에는 영향 없음). */
-  trustDevice: boolean;
-  deviceSummary: string;
-  at: Date;
-};
-
-export type TeacherTotpResult =
-  /** deviceAction: 응답의 신뢰 표시 쿠키 처리. 발급 상한을 넘었으면 none (로그인은 성공한다). */
-  | { kind: "ok"; session: CreatedSession; deviceAction: DeviceCookieAction }
-  | { kind: "invalid" }
-  /** 첫 로그인 설정을 마치지 않은 교사 */
-  | { kind: "setup_required" }
-  | { kind: "locked"; retryAfterSeconds: number };
-
-export async function completeTeacherTotp(input: TeacherTotpInput): Promise<TeacherTotpResult> {
-  const { at } = input;
-  const teacher = await db.teacher.findUnique({
-    where: { id: input.teacherId },
-    select: { id: true, email: true, mustChangePassword: true, totpSecretEnc: true, totpEnabledAt: true, disabledAt: true },
-  });
-  if (!teacher || teacher.disabledAt) return { kind: "invalid" };
-  // 설정이 끝나지 않은 교사는 TOTP 경로로 정식 세션을 받을 수 없다(잠금·횟수와 무관하게 거부).
-  if (needsSetup(teacher) || !teacher.totpSecretEnc) return { kind: "setup_required" };
-
-  // 이 요청의 표시가 세션의 교사에게 유효하면 기기 키로 센다. 비밀번호 단계에서 어느 키였는지는 보지 않는다:
-  // 표시 없는 요청은 어떤 경로로 왔든 이메일 키를 쓰므로 비밀번호를 아는 공격자의 TOTP 추측 한도는 그대로다.
-  const mark = trustedDeviceOf(teacher, input.deviceCookie, at);
-  const targets = teacherLimitTargets(teacher.email, input.ip, mark ? { teacherId: teacher.id, tdid: mark.tdid } : undefined);
-  const lock = await checkLocked(targets.all, at);
-  if (lock) return { kind: "locked", retryAfterSeconds: lock.retryAfterSeconds };
-
-  // 6자리 숫자가 아니면 검증에 들어갈 수 없으므로 세지 않는다.
-  if (!isWellFormedTotpCode(input.code)) return { kind: "invalid" };
-  const charge = await chargeAttempt(targets, at);
-  if (!charge.allowed) return { kind: "locked", retryAfterSeconds: charge.retryAfterSeconds };
-
-  const secret = teacher.totpSecretEnc;
-  const check = verifyTotpCode(decryptSecret(secret, teacher.id), input.code, at);
-  const enrolledAt = teacher.totpEnabledAt!; // needsSetup이 아니므로 null이 아니다
-  const outcome = check.valid
-    ? await db.$transaction(async (tx) => {
-        // 검증 이후 reset·비활성화가 끼어들었다면 승격하지 않는다. 행을 잡고 있는 동안 그들은 기다린다.
-        const row = await lockTeacherRow(tx, teacher.id);
-        if (!row || row.disabledAt || row.totpSecretEnc !== secret || row.mustChangePassword) return null;
-        // 같은 step의 코드는 한 번만 쓸 수 있다. 이미 쓴 step이면(재사용) 실패로 센다.
-        if (!(await claimTotpStep(teacher.id, check.step, at, tx))) return null;
-        const promoted = await promoteMfaSession(input.sessionToken, at, tx);
-        if (!promoted) return null;
-        await record({ actorType: "teacher", actorId: teacher.id, action: "teacher.login", meta: { ua: input.deviceSummary } }, tx);
-        // 신뢰 표시는 정식 세션과 함께 정해 같은 트랜잭션에서 발급 수를 센다.
-        const deviceAction = await decideDeviceCookie(
-          tx,
-          { id: teacher.id, enrolledAt },
-          { trust: input.trustDevice, mark, cookie: input.deviceCookie },
-          at,
-        );
-        return { session: promoted, deviceAction };
-      })
-    : null;
 
   if (!outcome) {
     await settleFailedCharge(targets, charge, at);

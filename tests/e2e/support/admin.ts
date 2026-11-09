@@ -1,17 +1,14 @@
 import { request as httpsRequest, Agent } from "node:https";
 import { expect, type Browser, type BrowserContext, type Page, type TestInfo } from "@playwright/test";
-import { generateSync } from "otplib";
 import type { TestTeacher } from "./fixtures";
 
 // 관리자 화면 시험이 함께 쓰는 도구.
 
-/** 이메일·비밀번호 → TOTP로 실제 로그인한다(쿠키는 로그인 응답의 Set-Cookie만, addCookies 없음). */
+/** 이메일·비밀번호로 실제 로그인한다(쿠키는 로그인 응답의 Set-Cookie만, addCookies 없음). 하이드레이션 전에는 제출 버튼이 막혀 있어 클릭이 기다린다. */
 export async function loginAsTeacher(page: Page, teacher: TestTeacher): Promise<void> {
   await page.goto("/admin/login");
   await page.getByLabel("이메일").fill(teacher.email);
   await page.getByLabel("비밀번호").fill(teacher.password);
-  await page.getByRole("button", { name: "다음" }).click();
-  await page.getByLabel(/인증 코드/).fill(generateSync({ secret: teacher.totpSecret! }));
   await page.getByRole("button", { name: "로그인" }).click();
   await page.waitForURL(/\/admin$/);
 }

@@ -4,18 +4,15 @@ import { POST as disableRoute } from "@/app/api/admin/teachers/[id]/disable/rout
 import { POST as resetRoute } from "@/app/api/admin/teachers/[id]/reset/route";
 import { GET as listRoute, POST as inviteRoute } from "@/app/api/admin/teachers/route";
 import { POST as loginRoute } from "@/app/api/auth/teacher/route";
-import { POST as setupFinish } from "@/app/api/auth/teacher/setup/finish/route";
-import { POST as setupStart } from "@/app/api/auth/teacher/setup/start/route";
-import { POST as totpRoute } from "@/app/api/auth/teacher/totp/route";
+import { POST as passwordRoute } from "@/app/api/auth/teacher/password/route";
 import { db } from "@/lib/db";
 import { TEMP_PASSWORD_ALPHABET, hashPassword, verifyPassword } from "@/modules/auth/password";
 import { createSession, findActiveSession } from "@/modules/auth/session";
 import { limitKey } from "@/modules/auth/rate-limit";
-import { TEST_SESSION_SECRET, TEST_TOTP_ENC_KEY } from "../support/test-secrets";
-import { errorCode, jsonRequest, sessionOf, type RequestOptions } from "./support/auth-http";
-import { makeCourse, makeStudent, makeTeacher, newSecret } from "./support/builders";
+import { TEST_SESSION_SECRET } from "../support/test-secrets";
+import { jsonRequest, sessionOf, type RequestOptions } from "./support/auth-http";
+import { makeCourse, makeStudent, makeTeacher, whilePasswordChangePending } from "./support/builders";
 import { resetRows } from "./support/reset";
-import { codeFor, secretFromUri } from "./support/totp";
 
 const cookie = vi.hoisted(() => ({ token: undefined as string | undefined }));
 vi.mock("@/modules/auth/request-session", async (importOriginal) => {
@@ -29,13 +26,12 @@ const EMAILS = { owner: "ta-owner@example.test", teacher: "ta-teacher@example.te
 const DAY = 24 * 3600_000;
 
 let passwordHash: string;
-let owner: { id: string; secret: string };
-let teacher: { id: string; secret: string };
+let owner: { id: string };
+let teacher: { id: string };
 let other: { id: string };
 
 beforeAll(async () => {
   vi.stubEnv("SESSION_SECRET", TEST_SESSION_SECRET);
-  vi.stubEnv("TOTP_ENC_KEY", TEST_TOTP_ENC_KEY);
   passwordHash = await hashPassword(PASSWORD);
 });
 afterAll(async () => {
@@ -45,15 +41,13 @@ afterAll(async () => {
 beforeEach(async () => {
   await resetRows();
   cookie.token = undefined;
-  const ownerSecret = newSecret();
-  const teacherSecret = newSecret();
-  owner = { id: (await makeTeacher({ email: EMAILS.owner, passwordHash, role: "owner", totpSecret: ownerSecret })).id, secret: ownerSecret };
-  teacher = { id: (await makeTeacher({ email: EMAILS.teacher, passwordHash, role: "teacher", totpSecret: teacherSecret })).id, secret: teacherSecret };
-  other = { id: (await makeTeacher({ email: EMAILS.other, passwordHash, role: "teacher", totpSecret: newSecret() })).id };
+  owner = { id: (await makeTeacher({ email: EMAILS.owner, passwordHash, role: "owner" })).id };
+  teacher = { id: (await makeTeacher({ email: EMAILS.teacher, passwordHash, role: "teacher" })).id };
+  other = { id: (await makeTeacher({ email: EMAILS.other, passwordHash, role: "teacher" })).id };
 });
 afterEach(() => vi.useRealTimers());
 
-const sessionFor = async (teacherId: string, mfaPending = false) => (await createSession({ teacherId, mfaPending })).token;
+const sessionFor = async (teacherId: string) => (await createSession({ teacherId })).token;
 type Ctx = { params: Promise<{ id: string }> };
 const withCtx = (id: string): Ctx => ({ params: Promise.resolve({ id }) });
 
@@ -96,15 +90,13 @@ describe("교사 초대 (POST /api/admin/teachers)", () => {
     expect(body.tempPassword).toHaveLength(16);
     for (const c of body.tempPassword) expect(TEMP_PASSWORD_ALPHABET).toContain(c);
     expect(Math.abs(new Date(body.expiresAt).getTime() - (before + 7 * DAY))).toBeLessThan(60_000);
-    expect(body.teacher).toMatchObject({ email: EMAILS.invited, role: "teacher", mustChangePassword: true, totpEnabledAt: null, disabledAt: null });
-    expect(Object.keys(body.teacher).sort()).toEqual(
-      ["disabledAt", "email", "id", "mustChangePassword", "role", "tempPasswordExpiresAt", "totpEnabledAt"].sort(),
-    );
+    expect(body.teacher).toMatchObject({ email: EMAILS.invited, role: "teacher", mustChangePassword: true, disabledAt: null });
+    expect(Object.keys(body.teacher).sort()).toEqual(["disabledAt", "email", "id", "mustChangePassword", "role", "tempPasswordExpiresAt"].sort());
 
     const row = await db.teacher.findUniqueOrThrow({ where: { id: body.teacher.id } });
     expect(row.passwordHash).toMatch(/^\$argon2id\$/);
     expect(await verifyPassword(row.passwordHash, body.tempPassword)).toBe(true);
-    expect(row).toMatchObject({ role: "teacher", mustChangePassword: true, totpSecretEnc: null });
+    expect(row).toMatchObject({ role: "teacher", mustChangePassword: true });
     expect(row.tempPasswordExpiresAt!.getTime()).toBe(new Date(body.expiresAt).getTime());
   });
 
@@ -138,17 +130,15 @@ describe("교사 초대 (POST /api/admin/teachers)", () => {
     expect(await db.teacher.count({ where: { email: EMAILS.invited } })).toBe(0);
   });
 
-  it("초대 → 첫 로그인 → setup → 정식 세션 → 새 비밀번호로 재로그인", async () => {
+  it("초대 → 첫 로그인 → 비밀번호 교체 → 정식 세션 → 새 비밀번호로 재로그인", async () => {
     const issued = (await (await invite(await sessionFor(owner.id), { email: EMAILS.invited })).json()) as Issued;
 
     const first = await login(EMAILS.invited, issued.tempPassword);
-    expect(await first.json()).toEqual({ next: "setup" });
+    expect(await first.json()).toEqual({ next: "password" });
     const pending = sessionOf(first)!;
-    expect((await me(pending)).status).toBe(403); // 정식 세션 전에는 admin 불가
+    expect((await me(pending)).status).toBe(403); // 교체 전에는 admin 불가
 
-    const uri = ((await (await authPost(setupStart, "/api/auth/teacher/setup/start", {}, pending)).json()) as { otpauthUri: string }).otpauthUri;
-    const secret = secretFromUri(uri);
-    const done = await authPost(setupFinish, "/api/auth/teacher/setup/finish", { newPassword: NEW_PASSWORD, code: codeFor(secret) }, pending);
+    const done = await authPost(passwordRoute, "/api/auth/teacher/password", { newPassword: NEW_PASSWORD }, pending);
     expect(done.status).toBe(200);
     const full = sessionOf(done)!;
     const meRes = await me(full);
@@ -158,30 +148,27 @@ describe("교사 초대 (POST /api/admin/teachers)", () => {
     // teacher 역할은 계정 관리에 접근할 수 없다
     expect((await list(full)).status).toBe(403);
 
-    // 이후 로그인은 새 비밀번호 + TOTP
+    // 이후 로그인은 새 비밀번호만으로 곧바로 정식 세션이다
     expect((await login(EMAILS.invited, issued.tempPassword)).status).toBe(401);
     const again = await login(EMAILS.invited, NEW_PASSWORD);
-    expect(await again.json()).toEqual({ next: "totp" });
-    vi.useFakeTimers({ toFake: ["Date"] });
-    vi.setSystemTime(Date.now() + 30_000); // 설정에 쓴 step의 코드는 소비됐다
-    expect((await authPost(totpRoute, "/api/auth/teacher/totp", { code: codeFor(secret) }, sessionOf(again)!)).status).toBe(200);
+    expect(await again.json()).toEqual({ next: "admin" });
+    expect((await me(sessionOf(again)!)).status).toBe(200);
   });
 });
 
 describe("교사 목록 (GET /api/admin/teachers)", () => {
-  it("교사들의 요약만 돌려주고 해시·TOTP 비밀 열은 없다", async () => {
+  it("교사들의 요약만 돌려주고 해시 열은 없다", async () => {
     const res = await list(await sessionFor(owner.id));
     expect(res.status).toBe(200);
     const { teachers } = (await res.json()) as { teachers: Record<string, unknown>[] };
     const mine = teachers.filter((t) => Object.values(EMAILS).includes(t.email as string));
     expect(mine.map((t) => t.email)).toEqual([EMAILS.other, EMAILS.owner, EMAILS.teacher]);
     for (const t of mine) {
-      expect(Object.keys(t).sort()).toEqual(["disabledAt", "email", "id", "mustChangePassword", "role", "tempPasswordExpiresAt", "totpEnabledAt"]);
-      expect(t.totpEnabledAt).not.toBeNull();
+      expect(Object.keys(t).sort()).toEqual(["disabledAt", "email", "id", "mustChangePassword", "role", "tempPasswordExpiresAt"]);
     }
     const text = JSON.stringify(teachers);
     expect(text).not.toContain("argon2");
-    expect(text).not.toMatch(/passwordHash|totpSecretEnc|totpPendingSecretEnc/);
+    expect(text).not.toMatch(/passwordHash|passwordChangedAt/);
   });
 });
 
@@ -196,16 +183,19 @@ describe("owner 전용 접근 제어", () => {
     expect((await db.teacher.findUniqueOrThrow({ where: { id: other.id } })).disabledAt).toBeNull();
   });
 
-  it("무세션 401, mfa_pending(owner여도) 403", async () => {
+  it("무세션 401, 임시 비밀번호 교체 전(owner여도) 403", async () => {
     expect((await list(undefined)).status).toBe(401);
     expect((await invite(undefined, { email: EMAILS.invited })).status).toBe(401);
     expect((await reset(undefined, other.id)).status).toBe(401);
     expect((await disable(undefined, other.id)).status).toBe(401);
-    const pending = await sessionFor(owner.id, true);
-    expect((await list(pending)).status).toBe(403);
-    expect((await invite(pending, { email: EMAILS.invited })).status).toBe(403);
-    expect((await reset(pending, other.id)).status).toBe(403);
-    expect((await disable(pending, other.id)).status).toBe(403);
+    const session = await sessionFor(owner.id);
+    await whilePasswordChangePending(owner.id, async () => {
+      expect((await list(session)).status).toBe(403);
+      expect((await invite(session, { email: EMAILS.invited })).status).toBe(403);
+      expect((await reset(session, other.id)).status).toBe(403);
+      expect((await disable(session, other.id)).status).toBe(403);
+    });
+    expect(await db.teacher.count({ where: { email: EMAILS.invited } })).toBe(0);
   });
 
   it("학생 세션은 403", async () => {
@@ -226,32 +216,32 @@ describe("owner 전용 접근 제어", () => {
 });
 
 describe("임시 비밀번호 재발급 (POST :id/reset)", () => {
-  it("새 임시 비밀번호가 나가고, 구 비밀번호·TOTP·세션이 모두 못 쓰게 되며 다시 첫 로그인 절차를 거친다", async () => {
+  it("새 임시 비밀번호가 나가고, 구 비밀번호·세션이 모두 못 쓰게 되며 다시 첫 로그인 절차를 거친다", async () => {
     const victim = await sessionFor(teacher.id);
     expect((await me(victim)).status).toBe(200);
-    const extraPending = await sessionFor(teacher.id, true);
+    const extra = await sessionFor(teacher.id);
+    const before = await db.teacher.findUniqueOrThrow({ where: { id: teacher.id } });
 
     const res = await reset(await sessionFor(owner.id), teacher.id);
     expect(res.status).toBe(200);
     const issued = (await res.json()) as Issued;
     expect(issued.tempPassword).toHaveLength(16);
-    expect(issued.teacher).toMatchObject({ id: teacher.id, mustChangePassword: true, totpEnabledAt: null });
+    expect(issued.teacher).toMatchObject({ id: teacher.id, mustChangePassword: true });
 
     // 기존 세션은 즉시 무효
     expect((await me(victim)).status).toBe(401);
-    expect(await findActiveSession(extraPending)).toBeNull();
-    // DB 상태
+    expect(await findActiveSession(extra)).toBeNull();
+    // DB 상태: 비밀번호 변경 시각이 바뀌어 이 교사의 신뢰 기기 표시가 모두 무효가 된다(ADR 0017, 0021)
     const row = await db.teacher.findUniqueOrThrow({ where: { id: teacher.id } });
-    expect(row).toMatchObject({ mustChangePassword: true, totpSecretEnc: null, totpEnabledAt: null, totpPendingSecretEnc: null });
+    expect(row).toMatchObject({ mustChangePassword: true });
+    expect(row.passwordChangedAt.getTime()).toBeGreaterThan(before.passwordChangedAt.getTime());
     expect(row.tempPasswordExpiresAt!.getTime()).toBeGreaterThan(Date.now() + 6 * DAY);
 
-    // 구 비밀번호는 401, 새 임시 비밀번호는 setup으로 들어가며 구 TOTP로는 정식 세션을 못 받는다
+    // 구 비밀번호는 401, 새 임시 비밀번호는 교체 단계로 들어가며 교체 전에는 교사 화면·API를 못 쓴다
     expect((await login(EMAILS.teacher, PASSWORD)).status).toBe(401);
     const first = await login(EMAILS.teacher, issued.tempPassword);
-    expect(await first.json()).toEqual({ next: "setup" });
-    const old = await authPost(totpRoute, "/api/auth/teacher/totp", { code: codeFor(teacher.secret) }, sessionOf(first)!);
-    expect(old.status).toBe(403);
-    expect(await errorCode(old)).toBe("setup_required");
+    expect(await first.json()).toEqual({ next: "password" });
+    expect((await me(sessionOf(first)!)).status).toBe(403);
 
     // 평문은 어디에도 없다
     const dump = JSON.stringify({ teachers: await db.teacher.findMany(), audit: await db.auditLog.findMany() });
@@ -290,7 +280,7 @@ describe("임시 비밀번호 재발급 (POST :id/reset)", () => {
 describe("교사 비활성화 (POST :id/disable)", () => {
   it("세션이 즉시 폐기되고 로그인이 막힌다 (일반 실패와 같은 401)", async () => {
     const victim = await sessionFor(teacher.id);
-    const victimPending = await sessionFor(teacher.id, true);
+    const victimOther = await sessionFor(teacher.id);
     expect((await me(victim)).status).toBe(200);
 
     const res = await disable(await sessionFor(owner.id), teacher.id);
@@ -298,7 +288,7 @@ describe("교사 비활성화 (POST :id/disable)", () => {
     expect(await res.json()).toMatchObject({ teacher: { id: teacher.id, disabledAt: expect.any(String) } });
 
     expect((await me(victim)).status).toBe(401);
-    expect(await findActiveSession(victimPending)).toBeNull();
+    expect(await findActiveSession(victimOther)).toBeNull();
     expect(await db.session.count({ where: { teacherId: teacher.id, revokedAt: null } })).toBe(0);
 
     const blocked = await login(EMAILS.teacher, PASSWORD);

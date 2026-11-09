@@ -10,7 +10,7 @@ import { PROBLEM_IMPORT_MAX_BYTES, PROBLEM_IMPORT_MAX_ROWS } from "@/modules/pro
 import { MARKDOWN_LIMITS, PROBLEM_FIELD_MAX_CHARS, RENDER_VERSION, TEST_BLOCK_SOURCE } from "@/modules/problems/render";
 import { definedName, FULL, listValidation, mergeCells, plainWorkbook, tamper } from "../support/xlsx-tamper";
 import { errorCode, json, routeCaller } from "./support/auth-http";
-import { makeWorld, type World } from "./support/builders";
+import { makeWorld, whilePasswordChangePending, type World } from "./support/builders";
 import { dbSnapshot, expectOtherTeacherForbidden } from "./support/isolation";
 import { resetDb, resetRuntime } from "./support/reset";
 
@@ -78,8 +78,8 @@ beforeEach(async () => {
   await resetRuntime();
   await db.problem.deleteMany();
   await db.unit.deleteMany();
-  sA = (await createSession({ teacherId: world.teacherA.id, mfaPending: false })).token;
-  sB = (await createSession({ teacherId: world.teacherB.id, mfaPending: false })).token;
+  sA = (await createSession({ teacherId: world.teacherA.id })).token;
+  sB = (await createSession({ teacherId: world.teacherB.id })).token;
   stA = (await createSession({ studentId: world.studentA1.id })).token;
 });
 
@@ -408,15 +408,16 @@ describe("권한", () => {
     expect(await db.problem.count()).toBe(0);
   });
 
-  it("무세션 401, 학생 세션 403, TOTP 전 단계 세션 403", async () => {
+  it("무세션 401, 학생 세션 403, 임시 비밀번호 교체 전 교사 403", async () => {
     const unit = await makeUnit();
     const bytes = await file(["하", "가", "", "", ""]);
-    const pending = (await createSession({ teacherId: world.teacherA.id, mfaPending: true })).token;
-    for (const [as, status] of [[undefined, 401], [stA, 403], [pending, 403]] as const) {
-      expect((await run(as, unit.id, "preview", bytes)).status).toBe(status);
-      expect((await run(as, unit.id, "apply", bytes)).status).toBe(status);
-      expect((await call(templateGet, "GET", `${adminA}/units/${unit.id}/problems/template.xlsx`, { as, params: { courseId: courseA, unitId: unit.id } })).status).toBe(status);
-    }
+    await whilePasswordChangePending(world.teacherA.id, async () => {
+      for (const [as, status] of [[undefined, 401], [stA, 403], [sA, 403]] as const) {
+        expect((await run(as, unit.id, "preview", bytes)).status).toBe(status);
+        expect((await run(as, unit.id, "apply", bytes)).status).toBe(status);
+        expect((await call(templateGet, "GET", `${adminA}/units/${unit.id}/problems/template.xlsx`, { as, params: { courseId: courseA, unitId: unit.id } })).status).toBe(status);
+      }
+    });
     expect(await db.problem.count()).toBe(0);
   });
 

@@ -26,7 +26,7 @@ import { REMEMBER_COOKIE } from "@/modules/auth/remember";
 import { createSession } from "@/modules/auth/session";
 import { TEST_CODE_PEPPER, TEST_SESSION_SECRET } from "../support/test-secrets";
 import { errorCode, json, jsonRequest, rememberOf, routeCaller, sessionOf, setCookie, type RouteCall, type RouteHandler } from "./support/auth-http";
-import { makeCourse, makeSchoolYear, makeTeacher } from "./support/builders";
+import { makeCourse, makeSchoolYear, makeTeacher, whilePasswordChangePending } from "./support/builders";
 import { expectOtherTeacherForbidden, type IsolationRoute } from "./support/isolation";
 import { resetRows } from "./support/reset";
 
@@ -62,7 +62,7 @@ let sA: string; // 교사 A(owner) 세션
 let sB: string; // 교사 B(teacher) 세션
 
 const base = (courseId: string) => `/api/admin/courses/${courseId}/students`;
-const asTeacher = async (teacherId: string, mfaPending = false) => (await createSession({ teacherId, mfaPending })).token;
+const asTeacher = async (teacherId: string) => (await createSession({ teacherId })).token;
 
 beforeAll(() => {
   vi.stubEnv("CODE_PEPPER", TEST_CODE_PEPPER);
@@ -665,10 +665,9 @@ describe("교사 간 격리와 가드", () => {
     expect(await json(real)).toEqual(await json(missing));
   });
 
-  it("무세션 401, 학생 세션 403, 비밀번호만 통과한(mfa_pending) 교사 세션 403 - 모든 라우트", async () => {
+  it("무세션 401, 학생 세션 403, 임시 비밀번호 교체 전 교사 세션 403 - 모든 라우트", async () => {
     const [student] = await seedA();
     const studentSession = (await createSession({ studentId: student.id })).token;
-    const mfa = await asTeacher(tA.id, true);
     const extra = [
       { name: "강좌 목록", handler: coursesList, method: "GET", path: () => "/api/admin/courses", params: () => ({}) } as Route,
       { name: "강좌 생성", handler: coursesCreate, method: "POST", path: () => "/api/admin/courses", params: () => ({}), body: () => ({ schoolYearId: year.id, subject: "과학", grade: 1, classNo: 9 }) } as Route,
@@ -681,9 +680,14 @@ describe("교사 간 격리와 가드", () => {
       expect(none.status, `${r.name} 무세션`).toBe(401);
       const asStudent = await send(r, cA1.id, student.id, { as: studentSession });
       expect(asStudent.status, `${r.name} 학생`).toBe(403);
-      const pending = await send(r, cA1.id, student.id, { as: mfa });
-      expect(pending.status, `${r.name} mfa`).toBe(403);
     }
+    // 강좌 소유 교사(tA)의 정상 세션이 교체 전 상태인 동안은 모든 라우트가 403이다
+    await whilePasswordChangePending(tA.id, async () => {
+      for (const r of [...routes, ...extra]) {
+        const pending = await send(r, cA1.id, student.id, { as: sA });
+        expect(pending.status, `${r.name} 교체 전`).toBe(403);
+      }
+    });
     expect(await db.schoolYear.count({ where: { year: EXTRA_YEAR } })).toBe(0);
     expect(await db.course.count({ where: { classNo: 9 } })).toBe(0);
     expect(await db.student.count({ where: { courseId: cA1.id, name: "침입" } })).toBe(0);

@@ -75,16 +75,13 @@ model Teacher {
   id                    String      @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   email                 String      @unique
   passwordHash          String      @map("password_hash")
-  /// AES-256-GCM 암호문. 키는 .env의 TOTP_ENC_KEY
-  totpSecretEnc         String?     @map("totp_secret_enc")
-  totpEnabledAt         DateTime?   @map("totp_enabled_at") @db.Timestamptz(3)
+  /// 비밀번호가 바뀐 시각(생성·교체·재발급·복구). 교사 신뢰 기기 표시의 세대 표지라 값이 바뀌면 옛 표시가 모두 무효가 된다(ADR 0017, 0021).
+  passwordChangedAt     DateTime    @default(now()) @map("password_changed_at") @db.Timestamptz(3)
   role                  TeacherRole @default(teacher)
-  /// ADR 0014: 초대·재발급 직후 true. 첫 로그인 설정(비밀번호 변경 + TOTP 등록)을 마쳐야 정식 세션을 받는다.
+  /// ADR 0014, 0021: 초대·재발급 직후 true. 비밀번호를 바꾸기 전에는 requireTeacher가 403이고 교체 라우트만 쓸 수 있다.
   mustChangePassword    Boolean     @default(false) @map("must_change_password")
   /// 임시 비밀번호 만료(발급 7일 뒤). 만료되면 일반 실패와 같은 401.
   tempPasswordExpiresAt DateTime?   @map("temp_password_expires_at") @db.Timestamptz(3)
-  /// 설정 중인 TOTP 비밀(AES-256-GCM). setup/finish에서 totp_secret_enc로 확정하고 지운다.
-  totpPendingSecretEnc  String?     @map("totp_pending_secret_enc")
   /// 비활성 교사는 로그인할 수 없고 기존 세션도 폐기된다.
   disabledAt            DateTime?   @map("disabled_at") @db.Timestamptz(3)
 
@@ -155,15 +152,12 @@ model Student {
 }
 
 // student_id·teacher_id 중 정확히 하나만 값을 가진다(CHECK sessions_owner_exactly_one).
-// mfa_pending은 교사 세션에서만 true일 수 있다(CHECK sessions_mfa_requires_teacher).
 model Session {
   id         String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   /// SHA-256(원 토큰). 원 토큰은 쿠키에만 있다.
   tokenHash  String    @unique @map("token_hash")
   studentId  String?   @map("student_id") @db.Uuid
   teacherId  String?   @map("teacher_id") @db.Uuid
-  /// 교사: 비밀번호 통과 후 TOTP 전 단계
-  mfaPending Boolean   @default(false) @map("mfa_pending")
   expiresAt  DateTime  @map("expires_at") @db.Timestamptz(3)
   lastSeenAt DateTime  @default(now()) @map("last_seen_at") @db.Timestamptz(3)
   revokedAt  DateTime? @map("revoked_at") @db.Timestamptz(3)
