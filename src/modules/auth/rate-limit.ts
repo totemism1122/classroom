@@ -63,25 +63,25 @@ export async function checkLocked(targets: LimitTarget[], at: Date): Promise<Loc
   return { retryAfterSeconds: Math.max(1, Math.ceil((until.getTime() - at.getTime()) / 1000)) };
 }
 
-export type RecordedFailure = {
+export type BumpResult = {
   scope: string;
-  /** 이번 실패를 포함한 현재 창의 횟수 */
+  /** 이번 사건을 포함한 현재 창의 횟수 */
   failCount: number;
-  /** 이번 실패로 한도에 닿아 새로 잠겼다 */
+  /** 이번 사건으로 한도에 닿아 새로 잠겼다 */
   newlyLocked: boolean;
 };
 
 /**
- * 실패(또는 횟수를 세는 사건) 1회를 센다. 행 하나를 한 문장(INSERT ... ON CONFLICT DO UPDATE)으로 갱신해
- * 동시 실패가 유실되지 않는다. 창이 지났고 잠금도 끝났으면 카운트를 1로 되돌린다. 한도에 도달한 그 실패가 잠금을 건다.
+ * 사건 1회를 센다. 로그인 실패뿐 아니라 신뢰 표시 발급, 신뢰 기기 면제 사용, 교사의 IP 잠금 해제 예산, 구글 문서 재확인·문항 열람 한도도 같은 방식으로 센다. 행 하나를 한 문장(INSERT ... ON CONFLICT DO UPDATE)으로 갱신해
+ * 동시 사건이 유실되지 않는다. 창이 지났고 잠금도 끝났으면 카운트를 1로 되돌린다. 한도에 도달한 그 사건이 잠금을 건다.
  * client를 주면 그 트랜잭션 안에서 센다.
  */
-export async function recordFailure(
+export async function bump(
   targets: LimitTarget[],
   at: Date,
   client: Pick<Prisma.TransactionClient, "$queryRaw"> = db,
-): Promise<RecordedFailure[]> {
-  const recorded: RecordedFailure[] = [];
+): Promise<BumpResult[]> {
+  const recorded: BumpResult[] = [];
   for (const target of targets) {
     const windowCutoff = new Date(at.getTime() - target.windowMs);
     const lockEnd = new Date(at.getTime() + target.lockMs);
@@ -102,7 +102,7 @@ export async function recordFailure(
           ELSE login_attempts.locked_until
         END
       RETURNING fail_count`;
-    // 행 잠금 때문에 동시 실패의 fail_count는 모두 다르다. 한도에 닿은 실패 하나만 잠금을 건 것이다.
+    // 행 잠금 때문에 동시 사건의 fail_count는 모두 다르다. 한도에 닿은 사건 하나만 잠금을 건 것이다.
     const failCount = rows[0]?.fail_count ?? 0;
     recorded.push({ scope: target.scope, failCount, newlyLocked: failCount === target.max });
   }

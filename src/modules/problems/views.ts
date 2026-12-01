@@ -1,7 +1,7 @@
 import { db } from "@/lib/db";
 import { HttpError } from "@/lib/errors";
 import { now } from "@/lib/time";
-import { checkLocked, limitTarget, recordFailure, type LimitRule } from "@/modules/auth/rate-limit";
+import { checkLocked, limitTarget, bump, type LimitRule } from "@/modules/auth/rate-limit";
 
 // 학생 열람 기록 쓰기(ADR 0018 1절·2절, 이력 #54). problem_views는 학생 데이터(절대 규칙 2)라 쓰기는 student_id = session.studentId로만 하고,
 // 읽는 경로는 만들지 않는다(tests/unit/problem-views-static.test.ts). 교사의 열람 집계는 4단계가 `problem: { unit: { course: { teacherId } } }` 조건으로 만든다.
@@ -21,7 +21,7 @@ const forbidden = () => new HttpError(403, "접근 권한이 없습니다.");
 /** 학생당 분당 한도에서 한 건을 센다. 넘으면 429와 기다릴 초(Retry-After). */
 async function takeView(studentId: string, at: Date): Promise<void> {
   const target = limitTarget("student:problem-view", studentId, VIEW_RULE, "problem-view");
-  const [used] = await recordFailure([target], at);
+  const [used] = await bump([target], at);
   if (used.failCount <= VIEW_RULE.max) return;
   const wait = await checkLocked([target], at);
   throw new HttpError(429, "열람 기록을 너무 자주 보냈습니다. 잠시 후 다시 시도해 주세요.", "too_many_views", {

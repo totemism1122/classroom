@@ -13,7 +13,7 @@ import {
   clearDevice,
   limitKey,
   limitTarget,
-  recordFailure,
+  bump,
   studentIpTarget,
 } from "./rate-limit";
 import { issueRemember, revokeRememberByCookie, type RememberCookie } from "./remember";
@@ -69,7 +69,7 @@ export async function loginStudent(input: StudentLoginInput): Promise<StudentLog
     // 신뢰 기기가 면제를 실제로 쓰는 시도다. 해시를 계산하기 전에 원자적으로 먼저 센다(동시 요청으로 앞지를 수 없다).
     // 하루 10회를 넘으면 해시 없이 거부한다. 성공해도 지우지 않는다. IP가 잠기지 않았을 때는 이 카운터를 건드리지 않는다.
     const bypass = limitTarget("student:trusted-bypass", input.did, TRUSTED_BYPASS_RULE, "trusted-bypass");
-    const [used] = await recordFailure([bypass], at);
+    const [used] = await bump([bypass], at);
     if (used.newlyLocked) {
       await record({ actorType: "system", actorId: null, action: "student.login.locked", meta: { scope: used.scope } });
     }
@@ -81,7 +81,7 @@ export async function loginStudent(input: StudentLoginInput): Promise<StudentLog
 
   const fail = async (): Promise<StudentLoginResult> => {
     // 실패는 하나씩 audit에 남기지 않는다. 잠금이 걸리는 순간만 남기고 입력값은 싣지 않는다.
-    for (const failure of await recordFailure(targets, at)) {
+    for (const failure of await bump(targets, at)) {
       if (!failure.newlyLocked) continue;
       await record({ actorType: "system", actorId: null, action: "student.login.locked", meta: { scope: failure.scope } });
     }
@@ -138,7 +138,7 @@ export async function loginStudent(input: StudentLoginInput): Promise<StudentLog
     // 넘으면 로그인은 성공시키되 새 did에 서명을 붙이지 않는다(센 뒤 한도와 비교하므로 동시 로그인에도 5개를 넘지 않는다).
     let trust = input.trusted;
     if (!trust) {
-      const [issued] = await recordFailure([limitTarget("student:trust-issue", student.id, TRUST_ISSUE_RULE, "trust-issue")], at, tx);
+      const [issued] = await bump([limitTarget("student:trust-issue", student.id, TRUST_ISSUE_RULE, "trust-issue")], at, tx);
       trust = issued.failCount <= TRUST_ISSUE_MAX;
     }
     return { session: created, trustDevice: trust, remember };

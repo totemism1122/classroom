@@ -1,5 +1,5 @@
 import { HttpError } from "@/lib/errors";
-import { checkLocked, limitTarget, recordFailure, type LimitRule } from "@/modules/auth/rate-limit";
+import { checkLocked, limitTarget, bump, type LimitRule } from "@/modules/auth/rate-limit";
 import { gdocPreviewUrl, type GdocRef } from "./links";
 
 // 구글 문서 공개 검사(ADR 0018 4절): 이 앱이 서버에서 보내는 유일한 외부 요청(Claude API 제외).
@@ -40,7 +40,7 @@ export const GDOC_CHECK_RULE: LimitRule = { max: 20, windowMs: 60_000, lockMs: 6
 /** 검사 한 번을 교사의 분당 한도에서 센다. 한도를 넘었으면 기다릴 초를 돌려준다. */
 export async function takeGdocCheck(teacherId: string, at: Date): Promise<{ allowed: true } | { allowed: false; retryAfterSeconds: number }> {
   const target = limitTarget("teacher:gdoc-check", teacherId, GDOC_CHECK_RULE, "gdoc-check");
-  const [used] = await recordFailure([target], at);
+  const [used] = await bump([target], at);
   if (used.failCount <= GDOC_CHECK_RULE.max) return { allowed: true };
   const wait = await checkLocked([target], at);
   return { allowed: false, retryAfterSeconds: wait?.retryAfterSeconds ?? GDOC_CHECK_RULE.lockMs / 1000 };
