@@ -1,0 +1,274 @@
+import { Prisma } from "@/generated/prisma/client";
+import { db } from "@/lib/db";
+import { HttpError } from "@/lib/errors";
+import { record } from "@/modules/audit";
+import { assertWritable, loadOwnCourse } from "@/modules/courses/scope";
+import { isObservationSheet } from "./cells";
+import { mergeTemplateSchema, parseTemplateSchema } from "./schema";
+import type { SchemaIssue, SheetColumn, TemplateSchema } from "./types";
+
+// 시트 템플릿 서비스(이슈 106, ADR 0022 1·5절). 교사 쪽 함수는 모두 teacherId·courseId로 강좌 소유를 다시 확인하고(loadOwnCourse, 절대 규칙 2),
+// 템플릿 조회에는 강좌 조건(`courseId`)을 건다. 남의 강좌의 템플릿 id를 내 강좌 경로에 넣어도 404다(존재 여부를 알리지 않는다, materials와 같다).
+// 엔트리(학생 데이터)를 세는 조회는 항상 `template: { courseId, course: { teacherId } }`를 건다(절대 규칙 2).
+// 수정·삭제는 템플릿 행을 FOR UPDATE로 잠근 같은 트랜잭션에서 엔트리 존재를 확인한다: 학생의 첫 저장(엔트리 INSERT가 템플릿 행에 KEY SHARE를 건다)과 겹쳐도 결정 E·F·삭제 정책을 우회하지 못한다.
+// audit meta에는 id·필드 이름·버전만 싣는다(제목·열 이름은 싣지 않는다).
+
+const notFound = () => new HttpError(404, "템플릿을 찾을 수 없습니다.");
+export const invalidSchema = (issues: SchemaIssue[]) =>
+  new HttpError(400, issues.length > 1 ? `${issues[0].message} (외 ${issues.length - 1}건)` : issues[0].message, "invalid_schema", undefined, { issues });
+const hasEntriesError = () =>
+  new HttpError(409, "학생 기록이 있는 템플릿은 지울 수 없습니다. 보관하면 학생 화면에서만 숨기고 기록은 그대로 둡니다.", "has_entries");
+
+export type TemplateSummary = {
+  id: string;
+  title: string;
+  mode: TemplateSchema["mode"];
+  version: number;
+  published: boolean;
+  archivedAt: string | null;
+  copiedFromId: string | null;
+  /** 교사 전용 열만 있는 관찰기록 표(결정 H): 학생에게 보이지 않는다. */
+  observation: boolean;
+  columnCount: number;
+  /** 학생 기록(엔트리) 수. 0이면 지울 수 있고 1 이상이면 보관만 된다. */
+  entryCount: number;
+  createdAt: string;
+  updatedAt: string;
+};
+export type TemplateDetail = TemplateSummary & { schema: TemplateSchema };
+
+const SUMMARY_SELECT = {
+  id: true,
+  title: true,
+  mode: true,
+  version: true,
+  published: true,
+  archivedAt: true,
+  copiedFromId: true,
+  schemaJson: true,
+  createdAt: true,
+  updatedAt: true,
+  _count: { select: { entries: true } },
+} satisfies Prisma.SheetTemplateSelect;
+type Row = Prisma.SheetTemplateGetPayload<{ select: typeof SUMMARY_SELECT }>;
+
+// schema_json은 이 서비스만 쓰고 parseTemplateSchema를 통과한 값이다(DB CHECK가 mode·version 일치를 지킨다).
+const schemaOf = (row: Pick<Row, "schemaJson">) => row.schemaJson as unknown as TemplateSchema;
+
+function toSummary(row: Row): TemplateSummary {
+  const schema = schemaOf(row);
+  return {
+    id: row.id,
+    title: row.title,
+    mode: row.mode,
+    version: row.version,
+    published: row.published,
+    archivedAt: row.archivedAt?.toISOString() ?? null,
+    copiedFromId: row.copiedFromId,
+    observation: isObservationSheet(schema),
+    columnCount: schema.columns.filter((c) => !c.hidden).length,
+    entryCount: row._count.entries,
+    createdAt: row.createdAt.toISOString(),
+    updatedAt: row.updatedAt.toISOString(),
+  };
+}
+const toDetail = (row: Row): TemplateDetail => ({ ...toSummary(row), schema: schemaOf(row) });
+
+// ---- 교사 ----
+
+export type ArchivedFilter = "exclude" | "include" | "only";
+
+/** 내 강좌의 템플릿. 보관함은 기본으로 빼고(`include`는 함께, `only`는 보관한 것만) 게시 여부와 상관없이 모두 준다. */
+export async function listTemplates(teacherId: string, courseId: string, archived: ArchivedFilter = "exclude"): Promise<TemplateSummary[]> {
+  await loadOwnCourse(teacherId, courseId);
+  const archivedWhere = archived === "exclude" ? { archivedAt: null } : archived === "only" ? { archivedAt: { not: null } } : {};
+  const rows = await db.sheetTemplate.findMany({
+    where: { courseId, ...archivedWhere },
+    select: SUMMARY_SELECT,
+    orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+  });
+  return rows.map(toSummary);
+}
+
+export async function getTemplate(teacherId: string, courseId: string, templateId: string): Promise<TemplateDetail> {
+  await loadOwnCourse(teacherId, courseId);
+  const row = await db.sheetTemplate.findFirst({ where: { id: templateId, courseId }, select: SUMMARY_SELECT });
+  if (!row) throw notFound();
+  return toDetail(row);
+}
+
+/** 새 템플릿의 문서. 클라이언트가 보낸 version은 믿지 않고 1로 강제한다(ADR 0022 1절). */
+export function parseNewSchema(raw: unknown): TemplateSchema {
+  const candidate = typeof raw === "object" && raw !== null && !Array.isArray(raw) ? { ...(raw as Record<string, unknown>), version: 1 } : raw;
+  const parsed = parseTemplateSchema(candidate);
+  if (!parsed.ok) throw invalidSchema(parsed.issues);
+  return parsed.value;
+}
+
+export async function createTemplate(teacherId: string, courseId: string, input: { title: string; schema: TemplateSchema }): Promise<TemplateDetail> {
+  assertWritable(await loadOwnCourse(teacherId, courseId));
+  return db.$transaction(async (tx) => {
+    const row = await tx.sheetTemplate.create({
+      data: { courseId, title: input.title, mode: input.schema.mode, schemaJson: input.schema as unknown as Prisma.InputJsonObject, version: 1 },
+      select: SUMMARY_SELECT,
+    });
+    await record({ actorType: "teacher", actorId: teacherId, courseId, action: "template.create", target: row.id, meta: { mode: row.mode } }, tx);
+    return toDetail(row);
+  });
+}
+
+export type TemplatePatch = { title?: string; /** 검증 전의 원본 문서 */ schema?: unknown; published?: boolean; archived?: boolean };
+
+/** 키 순서와 상관없이 같은 값인지 보려는 문자열(jsonb는 키 순서를 바꿔 돌려준다). */
+function canonical(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(canonical).join(",")}]`;
+  if (typeof value === "object" && value !== null) {
+    return `{${Object.entries(value)
+      .filter(([, v]) => v !== undefined)
+      .sort(([a], [b]) => (a < b ? -1 : 1))
+      .map(([k, v]) => `${JSON.stringify(k)}:${canonical(v)}`)
+      .join(",")}}`;
+  }
+  return JSON.stringify(value);
+}
+
+/** 템플릿 행을 잠근다(수정·삭제·학생의 첫 저장을 직렬화한다). 이 강좌의 템플릿이 아니면 false. */
+async function lockTemplate(tx: Prisma.TransactionClient, courseId: string, templateId: string): Promise<boolean> {
+  const rows = await tx.$queryRaw<{ id: string }[]>`SELECT id FROM sheet_templates WHERE id = ${templateId}::uuid AND course_id = ${courseId}::uuid FOR UPDATE`;
+  return rows.length === 1;
+}
+
+/** 학생 기록(엔트리)이 하나라도 있는가. 소유자 조건을 건다(절대 규칙 2). */
+async function hasEntries(tx: Prisma.TransactionClient, teacherId: string, courseId: string, templateId: string): Promise<boolean> {
+  const entry = await tx.sheetEntry.findFirst({ where: { templateId, template: { courseId, course: { teacherId } } }, select: { id: true } });
+  return entry !== null;
+}
+
+/**
+ * 제목·문서·게시·보관을 고친다. 문서가 오면 mergeTemplateSchema로 병합한다(version = 이전 + 1, 결정 E·F·H는 엔트리 유무로 판정).
+ * 문서의 내용이 그대로면 version을 올리지 않는다. 제목·게시·보관은 version과 무관하다(결정 K).
+ */
+export async function updateTemplate(teacherId: string, courseId: string, templateId: string, patch: TemplatePatch): Promise<TemplateDetail> {
+  assertWritable(await loadOwnCourse(teacherId, courseId));
+  return db.$transaction(async (tx) => {
+    if (!(await lockTemplate(tx, courseId, templateId))) throw notFound();
+    const current = await tx.sheetTemplate.findFirstOrThrow({ where: { id: templateId, courseId }, select: SUMMARY_SELECT });
+    const data: Prisma.SheetTemplateUpdateInput = {};
+    const fields: string[] = [];
+
+    if (patch.title !== undefined && patch.title !== current.title) {
+      data.title = patch.title;
+      fields.push("title");
+    }
+    if (patch.published !== undefined && patch.published !== current.published) {
+      data.published = patch.published;
+      fields.push("published");
+    }
+    if (patch.archived !== undefined && patch.archived !== (current.archivedAt !== null)) {
+      data.archivedAt = patch.archived ? new Date() : null;
+      fields.push("archived");
+    }
+    if (patch.schema !== undefined) {
+      const previous = schemaOf(current);
+      const input = typeof patch.schema === "object" && patch.schema !== null && !Array.isArray(patch.schema) ? { ...(patch.schema as Record<string, unknown>), version: previous.version } : patch.schema;
+      const parsed = parseTemplateSchema(input);
+      if (!parsed.ok) throw invalidSchema(parsed.issues);
+      const merged = mergeTemplateSchema(previous, parsed.value, { hasEntries: await hasEntries(tx, teacherId, courseId, templateId) });
+      if (!merged.ok) throw invalidSchema(merged.issues);
+      const next = merged.value.schema;
+      if (canonical({ ...next, version: previous.version }) !== canonical(previous)) {
+        data.schemaJson = next as unknown as Prisma.InputJsonObject;
+        data.mode = next.mode;
+        data.version = next.version;
+        fields.push("schema");
+      }
+    }
+
+    if (fields.length === 0) return toDetail(current); // 바뀐 것이 없으면 쓰지도 기록하지도 않는다
+    const row = await tx.sheetTemplate.update({ where: { id: templateId }, data, select: SUMMARY_SELECT });
+    await record({ actorType: "teacher", actorId: teacherId, courseId, action: "template.update", target: templateId, meta: { fields, version: row.version } }, tx);
+    return toDetail(row);
+  });
+}
+
+/** 엔트리가 없는 템플릿만 지운다. 있으면 409 has_entries(교사에게는 보관을 권한다). */
+export async function deleteTemplate(teacherId: string, courseId: string, templateId: string): Promise<void> {
+  assertWritable(await loadOwnCourse(teacherId, courseId));
+  try {
+    await db.$transaction(async (tx) => {
+      if (!(await lockTemplate(tx, courseId, templateId))) throw notFound();
+      if (await hasEntries(tx, teacherId, courseId, templateId)) throw hasEntriesError();
+      await tx.sheetTemplate.delete({ where: { id: templateId } });
+      await record({ actorType: "teacher", actorId: teacherId, courseId, action: "template.delete", target: templateId }, tx);
+    });
+  } catch (error) {
+    // 엔트리 INSERT가 잠금 사이를 비집고 들어왔더라도 FK(RESTRICT)가 막는다(ADR 0022 1절).
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2003") throw hasEntriesError();
+    throw error;
+  }
+}
+
+const COPY_SUFFIX = " (복사)";
+export const TITLE_MAX_LENGTH = 100;
+
+/**
+ * 같은 강좌에 사본을 만든다: 비공개·version 1·copied_from_id 기록. 숨긴 열은 뺀다(사본에는 엔트리가 없어 보존할 데이터가 없다).
+ * 엔트리가 있는 템플릿도 복제할 수 있다(결정 E·F가 막은 변경의 우회 경로다). 엔트리·첨부는 복사하지 않는다.
+ */
+export async function duplicateTemplate(teacherId: string, courseId: string, templateId: string): Promise<TemplateDetail> {
+  assertWritable(await loadOwnCourse(teacherId, courseId));
+  const source = await db.sheetTemplate.findFirst({ where: { id: templateId, courseId }, select: SUMMARY_SELECT });
+  if (!source) throw notFound();
+  const schema = schemaOf(source);
+  const visible: SheetColumn[] = schema.columns.filter((c) => !c.hidden);
+  const copy = parseNewSchema({ ...schema, columns: visible });
+  const title = `${[...source.title].slice(0, TITLE_MAX_LENGTH - [...COPY_SUFFIX].length).join("")}${COPY_SUFFIX}`;
+  return db.$transaction(async (tx) => {
+    const row = await tx.sheetTemplate.create({
+      data: { courseId, title, mode: copy.mode, schemaJson: copy as unknown as Prisma.InputJsonObject, version: 1, copiedFromId: source.id },
+      select: SUMMARY_SELECT,
+    });
+    await record({ actorType: "teacher", actorId: teacherId, courseId, action: "template.duplicate", target: row.id, meta: { sourceId: source.id } }, tx);
+    return toDetail(row);
+  });
+}
+
+// ---- 학생 ----
+
+export type StudentTemplate = {
+  id: string;
+  title: string;
+  mode: TemplateSchema["mode"];
+  version: number;
+  rowMode: TemplateSchema["rowMode"];
+  rowCount: number | null;
+  /** 숨기지 않은 열 전부. teacherOnly 열은 정의(이름·유형)만 있고 값은 엔트리 응답이 결정 D로 거른다. */
+  columns: SheetColumn[];
+};
+
+/**
+ * 학생 목록: 내 강좌의 게시·미보관·관찰기록 표가 아닌 템플릿(결정 H·K). 템플릿은 공유 라이브러리 데이터라 student_id가 아니라 강좌·공개 조건을 건다.
+ * 학생에게 export 설정·사본 출처·게시 상태는 주지 않는다.
+ */
+export async function listStudentTemplates(courseId: string): Promise<StudentTemplate[]> {
+  const rows = await db.sheetTemplate.findMany({
+    where: { courseId, published: true, archivedAt: null },
+    select: { id: true, title: true, schemaJson: true },
+    orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+  });
+  return rows.flatMap((row) => {
+    const schema = schemaOf(row);
+    if (isObservationSheet(schema)) return [];
+    return [
+      {
+        id: row.id,
+        title: row.title,
+        mode: schema.mode,
+        version: schema.version,
+        rowMode: schema.rowMode,
+        rowCount: schema.rowCount ?? null,
+        columns: schema.columns.filter((c) => !c.hidden),
+      },
+    ];
+  });
+}
