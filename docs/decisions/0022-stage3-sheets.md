@@ -24,7 +24,8 @@
 - `entry_attachments`(entry_id, student_id, column_key, row_id, storage_key, original_name, mime, size, sha256, created_at): 학생이 이미지 셀에 올린 파일 한 개 = 한 행. 4절.
 - `cell_notes`(entry_id, student_id, teacher_id, row_id, column_key, body, created_at, updated_at): 교사가 학생 셀에 다는 메모(ADR 0005). 셀 하나에 메모 하나(유일 제약 `(entry_id, row_id, column_key)`, 쓰기는 upsert), body 1~2000자(CHECK). xlsx에서는 셀 주석이 된다. `teacher_id`는 강좌를 가진 교사로 서비스가 채우고 `requireTeacher(courseId)`가 보장한다.
 
-- **열 key 규칙**(#105가 schema 검증에 쓰고 DB가 `entry_attachments.column_key`·`cell_notes.column_key`에 CHECK로 같게 건다): `^[A-Za-z][A-Za-z0-9_]{0,39}$`, 템플릿 안에서 유일, 삭제한 열의 key는 hidden으로 남아 재사용할 수 없다.
+- **열 key 규칙**(#105가 schema 검증에 쓰고 DB가 `entry_attachments.column_key`·`cell_notes.column_key`에 CHECK로 같게 건다): `^[A-Za-z][A-Za-z0-9_]{0,39}$`, 템플릿 안에서 유일. 엔트리가 있으면 삭제한 열은 hidden으로 남고(같은 key·유형·teacherOnly로 다시 보내면 복원, 다르면 거부, 엔트리가 있는 템플릿의 같은 key의 유형·teacherOnly 변경도 거부하고 새 key로 새 열을 만든다), 엔트리가 없으면 지운다(#105 `mergeTemplateSchema`).
+- **schema 정책 규칙**(#105 `src/modules/sheets`): teacherOnly 열은 required·image·problem_ref를 쓸 수 없다. portfolio는 growable만이고 required가 없다(제출이 없다). 숨기지 않은 열이 1개 이상 있어야 하고, 학생 열이 0개이면 관찰기록 표(결정 H)로 assessment·고정 행만 허용한다. 상한: schema 256KiB(jsonb 텍스트 바이트, DB CHECK와 같다), 열 60개(hidden 포함), 고정 행 1~200, 라벨 60자, 선택지 30개·각 60자, width 60~600, image maxCount 1~10(기본 1), text 500자, long_text 10000자, number |x|≤1e15, date 1900~2100년, version ≤ 2147483647. 길이 단위는 UTF-16 코드 유닛(JS `string.length`)이고 모든 문자열에서 NUL·외톨이 서로게이트를 거부한다. 새 템플릿의 version은 생성 경로(#106)가 1로 강제한다.
 
 ### 삭제 정책(FK)과 학생 데이터 소유
 - 학생 데이터는 `sheet_entries`·`sheet_entry_versions`·`entry_attachments`·`cell_notes`이고 **모두 `student_id`를 직접 가진다**(절대 규칙 2의 `where: { studentId: session.studentId }`를 어느 표에서나 같은 모양으로 쓰기 위해). 세 자식 표의 `student_id`가 엔트리의 학생과 다른 행은 만들 수 없도록 `(entry_id, student_id) → sheet_entries(id, student_id)` **복합 FK**를 둔다(`sheet_entries`에 `(id, student_id)` 유일 제약이 있다). 서비스 코드의 실수로 한 학생의 엔트리에 다른 학생 소유로 첨부·메모가 붙을 수 없다.
@@ -49,6 +50,14 @@
 - **사용자 결정(2026-12-01) C**: 읽기 전용 학년도에서는 학생의 저장·제출·첨부와 교사의 채점·메모·재작성 허용·teacherOnly 쓰기가 모두 409다. 읽기와 xlsx 내보내기는 허용한다.
 - **사용자 결정(2026-12-01) D**: teacherOnly 값과 셀 메모는 assessment에서는 `graded` 뒤에만, portfolio에서는 쓰자마자 학생에게 보인다(채점 전 점수·의견이 새지 않게 서버가 학생 응답에서 거른다. #111).
 - **D와 재작성 허용**: 문자 그대로 적용한다. `graded → draft`로 재작성이 허용되면 다시 `graded`가 될 때까지 assessment의 teacherOnly 값·메모는 학생에게 숨겨진다(값은 지우지 않는다).
+- **사용자 결정(2026-12-01) E**: 엔트리가 있는 템플릿은 행 수(rowCount) 감소와 가변 행→고정 행 전환을 거부한다(학생 행이 사라진다). 이때 '템플릿을 복제해 새로 만드세요'로 안내한다. rowCount 증가와 고정→가변은 허용한다. 엔트리가 없으면 모두 허용.
+- **사용자 결정(2026-12-01) F**: 엔트리가 있는 템플릿은 mode(수행평가/포트폴리오) 변경을 금지한다. 엔트리가 없으면 허용. 일반 표 ↔ 관찰기록 표(결정 H) 전환도 같은 종류 변경이라 금지한다(학생 열을 hidden으로만 남기는 경우 포함).
+- **사용자 결정(2026-12-01) G**: assessment 제출의 필수 검사는 고정 행이면 r1…rN 모든 행의 필수 열, 가변 행이면 최소 1행이 있어야 하고 있는 행의 필수 열이다(행 0개 + 필수 열 있음 → 빠짐). 필수 체크박스는 true여야 한다. 저장한 적 없는 empty 엔트리는 그 전에 `entry_empty`로 막는다.
+- **사용자 결정(2026-12-01) H(관찰기록 표)**: 학생 열(숨기지 않은 비 teacherOnly 열)이 0개인 템플릿은 교사만 기록하는 관찰기록 표이고 **assessment·고정 행으로만** 만들 수 있다(`parseTemplateSchema`가 거부, 사용자 답: 행은 고정 행만, 학생에게는 보이지 않게 쉬운 쪽). 판정은 `isObservationSheet(schema)`.
+  - **학생에게 보이지 않는다**. 학생 경로의 템플릿 목록과 `entries/mine`에서 빠지고, 학생의 첫 저장·PATCH·submit·첨부는 미게시 템플릿과 같은 응답인 **403**으로 거부한다(3절 ②의 소유자 조건 조회 직후 `isObservationSheet`이면 미게시 템플릿과 같은 403이다. isOpen보다 앞이라 닫힌 시간에도 423이 아니라 403이므로 존재가 새지 않는다). 따라서 결정 D(학생 공개)는 이 표에 적용되지 않는다. 필수 열 검사는 빈 배열이다.
+  - **상태(이 표에 한한 예외, 2절의 draft·graded·portfolio 문장에 대한)**: 교사가 엔트리 행을 만들고(`POST admin/courses/:courseId/templates/:templateId/entries {studentId}`) teacherOnly 값을 쓰기 시작하면 `draft`(`last_saved_at`을 채움. `empty`로 만든 행은 `data_json`이 `{}`이고 `last_saved_at`이 null이라 `empty_has_no_input`·`saved_at_by_status`를 만족). 교사의 '기록 완료'는 `empty` 또는 `draft`에서 곧바로 `graded`가 되고 이때 `last_saved_at`·`submitted_at`·`graded_at`을 같은 시각으로 채운다(`submitted_at_by_status`·`graded_at_by_status`·`saved_at_by_status`를 만족, 스키마 변경 없음. 이 표에서 `submitted_at`은 기록 확정 시각이다). 학생 제출은 없다. `reopen`은 `submitted_at`·`graded_at`을 지우고 `draft`로 되돌린다.
+  - **교사 목록·xlsx 상태 문구**: '기록 없음'(행 없음·`empty`)·'기록 중'(`draft`)·'기록 완료'(`graded`). '미제출(임시저장)'·'제출'은 쓰지 않는다. xlsx의 제출 시각 열은 이 표에서 '기록 확정 시각'으로 쓴다(#112).
+  - **audit**: `sheet.grade`(기록 완료)와 `sheet.reopen`만 남고 `sheet.submit`은 없다.
 - 감사 기록(audit_log): 제출(`sheet.submit`, 학생)·재작성 허용(`sheet.reopen`, 교사)·채점 완료(`sheet.grade`, 교사)를 남긴다. target은 엔트리 id, meta는 템플릿 id와 학생 번호만(이름 없음, ADR 0009의 audit 규칙). 자동 저장·메모·teacherOnly 값은 남기지 않는다.
 - problem_ref 셀이 가리키는 문항이 지워졌거나 비공개가 되면 학생·교사 화면은 '삭제된 문항'·'비공개 문항'으로 표시하고 셀 값(참조와 요약)은 보존한다(상세는 #110).
 
