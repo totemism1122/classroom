@@ -6,6 +6,7 @@ import { record } from "@/modules/audit";
 import { assertWritable, loadOwnCourse } from "@/modules/courses/scope";
 import { compareBlobIds, findBlobReferenceableBy, releaseBlob, uniqueBlobIds, type ReleasedBlob } from "@/modules/files/refs";
 import { removeStored } from "@/modules/files/storage";
+import { excerptOf } from "./excerpt";
 import { IMAGE_MIMES } from "./images";
 import { fillImageUrls, RENDER_VERSION } from "./render";
 import { analyzeField, ensureProblemRendered, htmlColumns, renderStaleProblem, type Htmls } from "./render-cache";
@@ -181,17 +182,6 @@ export async function getProblem(teacherId: string, courseId: string, unitId: st
 
 /** 소단원 화면의 문항 목록 한 줄. 렌더하지 않는다(문항 수십 개의 마크다운·수식 렌더를 목록 한 번에 치르지 않는다). */
 export type ProblemSummary = { id: string; difficulty: ProblemDifficulty; sort: number; published: boolean; excerpt: string };
-
-const EXCERPT_CHARS = 80;
-/** 정규식을 돌리기 전에 앞부분만 쓴다(20,000자 본문 수십 개에 정규식을 매번 돌리지 않는다) */
-const EXCERPT_SOURCE_CHARS = 1_000;
-
-/** 본문 앞부분을 한 줄 글로: 그림 문법은 "[그림]"으로, 줄바꿈·연속 공백은 공백 하나로 줄인다. 화면은 글자로만 보여 준다(HTML이 아니다). */
-function excerptOf(bodyMd: string): string {
-  const text = bodyMd.slice(0, EXCERPT_SOURCE_CHARS).replace(/!\[[^\]]*\]\([^)]*\)/g, "[그림]").replace(/\s+/g, " ").trim();
-  const chars = [...text];
-  return chars.length > EXCERPT_CHARS ? `${chars.slice(0, EXCERPT_CHARS).join("")}…` : text;
-}
 
 export async function listProblemSummaries(teacherId: string, courseId: string, unitId: string): Promise<ProblemSummary[]> {
   await loadOwnCourse(teacherId, courseId);
