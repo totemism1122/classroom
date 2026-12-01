@@ -48,8 +48,9 @@
 
 - **사용자 결정(2026-12-01) A**: `graded`는 교사의 '채점 완료' 동작으로만 되고 점수 입력으로 자동 전이하지 않는다.
 - **사용자 결정(2026-12-01) C**: 읽기 전용 학년도에서는 학생의 저장·제출·첨부와 교사의 채점·메모·재작성 허용·teacherOnly 쓰기가 모두 409다. 읽기와 xlsx 내보내기는 허용한다.
-- **사용자 결정(2026-12-01) D**: teacherOnly 값과 셀 메모는 assessment에서는 `graded` 뒤에만, portfolio에서는 쓰자마자 학생에게 보인다(채점 전 점수·의견이 새지 않게 서버가 학생 응답에서 거른다. #111).
-- **D와 재작성 허용**: 문자 그대로 적용한다. `graded → draft`로 재작성이 허용되면 다시 `graded`가 될 때까지 assessment의 teacherOnly 값·메모는 학생에게 숨겨진다(값은 지우지 않는다).
+- **사용자 결정(2026-12-01) D(L이 teacherOnly 부분을 고친다)**: 셀 메모는 assessment에서는 `graded` 뒤에만, portfolio에서는 쓰자마자 학생에게 보인다(채점 전 의견이 새지 않게 서버가 학생 응답에서 거른다. #111). teacherOnly 열은 아래 L을 따른다.
+- **사용자 결정(2026-12-01) L**: teacherOnly 열은 정의(라벨·유형·옵션)와 값 모두 학생에게 **어떤 경우에도**(채점 전·후, assessment·portfolio 모두) 보이지 않는다. 교사 화면·xlsx 전용이다(사용자 답: "학생에게 절대 안 보임", 관찰기록 표를 학생에게 숨긴 것과 같은 방침). 그래서 학생용 템플릿 목록은 teacherOnly 열 정의를 빼고, 학생 경로의 `entries/mine`·`ETag` 응답·409 `current`는 `teacher`를 항상 `{}`로 준다. 셀 메모는 L의 대상이 아니라 결정 D 그대로다. **메인 판단**: L의 사용자 답은 수행평가 맥락이었으나 teacherOnly가 학생에게 보일 이유가 portfolio에도 없어 portfolio에도 적용한다(어긋나면 되돌리기 쉽다: 학생 응답의 거르는 한 곳).
+- **D와 재작성 허용**: 문자 그대로 적용한다. `graded → draft`로 재작성이 허용되면 다시 `graded`가 될 때까지 assessment의 셀 메모는 학생에게 숨겨진다(값은 지우지 않는다. teacherOnly 값은 L로 늘 숨겨져 있다).
 - **사용자 결정(2026-12-01) E**: 엔트리가 있는 템플릿은 행 수(rowCount) 감소와 가변 행→고정 행 전환을 거부한다(학생 행이 사라진다). 이때 '템플릿을 복제해 새로 만드세요'로 안내한다. rowCount 증가와 고정→가변은 허용한다. 엔트리가 없으면 모두 허용.
 - **사용자 결정(2026-12-01) F**: 엔트리가 있는 템플릿은 mode(수행평가/포트폴리오) 변경을 금지한다. 엔트리가 없으면 허용. 일반 표 ↔ 관찰기록 표(결정 H) 전환도 같은 종류 변경이라 금지한다(학생 열을 hidden으로만 남기는 경우 포함).
 - **사용자 결정(2026-12-01) G**: assessment 제출의 필수 검사는 고정 행이면 r1…rN 모든 행의 필수 열, 가변 행이면 최소 1행이 있어야 하고 있는 행의 필수 열이다(행 0개 + 필수 열 있음 → 빠짐). 필수 체크박스는 true여야 한다. 저장한 적 없는 empty 엔트리는 그 전에 `entry_empty`로 막는다.
@@ -64,8 +65,10 @@
 - **메인 판단(이슈 106, ADR 0014 적용)**:
   - 다른 강좌의 템플릿 id를 내 강좌 경로에 넣으면 404다(materials와 같다. 남의 강좌 경로 자체는 가드에서 403).
   - 템플릿 복제(`POST …/templates/:templateId/duplicate`)는 같은 강좌에 새 템플릿을 만든다: 비공개, version 1, `copied_from_id` = 원본, 제목은 "<원본> (복사)", **hidden 열은 뺀다**(숨긴 열은 기존 엔트리의 데이터를 보존하려는 것인데 사본에는 엔트리가 없다). 엔트리·첨부는 복사하지 않는다. 복제는 엔트리 때문에 막힌 변경(결정 E·F)의 우회 경로이므로 엔트리가 있는 템플릿도 복제할 수 있다.
-  - 학생용 `GET courses/:courseId/templates`는 게시·미보관·관찰기록 표 아님만 주고, 열 정의는 hidden만 빼고 teacherOnly 열도 포함한다(결정 D: assessment의 teacherOnly 값은 `graded` 뒤에만 보이고 값을 거르는 일은 #107이 한다. 정의에는 라벨·유형만 있고 값이 없다). 학생에게 줄 때 `export` 설정과 `copiedFromId`는 빼서 준다.
+  - 학생용 `GET courses/:courseId/templates`는 게시·미보관·관찰기록 표 아님만 주고, 열 정의는 hidden과 teacherOnly 열을 뺀다(결정 L). 학생에게 줄 때 `export` 설정과 `copiedFromId`는 빼서 준다.
   - 게시·보관은 별도 라우트 없이 `PATCH`의 `published`·`archived`(boolean) 필드다. 제목·게시·보관 변경은 version을 올리지 않고 **schema 변경(열·행·옵션·export)만** 올린다(내용이 같으면 올리지 않는다).
+  - 문서(`schema`)를 보내는 PATCH는 `schema.version`을 **기대 버전**으로 쓴다: 저장된 version과 다르면 409 `template_stale`(본문 `current`에 최신 템플릿)이고 아무것도 쓰지 않는다(오래된 편집기 탭이 다른 탭의 저장을 덮어쓰거나, 그사이 숨겨진 열의 key를 새 열로 오인해 '복원'하는 사고를 막는다). 제목·게시·보관만 있는 PATCH는 버전과 무관하다. 편집기의 새 열 key는 `c` + 짧은 무작위 문자열이다(열 key 규칙 안, 기존·숨긴 key와 충돌 검사).
+  - 400 `invalid_schema`는 본문에 `issues`(path·code·message)를 싣는다.
   - 템플릿 복사(#113) 때 함께 복사되는 참조 문항은 사본이 비공개로 시작한다(위 '사본은 비공개로 시작' 원칙, ADR 0014).
 - 감사 기록(audit_log): 제출(`sheet.submit`, 학생)·재작성 허용(`sheet.reopen`, 교사)·채점 완료(`sheet.grade`, 교사)를 남긴다. target은 엔트리 id, meta는 템플릿 id와 학생 번호만(이름 없음, ADR 0009의 audit 규칙). 자동 저장·메모·teacherOnly 값은 남기지 않는다.
 - problem_ref 셀이 가리키는 문항이 지워졌거나 비공개가 되면 학생·교사 화면은 '삭제된 문항'·'비공개 문항'으로 표시하고 셀 값(참조와 요약)은 보존한다(상세는 #110).
@@ -75,9 +78,10 @@
 - `PATCH`(학생 `courses/:courseId/entries/:entryId`, 교사 `admin/courses/:courseId/entries/:entryId`)는 `If-Match: "<version>"`(따옴표 포함 한 값)이 **필수**다. 없거나 모양이 틀리면 400 `if_match_required`. GET·쓰기 응답은 `ETag: "<version>"`을 같이 준다.
 - 본문은 바뀐 것만: `{ cells: [{ rowId, key, value }], rows?: { add?: [{ id }], remove?: [rowId], order?: [rowId] } }`. `value: null`은 지움. 교사는 `cells`에 teacherOnly 열만 쓸 수 있다.
 - 서버는 한 트랜잭션에서 엔트리 행을 `FOR UPDATE`로 잠그고 `student_id`(학생 경로)·`template.course.teacherId`(교사 경로) 조건과 상태·열 종류를 검사한 뒤 `version`이 같을 때만 반영한다. 검사 순서와 상태 코드: ① 가드(401·403) → ② **소유자 조건으로 엔트리·템플릿 조회**(학생은 `studentId = session.studentId`와 `template.courseId`, 교사는 `template.course.teacherId`. 없거나 남의 것이면 403이고 **`studentId` 조건 없는 선조회는 금지**) → ③ isOpen(학생 경로만, 423. `tab`은 ②에서 얻은 템플릿 mode로 정한다) → ④ 형식(400) → ⑤ 학생이 teacherOnly 열을 쓰거나 교사가 학생 열을 쓰면 403 → ⑥ 학생이 `submitted`·`graded` 엔트리에 쓰면 403 → ⑦ 읽기 전용 학년도면 409(2절 사용자 결정 C) → ⑧ 버전 불일치 409. 소유자 조회가 isOpen보다 앞이라 남의 엔트리는 시간과 무관하게 403이고 닫힌 시간에도 존재 여부가 새지 않는다.
-- **409 응답**: `{ "error": { "code": "version_conflict", "message": "..." }, "current": { "id": "<entryId>", "version": <n>, "status": "...", "data": <data_json>, "teacher": <teacher_json> } }`. 클라이언트가 다시 읽지 않고 병합할 수 있게 최신 상태를 응답에 싣는다. 학생 경로의 `current.teacher`(그리고 `GET entries/mine`·`ETag` 응답)는 결정 D로 거른다: assessment 엔트리가 `graded` 전이면 `teacher`는 `{}`이고 셀 메모도 싣지 않는다(portfolio는 그대로 싣는다). 첫 저장 경쟁(같은 학생이 두 기기에서 동시에 처음 저장하면 유일 제약 위반)도 같은 409와 `current`로 답한다.
-- **클라이언트 병합 규칙**: 409를 받으면 사용자에게 오류로 보이지 않게 ① 아직 서버가 확인하지 않은 자기 변경(보낸 셀·행 연산)을 `current` 위에 다시 적용하고(같은 셀을 양쪽이 바꿨으면 자기 값이 이긴다 — 주 경우는 같은 학생의 다른 기기이고 같은 학생이므로 마지막 쓴 값이 맞다), ② `current.version`으로 다시 보낸다. 행 연산은 멱등이다(이미 있는 id 추가·없는 id 삭제는 건너뜀). 3번 연속 409면 멈추고 "다른 곳에서 바뀌었습니다" 상태로 두고 보관분을 지우지 않는다. 학생 셀과 teacherOnly 셀은 쓰는 사람이 달라 겹치지 않는다. 교사가 teacherOnly를 쓰면 `version`이 올라가므로 학생의 다음 자동 저장은 409를 한 번 받고(결정 D로 공개 대상인 경우에만 `current.teacher`에서 최신 교사 값을 얻고) 자동으로 재전송한다. 교사의 쓰기도 같은 규칙으로 병합한다(학생이 그 사이 저장하면 409).
-- 오류 응답의 형식은 ARCHITECTURE 5절의 `{error:{code,message}}`이고 `current`는 409 `version_conflict`에서만 덧붙는 필드다(`toErrorResponse`의 확장은 #107).
+- **409 응답**: `{ "error": { "code": "version_conflict", "message": "..." }, "current": { "id": "<entryId>", "version": <n>, "status": "...", "data": <data_json>, "teacher": <teacher_json> } }`. 클라이언트가 다시 읽지 않고 병합할 수 있게 최신 상태를 응답에 싣는다. 학생 경로의 `current.teacher`(그리고 `GET entries/mine`·`ETag` 응답)는 결정 L로 항상 `{}`다. 셀 메모는 결정 D로 거른다: assessment 엔트리가 `graded` 전이면 싣지 않는다(portfolio는 그대로 싣는다). 첫 저장 경쟁(같은 학생이 두 기기에서 동시에 처음 저장하면 유일 제약 위반)도 같은 409와 `current`로 답한다.
+- **클라이언트 병합 규칙**: 409를 받으면 사용자에게 오류로 보이지 않게 ① 아직 서버가 확인하지 않은 자기 변경(보낸 셀·행 연산)을 `current` 위에 다시 적용하고(같은 셀을 양쪽이 바꿨으면 자기 값이 이긴다 — 주 경우는 같은 학생의 다른 기기이고 같은 학생이므로 마지막 쓴 값이 맞다), ② `current.version`으로 다시 보낸다. 행 연산은 멱등이다(이미 있는 id 추가·없는 id 삭제는 건너뜀). 3번 연속 409면 멈추고 "다른 곳에서 바뀌었습니다" 상태로 두고 보관분을 지우지 않는다. 학생 셀과 teacherOnly 셀은 쓰는 사람이 달라 겹치지 않는다. 교사가 teacherOnly를 쓰면 `version`이 올라가므로 학생의 다음 자동 저장은 409를 한 번 받고(`current.teacher`는 `{}`이다) 자동으로 재전송한다. 교사의 쓰기도 같은 규칙으로 병합한다(학생이 그 사이 저장하면 409).
+- 오류 응답의 형식은 ARCHITECTURE 5절의 `{error:{code,message}}`이고 본문에 덧붙는 필드는 409 `version_conflict`의 `current`, 409 `template_stale`의 `current`(최신 템플릿), 400 `invalid_schema`의 `issues`다(`HttpError`의 `extra`는 #106이 더했다).
+- **첫 저장·엔트리 생성의 잠금 규칙(#107 인계)**: 첫 저장과 엔트리를 만드는 모든 경로(교사 `POST admin/…/templates/:templateId/entries` 포함)는 트랜잭션 첫머리에 템플릿 행을 `FOR KEY SHARE`(또는 `FOR SHARE`)로 잠근 **뒤에** schema·published·archived·관찰기록 표 여부를 읽고 검증한 다음 INSERT한다. 잠금 순서는 템플릿 → 엔트리다. 템플릿 수정·삭제(`FOR UPDATE`)와 직렬화되어 결정 E·F와 삭제 정책을 우회하지 못한다. 기다리는 동안 템플릿이 지워지면 FK 위반(23503/P2003)이고 학생 경로는 미게시와 같은 403, 교사 경로는 404로 답한다.
 
 ## 4. 학생 첨부 저장: file_blobs와 분리
 - 학생 파일은 `file_blobs`(교수 자료 전용, ADR 0018)에 넣지 않고 `entry_attachments`에 둔다. 공유 라이브러리(모든 교사가 읽고 복사)와 학생 데이터(담당 교사만)를 한 표에 섞으면 읽기 권한의 기준이 둘이 되고 라이브러리 복사가 학생 파일을 끌어갈 위험이 생긴다. 템플릿 복사는 스키마만 복사하므로(#113) 학생 첨부는 복사 대상이 아니다(ADR 0014).
