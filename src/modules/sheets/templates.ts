@@ -4,6 +4,7 @@ import { HttpError } from "@/lib/errors";
 import { record } from "@/modules/audit";
 import { assertWritable, loadOwnCourse } from "@/modules/courses/scope";
 import { isObservationSheet } from "./cells";
+import { canonical } from "./canonical";
 import { mergeTemplateSchema, parseTemplateSchema } from "./schema";
 import type { SchemaIssue, SheetColumn, TemplateSchema } from "./types";
 
@@ -56,7 +57,7 @@ const SUMMARY_SELECT = {
 type Row = Prisma.SheetTemplateGetPayload<{ select: typeof SUMMARY_SELECT }>;
 
 // schema_json은 이 서비스만 쓰고 parseTemplateSchema를 통과한 값이다(DB CHECK가 mode·version 일치를 지킨다).
-const schemaOf = (row: Pick<Row, "schemaJson">) => row.schemaJson as unknown as TemplateSchema;
+const schemaOf = (row: { schemaJson: unknown }) => row.schemaJson as unknown as TemplateSchema;
 
 function toSummary(row: Row): TemplateSummary {
   const schema = schemaOf(row);
@@ -121,19 +122,6 @@ export async function createTemplate(teacherId: string, courseId: string, input:
 }
 
 export type TemplatePatch = { title?: string; /** 검증 전의 원본 문서 */ schema?: unknown; published?: boolean; archived?: boolean };
-
-/** 키 순서와 상관없이 같은 값인지 보려는 문자열(jsonb는 키 순서를 바꿔 돌려준다). */
-function canonical(value: unknown): string {
-  if (Array.isArray(value)) return `[${value.map(canonical).join(",")}]`;
-  if (typeof value === "object" && value !== null) {
-    return `{${Object.entries(value)
-      .filter(([, v]) => v !== undefined)
-      .sort(([a], [b]) => (a < b ? -1 : 1))
-      .map(([k, v]) => `${JSON.stringify(k)}:${canonical(v)}`)
-      .join(",")}}`;
-  }
-  return JSON.stringify(value);
-}
 
 /** 숨긴 열의 위치 차이로 내용이 같은데 버전이 오르지 않게, 숨긴 열은 key 순으로 뒤에 모아 비교한다. */
 function withoutOrderOfHidden(schema: TemplateSchema): TemplateSchema {
@@ -265,9 +253,22 @@ export type StudentTemplate = {
   columns: SheetColumn[];
 };
 
+/** 학생에게 주는 템플릿 모양: hidden·teacherOnly 열 정의를 빼고 export 설정·사본 출처·게시 상태는 주지 않는다(결정 L). 관찰기록 표는 호출자가 먼저 거른다. */
+export function toStudentTemplate(row: { id: string; title: string; schemaJson: unknown }): StudentTemplate {
+  const schema = schemaOf(row);
+  return {
+    id: row.id,
+    title: row.title,
+    mode: schema.mode,
+    version: schema.version,
+    rowMode: schema.rowMode,
+    rowCount: schema.rowCount ?? null,
+    columns: schema.columns.filter((c) => !c.hidden && !c.teacherOnly),
+  };
+}
+
 /**
  * 학생 목록: 내 강좌의 게시·미보관·관찰기록 표가 아닌 템플릿(결정 H·K). 템플릿은 공유 라이브러리 데이터라 student_id가 아니라 강좌·공개 조건을 건다.
- * 학생에게 export 설정·사본 출처·게시 상태는 주지 않는다.
  */
 export async function listStudentTemplates(courseId: string): Promise<StudentTemplate[]> {
   const rows = await db.sheetTemplate.findMany({
@@ -275,19 +276,5 @@ export async function listStudentTemplates(courseId: string): Promise<StudentTem
     select: { id: true, title: true, schemaJson: true },
     orderBy: [{ createdAt: "asc" }, { id: "asc" }],
   });
-  return rows.flatMap((row) => {
-    const schema = schemaOf(row);
-    if (isObservationSheet(schema)) return [];
-    return [
-      {
-        id: row.id,
-        title: row.title,
-        mode: schema.mode,
-        version: schema.version,
-        rowMode: schema.rowMode,
-        rowCount: schema.rowCount ?? null,
-        columns: schema.columns.filter((c) => !c.hidden && !c.teacherOnly),
-      },
-    ];
-  });
+  return rows.filter((row) => !isObservationSheet(schemaOf(row))).map(toStudentTemplate);
 }
