@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { Autosaver, type Confirmed, type SaveTransport, type SendResult } from "@/modules/sheets/client/autosave";
-import { addRow, emptyChanges, removeRow, setCell } from "@/modules/sheets/client/changes";
+import { Autosaver, type Confirmed, type Revalidated, type SaveTransport, type SendResult } from "@/modules/sheets/client/autosave";
+import { addRow, emptyChanges, removeRow, setCell, type PendingChanges } from "@/modules/sheets/client/changes";
 import { createMemoryStore } from "@/modules/sheets/client/offline-store";
 
 const S = "student-1";
@@ -26,9 +26,9 @@ function fakeTransport(results: SendResult[] | ((call: Call, n: number) => SendR
   return { transport, calls };
 }
 
-function make(options: { transport: SaveTransport; confirmed?: Confirmed; store?: ReturnType<typeof createMemoryStore> | null; refreshTemplate?: () => Promise<void> }) {
+function make(options: { transport: SaveTransport; confirmed?: Confirmed; store?: ReturnType<typeof createMemoryStore> | null; refreshTemplate?: () => Promise<void>; revalidate?: (changes: PendingChanges) => Promise<Revalidated | null> }) {
   const store = options.store === undefined ? createMemoryStore() : options.store;
-  const saver = new Autosaver({ studentId: S, courseId: C, templateId: T, confirmed: options.confirmed ?? entry(), transport: options.transport, store, refreshTemplate: options.refreshTemplate, now: () => 1_000 });
+  const saver = new Autosaver({ studentId: S, courseId: C, templateId: T, confirmed: options.confirmed ?? entry(), transport: options.transport, store, refreshTemplate: options.refreshTemplate, revalidate: options.revalidate, now: () => 1_000 });
   return { saver, store };
 }
 
@@ -371,13 +371,13 @@ describe("쓸 수 없는 상태", () => {
     expect(await store!.get(S, T)).not.toBeNull();
   });
 
-  it("403·읽기 전용 409는 locked로 두고 보관분을 버린다. 이후 편집은 거부된다", async () => {
+  it("제출·채점된 엔트리(locked)는 보관분을 버리고 몇 개를 버렸는지 알린다. 이후 편집은 거부된다(사용자 결정 O)", async () => {
     const { transport } = fakeTransport([{ kind: "locked", message: "제출함" }]);
     const { saver, store } = make({ transport });
-    saver.edit((p) => setCell(p, "r1", "a", "값"));
+    saver.edit((p) => setCell(setCell(p, "r1", "a", "값"), "r2", "a", "값2"));
     saver.blur();
     await saver.settled();
-    expect(saver.getSnapshot()).toMatchObject({ state: "locked", readOnly: true, unsaved: false, message: "제출함" });
+    expect(saver.getSnapshot()).toMatchObject({ state: "locked", readOnly: true, unsaved: false, message: "제출함", notice: "보내지 못한 변경 2개를 버렸습니다. 이미 제출한 기록은 고칠 수 없습니다." });
     expect(await store!.get(S, T)).toBeNull();
     expect(saver.edit((p) => setCell(p, "r1", "a", "또"))).toBe(false);
   });
@@ -407,6 +407,7 @@ describe("쓸 수 없는 상태", () => {
     await saver.settled();
     expect(saver.getSnapshot()).toMatchObject({ state: "locked", readOnly: true });
     expect(await store.get(S, T)).toBeNull();
+    expect(saver.getSnapshot().notice).toContain("1개를 버렸습니다");
   });
 
   it("setConfirmed로 제출된 엔트리를 받으면 읽기 전용이 된다", () => {
@@ -414,5 +415,171 @@ describe("쓸 수 없는 상태", () => {
     const { saver } = make({ transport });
     saver.setConfirmed(entry({ version: 7, status: "submitted" }));
     expect(saver.getSnapshot()).toMatchObject({ state: "locked", readOnly: true, entry: { version: 7, status: "submitted" } });
+  });
+});
+
+
+describe("보관분 폐기는 제출·채점된 경우뿐(사용자 결정 O)", () => {
+  it("게시 취소·보관·읽기 전용 409·그 밖의 403(closed)은 보관을 유지한 채 멈추고, 다시 열리면 다음 전송 때 보낸다", async () => {
+    let open = false;
+    const { transport, calls } = fakeTransport(() => (open ? ok(entry({ version: 2 })) : { kind: "closed", message: "게시가 취소됐습니다." }));
+    const { saver, store } = make({ transport });
+    saver.edit((p) => setCell(p, "r1", "a", "값"));
+    saver.blur();
+    await saver.settled();
+    expect(saver.getSnapshot()).toMatchObject({ state: "closed", unsaved: true, notice: null });
+    expect(await store!.get(S, T)).not.toBeNull();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(calls).toHaveLength(1); // 스스로 두드리지 않는다
+    open = true;
+    await saver.retry();
+    expect(saver.getSnapshot().state).toBe("saved");
+    expect(await store!.get(S, T)).toBeNull();
+  });
+});
+
+describe("무효가 된 값(사용자 결정 P, M2)", () => {
+  const dropped = (key: string) => ({ rowId: "r1", key, label: "소감", text: "옛 값", reason: "열이 없어졌습니다." });
+
+  it("셀 오류 400이면 템플릿을 다시 읽고 무효 셀만 떼어 낸 채 나머지를 보낸다. 떼어 낸 값은 잠깐 보인다", async () => {
+    const revalidate = vi.fn(async (changes: PendingChanges): Promise<Revalidated> => {
+      const kept = { ...changes, cells: { r1: { name: changes.cells.r1.name } } };
+      return { changes: kept, dropped: [dropped("memo")] };
+    });
+    const { transport, calls } = fakeTransport((_c, n) => (n === 0 ? { kind: "invalid_cells", message: "memo 열이 없습니다." } : ok(entry({ version: 2 }))));
+    const { saver, store } = make({ transport, revalidate });
+    saver.edit((p) => setCell(setCell(p, "r1", "memo", "옛 값"), "r1", "name", "홍길동"));
+    saver.blur();
+    await saver.settled();
+    expect(revalidate).toHaveBeenCalledTimes(1);
+    expect(calls[1].body).toEqual({ cells: [{ rowId: "r1", key: "name", value: "홍길동" }] });
+    expect(saver.getSnapshot()).toMatchObject({ state: "saved", unsaved: false, dropped: [dropped("memo")] });
+    expect(await store!.get(S, T)).toBeNull();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(saver.getSnapshot().dropped).toEqual([]);
+  });
+
+  it("무효 셀 하나가 있어도 다른 셀을 고치면 계속 저장된다(영구 정지 없음)", async () => {
+    let schemaOk = false;
+    const revalidate = async (changes: PendingChanges): Promise<Revalidated> => ({ changes: { ...changes, cells: Object.fromEntries(Object.entries(changes.cells).map(([r, c]) => [r, Object.fromEntries(Object.entries(c).filter(([k]) => k !== "memo"))])) }, dropped: [dropped("memo")] });
+    const { transport, calls } = fakeTransport((c) => (!schemaOk && JSON.stringify(c.body).includes("memo") ? { kind: "invalid_cells", message: "x" } : ok(entry({ version: 2 }))));
+    const { saver } = make({ transport, revalidate });
+    saver.edit((p) => setCell(p, "r1", "memo", "옛 값"));
+    saver.blur();
+    await saver.settled();
+    expect(saver.getSnapshot()).toMatchObject({ state: "saved" }); // 떼어 낸 뒤 보낼 것이 없다
+    saver.edit((p) => setCell(p, "r1", "name", "다른 셀"));
+    saver.blur();
+    await saver.settled();
+    expect(saver.getSnapshot().state).toBe("saved");
+    expect(calls.some((c) => JSON.stringify(c.body).includes("다른 셀"))).toBe(true);
+    schemaOk = true;
+  });
+
+  it("다시 검사해도 떼어 낼 것이 없는데 서버가 거부하면 안내를 보이고 멈춘다(한 번만 다시 검사)", async () => {
+    const revalidate = vi.fn(async (changes: PendingChanges): Promise<Revalidated> => ({ changes, dropped: [] }));
+    const { transport, calls } = fakeTransport([{ kind: "invalid_cells", message: "알 수 없는 오류" }]);
+    const { saver, store } = make({ transport, revalidate });
+    saver.edit((p) => setCell(p, "r1", "a", "값"));
+    saver.blur();
+    await saver.settled();
+    expect(calls).toHaveLength(1);
+    expect(saver.getSnapshot()).toMatchObject({ state: "rejected", unsaved: true, message: "알 수 없는 오류" });
+    expect(await store!.get(S, T)).not.toBeNull();
+  });
+
+  it("다시 검사를 마친 뒤에도 거부되면 반복하지 않는다", async () => {
+    const revalidate = vi.fn(async (changes: PendingChanges): Promise<Revalidated> => ({ changes, dropped: [dropped("x")] }));
+    const { transport, calls } = fakeTransport([{ kind: "invalid_cells", message: "계속 거부" }]);
+    const { saver } = make({ transport, revalidate });
+    saver.edit((p) => setCell(p, "r1", "a", "값"));
+    saver.blur();
+    await saver.settled();
+    expect(revalidate).toHaveBeenCalledTimes(1);
+    expect(calls).toHaveLength(2);
+    expect(saver.getSnapshot().state).toBe("rejected");
+  });
+
+  it("템플릿을 다시 읽지 못하면 오프라인으로 보관한다", async () => {
+    const { transport } = fakeTransport([{ kind: "invalid_cells", message: "x" }]);
+    const { saver, store } = make({ transport, revalidate: async () => null });
+    saver.edit((p) => setCell(p, "r1", "a", "값"));
+    saver.blur();
+    await saver.settled();
+    expect(saver.getSnapshot().state).toBe("offline");
+    expect(await store!.get(S, T)).not.toBeNull();
+  });
+});
+
+describe("다른 탭에서 학생이 바뀜(session_changed, M1)", () => {
+  it("저장기를 멈추고 보관분은 지우지 않으며 편집·재시도·전송을 하지 않는다", async () => {
+    const { transport, calls } = fakeTransport([{ kind: "session_changed", message: "다른 학생" }]);
+    const { saver, store } = make({ transport });
+    saver.edit((p) => setCell(p, "r1", "a", "A의 값"));
+    saver.blur();
+    await saver.settled();
+    expect(saver.getSnapshot()).toMatchObject({ state: "session_changed", readOnly: true, unsaved: true });
+    expect(saver.getSnapshot().message).toContain("새로 고침");
+    expect((await store!.get(S, T))!.changes.cells).toEqual({ r1: { a: "A의 값" } });
+    expect(saver.edit((p) => setCell(p, "r1", "a", "또"))).toBe(false);
+    await saver.retry();
+    await saver.flush();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(calls).toHaveLength(1);
+  });
+
+  it("화면이 먼저 알아챈 경우(stopForSessionChange)도 같다", async () => {
+    const { transport, calls } = fakeTransport([ok(entry())]);
+    const { saver, store } = make({ transport });
+    saver.edit((p) => setCell(p, "r1", "a", "값"));
+    saver.stopForSessionChange();
+    await saver.settled();
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(calls).toHaveLength(0);
+    expect(saver.getSnapshot().state).toBe("session_changed");
+    expect(await store!.get(S, T)).not.toBeNull();
+  });
+});
+
+describe("정리와 중단", () => {
+  it("dispose 뒤에는 타이머를 다시 걸지 않는다(저장 중이던 것이 끝나도)", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    const calls: Call[] = [];
+    const transport: SaveTransport = {
+      createFirst: async () => ok(entry()),
+      patch: async (entryId, version, body) => {
+        calls.push({ kind: "patch", entryId, version, body });
+        await gate;
+        return ok(entry({ version: version + 1 }));
+      },
+    };
+    const { saver } = make({ transport });
+    saver.edit((p) => setCell(p, "r1", "a", "1"));
+    saver.blur();
+    await vi.advanceTimersByTimeAsync(0);
+    saver.edit((p) => setCell(p, "r1", "b", "2")); // 보내는 중에 쓴 것
+    saver.dispose();
+    release();
+    await saver.settled();
+    expect(vi.getTimerCount()).toBe(0);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(calls).toHaveLength(1);
+  });
+
+  it("flush·retry에 준 중단 신호가 전송에 전달된다", async () => {
+    const signals: (AbortSignal | undefined)[] = [];
+    const transport: SaveTransport = {
+      createFirst: async () => ok(entry()),
+      patch: async (_e, version, _b, signal) => {
+        signals.push(signal);
+        return ok(entry({ version: version + 1 }));
+      },
+    };
+    const { saver } = make({ transport });
+    const controller = new AbortController();
+    saver.edit((p) => setCell(p, "r1", "a", "1"));
+    await saver.retry(controller.signal);
+    expect(signals).toEqual([controller.signal]);
   });
 });

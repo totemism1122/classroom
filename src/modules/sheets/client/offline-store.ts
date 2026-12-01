@@ -137,10 +137,37 @@ export function createIndexedDbStore(factory: IDBFactory): PendingStore {
   };
 }
 
+/** 저장소 호출마다 시간 제한을 건다. IndexedDB가 응답하지 않아도(사생활 보호 모드·차단된 저장소) 그리드·제출·로그아웃이 멈추지 않고, 호출은 거부되어 보관 없이 계속한다. */
+export function withTimeout(inner: PendingStore, ms: number): PendingStore {
+  const limit = <T>(work: Promise<T>): Promise<T> =>
+    new Promise<T>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error("pending store timeout")), ms);
+      work.then(
+        (value) => {
+          clearTimeout(timer);
+          resolve(value);
+        },
+        (error) => {
+          clearTimeout(timer);
+          reject(error);
+        },
+      );
+    });
+  return {
+    get: (studentId, templateId) => limit(inner.get(studentId, templateId)),
+    put: (record) => limit(inner.put(record)),
+    remove: (studentId, templateId) => limit(inner.remove(studentId, templateId)),
+    listForStudent: (studentId) => limit(inner.listForStudent(studentId)),
+    purgeOlderThan: (cutoff) => limit(inner.purgeOlderThan(cutoff)),
+  };
+}
+
+export const STORE_TIMEOUT_MS = 2000;
+
 let shared: PendingStore | null = null;
 /** 브라우저의 공용 저장소. IndexedDB가 없으면 null(보관 없이 동작한다). */
 export function browserPendingStore(): PendingStore | null {
   if (typeof indexedDB === "undefined") return null;
-  shared ??= createIndexedDbStore(indexedDB);
+  shared ??= withTimeout(createIndexedDbStore(indexedDB), STORE_TIMEOUT_MS);
   return shared;
 }

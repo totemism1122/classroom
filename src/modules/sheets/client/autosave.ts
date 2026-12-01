@@ -5,11 +5,13 @@
 // - 변경은 보내기 전에 이 기기에도 보관한다(오프라인 보관, 결정 J). 새로고침·탭 닫기·네트워크 실패에서 잃지 않게 하려는 것이고, 서버가 확인하면 지운다.
 // - 409 version_conflict: current를 새 기준으로 삼고 자기 변경(보낸 것+그 사이 쓴 것)을 그 위에 다시 적용해 바로 다시 보낸다. 3번 연속이면 멈추고 conflict 상태로
 //   두며 보관분은 지우지 않는다. 409 template_stale(첫 저장 중 템플릿이 바뀜): 템플릿을 다시 읽고 재시도(최대 2번).
-// - 네트워크 실패·5xx·401은 offline(보관 유지, 15초마다·온라인 복귀 때 재시도). 423은 closed(보관 유지), 403·읽기 전용 409는 locked(쓸 수 없다: 보관분 폐기).
-//   400·413은 rejected(서버가 거부: 보관 유지, 다음 변경 때 다시 시도).
+// - 네트워크 실패·5xx·401은 offline(보관 유지, 15초마다·온라인 복귀 때 재시도). 423·게시 취소·읽기 전용 409·그 밖의 403은 closed(보관 유지, 멈춤, 다시 열리면 보낸다. 사용자 결정 O).
+//   엔트리가 이미 제출·채점된 경우(403 entry_locked·current의 상태)에만 locked로 두고 보관분을 버리며 몇 개를 버렸는지 알린다.
+//   셀 값 오류 400·403 teacher_only_column은 템플릿이 바뀐 것으로 보고 revalidate로 무효 셀만 떼어 내(사용자 결정 P) 나머지를 보낸다.
+//   409 session_changed(다른 탭에서 학생이 바뀜)는 저장기를 멈추고 보관분은 지우지 않는다(ADR 0022 M1). 그 밖의 400·413은 rejected(보관 유지, 다음 변경 때 다시 시도).
 // - 시스템은 제출하지 않는다. 제출은 UI가 따로 부른다.
 
-import { applyChanges, emptyChanges, isEmptyChanges, mergeChanges, toBody, type ChangeBody, type PendingChanges, type RowData } from "./changes";
+import { applyChanges, countChanges, emptyChanges, isEmptyChanges, mergeChanges, toBody, type ChangeBody, type PendingChanges, type RowData } from "./changes";
 import type { PendingStore } from "./offline-store";
 
 export type EntryStatus = "empty" | "draft" | "submitted" | "graded";
@@ -23,15 +25,21 @@ export type SendResult =
   | { kind: "template_stale" }
   | { kind: "closed"; message: string }
   | { kind: "locked"; message: string }
+  | { kind: "invalid_cells"; message: string }
+  | { kind: "session_changed"; message: string }
   | { kind: "rejected"; message: string }
   | { kind: "offline"; message: string };
 
 export interface SaveTransport {
-  createFirst(templateId: string, body: ChangeBody): Promise<SendResult>;
-  patch(entryId: string, version: number, body: ChangeBody): Promise<SendResult>;
+  createFirst(templateId: string, body: ChangeBody, signal?: AbortSignal): Promise<SendResult>;
+  patch(entryId: string, version: number, body: ChangeBody, signal?: AbortSignal): Promise<SendResult>;
 }
 
-export type SaveState = "saved" | "dirty" | "saving" | "offline" | "conflict" | "closed" | "locked" | "rejected";
+export type SaveState = "saved" | "dirty" | "saving" | "offline" | "conflict" | "closed" | "locked" | "rejected" | "session_changed";
+
+/** 템플릿이 바뀌어 맞지 않게 된 미전송 값(사용자 결정 P). 화면이 잠깐 보여 준 뒤 버린다. */
+export type DroppedValue = { rowId: string; key: string; label: string; text: string; reason: string };
+export type Revalidated = { changes: PendingChanges; dropped: DroppedValue[] };
 
 export type SaveSnapshot = {
   state: SaveState;
@@ -42,8 +50,12 @@ export type SaveSnapshot = {
   rows: RowData[];
   /** 서버가 아직 확인하지 않은 변경 수 */
   unsaved: boolean;
-  /** 쓸 수 없는 상태(제출·채점됨, 읽기 전용 학년도, 권한 없음) */
+  /** 쓸 수 없는 상태(제출·채점됨, 다른 학생으로 로그인됨) */
   readOnly: boolean;
+  /** 보관분을 버렸다는 알림(제출·채점된 엔트리라 보내지 못한 변경을 버림) */
+  notice: string | null;
+  /** 템플릿이 바뀌어 저장하지 못하고 버린 값(잠깐 보인다) */
+  dropped: DroppedValue[];
 };
 
 export type AutosaveOptions = {
@@ -58,6 +70,10 @@ export type AutosaveOptions = {
   store: PendingStore | null;
   /** 409 template_stale 뒤 템플릿을 다시 읽는다. */
   refreshTemplate?: () => Promise<void>;
+  /** 셀 오류 400·403 뒤: 템플릿을 다시 읽고 대기 변경 중 맞지 않는 셀만 떼어 낸다. 읽지 못하면 null. */
+  revalidate?: (changes: PendingChanges) => Promise<Revalidated | null>;
+  /** 버린 값을 화면에 두는 시간 */
+  droppedTtlMs?: number;
   now?: () => number;
   debounceMs?: number;
   offlineRetryMs?: number;
@@ -66,6 +82,7 @@ export type AutosaveOptions = {
 
 const MAX_STALE_RETRIES = 2;
 const isLockedStatus = (status: EntryStatus) => status === "submitted" || status === "graded";
+const discardedNotice = (n: number) => (n > 0 ? `보내지 못한 변경 ${n}개를 버렸습니다. 이미 제출한 기록은 고칠 수 없습니다.` : null);
 
 export const MESSAGES = {
   conflict: "다른 곳에서 바뀌었습니다. 내 변경은 이 기기에 보관해 두었습니다.",
@@ -73,6 +90,8 @@ export const MESSAGES = {
   submitted: "제출한 기록은 선생님이 재작성을 허용하기 전에는 고칠 수 없습니다.",
   stale: "표가 바뀌어 저장하지 못했습니다. 새로 고친 뒤 다시 시도하세요.",
   offline: "인터넷에 연결되지 않아 이 기기에 보관해 두었습니다. 연결되면 자동으로 저장합니다.",
+  sessionChanged: "다른 학생으로 로그인되어 있습니다. 새로 고침하세요. 내 변경은 이 기기에 보관해 두었습니다.",
+  invalid: "표가 바뀌어 저장하지 못했습니다. 새로 고친 뒤 다시 시도하세요.",
 } as const;
 
 export class Autosaver {
@@ -90,6 +109,10 @@ export class Autosaver {
   private persistQueued = false;
   private chain: Promise<void> = Promise.resolve();
   private disposed = false;
+  private signal: AbortSignal | undefined;
+  private notice: string | null = null;
+  private dropped: DroppedValue[] = [];
+  private droppedTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly listeners = new Set<() => void>();
   private snap: SaveSnapshot;
 
@@ -98,6 +121,7 @@ export class Autosaver {
     this.confirmed = options.confirmed;
     this.pending = options.pending ?? emptyChanges();
     if (isLockedStatus(this.confirmed.status)) {
+      this.notice = discardedNotice(countChanges(this.pending));
       this.pending = emptyChanges();
       this.state = "locked";
       this.message = MESSAGES.submitted;
@@ -132,7 +156,9 @@ export class Autosaver {
       entry: { id: this.confirmed.id, version: this.confirmed.version, status: this.confirmed.status },
       rows: applyChanges(this.confirmed.rows, this.unconfirmed()),
       unsaved: !isEmptyChanges(this.unconfirmed()),
-      readOnly: this.state === "locked",
+      readOnly: this.state === "locked" || this.state === "session_changed",
+      notice: this.notice,
+      dropped: this.dropped,
     };
   }
 
@@ -146,7 +172,7 @@ export class Autosaver {
 
   /** 변경을 더한다. 쓸 수 없는 상태면 false. 2초 뒤(마지막 변경 기준) 저장한다. */
   edit(change: (p: PendingChanges) => PendingChanges): boolean {
-    if (this.state === "locked" || this.disposed) return false;
+    if (this.state === "locked" || this.state === "session_changed" || this.disposed) return false;
     this.pending = change(this.pending);
     this.conflicts = 0;
     if (this.state !== "offline" && this.state !== "saving") this.state = "dirty";
@@ -163,8 +189,10 @@ export class Autosaver {
   }
 
   /** 지금 저장한다. 진행 중이면 그것이 끝난 뒤 한 번 더 돈다. 끝나면(성공·실패 모두) 이행한다. */
-  flush(): Promise<void> {
+  flush(signal?: AbortSignal): Promise<void> {
     this.clearDebounce();
+    if (signal) this.signal = signal;
+    if (this.state === "session_changed") return this.running ?? Promise.resolve();
     if (this.running) {
       this.flushAgain = true;
       return this.running;
@@ -176,16 +204,25 @@ export class Autosaver {
   }
 
   /** 충돌·거부로 멈춘 뒤 다시 시도(사용자 동작·온라인 복귀). */
-  retry(): Promise<void> {
+  retry(signal?: AbortSignal): Promise<void> {
     this.conflicts = 0;
-    if (this.state === "locked") return Promise.resolve();
-    return this.flush();
+    if (this.state === "locked" || this.state === "session_changed") return Promise.resolve();
+    return this.flush(signal);
+  }
+
+  /** 다른 탭에서 학생이 바뀌었다(서버가 session_changed로 답했거나 화면이 알았다). 보관분은 그대로 두고 저장을 멈춘다. */
+  stopForSessionChange(): void {
+    this.clearDebounce();
+    this.clearRetry();
+    this.persist();
+    this.set("session_changed", MESSAGES.sessionChanged);
   }
 
   /** 서버가 확인한 엔트리로 기준을 바꾼다(제출 응답 등). 보낼 변경은 그대로 둔다. */
   setConfirmed(entry: Confirmed): void {
     this.confirmed = entry;
     if (isLockedStatus(entry.status)) {
+      this.notice = discardedNotice(countChanges(this.unconfirmed()));
       this.pending = emptyChanges();
       this.inflight = emptyChanges();
       this.forget();
@@ -199,6 +236,8 @@ export class Autosaver {
     this.disposed = true;
     this.clearDebounce();
     this.clearRetry();
+    if (this.droppedTimer !== null) clearTimeout(this.droppedTimer);
+    this.droppedTimer = null;
     this.listeners.clear();
   }
 
@@ -220,10 +259,22 @@ export class Autosaver {
   }
   private schedule(): void {
     this.clearDebounce();
+    if (this.disposed) return;
     this.debounceTimer = setTimeout(() => {
       this.debounceTimer = null;
       void this.flush();
     }, this.o.debounceMs);
+  }
+
+  private showDropped(values: DroppedValue[]): void {
+    this.dropped = values;
+    if (this.droppedTimer !== null) clearTimeout(this.droppedTimer);
+    this.droppedTimer = setTimeout(() => {
+      this.droppedTimer = null;
+      this.dropped = [];
+      this.emit();
+    }, this.o.droppedTtlMs ?? 10_000);
+    this.emit();
   }
 
   // ---- 보관 ----
@@ -272,8 +323,8 @@ export class Autosaver {
     const body = toBody(this.inflight);
     try {
       return this.confirmed.id === null
-        ? await this.o.transport.createFirst(this.o.templateId, body)
-        : await this.o.transport.patch(this.confirmed.id, this.confirmed.version, body);
+        ? await this.o.transport.createFirst(this.o.templateId, body, this.signal)
+        : await this.o.transport.patch(this.confirmed.id, this.confirmed.version, body, this.signal);
     } catch {
       return { kind: "offline", message: MESSAGES.offline };
     }
@@ -283,6 +334,7 @@ export class Autosaver {
   private async sendAll(): Promise<void> {
     this.clearRetry();
     let stale = 0;
+    let revalidated = false;
     for (;;) {
       if (isEmptyChanges(this.pending)) {
         if (this.state !== "locked") this.set("saved");
@@ -314,6 +366,7 @@ export class Autosaver {
         this.confirmed = result.current;
         this.conflicts++;
         if (isLockedStatus(result.current.status)) {
+          this.notice = discardedNotice(countChanges(this.pending));
           this.pending = emptyChanges();
           this.forget();
           return this.set("locked", MESSAGES.submitted);
@@ -339,9 +392,31 @@ export class Autosaver {
       }
 
       if (result.kind === "locked") {
+        // 이미 제출·채점된 엔트리만 보관분을 버린다(사용자 결정 O).
+        this.notice = discardedNotice(countChanges(this.pending));
         this.pending = emptyChanges();
         this.forget();
         return this.set("locked", result.message);
+      }
+      if (result.kind === "session_changed") return this.stopForSessionChange();
+      if (result.kind === "invalid_cells") {
+        // 템플릿이 바뀌어 대기 변경의 일부가 맞지 않게 됐다: 한 번만 다시 검사해 무효한 셀을 떼어 내고 나머지를 보낸다(사용자 결정 P).
+        const fresh = !revalidated && this.o.revalidate ? await this.o.revalidate(this.pending).catch(() => null) : undefined;
+        if (fresh === undefined || (fresh !== null && fresh.dropped.length === 0 && countChanges(fresh.changes) === countChanges(this.pending))) {
+          this.persist();
+          return this.set("rejected", result.message || MESSAGES.invalid);
+        }
+        if (fresh === null) {
+          this.persist();
+          this.set("offline", MESSAGES.offline);
+          if (!this.disposed) this.retryTimer = setTimeout(() => void this.flush(), this.o.offlineRetryMs);
+          return;
+        }
+        revalidated = true;
+        this.pending = fresh.changes;
+        this.showDropped(fresh.dropped);
+        this.persist();
+        continue;
       }
       this.persist();
       if (result.kind === "offline") {

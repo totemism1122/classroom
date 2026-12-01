@@ -1,30 +1,65 @@
-// 기기에 보관된 변경을 서버로 보내는 일(ADR 0022 사용자 결정 J): 화면 어디에서든 재방문·온라인 복귀·로그아웃 때 부른다.
-// 지금 열려 있는 그리드(live)의 저장기는 그대로 flush하고, 그 밖의 보관분은 화면 없이 같은 저장기(Autosaver)로 보낸다(409 병합도 같다).
+// 기기에 보관된 변경을 서버로 보내는 일(ADR 0022 사용자 결정 J·O): 화면 어디에서든 재방문·온라인 복귀·로그아웃 때 부른다.
+// 같은 템플릿(키)에는 저장기가 하나만 있다: 열려 있는 그리드와 화면 없는 전송이 acquire로 같은 저장기를 나눠 쓴다(중복 전송 없음).
+// flushAll은 한 번에 하나만 돈다(겹쳐 부르면 진행 중인 것이 끝난 뒤 한 번 더 돈다).
 // 조회는 항상 학생 id로 한다(다른 학생의 보관분은 보이지 않는다). 7일 지난 보관분은 지운다.
 
-import { Autosaver, type SaveTransport } from "./autosave";
 import type { MyEntry } from "../entries";
-import { confirmedOf } from "./http";
+import { Autosaver, type SaveTransport } from "./autosave";
+import { countChanges } from "./changes";
+import { confirmedOf, type MyEntriesResult } from "./http";
 import { PENDING_TTL_MS, type PendingStore } from "./offline-store";
 
 export type SyncDeps = {
   store: PendingStore | null;
-  transportFor(courseId: string): SaveTransport;
-  /** 내 강좌의 템플릿별 엔트리. 읽지 못하면 null. */
-  fetchEntries(courseId: string): Promise<MyEntry[] | null>;
+  transportFor(courseId: string, studentId: string): SaveTransport;
+  /** 내 강좌의 템플릿별 엔트리 */
+  fetchEntries(courseId: string, studentId: string, signal?: AbortSignal): Promise<MyEntriesResult>;
   now?: () => number;
 };
 
+export type FlushOutcome = {
+  /** 보내지 못해 기기에 남은 보관분 수(알 수 없으면 0이고 unknown이 true) */
+  remaining: number;
+  /** 보관소를 읽지 못해 남은 것을 확인하지 못했다 */
+  unknown: boolean;
+  /** 이미 제출·채점된 엔트리라 버린 변경 수(사용자 결정 O) */
+  discarded: number;
+  /** 다른 탭에서 학생이 바뀌었다(M1) */
+  sessionChanged: boolean;
+};
+
+type Entry = { saver: Autosaver; refs: number };
+
 export class PendingSync {
-  private readonly live = new Map<string, Autosaver>();
+  private readonly savers = new Map<string, Entry>();
+  private inflight: Promise<FlushOutcome> | null = null;
+  private next: Promise<FlushOutcome> | null = null;
 
   constructor(private readonly deps: SyncDeps) {}
 
-  /** 열려 있는 그리드의 저장기를 등록한다(같은 템플릿을 화면 없이 또 보내지 않게). 해제 함수를 돌려준다. */
-  registerLive(templateId: string, saver: Autosaver): () => void {
-    this.live.set(templateId, saver);
-    return () => {
-      if (this.live.get(templateId) === saver) this.live.delete(templateId);
+  /** 이 템플릿의 저장기를 빌린다. 이미 있으면 그것을, 없으면 create로 만든다. release로 돌려주면 빌린 곳이 없을 때 정리한다. */
+  acquire(templateId: string, create: () => Autosaver): { saver: Autosaver; release: () => void } {
+    let entry = this.savers.get(templateId);
+    if (!entry) {
+      entry = { saver: create(), refs: 0 };
+      this.savers.set(templateId, entry);
+    }
+    entry.refs++;
+    const held = entry;
+    let released = false;
+    return {
+      saver: held.saver,
+      release: () => {
+        if (released) return;
+        released = true;
+        if (--held.refs > 0) return;
+        void held.saver.flush().finally(() => {
+          if (held.refs === 0 && this.savers.get(templateId) === held) {
+            this.savers.delete(templateId);
+            held.saver.dispose();
+          }
+        });
+      },
     };
   }
 
@@ -37,44 +72,75 @@ export class PendingSync {
     }
   }
 
-  /** 이 학생의 보관분을 모두 보낸다. 보내지 못해 기기에 남은 보관분의 수를 돌려준다(로그아웃이 경고에 쓴다). */
-  async flushAll(studentId: string, courseId: string): Promise<{ remaining: number }> {
+  /** 이 학생의 보관분을 모두 보낸다. 한 번에 하나만 돈다. */
+  flushAll(studentId: string, courseId: string, signal?: AbortSignal): Promise<FlushOutcome> {
+    if (!this.inflight) {
+      this.inflight = this.run(studentId, courseId, signal).finally(() => {
+        this.inflight = null;
+      });
+      return this.inflight;
+    }
+    this.next ??= this.inflight
+      .catch(() => undefined)
+      .then(() => {
+        this.next = null;
+        return this.flushAll(studentId, courseId, signal);
+      });
+    return this.next;
+  }
+
+  private async run(studentId: string, courseId: string, signal?: AbortSignal): Promise<FlushOutcome> {
     const { store } = this.deps;
-    await Promise.all([...this.live.values()].map(async (saver) => {
-      await saver.retry();
-      await saver.settled();
-    }));
-    if (!store) return { remaining: 0 };
+    const out: FlushOutcome = { remaining: 0, unknown: false, discarded: 0, sessionChanged: false };
+    const live = [...this.savers.values()].map((e) => e.saver);
+    await Promise.all(
+      live.map(async (saver) => {
+        await saver.retry(signal);
+        await saver.settled();
+      }),
+    );
+    if (live.some((saver) => saver.getSnapshot().state === "session_changed")) out.sessionChanged = true;
+    const liveUnsaved = live.filter((saver) => saver.getSnapshot().unsaved).length;
+    if (!store) return { ...out, remaining: liveUnsaved };
 
     try {
-      const records = (await store.listForStudent(studentId)).filter((r) => r.courseId === courseId && !this.live.has(r.templateId));
-      if (records.length > 0) {
-        const entries = await this.deps.fetchEntries(courseId);
+      const records = (await store.listForStudent(studentId)).filter((r) => r.courseId === courseId && !this.savers.has(r.templateId));
+      if (records.length > 0 && !out.sessionChanged) {
+        const fetched = await this.deps.fetchEntries(courseId, studentId, signal);
+        if (fetched.kind === "session_changed") out.sessionChanged = true;
+        const entries = fetched.kind === "ok" ? fetched.entries : null;
         for (const record of entries ? records : []) {
-          const found = entries?.find((e) => e.template.id === record.templateId);
-          // 템플릿이 내려갔거나(게시 취소·보관) 이미 제출된 엔트리는 더 쓸 수 없다: 보관분을 버린다.
-          if (!found || found.entry.status === "submitted" || found.entry.status === "graded") {
+          const found: MyEntry | undefined = entries?.find((e) => e.template.id === record.templateId);
+          // 템플릿이 내려갔으면(게시 취소·보관) 보관을 유지하고 다시 열리기를 기다린다(사용자 결정 O). 이미 제출·채점된 엔트리만 버린다.
+          if (!found) continue;
+          if (found.entry.status === "submitted" || found.entry.status === "graded") {
+            out.discarded += countChanges(record.changes);
             await store.remove(studentId, record.templateId);
             continue;
           }
-          const saver = new Autosaver({
-            studentId,
-            courseId,
-            templateId: record.templateId,
-            confirmed: confirmedOf(found.entry),
-            pending: record.changes,
-            transport: this.deps.transportFor(courseId),
-            store,
-            now: this.deps.now,
-          });
-          await saver.flush();
-          await saver.settled();
-          saver.dispose();
+          const held = this.acquire(
+            record.templateId,
+            () =>
+              new Autosaver({
+                studentId,
+                courseId,
+                templateId: record.templateId,
+                confirmed: confirmedOf(found.entry),
+                pending: record.changes,
+                transport: this.deps.transportFor(courseId, studentId),
+                store,
+                now: this.deps.now,
+              }),
+          );
+          await held.saver.retry(signal);
+          await held.saver.settled();
+          if (held.saver.getSnapshot().state === "session_changed") out.sessionChanged = true;
+          held.release();
         }
       }
-      return { remaining: (await store.listForStudent(studentId)).length };
+      return { ...out, remaining: (await store.listForStudent(studentId)).length };
     } catch {
-      return { remaining: 0 }; // 보관소를 읽지 못하면 남은 것을 알 수 없다
+      return { ...out, unknown: true }; // 보관소를 읽지 못하면 남은 것을 알 수 없다
     }
   }
 }

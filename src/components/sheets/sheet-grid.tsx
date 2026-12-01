@@ -14,6 +14,8 @@ export const cellId = (rowId: string, key: string) => `${rowId}|${key}`;
 
 const DEFAULT_WIDTH = 160;
 const INDEX_WIDTH = 96;
+// 가변 행은 번호 옆에 44px 삭제 버튼이 들어가므로 번호 열을 넓힌다(좌우 여백 포함 44+번호+여백이 열 너비를 넘지 않게).
+const INDEX_WIDTH_GROWABLE = 112;
 
 type Props = {
   scrollRef: RefObject<HTMLDivElement | null>;
@@ -37,7 +39,7 @@ type Meta = Pick<Props, "mode" | "disabled" | "missing" | "onCellChange" | "onOp
 
 const IndexCell = memo(function IndexCell({ rowId, number, growable, disabled, onRemoveRow }: { rowId: string; number: number; growable: boolean; disabled: boolean; onRemoveRow: (rowId: string) => void }) {
   return (
-    <div className="flex h-row items-center justify-between gap-1 px-3 text-cell text-fg-muted">
+    <div className="flex h-row items-center justify-between gap-1 pl-3 pr-1 text-cell text-fg-muted">
       <span>{number}</span>
       {growable && (
         <button
@@ -102,7 +104,7 @@ export function SheetGrid({ scrollRef, mode, columns, rows, growable, atRowLimit
   // TanStack Table의 훅은 React Compiler가 메모이제이션을 건너뛴다는 경고를 낸다. 이 컴포넌트는 메모이제이션에 기대지 않고(셀은 memo된 CellEditor가 막는다) 그대로 둔다.
   // eslint-disable-next-line react-hooks/incompatible-library
   const table = useReactTable({ data: rows, columns: defs, getCoreRowModel: getCoreRowModel(), getRowId: (row) => row.id, meta });
-  const widths = [INDEX_WIDTH, ...columns.map((c) => c.width ?? DEFAULT_WIDTH)];
+  const widths = [growable ? INDEX_WIDTH_GROWABLE : INDEX_WIDTH, ...columns.map((c) => c.width ?? DEFAULT_WIDTH)];
 
   return (
     <div className="flex flex-col gap-3">

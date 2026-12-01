@@ -1,7 +1,7 @@
 import { IDBFactory } from "fake-indexeddb";
 import { describe, expect, it } from "vitest";
 import { setCell, emptyChanges } from "@/modules/sheets/client/changes";
-import { PENDING_TTL_MS, createIndexedDbStore, createMemoryStore, pendingKey, type PendingStore } from "@/modules/sheets/client/offline-store";
+import { PENDING_TTL_MS, createIndexedDbStore, createMemoryStore, pendingKey, withTimeout, type PendingStore } from "@/modules/sheets/client/offline-store";
 
 const changes = (value: string) => setCell(emptyChanges(), "r1", "a", value);
 const record = (studentId: string, templateId: string, value: string, updatedAt = 1000) => ({ studentId, courseId: "c1", templateId, changes: changes(value), updatedAt });
@@ -79,5 +79,24 @@ describe("IndexedDB 보관소", () => {
     await expect(store.get("s1", "t1")).rejects.toThrow();
     fail = false;
     expect(await store.get("s1", "t1")).toBeNull();
+  });
+});
+
+describe("시간 제한(withTimeout)", () => {
+  it("응답하지 않는 저장소는 제한 시간 뒤 거부되어 호출자가 멈추지 않는다", async () => {
+    const hung: PendingStore = { get: () => new Promise(() => {}), put: () => new Promise(() => {}), remove: () => new Promise(() => {}), listForStudent: () => new Promise(() => {}), purgeOlderThan: () => new Promise(() => {}) };
+    const store = withTimeout(hung, 20);
+    await expect(store.get("s", "t")).rejects.toThrow("timeout");
+    await expect(store.put({ studentId: "s", courseId: "c", templateId: "t", changes: emptyChanges(), updatedAt: 1 })).rejects.toThrow("timeout");
+    await expect(store.listForStudent("s")).rejects.toThrow("timeout");
+  });
+
+  it("제때 응답하면 그대로 전달한다(오류도)", async () => {
+    const inner = createMemoryStore();
+    const store = withTimeout(inner, 1000);
+    await store.put({ studentId: "s", courseId: "c", templateId: "t", changes: changes("값"), updatedAt: 1 });
+    expect((await store.get("s", "t"))!.changes.cells.r1.a).toBe("값");
+    inner.remove = async () => Promise.reject(new Error("원래 오류"));
+    await expect(store.remove("s", "t")).rejects.toThrow("원래 오류");
   });
 });

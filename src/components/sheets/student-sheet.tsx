@@ -6,10 +6,11 @@ import { setSidebarOverride } from "@/lib/sidebar-state";
 import { useHydrated } from "@/lib/use-hydrated";
 import type { MissingRequired } from "@/modules/sheets/cells";
 import { Autosaver, type SaveSnapshot } from "@/modules/sheets/client/autosave";
-import { addRow, removeRow, setCell, type RowData } from "@/modules/sheets/client/changes";
+import { addRow, removeRow, setCell, type PendingChanges, type RowData } from "@/modules/sheets/client/changes";
 import { confirmedOf, createHttpTransport, fetchMyEntries, submitEntry } from "@/modules/sheets/client/http";
 import { browserPendingStore } from "@/modules/sheets/client/offline-store";
 import { getPendingSync } from "@/modules/sheets/client/sync-singleton";
+import { dropInvalidChanges } from "@/modules/sheets/client/validate";
 import type { EntryView } from "@/modules/sheets/entries";
 import type { StudentTemplate } from "@/modules/sheets/templates";
 import { LIMITS } from "@/modules/sheets/types";
@@ -50,46 +51,77 @@ export function StudentSheet({ courseId, studentId, template: initialTemplate, e
   const [submitMessage, setSubmitMessage] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [openLong, setOpenLong] = useState<{ rowId: string; key: string } | null>(null);
+  const [ready, setReady] = useState(false); // 마운트 때 서버의 최신 엔트리를 읽는 동안 입력을 막는다
   const scrollRef = useRef<HTMLDivElement>(null);
 
   const templateId = initialTemplate.id;
   const initial = useMemo(() => confirmedOf(entry), [entry]);
   const fallback = useMemo<SaveSnapshot>(
-    () => ({ state: "saved", message: null, entry: { id: initial.id, version: initial.version, status: initial.status }, rows: initial.rows, unsaved: false, readOnly: false }),
+    () => ({ state: "saved", message: null, entry: { id: initial.id, version: initial.version, status: initial.status }, rows: initial.rows, unsaved: false, readOnly: false, notice: null, dropped: [] }),
     [initial],
   );
   const snapshot = useSyncExternalStore(saver?.subscribe ?? noopSubscribe, saver?.getSnapshot ?? (() => fallback), () => fallback);
 
-  // 템플릿이 바뀌었다(409 template_stale): 목록을 다시 읽어 이 템플릿의 최신 정의로 바꾼다.
-  const refreshTemplate = useCallback(async () => {
-    const found = (await fetchMyEntries(courseId))?.find((e) => e.template.id === templateId);
-    if (!found) throw new Error("template gone");
+  // 목록을 다시 읽어 이 템플릿의 최신 정의로 바꾼다(409 template_stale·셀 오류 뒤). 읽지 못하면 null.
+  const reloadTemplate = useCallback(async () => {
+    const fetched = await fetchMyEntries(courseId, studentId);
+    if (fetched.kind !== "ok") return null;
+    const found = fetched.entries.find((e) => e.template.id === templateId);
+    if (!found) return null;
     setTemplate(found.template);
-  }, [courseId, templateId]);
+    return found.template;
+  }, [courseId, studentId, templateId]);
 
-  // 저장기: 이 기기에 보관된 변경이 있으면 서버 내용 위에 올려 다시 보낸다(새로고침·재방문·다른 기기).
+  // 저장기: 키(템플릿)마다 하나를 나눠 쓴다. 이 기기에 보관된 변경이 있으면 서버 내용 위에 올려 다시 보낸다(새로고침·재방문·다른 기기).
+  // 마운트 때 서버의 최신 엔트리를 한 번 읽는다: 뒤로 가기가 옛 화면 데이터를 다시 쓸 수 있어, 서버 버전이 더 높으면 그 내용으로 바꾼다. 읽는 동안 입력은 막는다.
   useEffect(() => {
     let alive = true;
-    let current: Autosaver | null = null;
-    let unregister = () => {};
+    let release = () => {};
     void (async () => {
       const store = browserPendingStore();
       const record = (await store?.get(studentId, templateId).catch(() => null)) ?? null;
       if (!alive) return;
-      current = new Autosaver({ studentId, courseId, templateId, confirmed: initial, pending: record?.changes, transport: createHttpTransport(courseId), store, refreshTemplate });
-      unregister = getPendingSync().registerLive(templateId, current);
+      const held = getPendingSync().acquire(
+        templateId,
+        () =>
+          new Autosaver({
+            studentId,
+            courseId,
+            templateId,
+            confirmed: initial,
+            pending: record?.changes,
+            transport: createHttpTransport(courseId, studentId),
+            store,
+            refreshTemplate: async () => {
+              if (!(await reloadTemplate())) throw new Error("template gone");
+            },
+            revalidate: async (changes: PendingChanges) => {
+              const fresh = await reloadTemplate();
+              return fresh ? dropInvalidChanges(fresh, changes) : null;
+            },
+          }),
+      );
+      release = held.release;
+      const current = held.saver;
       setSaver(current);
+
+      const fetched = await fetchMyEntries(courseId, studentId);
+      if (!alive) return;
+      if (fetched.kind === "session_changed") current.stopForSessionChange();
+      else if (fetched.kind === "ok") {
+        const found = fetched.entries.find((e) => e.template.id === templateId);
+        const mine = current.getSnapshot().entry;
+        if (found && (found.entry.version > mine.version || found.entry.status !== mine.status)) current.setConfirmed(confirmedOf(found.entry));
+        if (found) setTemplate(found.template);
+      }
+      setReady(true);
       if (current.getSnapshot().unsaved) void current.flush();
     })();
     return () => {
       alive = false;
-      unregister();
-      if (current) {
-        void current.flush(); // 화면을 떠나도 보내던 것은 끝까지 보낸다(보관분은 기기에 남아 있다)
-        current.dispose();
-      }
+      release(); // 빌린 저장기를 돌려준다(보내던 것은 끝까지 보내고, 쓰는 곳이 없으면 정리한다)
     };
-  }, [courseId, studentId, templateId, initial, refreshTemplate]);
+  }, [courseId, studentId, templateId, initial, reloadTemplate]);
 
   // 그리드 진입 시 사이드바를 접는다(저장하지 않는 임시 값이라 사용자의 선택은 그대로다).
   useEffect(() => {
@@ -121,7 +153,7 @@ export function StudentSheet({ courseId, studentId, template: initialTemplate, e
 
   const rows = useMemo(() => displayRows(template, snapshot.rows), [template, snapshot.rows]);
   const growable = template.rowMode === "growable";
-  const disabled = !hydrated || !saver || snapshot.readOnly;
+  const disabled = !hydrated || !saver || !ready || snapshot.readOnly;
 
   const onCellChange = useCallback(
     (rowId: string, key: string, value: unknown) => {
@@ -164,7 +196,15 @@ export function StudentSheet({ courseId, studentId, template: initialTemplate, e
       const now = saver.getSnapshot();
       if (now.unsaved) return setSubmitMessage("저장하지 못한 내용이 있어 아직 제출하지 않았습니다. 저장 상태를 확인한 뒤 다시 눌러 주세요.");
       if (now.entry.id === null) return setSubmitMessage("아직 입력한 내용이 없어 제출할 수 없습니다.");
-      const result = await submitEntry(courseId, now.entry.id);
+      const result = await submitEntry(courseId, studentId, now.entry.id, now.entry.version);
+      if (result.kind === "session_changed") {
+        saver.stopForSessionChange();
+        return;
+      }
+      if (result.kind === "conflict") {
+        saver.setConfirmed(result.current);
+        return setSubmitMessage("다른 곳에서 내용이 바뀌어 제출하지 않았습니다. 바뀐 내용을 확인한 뒤 다시 눌러 주세요.");
+      }
       if (result.kind === "ok") {
         saver.setConfirmed(result.entry);
         return setSubmitMessage("제출했습니다.");
@@ -187,6 +227,8 @@ export function StudentSheet({ courseId, studentId, template: initialTemplate, e
   const dialogColumn = openLong ? template.columns.find((c) => c.key === openLong.key) : undefined;
   const dialogLabel = dialogRow && dialogColumn ? `${rows.indexOf(dialogRow) + 1}번째 행 ${dialogColumn.label}` : "";
   const submittable = template.mode === "assessment";
+  // 템플릿이 바뀌어 버린 값이 있던 칸도 잠깐 강조한다(남아 있는 칸만 보인다).
+  const flagged = useMemo(() => new Set([...missing, ...snapshot.dropped.map((d) => cellId(d.rowId, d.key))]), [missing, snapshot.dropped]);
 
   return (
     <div onFocusCapture={onFocusCapture} className="flex flex-col gap-4">
@@ -211,6 +253,23 @@ export function StudentSheet({ courseId, studentId, template: initialTemplate, e
           {lockedText(snapshot)}
         </p>
       )}
+      {snapshot.notice && (
+        <p role="status" data-testid="discard-notice" className="rounded border border-warning p-3 text-warning">
+          {snapshot.notice}
+        </p>
+      )}
+      {snapshot.dropped.length > 0 && (
+        <div role="status" data-testid="dropped-values" className="rounded border border-warning p-3 text-warning">
+          <p className="font-semibold">템플릿이 바뀌어 저장하지 못한 값:</p>
+          <ul className="mt-1 list-disc pl-5">
+            {snapshot.dropped.map((d) => (
+              <li key={`${d.rowId}|${d.key}`}>
+                {d.label}: {d.text} <span className="text-head font-normal">({d.reason})</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
       {submitMessage && (
         <p role="alert" data-testid="submit-message" className={`rounded border p-3 ${missing.size > 0 || !snapshot.readOnly ? "border-danger text-danger" : "border-line text-fg"}`}>
           {submitMessage}
@@ -227,7 +286,7 @@ export function StudentSheet({ courseId, studentId, template: initialTemplate, e
         atRowLimit={rows.length >= LIMITS.growableRows}
         rowLimit={LIMITS.growableRows}
         disabled={disabled}
-        missing={missing}
+        missing={flagged}
         onCellChange={onCellChange}
         onOpenLong={onOpenLong}
         onLeave={onLeave}

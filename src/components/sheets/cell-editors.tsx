@@ -43,18 +43,22 @@ function TextEditor({ value, disabled, invalid, label, onChange, onLeave }: Edit
   );
 }
 
-/** 숫자·날짜처럼 입력 도중의 문자열이 값이 아닐 수 있는 입력기: 초안을 따로 두고 값이 되는 것만 올린다. */
+/** 숫자·날짜처럼 입력 도중의 문자열이 값이 아닐 수 있는 입력기: 초안을 따로 두고 값이 되는 것만 올린다. 값이 될 수 없는 채로 칸을 떠나면 되돌리고 그 이유를 남긴다. */
 function useDraft(value: unknown, show: (v: unknown) => string) {
   const [draft, setDraft] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [reverted, setReverted] = useState<string | null>(null);
   return {
     text: draft ?? show(value),
     error,
+    reverted,
     set: (text: string, problem: string | null) => {
       setDraft(text);
       setError(problem);
+      setReverted(null);
     },
     reset: () => {
+      if (error) setReverted(`${error} 이전 값으로 되돌렸습니다.`);
       setDraft(null);
       setError(null);
     },
@@ -94,7 +98,7 @@ function NumberEditor({ column, value, disabled, invalid, label, onChange, onLea
         }}
         className={`${FIELD} ${invalid || draft.error ? INVALID : ""}`}
       />
-      {draft.error && <span role="alert" className="block px-3 pb-1 text-head font-normal text-danger">{draft.error}</span>}
+      {(draft.error ?? draft.reverted) && <span role="alert" className="block px-3 pb-1 text-head font-normal text-danger">{draft.error ?? draft.reverted}</span>}
     </>
   );
 }
@@ -129,7 +133,7 @@ function DateEditor({ column, value, disabled, invalid, label, onChange, onLeave
         }}
         className={`${FIELD} ${invalid || draft.error ? INVALID : ""}`}
       />
-      {draft.error && <span role="alert" className="block px-3 pb-1 text-head font-normal text-danger">{draft.error}</span>}
+      {(draft.error ?? draft.reverted) && <span role="alert" className="block px-3 pb-1 text-head font-normal text-danger">{draft.error ?? draft.reverted}</span>}
     </>
   );
 }

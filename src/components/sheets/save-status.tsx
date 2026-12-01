@@ -14,11 +14,12 @@ const LABEL: Record<SaveState, string> = {
   closed: "지금은 작성할 수 없는 시간입니다",
   locked: "읽기 전용",
   rejected: "저장하지 못했습니다",
+  session_changed: "다른 학생으로 로그인됨",
 };
 
 export function SaveStatus({ snapshot, onRetry }: { snapshot: SaveSnapshot; onRetry: () => void }) {
   const { state, message } = snapshot;
-  const bad = state === "conflict" || state === "rejected" || state === "closed";
+  const bad = state === "conflict" || state === "rejected" || state === "closed" || state === "session_changed";
   const tone = bad ? "text-danger" : state === "offline" ? "text-warning" : "text-fg-muted";
   const Icon = state === "saved" ? CheckCircle2 : state === "saving" || state === "dirty" ? Loader2 : state === "offline" ? CloudOff : state === "locked" ? Lock : AlertTriangle;
   const canRetry = state === "conflict" || state === "rejected" || state === "closed" || state === "offline";
