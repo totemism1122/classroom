@@ -256,6 +256,8 @@ export function StudentSheet({ courseId, studentId, template: initialTemplate, e
   const imageColumn = openImage ? template.columns.find((c) => c.key === openImage.key) : undefined;
   const submittable = template.mode === "assessment";
   // 템플릿이 바뀌어 버린 값이 있던 칸도 잠깐 강조한다(남아 있는 칸만 보인다).
+  const droppedPhotos = useMemo(() => snapshot.dropped.filter((d) => d.kind === "photo"), [snapshot.dropped]);
+  const droppedValues = useMemo(() => snapshot.dropped.filter((d) => d.kind !== "photo"), [snapshot.dropped]);
   const flagged = useMemo(() => new Set([...missing, ...snapshot.dropped.map((d) => cellId(d.rowId, d.key))]), [missing, snapshot.dropped]);
 
   return (
@@ -286,11 +288,23 @@ export function StudentSheet({ courseId, studentId, template: initialTemplate, e
           {snapshot.notice}
         </p>
       )}
-      {snapshot.dropped.length > 0 && (
+      {droppedPhotos.length > 0 && (
+        <div role="status" data-testid="dropped-photos" className="rounded border border-warning p-3 text-warning">
+          <p className="font-semibold">저장하지 못한 사진:</p>
+          <ul className="mt-1 list-disc pl-5">
+            {droppedPhotos.map((d) => (
+              <li key={`${d.rowId}|${d.key}`}>
+                {rows.findIndex((r) => r.id === d.rowId) + 1}번째 행 {template.columns.find((c) => c.key === d.key)?.label ?? d.key}: {d.reason}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+      {droppedValues.length > 0 && (
         <div role="status" data-testid="dropped-values" className="rounded border border-warning p-3 text-warning">
           <p className="font-semibold">템플릿이 바뀌어 저장하지 못한 값:</p>
           <ul className="mt-1 list-disc pl-5">
-            {snapshot.dropped.map((d) => (
+            {droppedValues.map((d) => (
               <li key={`${d.rowId}|${d.key}`}>
                 {d.label}: {d.text} <span className="text-head font-normal">({d.reason})</span>
               </li>
@@ -329,13 +343,17 @@ export function StudentSheet({ courseId, studentId, template: initialTemplate, e
           courseId={courseId}
           studentId={studentId}
           entryId={snapshot.entry.id}
+          templateId={templateId}
           column={openImage.key}
           rowId={openImage.rowId}
           maxCount={imageColumn.maxCount ?? LIMITS.imageDefaultMaxCount}
           ids={photoIds(openImage.rowId, openImage.key)}
           editable={!disabled}
           lockedNote={snapshot.readOnly ? lockedText(snapshot) : null}
-          ensureEntry={() => saver.ensureEntry()}
+          prepare={() => saver.entryIdAfterFlush()}
+          onEntryCreated={(created) => {
+            if (saver.getSnapshot().entry.id === null) saver.setConfirmed(confirmedOf(created)); // 그사이 자동 저장이 먼저 만들었으면 그 기준을 둔다
+          }}
           onAdd={(id) => onAddPhoto(openImage.rowId, openImage.key, id)}
           onRemove={(id) => onRemovePhoto(openImage.rowId, openImage.key, id)}
           onClose={() => setOpenImage(null)}

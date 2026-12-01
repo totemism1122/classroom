@@ -15,8 +15,6 @@ export type PendingChanges = {
 export type ChangeBody = {
   cells: { rowId: string; key: string; value: unknown }[];
   rows?: { add?: { id: string }[]; remove?: string[] };
-  /** 첫 저장에만: 내용이 없어도 빈 엔트리를 만든다(사진을 올리기 위한 엔트리, ADR 0022 이슈 109) */
-  ensure?: boolean;
 };
 
 export const emptyChanges = (): PendingChanges => ({ cells: {}, addRows: [], removeRows: [] });
@@ -98,4 +96,26 @@ export function applyChanges(rows: RowData[], p: PendingChanges): RowData[] {
   }
   for (const id of p.removeRows) map.delete(id);
   return [...map.values()];
+}
+
+export type DroppedPhoto = { rowId: string; key: string; count: number };
+
+/**
+ * 대기 변경의 image 셀 값에서 서버가 거부한 첨부 id만 뺀다(남은 id는 그대로, 비면 셀을 지운다). 글자 같은 다른 변경은 건드리지 않는다.
+ * 뺀 셀 목록을 함께 돌려준다(없으면 이 id들은 대기 변경에 없는 것이다).
+ */
+export function removeAttachmentIds(p: PendingChanges, ids: string[]): { changes: PendingChanges; affected: DroppedPhoto[] } {
+  const bad = new Set(ids);
+  const next = copy(p);
+  const affected: DroppedPhoto[] = [];
+  for (const [rowId, row] of Object.entries(next.cells)) {
+    for (const [key, value] of Object.entries(row)) {
+      if (!Array.isArray(value)) continue;
+      const rest = value.filter((v) => !(typeof v === "string" && bad.has(v)));
+      if (rest.length === value.length) continue;
+      row[key] = rest.length > 0 ? rest : null;
+      affected.push({ rowId, key, count: value.length - rest.length });
+    }
+  }
+  return { changes: next, affected };
 }

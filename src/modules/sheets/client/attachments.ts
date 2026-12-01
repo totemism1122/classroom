@@ -11,6 +11,9 @@ const EXTENSION_OF_TYPE: Record<string, string> = { "image/png": "png", "image/j
 const HEIC_HINT = "HEIC 사진은 올릴 수 없습니다. JPEG로 바꿔 올려 주세요.";
 
 export const attachmentUrl = (courseId: string, entryId: string, attachmentId: string) => `/api/courses/${courseId}/entries/${entryId}/attachments/${attachmentId}`;
+/** 업로드 경로: 엔트리가 있으면 엔트리 아래, 아직 없으면 템플릿 아래(서버가 형식 검사 뒤에 엔트리를 만든다). */
+export const uploadPath = (courseId: string, target: { entryId: string } | { templateId: string }) =>
+  "entryId" in target ? `/api/courses/${courseId}/entries/${target.entryId}/attachments` : `/api/courses/${courseId}/templates/${target.templateId}/entry/attachments`;
 
 export type PreparedPhoto = { ok: true; name: string } | { ok: false; message: string };
 
@@ -29,12 +32,12 @@ export function preparePhoto(file: { name: string; type: string; size: number })
   return { ok: true, name: extension ? `${base}.${extension}` : file.name };
 }
 
-export type UploadResult = { kind: "ok"; attachment: AttachmentView } | { kind: "error"; message: string; code: string | null; status: number };
+export type UploadResult = { kind: "ok"; attachment: AttachmentView; /** 엔트리를 새로 만든 업로드(템플릿 경로)에만 */ entry?: EntryView } | { kind: "error"; message: string; code: string | null; status: number };
 
 type UploadInput = {
-  courseId: string;
+  /** uploadPath의 결과 */
+  path: string;
   studentId: string;
-  entryId: string;
   column: string;
   row: string;
   name: string;
@@ -48,6 +51,7 @@ function failure(status: number, code: string | null, message: string | null): E
   const text = (() => {
     if (status === 0) return "인터넷 연결이 끊겨 올리지 못했습니다. 연결 후 다시 올려 주세요.";
     if (status === 401) return "로그인이 끝났습니다. 다시 로그인한 뒤 올려 주세요.";
+    if (status === 429) return message ?? "잠시 뒤에 다시 올려 주세요.";
     if (status === 413) return "사진이 5MB보다 큽니다. 더 작은 사진을 골라 주세요.";
     if (status === 423) return "지금은 작성할 수 있는 시간이 아닙니다.";
     if (status >= 500) return "서버에 문제가 있어 올리지 못했습니다. 잠시 뒤 다시 올려 주세요.";
@@ -56,7 +60,7 @@ function failure(status: number, code: string | null, message: string | null): E
   return { kind: "error", message: text, code, status };
 }
 
-type UploadBody = { attachment?: AttachmentView; error?: { code?: string; message?: string } };
+type UploadBody = { attachment?: AttachmentView; entry?: EntryView; error?: { code?: string; message?: string } };
 function parseBody(text: string): UploadBody | null {
   try {
     return JSON.parse(text) as UploadBody;
@@ -66,11 +70,11 @@ function parseBody(text: string): UploadBody | null {
 }
 
 /** 사진 한 장 올리기. fetch는 업로드 진행률을 주지 못해 XMLHttpRequest를 쓴다. */
-export function uploadAttachment({ courseId, studentId, entryId, column, row, name, file, onProgress, signal }: UploadInput): Promise<UploadResult> {
+export function uploadAttachment({ path, studentId, column, row, name, file, onProgress, signal }: UploadInput): Promise<UploadResult> {
   return new Promise((resolve) => {
     const xhr = new XMLHttpRequest();
     const query = new URLSearchParams({ column, row, name });
-    xhr.open("POST", `/api/courses/${courseId}/entries/${entryId}/attachments?${query.toString()}`);
+    xhr.open("POST", `${path}?${query.toString()}`);
     xhr.setRequestHeader("X-Student-Id", studentId);
     xhr.setRequestHeader("Content-Type", "application/octet-stream");
     xhr.upload.onprogress = (event) => {
@@ -80,7 +84,7 @@ export function uploadAttachment({ courseId, studentId, entryId, column, row, na
     xhr.onabort = () => resolve(failure(0, "aborted", null));
     xhr.onload = () => {
       const body = parseBody(xhr.responseText);
-      if (xhr.status === 201 && body?.attachment) return resolve({ kind: "ok", attachment: body.attachment });
+      if (xhr.status === 201 && body?.attachment) return resolve({ kind: "ok", attachment: body.attachment, entry: body.entry });
       resolve(failure(xhr.status, body?.error?.code ?? null, body?.error?.message ?? null));
     };
     signal?.addEventListener("abort", () => xhr.abort(), { once: true });

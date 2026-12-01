@@ -1,21 +1,21 @@
 "use client";
 
 import { Camera, ImagePlus, Trash2 } from "lucide-react";
-import { useRef, useState } from "react";
-import { attachmentUrl, deleteAttachment, OFFLINE_MESSAGE, preparePhoto, uploadAttachment } from "@/modules/sheets/client/attachments";
+import { useEffect, useRef, useState } from "react";
+import { attachmentUrl, deleteAttachment, OFFLINE_MESSAGE, preparePhoto, uploadAttachment, uploadPath } from "@/modules/sheets/client/attachments";
+import type { EntryView } from "@/modules/sheets/entries";
 
 // 사진 칸 창(ADR 0022 이슈 109): 올린 사진 미리보기·삭제, 촬영·고르기, 진행률·실패 이유.
 // 올리기는 온라인일 때만이다(사진 바이트는 기기에 보관하지 않는다). 올린 사진은 일반 셀 변경(첨부 id)으로 보내 자동 저장이 맡고, 지우기도 셀 변경이다.
 // 제출·채점되었거나 읽기 전용이면 보기만 한다.
 
-type Ensure = () => Promise<{ ok: true; id: string } | { ok: false; message: string }>;
-
 type Props = {
   title: string;
   courseId: string;
   studentId: string;
-  /** 서버에 있는 엔트리(없으면 올리기 직전에 ensureEntry가 만든다) */
+  /** 서버에 있는 엔트리(미리보기 주소용, 없으면 null) */
   entryId: string | null;
+  templateId: string;
   column: string;
   rowId: string;
   maxCount: number;
@@ -24,7 +24,10 @@ type Props = {
   editable: boolean;
   /** 보기만 하는 이유(editable이 아닐 때 보인다) */
   lockedNote: string | null;
-  ensureEntry: Ensure;
+  /** 올리기 직전: 대기 중인 변경을 먼저 저장하고 서버에 있는 엔트리 id(없으면 null)를 돌려준다 */
+  prepare: () => Promise<string | null>;
+  /** 엔트리가 없던 학생의 첫 사진이 엔트리를 만들었다(저장기의 기준을 바꾼다) */
+  onEntryCreated: (entry: EntryView) => void;
   /** 올린 사진 id를 셀 값에 더한다. 저장할 수 없는 상태면 false */
   onAdd: (id: string) => boolean;
   onRemove: (id: string) => void;
@@ -55,7 +58,33 @@ function Thumb({ src, label, onRemove, removable }: { src: string; label: string
   );
 }
 
-export function ImageDialog({ title, courseId, studentId, entryId, column, rowId, maxCount, ids, editable, lockedNote, ensureEntry, onAdd, onRemove, onClose }: Props) {
+const FOCUSABLE = 'button:not([disabled]), a[href], input:not([disabled]):not([tabindex="-1"]), [tabindex]:not([tabindex="-1"])';
+
+export function ImageDialog({ title, courseId, studentId, entryId, templateId, column, rowId, maxCount, ids, editable, lockedNote, prepare, onEntryCreated, onAdd, onRemove, onClose }: Props) {
+  const sectionRef = useRef<HTMLElement>(null);
+  // 열릴 때 창으로 초점을 옮기고 닫히면 연 버튼으로 돌려준다(긴 글 창과 같은 수준 이상: 초점은 창 안에 갇힌다).
+  useEffect(() => {
+    const opener = document.activeElement;
+    sectionRef.current?.focus();
+    return () => {
+      if (opener instanceof HTMLElement && opener.isConnected) opener.focus();
+    };
+  }, []);
+  const onKeyDown = (event: React.KeyboardEvent) => {
+    if (event.key === "Escape") return onClose();
+    if (event.key !== "Tab" || !sectionRef.current) return;
+    const items = Array.from(sectionRef.current.querySelectorAll<HTMLElement>(FOCUSABLE));
+    if (items.length === 0) return;
+    const [first, last] = [items[0], items[items.length - 1]];
+    const active = document.activeElement;
+    if (event.shiftKey && (active === first || active === sectionRef.current)) {
+      event.preventDefault();
+      last.focus();
+    } else if (!event.shiftKey && active === last) {
+      event.preventDefault();
+      first.focus();
+    }
+  };
   const cameraRef = useRef<HTMLInputElement>(null);
   const pickRef = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState<{ name: string; fraction: number } | null>(null);
@@ -75,12 +104,10 @@ export function ImageDialog({ title, courseId, studentId, entryId, column, rowId
       }
       setBusy({ name: prepared.name, fraction: 0 });
       try {
-        const ensured = await ensureEntry();
-        if (!ensured.ok) return setError(ensured.message);
+        const existing = await prepare();
         const result = await uploadAttachment({
-          courseId,
+          path: uploadPath(courseId, existing ? { entryId: existing } : { templateId }),
           studentId,
-          entryId: ensured.id,
           column,
           row: rowId,
           name: prepared.name,
@@ -88,8 +115,10 @@ export function ImageDialog({ title, courseId, studentId, entryId, column, rowId
           onProgress: (fraction) => setBusy({ name: prepared.name, fraction }),
         });
         if (result.kind === "error") return setError(result.message);
+        if (result.entry) onEntryCreated(result.entry);
         if (!onAdd(result.attachment.id)) {
-          await deleteAttachment(courseId, studentId, ensured.id, result.attachment.id); // 셀에 붙이지 못한 업로드를 바로 치운다(안 되면 worker가 24시간 뒤 정리)
+          const owner = existing ?? result.entry?.id;
+          if (owner) await deleteAttachment(courseId, studentId, owner, result.attachment.id); // 셀에 붙이지 못한 업로드를 바로 치운다(안 되면 worker가 24시간 뒤 정리)
           return setError("지금은 저장할 수 없는 상태라 사진을 올리지 못했습니다.");
         }
         room--;
@@ -107,9 +136,9 @@ export function ImageDialog({ title, courseId, studentId, entryId, column, rowId
 
   const canAdd = editable && !full && busy === null;
   return (
-    <div className="fixed inset-0 z-50" onKeyDown={(e) => e.key === "Escape" && onClose()}>
+    <div className="fixed inset-0 z-50" onKeyDown={onKeyDown}>
       <button type="button" tabIndex={-1} aria-label="사진 창 닫기" className="absolute inset-0 bg-fg/40" onClick={onClose} />
-      <section role="dialog" aria-modal="true" aria-label={title} data-testid="photo-dialog" className="absolute inset-x-0 top-0 mx-auto flex max-h-dvh max-w-reading flex-col gap-3 overflow-auto rounded-b border border-line bg-bg p-4 shadow-lg">
+      <section ref={sectionRef} tabIndex={-1} role="dialog" aria-modal="true" aria-label={title} data-testid="photo-dialog" className="outline-none absolute inset-x-0 top-0 mx-auto flex max-h-dvh max-w-reading flex-col gap-3 overflow-auto rounded-b border border-line bg-bg p-4 shadow-lg">
         <h2 className="font-semibold">{title}</h2>
         <p className="text-head font-normal text-fg-muted">
           사진 {ids.length} / {maxCount}장 · JPEG·PNG·WebP, 한 장에 5MB까지
