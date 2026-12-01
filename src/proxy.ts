@@ -35,7 +35,7 @@ export function proxy(request: NextRequest) {
 // 이 경로의 라우트가 응답에 CSP를 직접 붙인다(파일 응답의 sandbox 정책, JSON·오류의 API_CSP는 withApiCsp·errorResponse). ADR 0019.
 // **라우트가 실제로 있는 경로만 뺀다.** 라우트 없는 경로를 미리 빼면 앱의 404 HTML이 CSP 없이 나간다. 새 파일 경로는
 // 그 라우트를 만드는 이슈가 이 목록과 ADR 0019, tests/unit/csp.test.ts의 목록에 함께 더한다. matcher는 Next가 정적으로 읽어야 하므로 리터럴이어야 한다.
-// 제외 목록: 정적 파일 | 교수 자료 업로드 | 교사 자료 파일 읽기 | 학생 자료 파일 읽기 | 자료 첨부 업로드 | 문항 그림 업로드 | 교사 문항 그림 읽기 | 학생 문항 그림 읽기
+// 제외 목록: 정적 파일 | 교수 자료 업로드 | 교사 자료 파일 읽기 | 학생 자료 파일 읽기 | 자료 첨부 업로드 | 문항 그림 업로드 | 교사 문항 그림 읽기 | 학생 문항 그림 읽기 | 학생 첨부 업로드 | 학생 첨부 읽기·삭제 | 교사 첨부 읽기
 export const config = {
-  matcher: ["/((?!_next/static|_next/image|api/admin/courses/[^/]+/files$|api/admin/files/[^/]+$|api/courses/[^/]+/files/[^/]+$|api/admin/courses/[^/]+/materials/[^/]+/files$|api/admin/courses/[^/]+/problem-images$|api/admin/problems/[^/]+/images/[^/]+$|api/courses/[^/]+/problems/[^/]+/images/[^/]+$).*)"],
+  matcher: ["/((?!_next/static|_next/image|api/admin/courses/[^/]+/files$|api/admin/files/[^/]+$|api/courses/[^/]+/files/[^/]+$|api/admin/courses/[^/]+/materials/[^/]+/files$|api/admin/courses/[^/]+/problem-images$|api/admin/problems/[^/]+/images/[^/]+$|api/courses/[^/]+/problems/[^/]+/images/[^/]+$|api/courses/[^/]+/entries/[^/]+/attachments$|api/courses/[^/]+/entries/[^/]+/attachments/[^/]+$|api/admin/courses/[^/]+/entries/[^/]+/attachments/[^/]+$).*)"],
 };

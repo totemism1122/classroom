@@ -7,7 +7,7 @@ import { db } from "@/lib/db";
 import { HttpError } from "@/lib/errors";
 import { enqueueConvert } from "./convert-queue";
 import { sanitizeFileName } from "./serve";
-import { formatForExtension, sniffUpload, type ByteSource, type UploadKind } from "./sniff";
+import { formatForExtension, sniffUpload, type ByteSource, type UploadFormat, type UploadKind } from "./sniff";
 import { commitTemp, newStorageKey, newTempPath, pathForKey, removePath } from "./storage";
 
 // 교수 자료 업로드(ADR 0018 3절). 본문은 원본 바이트 그대로이고 파일 이름은 쿼리(name)로 받는다.
@@ -74,14 +74,23 @@ async function requestConversion(blobId: string): Promise<void> {
   }
 }
 
-/** 이 업로드 경로가 받는 형식을 좁힌다(예: 문항 그림은 image만). 밖이면 본문을 읽기 전에 415. */
-export type UploadRestriction = { kinds: readonly UploadKind[]; message: string };
+/**
+ * 이 업로드 경로가 받는 형식을 좁힌다(예: 문항 그림은 image만). 밖이면 본문을 읽기 전에 415.
+ * contentMessage: 확장자는 맞는데 내용이 어긋날 때(위장·손상)의 안내를 경로가 정한다(학생 사진의 HEIC 안내).
+ */
+export type UploadRestriction = { kinds: readonly UploadKind[]; message: string; contentMessage?: string };
 
-export async function storeUpload(teacherId: string, req: Request, rawName: string | null, restriction?: UploadRestriction): Promise<UploadedBlob> {
+export type ReceivedUpload = { name: string; format: UploadFormat; size: number; sha256: string; tempPath: string };
+
+/**
+ * 요청 본문을 임시 파일로 받아 크기·sha256을 세고 확장자+매직바이트를 판정한다(ADR 0018 3절). 성공하면 임시 파일을 호출자에게 넘기고 호출자가 지운다.
+ * 실패하면 임시 파일은 이미 지워져 있다.
+ */
+export async function receiveUpload(req: Request, rawName: string | null, restriction?: UploadRestriction): Promise<ReceivedUpload> {
   if (!rawName || rawName.trim() === "") throw new HttpError(400, "파일 이름(name)이 필요합니다.");
   const name = sanitizeFileName(rawName);
   const format = formatForExtension(name);
-  if (!format) throw unsupported("올릴 수 없는 파일 형식입니다. pdf·docx·xlsx·hwp·hwpx·png·jpg·webp만 받습니다.");
+  if (!format) throw unsupported(restriction?.message ?? "올릴 수 없는 파일 형식입니다. pdf·docx·xlsx·hwp·hwpx·png·jpg·webp만 받습니다.");
   if (restriction && !restriction.kinds.includes(format.kind)) throw unsupported(restriction.message);
   if (Number(req.headers.get("content-length")) > format.maxBytes) throw tooLarge();
   if (!req.body) throw new HttpError(400, "빈 파일은 올릴 수 없습니다.");
@@ -95,30 +104,31 @@ export async function storeUpload(teacherId: string, req: Request, rawName: stri
     const sniffed = await withFileSource(tempPath, size, (source) => sniffUpload(name, source));
     if (!sniffed.ok) {
       if (sniffed.reason === "empty") throw new HttpError(400, "빈 파일은 올릴 수 없습니다.");
-      throw unsupported("파일 내용이 확장자와 맞지 않습니다.");
+      throw unsupported(restriction?.contentMessage ?? "파일 내용이 확장자와 맞지 않습니다.");
     }
+    return { name, format: sniffed.format, size, sha256, tempPath };
+  } catch (error) {
+    await removePath(tempPath);
+    throw error;
+  }
+}
 
+export async function storeUpload(teacherId: string, req: Request, rawName: string | null, restriction?: UploadRestriction): Promise<UploadedBlob> {
+  const { name, format, size, sha256, tempPath } = await receiveUpload(req, rawName, restriction);
+  try {
     const storageKey = newStorageKey();
     await commitTemp(tempPath, storageKey);
     let blob;
     try {
       blob = await db.fileBlob.create({
-        data: {
-          storageKey,
-          originalName: name,
-          mime: sniffed.format.mime,
-          size,
-          sha256,
-          status: sniffed.format.status,
-          createdByTeacherId: teacherId,
-        },
+        data: { storageKey, originalName: name, mime: format.mime, size, sha256, status: format.status, createdByTeacherId: teacherId },
       });
     } catch (error) {
       await removePath(pathForKey(storageKey));
       throw error;
     }
     if (blob.status === "queued") await requestConversion(blob.id);
-    return { id: blob.id, name, kind: sniffed.format.kind, mime: blob.mime, size, status: sniffed.format.status };
+    return { id: blob.id, name, kind: format.kind, mime: blob.mime, size, status: format.status };
   } finally {
     await removePath(tempPath); // 확정됐으면 이미 없다
   }

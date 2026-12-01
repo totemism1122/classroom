@@ -3,6 +3,8 @@ import type { SheetEntryStatus } from "@/generated/prisma/enums";
 import { db } from "@/lib/db";
 import { HttpError } from "@/lib/errors";
 import { record } from "@/modules/audit";
+import { removeStored } from "@/modules/files/storage";
+import { assertCellAttachments, deleteDroppedAttachments } from "./attachment-cells";
 import { canonical } from "./canonical";
 import { findMissingRequired, isObservationSheet, studentColumns } from "./cells";
 import { applyEntryChanges, checkEntryChanges, type EntryChanges } from "./entry-changes";
@@ -16,8 +18,8 @@ import type { EntryData, SheetMode, TemplateSchema } from "./types";
 // 쓰기 함수는 트랜잭션 안에서 다시 소유자 조건으로 읽고(행 잠금 뒤) 형식 400 → teacherOnly 403 → 제출 뒤 403 → data 1MiB 초과 413 → 읽기 전용 409 → 버전 409 순으로 검사한다.
 // 학생 응답의 teacher는 어떤 경우에도 `{}`다(결정 L). 셀 메모는 결정 D: assessment는 graded일 때만, portfolio는 항상.
 
-const forbidden = () => new HttpError(403, "접근 권한이 없습니다.");
-const locked = () => new HttpError(403, "제출한 기록은 선생님이 재작성을 허용하기 전에는 고칠 수 없습니다.", "entry_locked");
+export const forbidden = () => new HttpError(403, "접근 권한이 없습니다.");
+export const locked = () => new HttpError(403, "제출한 기록은 선생님이 재작성을 허용하기 전에는 고칠 수 없습니다.", "entry_locked");
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 /** 경로의 엔트리·템플릿 id. 형식이 틀리면 남의 것과 같은 403이다(존재 여부를 알리지 않는다). */
@@ -32,7 +34,7 @@ export const PERIODIC_SNAPSHOT_MS = 10 * 60 * 1000;
 export const PERIODIC_SNAPSHOT_KEEP = 50;
 const DATA_MAX_BYTES = 1024 * 1024;
 
-type Client = Pick<Prisma.TransactionClient, "sheetEntry" | "sheetTemplate" | "cellNote" | "course" | "student" | "sheetEntryVersion" | "auditLog">;
+type Client = Pick<Prisma.TransactionClient, "sheetEntry" | "sheetTemplate" | "cellNote" | "course" | "student" | "sheetEntryVersion" | "auditLog" | "entryAttachment">;
 
 // ---- 응답 모양 ----
 
@@ -84,10 +86,10 @@ const ENTRY_SELECT = {
     },
   },
 } satisfies Prisma.SheetEntrySelect;
-type EntryRow = Prisma.SheetEntryGetPayload<{ select: typeof ENTRY_SELECT }>;
+export type EntryRow = Prisma.SheetEntryGetPayload<{ select: typeof ENTRY_SELECT }>;
 
-const schemaOf = (row: { schemaJson: unknown }) => row.schemaJson as unknown as TemplateSchema;
-const dataOf = (row: { dataJson: unknown }) => row.dataJson as EntryData;
+export const schemaOf = (row: { schemaJson: unknown }) => row.schemaJson as unknown as TemplateSchema;
+export const dataOf = (row: { dataJson: unknown }) => row.dataJson as EntryData;
 const iso = (d: Date | null) => d?.toISOString() ?? null;
 
 /** 학생 템플릿 조건: 게시·미보관·관찰기록 표가 아님(결정 H·K). 어긋나면 미게시와 같은 403. */
@@ -145,7 +147,7 @@ function buildView(row: ViewRow, notes: RawNote[]): EntryView {
   };
 }
 
-async function toView(client: Pick<Client, "cellNote">, studentId: string, row: ViewRow): Promise<EntryView> {
+export async function toView(client: Pick<Client, "cellNote">, studentId: string, row: ViewRow): Promise<EntryView> {
   return buildView(row, wantsNotes(row) ? await readNotes(client, studentId, [row.id]) : []);
 }
 
@@ -204,7 +206,7 @@ export async function loadWritableTemplate(courseId: string, templateId: string,
 }
 
 /** 읽기 전용 학년도의 학생 쓰기는 409(사용자 결정 C). */
-function assertEntryWritable(row: { template: { course: { schoolYear: { readOnly: boolean } } } }): void {
+export function assertEntryWritable(row: { template: { course: { schoolYear: { readOnly: boolean } } } }): void {
   if (row.template.course.schoolYear.readOnly) throw new HttpError(409, "읽기 전용 학년도입니다.", "read_only");
 }
 
@@ -248,10 +250,10 @@ async function maybePeriodicSnapshot(tx: Client, studentId: string, row: EntryRo
 
 // ---- 쓰기 ----
 
-type Scope = { studentId: string; courseId: string };
+export type Scope = { studentId: string; courseId: string };
 
 /** 엔트리 행을 소유자 조건으로 잠근다. 잠그지 못하면(없음·남의 것) 403. */
-async function lockOwnEntry(tx: Prisma.TransactionClient, { studentId, courseId }: Scope, entryId: string): Promise<void> {
+export async function lockOwnEntry(tx: Prisma.TransactionClient, { studentId, courseId }: Scope, entryId: string): Promise<void> {
   const rows = await tx.$queryRaw<{ id: string }[]>`
     SELECT e.id FROM sheet_entries e JOIN sheet_templates t ON t.id = e.template_id
     WHERE e.id = ${entryId}::uuid AND e.student_id = ${studentId}::uuid AND t.course_id = ${courseId}::uuid FOR UPDATE OF e`;
@@ -262,18 +264,33 @@ function assertDataSize(data: unknown): void {
   if (jsonbTextBytes(data) > DATA_MAX_BYTES) throw new HttpError(413, "한 표에 쓸 수 있는 크기를 넘었습니다.", "entry_too_large");
 }
 
+/** 학생 입력(data_json)을 바꾸는 쓰기의 공통 끝: version을 올려 저장하고(version이 그대로일 때만) periodic 스냅숏 규칙을 따른다. 같은 트랜잭션에서 부른다. */
+export async function commitDataChange(tx: Prisma.TransactionClient, scope: Scope, row: EntryRow, next: unknown, at: Date): Promise<EntryView> {
+  const done = await tx.sheetEntry.updateMany({
+    where: { id: row.id, studentId: scope.studentId, version: row.version },
+    data: { dataJson: next as Prisma.InputJsonObject, status: "draft", version: { increment: 1 }, lastSavedAt: at, updatedAt: at },
+  });
+  if (done.count !== 1) throw versionConflict(await toView(tx, scope.studentId, row));
+  const saved = await loadOwnEntry(scope.studentId, scope.courseId, row.id, tx);
+  await maybePeriodicSnapshot(tx, scope.studentId, saved, at);
+  return toView(tx, scope.studentId, saved);
+}
+
 /**
  * 자동 저장(PATCH). 바뀐 셀·행 연산만 받아 반영하고 version을 1 올린다. empty → draft는 첫 변경에서.
  * 내용이 바뀌지 않는 요청(같은 값 재전송)은 쓰지 않고 현재 상태를 돌려준다(version 불변). expected와 현재 version이 다르면 409(현재 상태 포함).
+ * image 셀의 id는 이 엔트리·열·행의 첨부여야 하고(400 invalid_attachment), 셀에서 빠지거나 행과 함께 지워진 첨부는 같은 트랜잭션에서 행을 지우고 파일은 커밋 뒤에 지운다(이슈 109).
  */
 export async function saveEntryChanges(scope: Scope, entryId: string, expected: number, changes: EntryChanges, at: Date = new Date()): Promise<EntryView> {
-  return db.$transaction(async (tx) => {
+  const dropped: string[] = [];
+  const view = await db.$transaction(async (tx) => {
     await lockOwnEntry(tx, scope, entryId);
     const row = await loadOwnEntry(scope.studentId, scope.courseId, entryId, tx);
     const schema = schemaOf(row.template);
 
     const checked = checkEntryChanges(schema, changes); // ④ 400, ⑤ 403
     if (row.status === "submitted" || row.status === "graded") throw locked(); // ⑥
+    await assertCellAttachments(tx, scope.studentId, entryId, schema, checked.cells);
     const before = { rows: dataOf(row).rows ?? [] };
     const next = applyEntryChanges(schema, dataOf(row), checked);
     assertDataSize(next);
@@ -281,15 +298,12 @@ export async function saveEntryChanges(scope: Scope, entryId: string, expected: 
     if (row.version !== expected) throw versionConflict(await toView(tx, scope.studentId, row)); // ⑧
 
     if (canonical(next) === canonical(before)) return toView(tx, scope.studentId, row);
-    const done = await tx.sheetEntry.updateMany({
-      where: { id: row.id, studentId: scope.studentId, version: expected },
-      data: { dataJson: next as unknown as Prisma.InputJsonObject, status: "draft", version: { increment: 1 }, lastSavedAt: at, updatedAt: at },
-    });
-    if (done.count !== 1) throw versionConflict(await toView(tx, scope.studentId, row));
-    const saved = await loadOwnEntry(scope.studentId, scope.courseId, entryId, tx);
-    await maybePeriodicSnapshot(tx, scope.studentId, saved, at);
-    return toView(tx, scope.studentId, saved);
+    const saved = await commitDataChange(tx, scope, row, next, at);
+    dropped.push(...(await deleteDroppedAttachments(tx, scope.studentId, entryId, schema, before, next, checked.rows.remove)));
+    return saved;
   });
+  await removeStored(dropped);
+  return view;
 }
 
 /**
@@ -297,8 +311,9 @@ export async function saveEntryChanges(scope: Scope, entryId: string, expected: 
  * 트랜잭션 첫머리에 템플릿 행을 FOR KEY SHARE로 잠근 뒤에 게시·보관·관찰기록 표·mode를 읽는다(템플릿 수정·삭제의 FOR UPDATE와 직렬화, 잠금 순서 템플릿 → 엔트리, ADR 0022 3절).
  * `mode`는 라우트가 isOpen에 쓴 값이다. 잠근 뒤의 mode가 다르면(엔트리가 없는 템플릿은 mode를 바꿀 수 있다) 시간대를 잘못 검사한 것이므로 409 template_stale로 다시 시도하게 한다.
  * 이미 엔트리가 있으면(같은 학생의 동시 첫 저장 포함) 유일 제약 위반 → 409 version_conflict와 현재 엔트리.
+ * ensure: 적용 결과에 행이 없어도 빈 엔트리(draft, version 1, data {rows: []})를 만든다. 사진을 올리려는 학생에게 첨부를 매달 엔트리를 주려는 것이다(이슈 109).
  */
-export async function createFirstEntry(scope: Scope, templateId: string, mode: SheetMode, changes: EntryChanges, at: Date = new Date()): Promise<EntryView> {
+export async function createFirstEntry(scope: Scope, templateId: string, mode: SheetMode, changes: EntryChanges, at: Date = new Date(), ensure = false): Promise<EntryView> {
   try {
     return await db.$transaction(async (tx) => {
       const lockedRows = await tx.$queryRaw<{ id: string }[]>`SELECT id FROM sheet_templates WHERE id = ${templateId}::uuid AND course_id = ${scope.courseId}::uuid FOR KEY SHARE`;
@@ -308,11 +323,12 @@ export async function createFirstEntry(scope: Scope, templateId: string, mode: S
       const schema = schemaOf(template);
 
       const checked = checkEntryChanges(schema, changes);
+      await assertCellAttachments(tx, scope.studentId, null, schema, checked.cells); // 엔트리가 없으니 올린 사진도 없다
       const data = applyEntryChanges(schema, {}, checked);
       assertDataSize(data);
       const course = await tx.course.findFirstOrThrow({ where: { id: scope.courseId }, select: { schoolYear: { select: { readOnly: true } } } });
       assertEntryWritable({ template: { course } });
-      if (data.rows.length === 0) {
+      if (data.rows.length === 0 && !ensure) {
         // 내용이 없으면 행을 만들지 않는다(교사 화면에서 '미작성' 유지). 이미 엔트리가 있으면 계약대로 409다.
         const existing = await tx.sheetEntry.findFirst({ where: { templateId, studentId: scope.studentId, template: { courseId: scope.courseId } }, select: ENTRY_SELECT });
         if (existing) throw versionConflict(await toView(tx, scope.studentId, existing));
