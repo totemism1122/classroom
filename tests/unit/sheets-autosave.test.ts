@@ -623,3 +623,66 @@ describe("정리와 중단", () => {
     expect(signals).toEqual([controller.signal]);
   });
 });
+
+describe("사진용 빈 엔트리 만들기 (ensureEntry, 이슈 109)", () => {
+  const empty = (): Confirmed => ({ id: null, version: 0, status: "empty", rows: [] });
+
+  it("엔트리가 이미 있으면 아무것도 보내지 않고 그 id를 돌려준다", async () => {
+    const { transport, calls } = fakeTransport([ok(entry())]);
+    const { saver } = make({ transport });
+    expect(await saver.ensureEntry()).toEqual({ ok: true, id: "e1" });
+    expect(calls).toHaveLength(0);
+  });
+
+  it("엔트리가 없으면 첫 저장을 ensure로 보내고 그 엔트리를 기준으로 삼는다", async () => {
+    const { transport, calls } = fakeTransport([ok(entry({ id: "new", version: 1, rows: [] }))]);
+    const { saver } = make({ transport, confirmed: empty() });
+    expect(await saver.ensureEntry()).toEqual({ ok: true, id: "new" });
+    expect(calls).toEqual([{ kind: "first", body: { cells: [], ensure: true } }]);
+    expect(saver.getSnapshot().entry).toMatchObject({ id: "new", version: 1 });
+  });
+
+  it("대기 중인 변경이 있으면 먼저 보내 그 저장이 엔트리를 만들게 한다(첫 저장을 두 번 하지 않는다)", async () => {
+    const { transport, calls } = fakeTransport((call) => (call.kind === "first" ? ok(entry({ id: "made", version: 1 })) : ok(entry())));
+    const { saver } = make({ transport, confirmed: empty() });
+    saver.edit((p) => setCell(p, "r1", "a", "x"));
+    expect(await saver.ensureEntry()).toEqual({ ok: true, id: "made" });
+    expect(calls).toEqual([{ kind: "first", body: { cells: [{ rowId: "r1", key: "a", value: "x" }] } }]);
+  });
+
+  it("다른 기기가 먼저 만들었으면(409) 그 엔트리를 쓴다", async () => {
+    const { transport } = fakeTransport([{ kind: "conflict", current: entry({ id: "other", version: 3 }) }]);
+    const { saver } = make({ transport, confirmed: empty() });
+    expect(await saver.ensureEntry()).toEqual({ ok: true, id: "other" });
+    expect(saver.getSnapshot().entry).toMatchObject({ id: "other", version: 3 });
+  });
+
+  it("실패하면 이유를 돌려주고 기준을 바꾸지 않는다(오프라인·시간 외·세션 바뀜)", async () => {
+    for (const result of [
+      { kind: "offline", message: "연결 없음" },
+      { kind: "closed", message: "닫힘" },
+    ] as SendResult[]) {
+      const { transport } = fakeTransport([result]);
+      const { saver } = make({ transport, confirmed: empty() });
+      expect(await saver.ensureEntry()).toEqual({ ok: false, message: "message" in result ? result.message : "" });
+      expect(saver.getSnapshot().entry.id).toBeNull();
+    }
+    const { transport } = fakeTransport([{ kind: "session_changed", message: "다른 학생" }]);
+    const { saver } = make({ transport, confirmed: empty() });
+    expect(await saver.ensureEntry()).toMatchObject({ ok: false });
+    expect(saver.getSnapshot().state).toBe("session_changed");
+  });
+
+  it("전송이 던져도(네트워크) 오류 없이 이유를 돌려준다", async () => {
+    const transport: SaveTransport = { createFirst: async () => Promise.reject(new Error("down")), patch: async () => ok(entry()) };
+    const { saver } = make({ transport, confirmed: empty() });
+    expect(await saver.ensureEntry()).toMatchObject({ ok: false });
+  });
+
+  it("제출·채점된 엔트리는 만들 수 없다", async () => {
+    const { transport, calls } = fakeTransport([ok(entry())]);
+    const { saver } = make({ transport, confirmed: entry({ id: null, version: 0, status: "submitted" }) });
+    expect(await saver.ensureEntry()).toMatchObject({ ok: false });
+    expect(calls).toHaveLength(0);
+  });
+});

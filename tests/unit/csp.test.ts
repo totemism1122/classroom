@@ -144,9 +144,12 @@ describe("proxy", () => {
     `/api/courses/${ID}/files/${ID}`, // 학생 자료 파일 읽기
     `/api/admin/problems/${ID}/images/${ID}`, // 교사 문항 그림 읽기
     `/api/courses/${ID}/problems/${ID}/images/${ID}`, // 학생 문항 그림 읽기
+    `/api/courses/${ID}/entries/${ID}/attachments`, // 학생 첨부 업로드
+    `/api/courses/${ID}/entries/${ID}/attachments/${ID}`, // 학생 첨부 읽기·삭제
+    `/api/admin/courses/${ID}/entries/${ID}/attachments/${ID}`, // 교사 첨부 읽기
   ];
-  const UPLOADS = EXCLUDED.slice(0, 3);
-  const READS = EXCLUDED.slice(3);
+  const UPLOADS = [...EXCLUDED.slice(0, 3), EXCLUDED[7]];
+  const READS = [...EXCLUDED.slice(3, 7), EXCLUDED[8], EXCLUDED[9]];
 
   it("matcher는 라우트가 있는 파일 경로만 proxy에서 뺀다", () => {
     for (const path of EXCLUDED) expect(matched(path), path).toBe(false);
@@ -178,6 +181,11 @@ describe("proxy", () => {
       `/api/admin/problems/${ID}/images/${ID}/extra`,
       `/api/admin/courses/${ID}/problem-images/extra`,
       `/api/admin/courses/${ID}/units`,
+      `/api/courses/${ID}/entries/${ID}`,
+      `/api/courses/${ID}/entries/${ID}/submit`,
+      `/api/courses/${ID}/entries/${ID}/attachments/${ID}/extra`,
+      `/api/admin/courses/${ID}/entries/${ID}`,
+      `/api/admin/courses/${ID}/entries/${ID}/attachments`,
       `/api/auth/student`,
       `/x/api/admin/courses/${ID}/files`,
       `/files/${ID}`,

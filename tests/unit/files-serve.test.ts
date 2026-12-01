@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { FILE_CSP, contentDisposition, fileResponse, sanitizeFileName } from "@/modules/files/serve";
-import { isStorageKey, newStorageKey, pathForKey } from "@/modules/files/storage";
+import { isEntryStorageKey, isStorageKey, newEntryStorageKey, newStorageKey, pathForKey } from "@/modules/files/storage";
 
 describe("파일 이름 정리·Content-Disposition", () => {
   it("경로 구분자·제어 문자·글자 방향 조작 문자를 지운다", () => {
@@ -61,6 +61,24 @@ describe("저장 키", () => {
     "키 형식이 아니면 거부한다: %s",
     (key) => {
       expect(isStorageKey(key)).toBe(false);
+      expect(() => pathForKey(key)).toThrow();
+    },
+  );
+});
+
+describe("학생 첨부 저장 키 (entry/<ab>/<uuid>)", () => {
+  it("서버가 만든 키는 첨부 키 형식이고 교수 자료 키 형식이 아니다", () => {
+    const key = newEntryStorageKey();
+    expect(isEntryStorageKey(key)).toBe(true);
+    expect(isStorageKey(key)).toBe(false);
+    expect(isEntryStorageKey(newStorageKey())).toBe(false);
+    expect(key.split("/")[1]).toBe(key.split("/")[2].slice(0, 2));
+  });
+
+  it.each(["entry/../etc/passwd", "entry/ab/../x", "/entry/ab/ab123456-1234-1234-1234-123456789012", "entry/ab/x.png", "entry//ab123456-1234-1234-1234-123456789012", "entry/AB/AB123456-1234-1234-1234-123456789012", "entry/ab/ab123456-1234-1234-1234-123456789012/x"])(
+    "키 형식이 아니면 거부한다: %s",
+    (key) => {
+      expect(isEntryStorageKey(key)).toBe(false);
       expect(() => pathForKey(key)).toThrow();
     },
   );

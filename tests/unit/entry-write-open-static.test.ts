@@ -350,6 +350,21 @@ describe("실제 라우트 (src/app)", () => {
     }
   });
 
+  it("이슈 109의 첨부 쓰기 라우트(POST 업로드·DELETE)도 학생 엔트리 쓰기 라우트로 잡혀 isOpen 검사를 요구받고, 교사 첨부 읽기는 isOpen을 쓰지 않는다", () => {
+    const upload = "api/courses/[courseId]/entries/[entryId]/attachments";
+    const item = `${upload}/[attachmentId]`;
+    const adminItem = "api/admin/courses/[courseId]/entries/[entryId]/attachments/[attachmentId]";
+    expect(Object.fromEntries(entryRoutes.filter((f) => f.route.includes("attachments")).map((f) => [f.route, entryRouteKind(f.route)]))).toEqual({ [upload]: "student", [item]: "student", [adminItem]: "admin" });
+    for (const [route, method] of [[upload, "POST"], [item, "DELETE"]]) {
+      const source = readFileSync(join(appDir, route, "route.ts"), "utf8");
+      expect(source, `${route} ${method}`).toContain(`export const ${method} = apiRoute(`);
+      expect(findEntryWriteViolations(source, route), route).toEqual([]);
+      // 검사 줄만 지우면 위반으로 잡힌다(규칙이 이 파일들에 실제로 걸려 있다).
+      expect(findEntryWriteViolations(source.replace(/^\s*if \(!\(await isOpen.*$/gm, ""), route), `${route} 검사 없음`).not.toEqual([]);
+    }
+    expect(readFileSync(join(appDir, adminItem, "route.ts"), "utf8")).not.toContain("isOpen");
+  });
+
   it("route 파일을 찾아 오고(src/app 전체), 엔트리 경로 판정이 실제 경로 모양에 걸린다", () => {
     expect(files.length).toBeGreaterThan(30);
     expect(files.map((f) => f.route)).toEqual(expect.arrayContaining(["api/courses/[courseId]/materials", "api/admin/courses/[courseId]/students"]));
