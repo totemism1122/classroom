@@ -24,7 +24,7 @@
 - `entry_attachments`(entry_id, student_id, column_key, row_id, storage_key, original_name, mime, size, sha256, created_at): 학생이 이미지 셀에 올린 파일 한 개 = 한 행. 4절.
 - `cell_notes`(entry_id, student_id, teacher_id, row_id, column_key, body, created_at, updated_at): 교사가 학생 셀에 다는 메모(ADR 0005). 셀 하나에 메모 하나(유일 제약 `(entry_id, row_id, column_key)`, 쓰기는 upsert), body 1~2000자(CHECK). xlsx에서는 셀 주석이 된다. `teacher_id`는 강좌를 가진 교사로 서비스가 채우고 `requireTeacher(courseId)`가 보장한다.
 
-- **열 key 규칙**(#105가 schema 검증에 쓰고 DB가 `entry_attachments.column_key`·`cell_notes.column_key`에 CHECK로 같게 건다): `^[A-Za-z][A-Za-z0-9_]{0,39}$`, 템플릿 안에서 유일, 삭제한 열의 key는 hidden으로 남아 재사용할 수 없다.
+- **열 key 규칙**(#105가 schema 검증에 쓰고 DB가 `entry_attachments.column_key`·`cell_notes.column_key`에 CHECK로 같게 건다): `^[A-Za-z][A-Za-z0-9_]{0,39}$`, 템플릿 안에서 유일, 삭제한 열은 hidden으로 남아 key를 다른 열이 쓸 수 없다. 같은 key를 같은 유형·같은 teacherOnly로 다시 보내면 숨긴 열을 되살리는 복원이고, 유형이 다르면 거부한다(기존 데이터와 맞지 않음). 엔트리가 있는 템플릿에서는 같은 key의 유형·teacherOnly 변경도 거부하고 새 key로 새 열을 만든다(#105 `mergeTemplateSchema`).
 
 ### 삭제 정책(FK)과 학생 데이터 소유
 - 학생 데이터는 `sheet_entries`·`sheet_entry_versions`·`entry_attachments`·`cell_notes`이고 **모두 `student_id`를 직접 가진다**(절대 규칙 2의 `where: { studentId: session.studentId }`를 어느 표에서나 같은 모양으로 쓰기 위해). 세 자식 표의 `student_id`가 엔트리의 학생과 다른 행은 만들 수 없도록 `(entry_id, student_id) → sheet_entries(id, student_id)` **복합 FK**를 둔다(`sheet_entries`에 `(id, student_id)` 유일 제약이 있다). 서비스 코드의 실수로 한 학생의 엔트리에 다른 학생 소유로 첨부·메모가 붙을 수 없다.
