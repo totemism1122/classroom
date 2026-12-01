@@ -296,7 +296,7 @@ export interface MergeOptions {
    * false: 지워도 잃을 데이터가 없으므로 삭제는 그대로 지우고 유형·teacherOnly 변경도 허용한다.
    */
   hasEntries?: boolean;
-  /** false면 mode 변경을 거부한다. 허용 여부 판단은 호출자(#106) 몫이고 기본은 허용. */
+  /** false면 mode 변경을 거부한다. 허용 여부 판단은 호출자(이슈 106) 몫이고 기본은 허용. */
   allowModeChange?: boolean;
 }
 

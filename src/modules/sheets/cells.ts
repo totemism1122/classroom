@@ -1,9 +1,9 @@
-// 셀 값 검증과 엔트리 도움 함수(#107 PATCH·제출, #108·#111 화면). 순수 함수: DB·HTTP 없음.
+// 셀 값 검증과 엔트리 도움 함수(이슈 107 PATCH·제출, 이슈 108·이슈 111 화면). 순수 함수: DB·HTTP 없음.
 // 값의 모양(ADR 0022가 "유형별 검증이 정한다"고 넘긴 부분은 이 파일이 기준):
 //   text 문자열(≤500자) · long_text 문자열(≤10000자) · number 유한수(min/max 경계 포함)
 //   date `YYYY-MM-DD` 실제 달력 날짜 · select options 중 하나 · checkbox boolean
-//   image 첨부 id(uuid) 배열(≤ maxCount, 기본 1, 중복 없음; 첨부가 실제로 있고 이 셀 것인지는 #109가 확인)
-//   problem_ref `{ id: uuid, summary?: 문자열(≤200자) }`(문항 존재·공개 여부는 #110이 확인)
+//   image 첨부 id(uuid) 배열(≤ maxCount, 기본 1, 중복 없음; 첨부가 실제로 있고 이 셀 것인지는 이슈 109가 확인)
+//   problem_ref `{ id: uuid, summary?: 문자열(≤200자) }`(문항 존재·공개 여부는 이슈 110이 확인)
 // null은 모든 유형에서 '빈 값'(셀 지움)이다.
 
 import {
