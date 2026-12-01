@@ -69,12 +69,19 @@ describe("parseTemplateSchema 정상", () => {
     });
     expect(r.ok && r.value.columns[1].hidden).toBe(true);
   });
-  it("학생이 입력하는 보이는 열이 1개 이상 필요", () => {
+  it("숨기지 않은 열이 1개 이상 필요", () => {
     const i = issues({
       ...example(),
-      columns: [{ key: "a", label: "A", type: "text", hidden: true }, { key: "t", label: "T", type: "number", teacherOnly: true }],
+      columns: [{ key: "a", label: "A", type: "text", hidden: true }, { key: "t", label: "T", type: "number", teacherOnly: true, hidden: true }],
     });
-    expect(i[0]).toMatchObject({ path: "columns", code: "no_student_column" });
+    expect(i[0]).toMatchObject({ path: "columns", code: "no_visible_column" });
+  });
+  it("교사 전용 열만 있는 관찰기록 표를 허용한다(결정 H)", () => {
+    const r = parseTemplateSchema({
+      ...example(),
+      columns: [{ key: "obs", label: "관찰", type: "long_text", teacherOnly: true }],
+    });
+    expect(r.ok).toBe(true);
   });
 });
 

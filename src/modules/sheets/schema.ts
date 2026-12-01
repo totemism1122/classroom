@@ -133,8 +133,9 @@ export function parseTemplateSchema(input: unknown): Result<TemplateSchema> {
       const col = parseColumn(raw, i, mode, seen, add);
       if (col) columns.push(col);
     });
-    if (columns.length === rawColumns.length && !columns.some((c) => !c.hidden && !c.teacherOnly)) {
-      add("columns", "no_student_column", "학생이 입력하는 열(교사 전용·숨김이 아닌 열)이 1개 이상 있어야 합니다.");
+    if (columns.length === rawColumns.length && !columns.some((c) => !c.hidden)) {
+      // 교사 전용 열만 있는 템플릿(관찰기록 표, 사용자 결정 H)은 허용한다. 보이는 열은 있어야 한다.
+      add("columns", "no_visible_column", "숨기지 않은 열이 1개 이상 있어야 합니다.");
     }
   }
 

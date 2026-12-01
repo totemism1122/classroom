@@ -227,6 +227,13 @@ describe("findMissingRequired", () => {
     const rows = JSON.parse('{"rows":[{"id":"__proto__","cells":{"a":"x"}},{"id":"k1","cells":{}}]}');
     expect(findMissingRequired(g, rows).map((x) => x.rowId)).toEqual(["k1"]);
   });
+  it("관찰기록 표(teacherOnly 열만): 학생은 쓸 열이 없고 필수 검사는 비어 있다(결정 H)", () => {
+    const s = schema([{ key: "obs", label: "관찰", type: "long_text", teacherOnly: true }], { rowCount: 2 });
+    expect(resolveWritableColumn(s, "obs", "student")).toMatchObject({ ok: false, status: 403 });
+    expect(resolveWritableColumn(s, "obs", "teacher")).toMatchObject({ ok: true });
+    expect(studentColumns(s)).toEqual([]);
+    expect(findMissingRequired(s, {})).toEqual([]);
+  });
   it("필수 열이 없으면 항상 빈 배열", () => {
     expect(findMissingRequired(schema([{ key: "a", label: "A", type: "text" }]), {})).toEqual([]);
   });
