@@ -459,6 +459,25 @@ describe("무효가 된 값(사용자 결정 P, M2)", () => {
     expect(saver.getSnapshot().dropped).toEqual([]);
   });
 
+  it("템플릿을 다시 읽는 동안 쓴 변경은 사라지지 않고 함께 보낸다", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    const revalidate = async (changes: PendingChanges): Promise<Revalidated> => {
+      await gate;
+      return { changes: { ...changes, cells: { r1: { name: changes.cells.r1.name } } }, dropped: [dropped("memo")] };
+    };
+    const { transport, calls } = fakeTransport((_c, n) => (n === 0 ? { kind: "invalid_cells", message: "x" } : ok(entry({ version: 2 }))));
+    const { saver } = make({ transport, revalidate });
+    saver.edit((p) => setCell(setCell(p, "r1", "memo", "옛"), "r1", "name", "첫"));
+    saver.blur();
+    await vi.advanceTimersByTimeAsync(0);
+    saver.edit((p) => setCell(p, "r2", "name", "읽는 동안 쓴 값"));
+    release();
+    await saver.settled();
+    expect(calls[1].body).toEqual({ cells: [{ rowId: "r1", key: "name", value: "첫" }, { rowId: "r2", key: "name", value: "읽는 동안 쓴 값" }] });
+    expect(saver.getSnapshot()).toMatchObject({ state: "saved", unsaved: false });
+  });
+
   it("무효 셀 하나가 있어도 다른 셀을 고치면 계속 저장된다(영구 정지 없음)", async () => {
     let schemaOk = false;
     const revalidate = async (changes: PendingChanges): Promise<Revalidated> => ({ changes: { ...changes, cells: Object.fromEntries(Object.entries(changes.cells).map(([r, c]) => [r, Object.fromEntries(Object.entries(c).filter(([k]) => k !== "memo"))])) }, dropped: [dropped("memo")] });

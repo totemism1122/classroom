@@ -139,3 +139,21 @@ export async function readEntry(templateId: string, studentId: string) {
     await db.$disconnect();
   }
 }
+
+/** 템플릿을 DB에서 바꾼다(게시 취소, 열 삭제 = 교사가 템플릿을 고친 것). 열을 지우면 문서와 열의 version을 함께 올린다. */
+export async function setTemplate(templateId: string, change: { published?: boolean; dropColumn?: string }): Promise<void> {
+  const db = createTestDb();
+  try {
+    const row = await db.sheetTemplate.findUniqueOrThrow({ where: { id: templateId } });
+    const schema = row.schemaJson as { version: number; columns: { key: string }[] };
+    const data: { published?: boolean; schemaJson?: object; version?: number } = {};
+    if (change.published !== undefined) data.published = change.published;
+    if (change.dropColumn) {
+      data.version = row.version + 1;
+      data.schemaJson = { ...schema, version: row.version + 1, columns: schema.columns.filter((c) => c.key !== change.dropColumn) };
+    }
+    await db.sheetTemplate.update({ where: { id: templateId }, data });
+  } finally {
+    await db.$disconnect();
+  }
+}

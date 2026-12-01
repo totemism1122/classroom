@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { ASSESSMENT_TITLE, PORTFOLIO_TITLE, expectSaved, loginStudent, openGrid, pendingDump, pendingKeys, readEntry, saveState, seedSheetCourse } from "./support/sheets";
+import { ASSESSMENT_TITLE, PORTFOLIO_TITLE, expectSaved, loginStudent, openGrid, pendingDump, pendingKeys, readEntry, saveState, seedSheetCourse, setTemplate } from "./support/sheets";
 
 // 이슈 108: 학생 그리드 화면(유형별 입력기·자동 저장·오프라인 보관·409 병합·제출). iPad(1024×768)·크롬북(1366×768) 둘 다에서 돈다.
 // 로그인(Argon2id)이 시험마다 있어 부하가 큰 PC에서는 기본 30초가 빠듯하다.
@@ -45,9 +45,12 @@ test("진입점: 강좌 홈과 사이드바에서 목록·그리드로 가고, �
   await expect(sidebar(page)).toHaveCSS("width", "240px");
   await expect(page.getByTestId("sheet-item")).toContainText(PORTFOLIO_TITLE);
 
-  // 다른 강좌·미게시 템플릿의 주소는 열리지 않는다
+  // 주소의 mode가 템플릿과 다르거나(포트폴리오 템플릿을 assessment 주소로) 게시가 취소된 템플릿은 열리지 않는다
   const bad = await page.goto(`/courses/${seed.courseId}/assessment/${seed.portfolioId}`);
   expect(bad?.status()).toBe(404);
+  await setTemplate(seed.assessmentId, { published: false });
+  const unpublished = await page.goto(`/courses/${seed.courseId}/assessment/${seed.assessmentId}`);
+  expect(unpublished?.status()).toBe(404);
 });
 
 test("유형별 입력기·터치 크기·교사 열 없음, 입력 → 자동 저장 → 새로고침 후 유지", async ({ page }, testInfo) => {
@@ -185,7 +188,7 @@ test("409 병합: 다른 곳에서 버전이 올라간 뒤 입력해도 오류 �
   const origin = new URL(page.url()).origin;
   const other = await page.request.patch(`/api/courses/${seed.courseId}/entries/${entry.id}`, {
     data: { cells: [{ rowId: "r2", key: "name", value: "다른 기기에서" }] },
-    headers: { origin, "If-Match": `"${entry.version}"` },
+    headers: { origin, "If-Match": `"${entry.version}"`, "x-student-id": student.id },
   });
   expect(other.status(), await other.text()).toBe(200);
 
@@ -335,8 +338,10 @@ test("같은 기기에서 학생을 바꿔 로그인해도 보관분이 섞이�
   await expectSaved(page);
   expect((await pendingKeys(page)).sort()).toEqual([`${a.id}/${seed.assessmentId}`]); // A의 보관분은 B가 건드리지 않는다
   expect(await readEntry(seed.assessmentId, a.id)).toBeNull();
+  dialogs.length = 0;
   await page.getByRole("button", { name: "로그아웃" }).click(); // 보관분이 없으니 경고 없이 나간다
   await page.waitForURL("**/login");
+  expect(dialogs).toEqual([]);
 
   // A: 다시 로그인하면 보관분이 전송된다
   await loginStudent(page, a.code, seed.courseId);
@@ -346,4 +351,161 @@ test("같은 기기에서 학생을 바꿔 로그인해도 보관분이 섞이�
   expect(JSON.stringify((await readEntry(seed.assessmentId, b.id))!.dataJson)).not.toContain("A의 보관 내용");
   await openGrid(page, seed.courseId, "assessment", seed.assessmentId);
   await expect(cell(page, 1, "이름")).toHaveValue("A의 보관 내용");
+});
+
+const blockWrites = (url: URL) => /\/api\/courses\/[^/]+\/(entries\/[^/]+|templates\/[^/]+\/entry)$/.test(url.pathname);
+const failWrites = (page: Page, status: number, code: string) =>
+  page.route(blockWrites, (route) =>
+    route.request().method() === "GET" ? route.continue() : route.fulfill({ status, contentType: "application/json", body: JSON.stringify({ error: { code, message: "시험용 응답" } }) }),
+  );
+
+test("로그아웃 확인에서 취소하면 로그인이 유지되고 보관분도 그대로다", async ({ page }) => {
+  const seed = await seedSheetCourse();
+  const [student] = seed.students;
+  const dialogs: string[] = [];
+  page.on("dialog", (dialog) => {
+    dialogs.push(dialog.message());
+    void dialog.dismiss(); // 취소
+  });
+  await loginStudent(page, student.code, seed.courseId);
+  await openGrid(page, seed.courseId, "assessment", seed.assessmentId);
+  await failWrites(page, 503, "unavailable");
+  await cell(page, 1, "이름").fill("보관할 내용");
+  await cell(page, 1, "점수").focus();
+  await expect(saveState(page)).toHaveAttribute("data-state", "offline", { timeout: 20_000 });
+  await page.getByRole("button", { name: "로그아웃" }).click();
+  await expect.poll(() => dialogs.length).toBeGreaterThan(0);
+  expect(dialogs[0]).toContain("이 기기에 보관");
+  await expect(page).toHaveURL(new RegExp(`/assessment/${seed.assessmentId}$`));
+  await expect(page.getByRole("button", { name: "로그아웃" })).toBeEnabled();
+  expect(await pendingKeys(page)).toEqual([`${student.id}/${seed.assessmentId}`]);
+  const res = await page.request.get(`/api/courses/${seed.courseId}/entries/mine`, { headers: { "x-student-id": student.id } });
+  expect(res.status()).toBe(200); // 세션은 그대로다
+});
+
+test("세션이 끝나(401) 저장하지 못해도 입력은 기기에 보관되고, 다시 로그인하면 전송된다", async ({ page }) => {
+  const seed = await seedSheetCourse();
+  const [student] = seed.students;
+  acceptDialogs(page);
+  await loginStudent(page, student.code, seed.courseId);
+  await openGrid(page, seed.courseId, "assessment", seed.assessmentId);
+  const route401 = (url: URL) => blockWrites(url);
+  await page.route(route401, (route) =>
+    route.request().method() === "GET" ? route.continue() : route.fulfill({ status: 401, contentType: "application/json", body: JSON.stringify({ error: { code: "unauthorized", message: "로그인이 필요합니다." } }) }),
+  );
+  await cell(page, 1, "이름").fill("만료 중에 쓴 글");
+  await cell(page, 1, "점수").focus();
+  await expect(saveState(page)).toHaveAttribute("data-state", "offline", { timeout: 20_000 });
+  await expect(page.getByTestId("save-status").locator("..")).toContainText("로그인이 끝났습니다");
+  expect(await pendingKeys(page)).toEqual([`${student.id}/${seed.assessmentId}`]);
+  expect(await readEntry(seed.assessmentId, student.id)).toBeNull();
+  await page.unroute(route401);
+
+  await page.getByRole("button", { name: "로그아웃" }).click();
+  await page.waitForURL("**/login");
+  await loginStudent(page, student.code, seed.courseId);
+  await expect.poll(async () => JSON.stringify((await readEntry(seed.assessmentId, student.id))?.dataJson ?? null), { timeout: 30_000 }).toContain("만료 중에 쓴 글");
+  await expect.poll(() => pendingKeys(page)).toEqual([]);
+});
+
+test("두 탭: 한 탭에서 A가 로그아웃하고 B가 로그인해도 A 탭의 보관분은 B 엔트리에 저장되지 않고, A가 다시 로그인하면 전송된다", async ({ context }) => {
+  const seed = await seedSheetCourse(2);
+  const [a, b] = seed.students;
+  // 이 시험은 서버의 기대 학생 검사를 확인하므로 탭 새로고침(BroadcastChannel)을 끈다.
+  await context.addInitScript(() => {
+    Reflect.deleteProperty(window, "BroadcastChannel");
+  });
+  const tab1 = await context.newPage();
+  await loginStudent(tab1, a.code, seed.courseId);
+  await openGrid(tab1, seed.courseId, "assessment", seed.assessmentId);
+  await failWrites(tab1, 503, "unavailable");
+  await cell(tab1, 1, "이름").fill("A의 답");
+  await cell(tab1, 1, "점수").focus();
+  await expect(saveState(tab1)).toHaveAttribute("data-state", "offline", { timeout: 20_000 });
+  await tab1.unroute(blockWrites);
+
+  const tab2 = await context.newPage();
+  acceptDialogs(tab2);
+  await tab2.goto(`/courses/${seed.courseId}`);
+  // tab2의 로그아웃 직전 전송도 실패하게 해(점검 중) A의 보관분이 그대로 남은 채 로그아웃한다
+  await failWrites(tab2, 503, "unavailable");
+  await tab2.getByRole("button", { name: "로그아웃" }).click(); // 다른 탭에서 A가 로그아웃하고
+  await tab2.waitForURL("**/login");
+  await tab2.unroute(blockWrites);
+  await loginStudent(tab2, b.code, seed.courseId); // B가 로그인한다
+
+  // A 탭의 재시도(15초)·수동 재시도가 B의 세션으로 나가면 B의 엔트리가 만들어진다. 서버가 막아야 한다.
+  await tab1.getByRole("button", { name: "다시 시도" }).click();
+  await expect(saveState(tab1)).toHaveAttribute("data-state", "session_changed", { timeout: 20_000 });
+  await expect(tab1.getByTestId("sheet-locked")).toContainText("다른 학생으로 로그인되어 있습니다");
+  await expect(cell(tab1, 1, "이름")).toBeDisabled();
+  expect(await readEntry(seed.assessmentId, b.id)).toBeNull();
+  expect(await readEntry(seed.assessmentId, a.id)).toBeNull();
+  expect(await pendingKeys(tab1)).toEqual([`${a.id}/${seed.assessmentId}`]); // A의 보관분은 남아 있다
+
+  // B 탭에서 로그아웃하고 A가 다시 로그인하면 보관분이 A의 엔트리로 간다
+  await tab2.getByRole("button", { name: "로그아웃" }).click();
+  await tab2.waitForURL("**/login");
+  await loginStudent(tab2, a.code, seed.courseId);
+  await expect.poll(async () => JSON.stringify((await readEntry(seed.assessmentId, a.id))?.dataJson ?? null), { timeout: 30_000 }).toContain("A의 답");
+  expect(await readEntry(seed.assessmentId, b.id)).toBeNull();
+  await expect.poll(() => pendingKeys(tab2)).toEqual([]);
+});
+
+test("두 탭: 다른 탭에서 로그아웃하면 BroadcastChannel로 이 탭이 새로 고쳐져 로그인 화면이 되고, 쓴 내용은 남는다", async ({ context }) => {
+  const seed = await seedSheetCourse();
+  const [a] = seed.students;
+  const tab1 = await context.newPage();
+  await loginStudent(tab1, a.code, seed.courseId);
+  await openGrid(tab1, seed.courseId, "assessment", seed.assessmentId);
+  await cell(tab1, 1, "이름").fill("A의 내용");
+  await expectSaved(tab1);
+  const tab2 = await context.newPage();
+  acceptDialogs(tab2);
+  await tab2.goto(`/courses/${seed.courseId}`);
+  await tab2.getByRole("button", { name: "로그아웃" }).click();
+  await tab2.waitForURL("**/login");
+  await tab1.waitForURL("**/login", { timeout: 20_000 }); // 옛 학생의 화면이 남지 않는다
+  expect(JSON.stringify((await readEntry(seed.assessmentId, a.id))!.dataJson)).toContain("A의 내용");
+});
+
+test("뒤로 가기: 입력한 뒤 다른 메뉴로 갔다가 돌아와도 값이 유지된다(옛 화면 데이터를 쓰지 않는다)", async ({ page }) => {
+  const seed = await seedSheetCourse();
+  await loginStudent(page, seed.students[0].code, seed.courseId);
+  await openGrid(page, seed.courseId, "assessment", seed.assessmentId);
+  await cell(page, 1, "이름").fill("뒤로 가도 남는 값");
+  await expectSaved(page);
+  await page.locator("#app-sidebar").getByRole("link", { name: "포트폴리오" }).click();
+  await page.waitForURL("**/portfolio");
+  await page.goBack();
+  await page.waitForURL(`**/assessment/${seed.assessmentId}`);
+  await expect(cell(page, 1, "이름")).toBeEnabled();
+  await expect(cell(page, 1, "이름")).toHaveValue("뒤로 가도 남는 값");
+  await expect(saveState(page)).toHaveAttribute("data-state", "saved");
+});
+
+test("템플릿이 바뀌어 맞지 않게 된 값은 떼어 내 보여 주고, 나머지는 계속 저장된다", async ({ page }) => {
+  const seed = await seedSheetCourse();
+  const [student] = seed.students;
+  await loginStudent(page, student.code, seed.courseId);
+  await openGrid(page, seed.courseId, "assessment", seed.assessmentId);
+  await cell(page, 1, "이름").fill("처음");
+  await expectSaved(page);
+
+  // 교사가 "소감" 열을 없앴다(화면은 아직 모른다)
+  await setTemplate(seed.assessmentId, { dropColumn: "memo" });
+  await page.getByRole("button", { name: /1번째 행 소감/ }).click();
+  await page.getByRole("dialog").getByRole("textbox").fill("없어진 열에 쓴 글");
+  await page.getByRole("dialog").getByRole("button", { name: "완료" }).click();
+  await cell(page, 1, "이름").fill("처음에서 고침");
+  await cell(page, 1, "점수").focus();
+
+  await expect(page.getByTestId("dropped-values")).toContainText("템플릿이 바뀌어 저장하지 못한 값");
+  await expect(page.getByTestId("dropped-values")).toContainText("없어진 열에 쓴 글");
+  await expectSaved(page);
+  await expect.poll(async () => JSON.stringify((await readEntry(seed.assessmentId, student.id))!.dataJson)).toContain("처음에서 고침");
+  expect(JSON.stringify((await readEntry(seed.assessmentId, student.id))!.dataJson)).not.toContain("없어진 열에 쓴 글");
+  await cell(page, 2, "이름").fill("계속 저장됨"); // 한 칸 때문에 저장이 멈추지 않는다
+  await expectSaved(page);
+  await expect(page.getByRole("button", { name: /1번째 행 소감/ })).toHaveCount(0); // 새 템플릿으로 바뀌었다
 });

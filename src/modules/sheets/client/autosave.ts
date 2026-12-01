@@ -401,8 +401,17 @@ export class Autosaver {
       if (result.kind === "session_changed") return this.stopForSessionChange();
       if (result.kind === "invalid_cells") {
         // 템플릿이 바뀌어 대기 변경의 일부가 맞지 않게 됐다: 한 번만 다시 검사해 무효한 셀을 떼어 내고 나머지를 보낸다(사용자 결정 P).
-        const fresh = !revalidated && this.o.revalidate ? await this.o.revalidate(this.pending).catch(() => null) : undefined;
-        if (fresh === undefined || (fresh !== null && fresh.dropped.length === 0 && countChanges(fresh.changes) === countChanges(this.pending))) {
+        // 다시 읽는 동안 쓴 변경이 사라지지 않게, 검사 대상은 보내는 중인 묶음(inflight)으로 두고 새 변경은 pending에 쌓는다.
+        const base = this.pending;
+        let fresh: Revalidated | null | undefined;
+        if (!revalidated && this.o.revalidate) {
+          this.inflight = base;
+          this.pending = emptyChanges();
+          fresh = await this.o.revalidate(base).catch(() => null);
+          this.inflight = emptyChanges();
+          this.pending = mergeChanges(fresh?.changes ?? base, this.pending);
+        }
+        if (fresh === undefined || (fresh !== null && fresh.dropped.length === 0 && countChanges(fresh.changes) === countChanges(base))) {
           this.persist();
           return this.set("rejected", result.message || MESSAGES.invalid);
         }
@@ -413,7 +422,6 @@ export class Autosaver {
           return;
         }
         revalidated = true;
-        this.pending = fresh.changes;
         this.showDropped(fresh.dropped);
         this.persist();
         continue;
