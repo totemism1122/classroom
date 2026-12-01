@@ -623,3 +623,42 @@ describe("정리와 중단", () => {
     expect(signals).toEqual([controller.signal]);
   });
 });
+
+describe("서버가 거부한 사진 id (invalid_attachments, 이슈 109)", () => {
+  const A = "11111111-1111-4111-8111-111111111111";
+  const B = "22222222-2222-4222-8222-222222222222";
+
+  it("그 id만 보관분의 사진 칸에서 빼고 글자와 남은 사진은 그대로 보낸다. 빠진 사진은 잠깐 알린다", async () => {
+    const { transport, calls } = fakeTransport((_c, n) => (n === 0 ? { kind: "invalid_attachments", ids: [A], message: "사진이 이 칸에 올린 것이 아닙니다." } : ok(entry({ version: 2 }))));
+    const { saver, store } = make({ transport });
+    saver.edit((p) => setCell(setCell(p, "r1", "memo", "글자"), "r1", "photo", [A, B]));
+    saver.blur();
+    await saver.settled();
+    expect(calls).toHaveLength(2);
+    expect(calls[1].body).toEqual({ cells: [{ rowId: "r1", key: "memo", value: "글자" }, { rowId: "r1", key: "photo", value: [B] }] });
+    expect(saver.getSnapshot()).toMatchObject({ state: "saved", unsaved: false });
+    expect(saver.getSnapshot().dropped).toEqual([{ rowId: "r1", key: "photo", label: "photo", text: "사진 1장", reason: "사진 1장을 다시 올려 주세요", kind: "photo" }]);
+    expect(await store!.get(S, T)).toBeNull();
+  });
+
+  it("사진이 모두 빠지면 그 칸을 지우는 변경(null)이 되고 글자는 저장된다", async () => {
+    const { transport, calls } = fakeTransport((_c, n) => (n === 0 ? { kind: "invalid_attachments", ids: [A], message: "x" } : ok(entry({ version: 2 }))));
+    const { saver } = make({ transport });
+    saver.edit((p) => setCell(setCell(p, "r1", "memo", "글자"), "r1", "photo", [A]));
+    saver.blur();
+    await saver.settled();
+    expect(calls[1].body).toEqual({ cells: [{ rowId: "r1", key: "memo", value: "글자" }, { rowId: "r1", key: "photo", value: null }] });
+    expect(saver.getSnapshot().state).toBe("saved");
+  });
+
+  it("보관분에 없는 id를 알려 오면 무한히 다시 보내지 않고 멈춘다(rejected, 보관 유지)", async () => {
+    const { transport, calls } = fakeTransport([{ kind: "invalid_attachments", ids: [A], message: "문제" }]);
+    const { saver, store } = make({ transport });
+    saver.edit((p) => setCell(p, "r1", "memo", "글자"));
+    saver.blur();
+    await saver.settled();
+    expect(calls).toHaveLength(1);
+    expect(saver.getSnapshot()).toMatchObject({ state: "rejected", unsaved: true });
+    expect(await store!.get(S, T)).not.toBeNull();
+  });
+});

@@ -7,14 +7,24 @@ import { dirname, join } from "node:path";
 // 키는 `ab/ab12…`(uuid 앞 두 글자 폴더 + uuid, 확장자 없음)이고 정규식으로 검증한다. `..`·절대경로는 이 검증에서 걸린다.
 // 업로드는 같은 볼륨의 .tmp에 받아 검사한 뒤 rename으로 확정한다(같은 파일 시스템이라 원자적).
 
-const STORAGE_KEY = /^[0-9a-f]{2}\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const UUID_PART = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
+const STORAGE_KEY = new RegExp(`^[0-9a-f]{2}/${UUID_PART}$`);
+// 학생 첨부(ADR 0022 4절)는 같은 볼륨의 `entry/` 아래에 둔다. 교수 자료 정리(worker)는 루트의 2자리 폴더만 훑으므로 서로 건드리지 않는다.
+export const ENTRY_DIR = "entry";
+const ENTRY_STORAGE_KEY = new RegExp(`^${ENTRY_DIR}/[0-9a-f]{2}/${UUID_PART}$`);
 const TMP_DIR = ".tmp";
 
+/** 교수 자료 키(`ab/<uuid>`). 학생 첨부 키는 isEntryStorageKey. */
 export const isStorageKey = (value: string) => STORAGE_KEY.test(value);
+export const isEntryStorageKey = (value: string) => ENTRY_STORAGE_KEY.test(value);
 
 export function newStorageKey(): string {
   const id = randomUUID();
   return `${id.slice(0, 2)}/${id}`;
+}
+
+export function newEntryStorageKey(): string {
+  return `${ENTRY_DIR}/${newStorageKey()}`;
 }
 
 /** 파일 볼륨 루트. 환경변수가 없으면 설정 오류이므로 조용히 기본값을 쓰지 않는다. */
@@ -24,9 +34,9 @@ export function filesRoot(): string {
   return root;
 }
 
-/** 저장 키의 실제 경로. 키 형식이 아니면 던진다(경로 조작 방어). */
+/** 저장 키(교수 자료 또는 학생 첨부)의 실제 경로. 키 형식이 아니면 던진다(경로 조작 방어). */
 export function pathForKey(key: string): string {
-  if (!isStorageKey(key)) throw new Error("저장 키 형식이 올바르지 않습니다.");
+  if (!isStorageKey(key) && !isEntryStorageKey(key)) throw new Error("저장 키 형식이 올바르지 않습니다.");
   return join(filesRoot(), key);
 }
 

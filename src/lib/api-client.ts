@@ -103,6 +103,6 @@ export function postBytes<T = unknown>(path: string, bytes: ArrayBuffer | Blob, 
 }
 
 /** 본문이 없는 DELETE(응답 204 또는 `{ ok: true }`). 서버가 같은 사이트 요청인지 Origin으로 확인한다. */
-export function deleteRequest<T = null>(path: string): Promise<ApiResult<T>> {
-  return send<T>("DELETE", path, {});
+export function deleteRequest<T = null>(path: string, options: RequestOptions = {}): Promise<ApiResult<T>> {
+  return send<T>("DELETE", path, { ...options });
 }

@@ -41,7 +41,8 @@ export function contentDisposition(inline: boolean, name: string): string {
   return `${inline ? "inline" : "attachment"}; filename="${ascii}"; filename*=UTF-8''${encodeRfc5987(safe)}`;
 }
 
-export type ServedFile = { storageKey: string; mime: string; name: string };
+/** cacheControl: 기본은 private. 공용 기기에 남기지 않을 학생 사진은 경로가 no-store를 준다. */
+export type ServedFile = { storageKey: string; mime: string; name: string; cacheControl?: string };
 
 function baseHeaders(file: ServedFile): Headers {
   const mime = SERVABLE_MIMES.has(file.mime) ? file.mime : "application/octet-stream";
@@ -51,7 +52,7 @@ function baseHeaders(file: ServedFile): Headers {
     "Content-Disposition": contentDisposition(inline, file.name),
     "X-Content-Type-Options": "nosniff",
     "Content-Security-Policy": FILE_CSP,
-    "Cache-Control": "private",
+    "Cache-Control": file.cacheControl ?? "private",
     "Accept-Ranges": "bytes",
   });
 }

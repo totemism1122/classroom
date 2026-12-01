@@ -140,6 +140,16 @@ export async function readEntry(templateId: string, studentId: string) {
   }
 }
 
+/** 엔트리에 붙은 학생 첨부 행(이슈 109 시험의 정답 확인용). */
+export async function readAttachments(entryId: string) {
+  const db = createTestDb();
+  try {
+    return await db.entryAttachment.findMany({ where: { entryId }, select: { id: true, columnKey: true, rowId: true, mime: true, size: true, originalName: true }, orderBy: { createdAt: "asc" } });
+  } finally {
+    await db.$disconnect();
+  }
+}
+
 /** 템플릿을 DB에서 바꾼다(게시 취소, 열 삭제 = 교사가 템플릿을 고친 것). 열을 지우면 문서와 열의 version을 함께 올린다. */
 export async function setTemplate(templateId: string, change: { published?: boolean; dropColumn?: string }): Promise<void> {
   const db = createTestDb();

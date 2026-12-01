@@ -1,5 +1,6 @@
 "use client";
 
+import { Camera } from "lucide-react";
 import { memo, useCallback, useState } from "react";
 import { validateCellValue } from "@/modules/sheets/cells";
 import { LIMITS, type ProblemRefValue, type SheetColumn } from "@/modules/sheets/types";
@@ -199,12 +200,25 @@ function LongTextButton({ value, disabled, invalid, label, onOpen }: Pick<Editor
   );
 }
 
-/** 사진·연습문제 선택은 다음 이슈(첨부·문항 참조)의 몫이라 지금은 읽기 전용이다. 값이 있으면 개수·문항을 보여 준다. */
-function ReadOnlyCell({ column, value }: { column: SheetColumn; value: unknown }) {
-  if (column.type === "image") {
-    const count = Array.isArray(value) ? value.length : 0;
-    return <span className={PLAIN}>{count > 0 ? `사진 ${count}장` : "사진은 곧 지원됩니다"}</span>;
-  }
+/** 사진 칸: 장수를 보이고 누르면 사진 창(올리기·미리보기·삭제)을 연다. 제출 뒤·읽기 전용에서도 열어 볼 수 있다(창이 보기만 하게 한다). */
+function ImageButton({ value, invalid, label, onOpen }: Pick<EditorProps, "value" | "invalid" | "label"> & { onOpen: () => void }) {
+  const count = Array.isArray(value) ? value.length : 0;
+  return (
+    <button
+      type="button"
+      aria-label={`${label} (사진 창 열기)`}
+      data-invalid={invalid || undefined}
+      onClick={onOpen}
+      className={`flex h-row w-full min-w-0 items-center gap-2 px-3 text-left text-cell hover:bg-accent-soft ${invalid ? INVALID : ""}`}
+    >
+      <Camera aria-hidden className="size-4 shrink-0 text-fg-muted" />
+      <span className={`block min-w-0 truncate ${count === 0 ? "text-fg-muted" : ""}`}>{count > 0 ? `사진 ${count}장` : "사진 올리기"}</span>
+    </button>
+  );
+}
+
+/** 연습문제 선택은 다음 이슈의 몫이라 지금은 읽기 전용이다. 값이 있으면 문항을 보여 준다. */
+function ProblemRefCell({ value }: { value: unknown }) {
   const ref = typeof value === "object" && value !== null ? (value as Partial<ProblemRefValue>) : null;
   return <span className={PLAIN}>{ref?.id ? `문항 ${ref.summary ?? ref.id}` : "문항 고르기는 곧 지원됩니다"}</span>;
 }
@@ -214,10 +228,11 @@ type CellEditorProps = Omit<EditorProps, "onChange"> & {
   /** 모든 셀이 함께 쓰는 처리기(안정된 함수여야 입력한 셀만 다시 그려진다) */
   onCellChange: (rowId: string, key: string, value: unknown) => void;
   onOpenLong: (rowId: string, key: string) => void;
+  onOpenImage: (rowId: string, key: string) => void;
 };
 
 export const CellEditor = memo(function CellEditor(props: CellEditorProps) {
-  const { column, rowId, onCellChange, onOpenLong } = props;
+  const { column, rowId, onCellChange, onOpenLong, onOpenImage } = props;
   const onChange = useCallback((value: unknown) => onCellChange(rowId, column.key, value), [onCellChange, rowId, column.key]);
   const editor: EditorProps = { column, value: props.value, disabled: props.disabled, invalid: props.invalid, label: props.label, onChange, onLeave: props.onLeave };
   switch (column.type) {
@@ -234,7 +249,8 @@ export const CellEditor = memo(function CellEditor(props: CellEditorProps) {
     case "checkbox":
       return <CheckboxEditor {...editor} />;
     case "image":
+      return <ImageButton value={props.value} invalid={props.invalid} label={props.label} onOpen={() => onOpenImage(rowId, column.key)} />;
     case "problem_ref":
-      return <ReadOnlyCell column={column} value={props.value} />;
+      return <ProblemRefCell value={props.value} />;
   }
 });

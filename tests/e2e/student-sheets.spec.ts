@@ -63,7 +63,7 @@ test("유형별 입력기·터치 크기·교사 열 없음, 입력 → 자동 �
   await expect(table.getByRole("columnheader")).toHaveText(["번호", "이름*", "소감", "점수", "날짜", "등급", "확인", "사진", "문항"]);
   await expect(page.getByText("교사 의견")).toHaveCount(0); // teacherOnly 열은 학생에게 없다(결정 L)
   await expect(table.getByRole("row")).toHaveCount(3); // 머리글 + 고정 2행
-  await expect(page.getByText("사진은 곧 지원됩니다")).toHaveCount(2);
+  await expect(page.getByRole("button", { name: /행 사진 \(사진 창 열기\)$/ })).toHaveCount(2);
   await expect(page.getByText("문항 고르기는 곧 지원됩니다")).toHaveCount(2);
 
   // 터치 영역·행 높이 44px 이상(체크박스는 칸 전체가 눌리는 라벨의 높이)

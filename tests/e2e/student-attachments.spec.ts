@@ -1,0 +1,209 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { expect, test, type Page } from "@playwright/test";
+import { expectSaved, loginStudent, openGrid, readAttachments, readEntry, saveState, seedSheetCourse } from "./support/sheets";
+
+// 이슈 109: 이미지 셀(사진 올리기·미리보기·삭제·형식 거부). iPad(1024×768)·크롬북(1366×768) 둘 다에서 돈다.
+test.describe.configure({ timeout: 120_000 });
+
+const fixture = (name: string) => readFileSync(join(import.meta.dirname, "..", "fixtures", "files", name));
+const cell = (page: Page, row: number, label: string) => page.getByLabel(`${row}번째 행 ${label}`, { exact: true });
+const photoButton = (page: Page, row: number) => page.getByRole("button", { name: `${row}번째 행 사진 (사진 창 열기)` });
+const dialog = (page: Page) => page.getByTestId("photo-dialog");
+
+function acceptDialogs(page: Page): string[] {
+  const messages: string[] = [];
+  page.on("dialog", (d) => {
+    messages.push(d.message());
+    void d.accept();
+  });
+  return messages;
+}
+
+async function openPhotos(page: Page, row = 1) {
+  await photoButton(page, row).click();
+  await expect(dialog(page)).toBeVisible();
+}
+
+test("사진 올리기 → 미리보기 → 새로고침 후 유지 → 삭제 (엔트리가 없던 학생도 올릴 수 있다)", async ({ page }) => {
+  const seed = await seedSheetCourse();
+  const [student] = seed.students;
+  const dialogs = acceptDialogs(page);
+  await loginStudent(page, student.code, seed.courseId);
+  await openGrid(page, seed.courseId, "assessment", seed.assessmentId);
+  expect(await readEntry(seed.assessmentId, student.id)).toBeNull(); // 저장한 적 없다
+  await expect(photoButton(page, 1)).toContainText("사진 올리기");
+
+  await openPhotos(page);
+  await expect(dialog(page)).toContainText("사진 0 / 1장");
+  await expect(page.getByTestId("photo-item")).toHaveCount(0);
+  await page.getByTestId("photo-pick-input").setInputFiles({ name: "내 사진.png", mimeType: "image/png", buffer: fixture("sample.png") });
+
+  await expect(page.getByTestId("photo-item")).toHaveCount(1);
+  const image = page.getByRole("img", { name: "사진 1" });
+  await expect(image).toBeVisible();
+  await expect.poll(() => image.evaluate((el) => (el as HTMLImageElement).complete && (el as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
+  expect((await page.getByRole("button", { name: "사진 1 삭제" }).boundingBox())!.height).toBeGreaterThanOrEqual(44);
+  await expect(dialog(page)).toContainText("사진 1 / 1장");
+  await expect(page.getByRole("button", { name: "사진 고르기" })).toBeDisabled(); // 최대 1장
+  await expect(dialog(page)).toContainText("가득 찼습니다");
+  await dialog(page).getByRole("button", { name: "완료" }).click();
+  await expect(dialog(page)).toHaveCount(0);
+  await expect(photoButton(page, 1)).toContainText("사진 1장");
+
+  await expectSaved(page);
+  const entry = (await readEntry(seed.assessmentId, student.id))!;
+  expect(entry.status).toBe("draft");
+  const attachments = await readAttachments(entry.id);
+  expect(attachments).toHaveLength(1);
+  expect(attachments[0]).toMatchObject({ columnKey: "photo", rowId: "r1", mime: "image/png", originalName: "내 사진.png" });
+  expect(entry.dataJson).toEqual({ rows: [{ id: "r1", cells: { photo: [attachments[0].id] } }] });
+
+  // 서버가 내려 주는 응답 헤더(학생 본인 요청)
+  const served = await page.request.get(`/api/courses/${seed.courseId}/entries/${entry.id}/attachments/${attachments[0].id}`);
+  expect(served.status()).toBe(200);
+  expect(served.headers()["content-type"]).toBe("image/png");
+  expect(served.headers()["x-content-type-options"]).toBe("nosniff");
+
+  await page.reload();
+  await expect(photoButton(page, 1)).toContainText("사진 1장");
+  await openPhotos(page);
+  const again = page.getByRole("img", { name: "사진 1" });
+  await expect.poll(() => again.evaluate((el) => (el as HTMLImageElement).complete && (el as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
+
+  await page.getByRole("button", { name: "사진 1 삭제" }).click();
+  expect(dialogs.some((m) => m.includes("지울까요"))).toBe(true);
+  await expect(page.getByTestId("photo-item")).toHaveCount(0);
+  await expect(dialog(page)).toContainText("사진 0 / 1장");
+  await dialog(page).getByRole("button", { name: "완료" }).click();
+  await expect(photoButton(page, 1)).toContainText("사진 올리기");
+  await expectSaved(page);
+  expect(await readAttachments(entry.id)).toEqual([]);
+  expect((await page.request.get(`/api/courses/${seed.courseId}/entries/${entry.id}/attachments/${attachments[0].id}`)).status()).toBe(403);
+});
+
+test("형식·용량·연결 문제는 올리지 않고(또는 서버가 거부해) 이유를 보이며 아무것도 남기지 않는다", async ({ page, context }) => {
+  const seed = await seedSheetCourse();
+  const [student] = seed.students;
+  await loginStudent(page, student.code, seed.courseId);
+  await openGrid(page, seed.courseId, "assessment", seed.assessmentId);
+  await cell(page, 1, "이름").fill("홍길동");
+  await expectSaved(page);
+  const entryId = (await readEntry(seed.assessmentId, student.id))!.id;
+
+  await openPhotos(page);
+  const input = page.getByTestId("photo-pick-input");
+  const error = page.getByTestId("photo-error");
+
+  await input.setInputFiles({ name: "IMG_0001.HEIC", mimeType: "image/heic", buffer: Buffer.from("heic") });
+  await expect(error).toContainText("JPEG로 바꿔 올려 주세요");
+
+  await input.setInputFiles({ name: "big.jpg", mimeType: "image/jpeg", buffer: Buffer.alloc(5 * 1024 * 1024 + 1, 1) });
+  await expect(error).toContainText("5MB보다 큽니다");
+
+  await input.setInputFiles({ name: "a.gif", mimeType: "image/gif", buffer: Buffer.from("GIF89a") });
+  await expect(error).toContainText("JPEG·PNG·WebP 사진만");
+
+  // 사진 이름·형식을 흉내 냈지만 내용이 사진이 아니면 서버가 거부한다
+  await input.setInputFiles({ name: "fake.png", mimeType: "image/png", buffer: Buffer.from("그냥 글자입니다") });
+  await expect(error).toContainText("사진 파일이 아니거나 손상되었습니다");
+  await input.setInputFiles({ name: "heic-as.jpg", mimeType: "image/jpeg", buffer: Buffer.concat([Buffer.from([0, 0, 0, 24]), Buffer.from("ftypheic"), Buffer.alloc(32)]) });
+  await expect(error).toContainText("JPEG로 바꿔 올려 주세요");
+
+  // 연결이 없으면 올리지 않는다
+  await context.setOffline(true);
+  await input.setInputFiles({ name: "a.png", mimeType: "image/png", buffer: fixture("sample.png") });
+  await expect(error).toContainText("인터넷 연결 후 올릴 수 있습니다");
+  await context.setOffline(false);
+
+  expect(await readAttachments(entryId)).toEqual([]);
+  await expect(page.getByTestId("photo-item")).toHaveCount(0);
+  await dialog(page).getByRole("button", { name: "완료" }).click();
+  await expect(photoButton(page, 1)).toContainText("사진 올리기");
+  await expect(saveState(page)).toHaveAttribute("data-state", "saved");
+
+  // 오류 뒤에도 정상 사진은 올라간다
+  await openPhotos(page);
+  await input.setInputFiles({ name: "ok.jpg", mimeType: "image/jpeg", buffer: fixture("sample.jpg") });
+  await expect(page.getByTestId("photo-item")).toHaveCount(1);
+  await expect(error).toHaveCount(0);
+  expect(await readAttachments(entryId)).toHaveLength(1);
+});
+
+test("제출한 뒤에는 사진을 보기만 한다(올리기·삭제 버튼이 없고 사진은 새로고침해도 보인다)", async ({ page }) => {
+  const seed = await seedSheetCourse();
+  const [student] = seed.students;
+  acceptDialogs(page);
+  await loginStudent(page, student.code, seed.courseId);
+  await openGrid(page, seed.courseId, "assessment", seed.assessmentId);
+  await cell(page, 1, "이름").fill("홍길동");
+  await cell(page, 2, "이름").fill("김철수");
+  await openPhotos(page, 2);
+  await page.getByTestId("photo-pick-input").setInputFiles({ name: "p.webp", mimeType: "image/webp", buffer: fixture("sample.webp") });
+  await expect(page.getByTestId("photo-item")).toHaveCount(1);
+  await dialog(page).getByRole("button", { name: "완료" }).click();
+  await expectSaved(page);
+
+  await page.getByRole("button", { name: "제출" }).click();
+  await expect(page.getByTestId("sheet-locked")).toContainText("제출했습니다");
+  await page.reload();
+  await expect(photoButton(page, 2)).toContainText("사진 1장");
+  await openPhotos(page, 2);
+  await expect(page.getByTestId("photo-item")).toHaveCount(1);
+  await expect(page.getByRole("button", { name: "사진 1 삭제" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "사진 찍기" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "사진 고르기" })).toHaveCount(0);
+  await expect(dialog(page)).toContainText("제출했습니다");
+  const entry = (await readEntry(seed.assessmentId, student.id))!;
+  expect(entry.status).toBe("submitted");
+  const [attachment] = await readAttachments(entry.id);
+  // 제출 뒤 서버도 막는다
+  const origin = new URL(page.url()).origin;
+  const del = await page.request.delete(`/api/courses/${seed.courseId}/entries/${entry.id}/attachments/${attachment.id}`, { headers: { "x-student-id": student.id, origin } });
+  expect(del.status()).toBe(403);
+  expect((await del.json()).error.code).toBe("entry_locked");
+  expect(await readAttachments(entry.id)).toHaveLength(1);
+});
+
+test("엔트리가 없는 학생의 업로드가 거부되면 빈 엔트리가 남지 않고, 성공하면 그때 만들어진다", async ({ page }) => {
+  const seed = await seedSheetCourse();
+  const [student] = seed.students;
+  await loginStudent(page, student.code, seed.courseId);
+  await openGrid(page, seed.courseId, "assessment", seed.assessmentId);
+  await openPhotos(page);
+  const input = page.getByTestId("photo-pick-input");
+  await input.setInputFiles({ name: "fake.png", mimeType: "image/png", buffer: Buffer.from("그냥 글자입니다") });
+  await expect(page.getByTestId("photo-error")).toContainText("사진 파일이 아니거나 손상되었습니다");
+  expect(await readEntry(seed.assessmentId, student.id)).toBeNull(); // 서버가 형식을 거부했으므로 엔트리가 만들어지지 않았다
+  await input.setInputFiles({ name: "ok.png", mimeType: "image/png", buffer: fixture("sample.png") });
+  await expect(page.getByTestId("photo-item")).toHaveCount(1);
+  const entry = (await readEntry(seed.assessmentId, student.id))!;
+  expect(entry.status).toBe("draft");
+  expect(await readAttachments(entry.id)).toHaveLength(1);
+  await dialog(page).getByRole("button", { name: "완료" }).click();
+  await expectSaved(page);
+  expect((await readEntry(seed.assessmentId, student.id))!.version).toBeGreaterThanOrEqual(2); // 첨부를 셀에 붙이는 저장
+});
+
+test("사진 창: 열면 초점이 창으로 옮겨져 안에 갇히고, Escape로 닫으면 사진 칸 버튼으로 돌아온다", async ({ page, browserName }) => {
+  const seed = await seedSheetCourse();
+  await loginStudent(page, seed.students[0].code, seed.courseId);
+  await openGrid(page, seed.courseId, "assessment", seed.assessmentId);
+  await photoButton(page, 1).click();
+  await expect(dialog(page)).toBeFocused();
+  if (browserName !== "webkit") {
+    // WebKit(iPad의 Safari)은 기본 설정에서 Tab으로 버튼에 가지 않는다. 초점 가두기는 Tab이 버튼을 도는 브라우저에서만 본다.
+    const inside = () => page.evaluate(() => !!document.activeElement?.closest('[data-testid="photo-dialog"]'));
+    for (let i = 0; i < 8; i++) {
+      await page.keyboard.press("Tab");
+      expect(await inside()).toBe(true);
+    }
+    for (let i = 0; i < 3; i++) {
+      await page.keyboard.press("Shift+Tab");
+      expect(await inside()).toBe(true);
+    }
+  }
+  await page.keyboard.press("Escape");
+  await expect(dialog(page)).toHaveCount(0);
+  if (browserName !== "webkit") await expect(photoButton(page, 1)).toBeFocused(); // WebKit은 클릭한 버튼에 초점을 주지 않아 돌려줄 곳이 없다
+});
