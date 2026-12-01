@@ -327,9 +327,27 @@ describe("실제 라우트 (src/app)", () => {
   const files = routeFiles(appDir).map((file) => ({ file, route: relative(appDir, file).split(sep).slice(0, -1).join("/") }));
   const entryRoutes = files.filter((f) => entryRouteKind(f.route));
 
-  it("엔트리 라우트는 모두 isOpen 규칙을 지킨다 (학생 쓰기는 호출, 교사 쓰기는 미호출). 라우트가 아직 없으면 비어 있다", () => {
+  it("엔트리 라우트는 모두 isOpen 규칙을 지킨다 (학생 쓰기는 호출, 교사 쓰기는 미호출)", () => {
     const failures = entryRoutes.flatMap((f) => findEntryWriteViolations(readFileSync(f.file, "utf8"), f.route).map((v) => `${f.route}: ${v}`));
     expect(failures).toEqual([]);
+  });
+
+  it("이슈 107의 엔트리 라우트를 실제로 찾아 검사한다 (학생 쓰기 셋, 교사 재작성 허용)", () => {
+    const kinds = Object.fromEntries(entryRoutes.map((f) => [f.route, entryRouteKind(f.route)]));
+    expect(kinds).toMatchObject({
+      "api/courses/[courseId]/entries/mine": "student",
+      "api/courses/[courseId]/entries/[entryId]": "student",
+      "api/courses/[courseId]/entries/[entryId]/submit": "student",
+      "api/courses/[courseId]/templates/[templateId]/entry": "student",
+      "api/admin/courses/[courseId]/entries/[entryId]/reopen": "admin",
+    });
+    // 쓰기 핸들러가 있는 학생 라우트는 실제로 isOpen을 import한다(고정 예제가 아니라 파일을 읽어 확인).
+    for (const route of ["api/courses/[courseId]/entries/[entryId]", "api/courses/[courseId]/entries/[entryId]/submit", "api/courses/[courseId]/templates/[templateId]/entry"]) {
+      const source = readFileSync(join(appDir, route, "route.ts"), "utf8");
+      expect(source, route).toContain("await isOpen(");
+      // 실제 파일에서 검사 줄만 지우면 위반으로 잡힌다(규칙이 이 파일들에 실제로 걸려 있다).
+      expect(findEntryWriteViolations(source.replace(/^\s*if \(!\(await isOpen.*$/m, ""), route), route).not.toEqual([]);
+    }
   });
 
   it("route 파일을 찾아 오고(src/app 전체), 엔트리 경로 판정이 실제 경로 모양에 걸린다", () => {
