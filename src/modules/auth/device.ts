@@ -56,7 +56,9 @@ export function parseDeviceCookie(value: string | undefined, today: number): Dev
 /**
  * 로그인 응답에 실을 did 쿠키 값. 쿠키가 없으면 새 did를 만든다(다음 시도부터 이 기기의 실패가 따로 세어진다).
  * 이미 신뢰 표시가 있으면 발급일을 그대로 유지한다(만료를 연장하지 않는다). 성공하고 trustDevice이면 (새로 발급하면 오늘을 발급일로) 서명을 붙이고,
- * 성공했는데 한도를 넘어 trustDevice가 false이면 서명 없는 did로 돌려놓는다. 실패 응답은 기존 값을 그대로 유지한다.
+ * 성공했는데 한도를 넘어 trustDevice가 false이면 서명 없는 did로 돌려놓는다.
+ * 실패 응답: 유효한 신뢰 표시(device.trusted)는 발급일을 유지해 다시 서명해 내려주고, 그 밖(서명 위조·90일 지남 포함)은 서명 없는 did다.
+ * 순수 함수가 아니다: 쿠키가 없으면 난수(generateDid)를, 서명할 때는 SESSION_SECRET HMAC을 쓴다.
  */
 export function nextDidCookie(
   device: DeviceCookie | undefined,

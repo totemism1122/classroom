@@ -62,7 +62,7 @@ export type StudentLoginResult =
  * 서명이 유효한 신뢰 기기(did 있음)는 IP가 잠겨 있어도 시도할 수 있다. 면제를 실제로 쓰는 시도는 해시를 계산하기 전에 원자적으로 먼저 센다(동시 요청으로 앞지를 수 없다).
  * 하루 10회를 넘으면 해시 없이 거부한다. 성공해도 지우지 않는다. IP가 잠기지 않았을 때는 이 카운터를 건드리지 않는다.
  */
-export async function checkIpLock(
+async function checkIpLock(
   ipTarget: LimitTarget,
   device: { did: string | undefined; trusted: boolean },
   at: Date,
@@ -86,7 +86,7 @@ export async function checkIpLock(
  * 응답 did 쿠키에 서명을 붙일지(신뢰 표시 발급) 정한다. 학생당 90일에 5개까지다. 이미 신뢰 표시가 있는 did를 다시 내려줄 때는 세지 않는다.
  * 넘으면 로그인은 성공시키되 새 did에 서명을 붙이지 않는다(센 뒤 한도와 비교하므로 동시 로그인에도 5개를 넘지 않는다).
  */
-export async function decideTrust(
+async function decideTrust(
   tx: Pick<Prisma.TransactionClient, "$queryRaw">,
   studentId: string,
   alreadyTrusted: boolean,
