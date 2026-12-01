@@ -1,7 +1,8 @@
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 import ts from "typescript";
 import { describe, expect, it } from "vitest";
+import { isAdminRoute, ROUTE_FILE, routeFiles, urlSegments } from "./support/route-files";
 
 // 절대 규칙 1: 모든 라우트 핸들러의 첫 문장은 `await requireStudent(...)` / `await requireTeacher(...)`.
 // 허용되는 모양은 하나뿐이다.
@@ -70,17 +71,7 @@ const COURSE_SEGMENT = `[${COURSE_PARAM}]`;
 const COURSE_GUARDS = new Set(["requireTeacher", "requireStudent"]);
 // 경로별 가드 종류: api/admin/** 와 admin/** (화면 폴더 아래의 route handler, 예: 다운로드)는 교사 전용, 그 밖(학생 화면의 API)은 학생 전용이다.
 // route는 src/app 기준 디렉터리 경로(예: "api/admin/courses/[courseId]/students").
-// route group `(x)`와 parallel route `@x`는 URL에 나타나지 않는 폴더이므로 판정 전에 걷어 낸다.
-// intercepting 폴더 `(.)x`·`(..)x`·`(...)x`는 접두만 떼고 x로 본다(courses 앞에 붙어도 courses다).
-const urlSegments = (route: string) =>
-  route
-    .split("/")
-    .map((seg) => seg.replace(/^\(\.{1,3}\)/, ""))
-    .filter((seg) => seg !== "" && !/^\(.*\)$/.test(seg) && !seg.startsWith("@"));
-const isAdminRoute = (route: string) => {
-  const [first, second] = urlSegments(route);
-  return first === "admin" || (first === "api" && second === "admin");
-};
+// route group·parallel route·intercepting 폴더 처리는 support/route-files.ts의 urlSegments가 한다.
 const isCourseRoute = (route: string) => urlSegments(route).includes(COURSE_SEGMENT);
 const courseGuardFor = (route: string) => (isAdminRoute(route) ? "requireTeacher" : "requireStudent");
 
@@ -246,16 +237,6 @@ function findViolations(fileName: string, source: string, route: string, checkRo
   }
   if (handlers.size === 0 && violations.length === 0) violations.push("핸들러 export가 없음");
   return violations;
-}
-
-const ROUTE_FILE = /^route\.(ts|tsx|js|jsx|mts|cts|mjs|cjs)$/;
-
-function routeFiles(dir: string): string[] {
-  return readdirSync(dir).flatMap((name) => {
-    const path = join(dir, name);
-    if (statSync(path).isDirectory()) return routeFiles(path);
-    return ROUTE_FILE.test(name) ? [path] : [];
-  });
 }
 
 const appDir = join(import.meta.dirname, "..", "..", "src", "app");
