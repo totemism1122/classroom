@@ -147,8 +147,9 @@ describe("proxy", () => {
     `/api/courses/${ID}/entries/${ID}/attachments`, // 학생 첨부 업로드
     `/api/courses/${ID}/entries/${ID}/attachments/${ID}`, // 학생 첨부 읽기·삭제
     `/api/admin/courses/${ID}/entries/${ID}/attachments/${ID}`, // 교사 첨부 읽기
+    `/api/courses/${ID}/templates/${ID}/entry/attachments`, // 엔트리 없을 때 학생 첨부 업로드
   ];
-  const UPLOADS = [...EXCLUDED.slice(0, 3), EXCLUDED[7]];
+  const UPLOADS = [...EXCLUDED.slice(0, 3), EXCLUDED[7], EXCLUDED[10]];
   const READS = [...EXCLUDED.slice(3, 7), EXCLUDED[8], EXCLUDED[9]];
 
   it("matcher는 라우트가 있는 파일 경로만 proxy에서 뺀다", () => {
@@ -182,6 +183,8 @@ describe("proxy", () => {
       `/api/admin/courses/${ID}/problem-images/extra`,
       `/api/admin/courses/${ID}/units`,
       `/api/courses/${ID}/entries/${ID}`,
+      `/api/courses/${ID}/templates/${ID}/entry`,
+      `/api/courses/${ID}/templates/${ID}/entry/attachments/extra`,
       `/api/courses/${ID}/entries/${ID}/submit`,
       `/api/courses/${ID}/entries/${ID}/attachments/${ID}/extra`,
       `/api/admin/courses/${ID}/entries/${ID}`,

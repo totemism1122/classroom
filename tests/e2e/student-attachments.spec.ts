@@ -164,3 +164,46 @@ test("제출한 뒤에는 사진을 보기만 한다(올리기·삭제 버튼이
   expect((await del.json()).error.code).toBe("entry_locked");
   expect(await readAttachments(entry.id)).toHaveLength(1);
 });
+
+test("엔트리가 없는 학생의 업로드가 거부되면 빈 엔트리가 남지 않고, 성공하면 그때 만들어진다", async ({ page }) => {
+  const seed = await seedSheetCourse();
+  const [student] = seed.students;
+  await loginStudent(page, student.code, seed.courseId);
+  await openGrid(page, seed.courseId, "assessment", seed.assessmentId);
+  await openPhotos(page);
+  const input = page.getByTestId("photo-pick-input");
+  await input.setInputFiles({ name: "fake.png", mimeType: "image/png", buffer: Buffer.from("그냥 글자입니다") });
+  await expect(page.getByTestId("photo-error")).toContainText("사진 파일이 아니거나 손상되었습니다");
+  expect(await readEntry(seed.assessmentId, student.id)).toBeNull(); // 서버가 형식을 거부했으므로 엔트리가 만들어지지 않았다
+  await input.setInputFiles({ name: "ok.png", mimeType: "image/png", buffer: fixture("sample.png") });
+  await expect(page.getByTestId("photo-item")).toHaveCount(1);
+  const entry = (await readEntry(seed.assessmentId, student.id))!;
+  expect(entry.status).toBe("draft");
+  expect(await readAttachments(entry.id)).toHaveLength(1);
+  await dialog(page).getByRole("button", { name: "완료" }).click();
+  await expectSaved(page);
+  expect((await readEntry(seed.assessmentId, student.id))!.version).toBeGreaterThanOrEqual(2); // 첨부를 셀에 붙이는 저장
+});
+
+test("사진 창: 열면 초점이 창으로 옮겨져 안에 갇히고, Escape로 닫으면 사진 칸 버튼으로 돌아온다", async ({ page, browserName }) => {
+  const seed = await seedSheetCourse();
+  await loginStudent(page, seed.students[0].code, seed.courseId);
+  await openGrid(page, seed.courseId, "assessment", seed.assessmentId);
+  await photoButton(page, 1).click();
+  await expect(dialog(page)).toBeFocused();
+  if (browserName !== "webkit") {
+    // WebKit(iPad의 Safari)은 기본 설정에서 Tab으로 버튼에 가지 않는다. 초점 가두기는 Tab이 버튼을 도는 브라우저에서만 본다.
+    const inside = () => page.evaluate(() => !!document.activeElement?.closest('[data-testid="photo-dialog"]'));
+    for (let i = 0; i < 8; i++) {
+      await page.keyboard.press("Tab");
+      expect(await inside()).toBe(true);
+    }
+    for (let i = 0; i < 3; i++) {
+      await page.keyboard.press("Shift+Tab");
+      expect(await inside()).toBe(true);
+    }
+  }
+  await page.keyboard.press("Escape");
+  await expect(dialog(page)).toHaveCount(0);
+  await expect(photoButton(page, 1)).toBeFocused();
+});

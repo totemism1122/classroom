@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { addRow, applyChanges, countChanges, emptyChanges, isEmptyChanges, mergeChanges, removeRow, setCell, toBody } from "@/modules/sheets/client/changes";
+import { addRow, applyChanges, countChanges, emptyChanges, isEmptyChanges, mergeChanges, removeRow, setCell, toBody, removeAttachmentIds } from "@/modules/sheets/client/changes";
 
 describe("자기 변경 묶음(PendingChanges)", () => {
   it("셀은 마지막에 쓴 값이 이기고 null은 지움이다", () => {
@@ -55,5 +55,20 @@ describe("자기 변경 묶음(PendingChanges)", () => {
       { id: "r3", cells: { a: "새" } },
     ]);
     expect(rows[0].cells).toEqual({ a: "x", b: 1 });
+  });
+});
+
+describe("removeAttachmentIds", () => {
+  it("image 셀 값에서 문제 id만 빼고 비면 null로 바꾼다. 다른 셀·행 변경은 건드리지 않는다", () => {
+    const p = addRow(setCell(setCell(setCell(emptyChanges(), "r1", "photo", ["a", "b"]), "r2", "photo", ["a"]), "r1", "memo", "글자"), "r3");
+    const { changes, affected } = removeAttachmentIds(p, ["a"]);
+    expect(changes.cells).toEqual({ r1: { photo: ["b"], memo: "글자" }, r2: { photo: null } });
+    expect(changes.addRows).toEqual(["r3"]);
+    expect(affected).toEqual([{ rowId: "r1", key: "photo", count: 1 }, { rowId: "r2", key: "photo", count: 1 }]);
+    expect(p.cells.r1.photo).toEqual(["a", "b"]); // 원본은 그대로
+  });
+
+  it("대기 변경에 없는 id면 affected가 비어 있다", () => {
+    expect(removeAttachmentIds(setCell(emptyChanges(), "r1", "memo", "x"), ["zzz"]).affected).toEqual([]);
   });
 });

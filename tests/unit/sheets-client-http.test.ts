@@ -35,6 +35,14 @@ describe("저장 응답 해석", () => {
   });
 });
 
+describe("무효한 사진 id (invalid_attachment)", () => {
+  it("본문의 invalid 목록을 싣는 invalid_attachments로, 목록이 없으면 거부로 해석한다(보관분을 버리지 않는다)", () => {
+    expect(toSendResult(fail(400, "invalid_attachment", { invalid: ["a", "b"] }))).toEqual({ kind: "invalid_attachments", ids: ["a", "b"], message: "메시지" });
+    expect(toSendResult(fail(400, "invalid_attachment")).kind).toBe("rejected");
+    expect(toSendResult(fail(400, "invalid_attachment", { invalid: [] })).kind).toBe("rejected");
+  });
+});
+
 describe("HTTP 전송", () => {
   afterEach(() => vi.unstubAllGlobals());
   const respond = (status: number, body: unknown) => vi.fn(async () => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } }));

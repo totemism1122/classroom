@@ -354,8 +354,9 @@ describe("실제 라우트 (src/app)", () => {
     const upload = "api/courses/[courseId]/entries/[entryId]/attachments";
     const item = `${upload}/[attachmentId]`;
     const adminItem = "api/admin/courses/[courseId]/entries/[entryId]/attachments/[attachmentId]";
-    expect(Object.fromEntries(entryRoutes.filter((f) => f.route.includes("attachments")).map((f) => [f.route, entryRouteKind(f.route)]))).toEqual({ [upload]: "student", [item]: "student", [adminItem]: "admin" });
-    for (const [route, method] of [[upload, "POST"], [item, "DELETE"]]) {
+    const first = "api/courses/[courseId]/templates/[templateId]/entry/attachments"; // 엔트리가 없을 때의 업로드
+    expect(Object.fromEntries(entryRoutes.filter((f) => f.route.includes("attachments")).map((f) => [f.route, entryRouteKind(f.route)]))).toEqual({ [upload]: "student", [item]: "student", [first]: "student", [adminItem]: "admin" });
+    for (const [route, method] of [[upload, "POST"], [item, "DELETE"], [first, "POST"]]) {
       const source = readFileSync(join(appDir, route, "route.ts"), "utf8");
       expect(source, `${route} ${method}`).toContain(`export const ${method} = apiRoute(`);
       expect(findEntryWriteViolations(source, route), route).toEqual([]);

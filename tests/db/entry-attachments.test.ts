@@ -4,6 +4,8 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { GET as adminAttachmentGet } from "@/app/api/admin/courses/[courseId]/entries/[entryId]/attachments/[attachmentId]/route";
+import { POST as reopenPost } from "@/app/api/admin/courses/[courseId]/entries/[entryId]/reopen/route";
+import { POST as firstAttachmentPost } from "@/app/api/courses/[courseId]/templates/[templateId]/entry/attachments/route";
 import { POST as attachmentPost } from "@/app/api/courses/[courseId]/entries/[entryId]/attachments/route";
 import { DELETE as attachmentDelete, GET as attachmentGet } from "@/app/api/courses/[courseId]/entries/[entryId]/attachments/[attachmentId]/route";
 import { PATCH as entryPatch } from "@/app/api/courses/[courseId]/entries/[entryId]/route";
@@ -18,6 +20,7 @@ import { FILE_CSP } from "@/modules/files/serve";
 import { isEntryStorageKey, newEntryStorageKey, pathForKey } from "@/modules/files/storage";
 import type { TemplateSchema } from "@/modules/sheets/types";
 import { ORPHAN_AGE_MS, deleteOrphanAttachments, removeStaleEntryFiles, removeStaleFiles, runMaintenance } from "../../worker/src/maintenance";
+import { TEST_SESSION_SECRET } from "../support/test-secrets";
 import { errorCode, json, routeCaller } from "./support/auth-http";
 import { makeCourse, makeSchoolYear, makeStudent, makeWorld, type World } from "./support/builders";
 import { dbSnapshot, expectOtherTeacherForbidden } from "./support/isolation";
@@ -62,6 +65,7 @@ let stRO: string;
 beforeAll(async () => {
   filesDir = mkdtempSync(join(tmpdir(), "classroom-attach-db-"));
   vi.stubEnv("FILES_DIR", filesDir);
+  vi.stubEnv("SESSION_SECRET", TEST_SESSION_SECRET); // 분당 업로드 한도의 키(rate-limit)가 쓴다
   await resetDb();
   world = await makeWorld();
   courseRO = await makeCourse({ teacher: world.teacherA, year: await makeSchoolYear({ year: 2092, readOnly: true }), classNo: 7 });
@@ -139,6 +143,30 @@ const upload = (as: string | undefined, entryId: string, bytes: Buffer | Uint8Ar
     headers: { ...(as && studentOf.get(as) ? { "x-student-id": studentOf.get(as)! } : {}), ...opts.headers },
   });
 };
+/** 엔트리가 없는 학생의 첫 사진(템플릿 경로). */
+const uploadFirst = (as: string | undefined, templateId: string, bytes: Buffer | Uint8Array, name: string | null, slot: { column?: string; row?: string } = {}, headers: Record<string, string> = {}, courseId = cid()) => {
+  const params = new URLSearchParams({ column: slot.column ?? "photo", row: slot.row ?? "r1" });
+  if (name !== null) params.set("name", name);
+  return rawCall(firstAttachmentPost, "POST", `/api/courses/${courseId}/templates/${templateId}/entry/attachments`, {
+    as,
+    params: { courseId, templateId },
+    query: `?${params.toString()}`,
+    raw: bytes as BodyInit,
+    type: "application/octet-stream",
+    headers: { ...(as && studentOf.get(as) ? { "x-student-id": studentOf.get(as)! } : {}), ...headers },
+  });
+};
+/** 첨부 행(+디스크 파일)을 직접 만든다. */
+async function seedAttachmentRow(entryId: string, studentId: string, over: { column?: string; row?: string; createdAt?: Date; size?: number; file?: boolean } = {}) {
+  const storageKey = newEntryStorageKey();
+  if (over.file !== false) {
+    mkdirSync(dirname(pathForKey(storageKey)), { recursive: true });
+    writeFileSync(pathForKey(storageKey), fixture("sample.png"));
+  }
+  return db.entryAttachment.create({
+    data: { entryId, studentId, columnKey: over.column ?? "photo", rowId: over.row ?? "r1", storageKey, originalName: "a.png", mime: "image/png", size: over.size ?? 4, sha256: "b".repeat(64), createdAt: over.createdAt ?? new Date() },
+  });
+}
 const uploadOk = async (as: string, entryId: string, name = "sample.png", slot: { column?: string; row?: string } = {}, bytes: Buffer = fixture(name.replace(/\.jpeg$/, ".jpg"))) => {
   const res = await upload(as, entryId, bytes, name, slot);
   expect(res.status, `${name} ${JSON.stringify(slot)}`).toBe(201);
@@ -204,7 +232,7 @@ describe("업로드: 저장·응답", () => {
     expect(res.headers.get("content-type")).toBe("image/jpeg");
     expect(res.headers.get("x-content-type-options")).toBe("nosniff");
     expect(res.headers.get("content-disposition")).toMatch(/^inline; filename="/);
-    expect(res.headers.get("cache-control")).toBe("private");
+    expect(res.headers.get("cache-control")).toBe("private, no-store");
     expect(res.headers.get("content-security-policy")).toBe(FILE_CSP);
     expect(Buffer.from(await res.arrayBuffer()).equals(bytes)).toBe(true);
     const part = await rawCall(attachmentGet, "GET", `/api/courses/${cid()}/entries/${e.id}/attachments/${a.id}`, { as: st1, params: { courseId: cid(), entryId: e.id, attachmentId: a.id }, headers: { range: "bytes=0-3" } });
@@ -399,25 +427,26 @@ describe("형식·용량·이름", () => {
 
   it("가변 행 표의 행 id는 클라이언트가 만든 id를 받는다(형식 검사)", async () => {
     const t = await seedTemplate(cid(), GROW);
-    const e = await seedEntry(t.id, world.studentA1.id, { data: { rows: [] } });
-    expect((await upload(st1, e.id, fixture("sample.png"), "x.png", { row: crypto.randomUUID() })).status).toBe(201);
+    const row = crypto.randomUUID();
+    const e = await seedEntry(t.id, world.studentA1.id, { data: { rows: [{ id: row, cells: { memo: "x" } }] } });
+    expect((await upload(st1, e.id, fixture("sample.png"), "x.png", { row })).status).toBe(201);
     for (const row of ["__proto__", "a b", "x".repeat(41)]) expect((await upload(st1, e.id, fixture("sample.png"), "x.png", { row })).status, row).toBe(400);
   });
 });
 
 describe("상태·시간대·헤더", () => {
-  it("칸마다 maxCount까지만 올릴 수 있다(셀에 안 붙은 업로드도 센다). 초과는 409이고 파일을 남기지 않는다", async () => {
+  it("칸마다 maxCount(셀이 가리키는 수)까지만 올릴 수 있다. 초과는 409이고 파일을 남기지 않는다", async () => {
     const t = await seedTemplate(cid());
     const e = await seedEntry(t.id, world.studentA1.id);
-    await uploadOk(st1, e.id, "sample.png");
-    await uploadOk(st1, e.id, "sample.jpg");
+    const one = await uploadOk(st1, e.id, "sample.png");
+    const two = await uploadOk(st1, e.id, "sample.jpg");
+    expect((await patch(st1, e.id, { cells: [cell("r1", "photo", [one.id, two.id])] }, '"1"')).status).toBe(200);
     const over = await upload(st1, e.id, fixture("sample.png"), "x.png");
     expect(over.status).toBe(409);
     expect(await errorCode(over)).toBe("attachment_limit");
     expect(storedFiles()).toHaveLength(2);
     expect((await upload(st1, e.id, fixture("sample.png"), "x.png", { row: "r2" })).status).toBe(201); // 다른 행
     expect((await upload(st1, e.id, fixture("sample.png"), "x.png", { column: "single" })).status).toBe(201); // 다른 열(최대 1장)
-    expect((await upload(st1, e.id, fixture("sample.png"), "x.png", { column: "single" })).status).toBe(409);
   });
 
   it("제출·채점 뒤 업로드·삭제는 403 entry_locked이고 읽기는 된다", async () => {
@@ -673,34 +702,308 @@ describe("삭제: 셀에서 빼거나 행을 지울 때, DELETE", () => {
     expect((await remove(st1, e.id, a.id)).status).toBe(403);
     expect((await read(st1, e.id, a.id)).status).toBe(403);
   });
+});
 
-  it("엔트리가 없던 학생: 첫 저장 ensure로 빈 엔트리를 만들면 올릴 수 있다. ensure가 불리언이 아니면 400, 이미 있으면 409 current", async () => {
+describe("엔트리가 없을 때의 업로드 (POST templates/:templateId/entry/attachments)", () => {
+  it("형식 검사를 통과한 뒤에만 같은 트랜잭션에서 빈 엔트리(draft, version 1)를 만들고 첨부를 붙인다. 응답에 엔트리가 실린다", async () => {
     const t = await seedTemplate(cid(), FIXED);
-    expect((await first(st1, t.id, { cells: [], ensure: "yes" })).status).toBe(400);
-    expect((await first(st1, t.id, { cells: [], ensure: false })).status).toBe(200); // ensure가 아니면 내용이 없으니 만들지 않는다
-    expect(await db.sheetEntry.count()).toBe(0);
-    const made = await first(st1, t.id, { cells: [], ensure: true });
-    expect(made.status).toBe(201);
-    const entry = await entryOf(made);
+    const res = await uploadFirst(st1, t.id, fixture("sample.png"), "p.png", { row: "r2" });
+    expect(res.status).toBe(201);
+    expect(res.headers.get("content-security-policy")).toBe(API_CSP);
+    const { attachment, entry } = await json<{ attachment: AttachmentView; entry: EntryView }>(res);
     expect(entry).toMatchObject({ version: 1, status: "draft", data: { rows: [] } });
+    expect(res.headers.get("etag")).toBe('"1"');
     const stored = await db.sheetEntry.findUniqueOrThrow({ where: { id: entry.id! } });
-    expect(stored).toMatchObject({ studentId: world.studentA1.id, status: "draft", version: 1 });
+    expect(stored).toMatchObject({ studentId: world.studentA1.id, templateId: t.id, status: "draft", version: 1 });
     expect(stored.dataJson).toEqual({ rows: [] });
-    const a = await uploadOk(st1, entry.id!, "sample.png");
-    expect((await patch(st1, entry.id!, { cells: [cell("r1", "photo", [a.id])] }, '"1"')).status).toBe(200);
-    const again = await first(st1, t.id, { cells: [], ensure: true });
-    expect(again.status).toBe(409);
-    expect(await errorCode(again.clone())).toBe("version_conflict");
-    expect((await json<{ current: EntryView }>(again)).current).toMatchObject({ id: entry.id, version: 2 });
+    expect(await db.entryAttachment.findUniqueOrThrow({ where: { id: attachment.id } })).toMatchObject({ entryId: entry.id, rowId: "r2", columnKey: "photo" });
+    // 이어서 셀에 붙이면 저장된다
+    expect((await patch(st1, entry.id!, { cells: [cell("r2", "photo", [attachment.id])] }, '"1"')).status).toBe(200);
+    // 이제 엔트리가 있으므로 이 경로로 또 올려도 그 엔트리에 붙는다(동시 첫 저장 뒤의 재시도)
+    const again = await uploadFirst(st1, t.id, fixture("sample.jpg"), "q.jpg", { row: "r1" });
+    expect(again.status).toBe(201);
+    expect(await db.sheetEntry.count()).toBe(1);
+    expect((await json<{ entry: EntryView }>(again)).entry.id).toBe(entry.id);
   });
 
-  it("ensure도 isOpen·소유자 조건 조회·읽기 전용 검사를 같은 순서로 지난다", async () => {
-    const t = await seedTemplate(cid());
-    access.open = false;
-    expect((await first(st1, t.id, { cells: [], ensure: true })).status).toBe(423);
+  it("업로드가 실패하면(415·413·400·한도) 빈 엔트리가 남지 않는다", async () => {
+    const t = await seedTemplate(cid(), FIXED);
+    const pad = Buffer.concat([fixture("sample.jpg").subarray(0, 3), Buffer.alloc(5 * MiB, 1)]);
+    for (const [bytes, name, status] of [
+      [fixture("text-as.png"), "fake.png", 415],
+      [fixture("sample.pdf"), "a.pdf", 415],
+      [Buffer.from("x"), "heic.heic", 415],
+      [pad, "big.jpg", 413],
+      [Buffer.alloc(0), "empty.png", 400],
+    ] as const) {
+      expect((await uploadFirst(st1, t.id, bytes, name)).status, name).toBe(status);
+    }
+    expect((await uploadFirst(st1, t.id, fixture("sample.png"), "x.png", { column: "memo" })).status).toBe(400); // 사진 열이 아님
     expect(await db.sheetEntry.count()).toBe(0);
+    expect(await db.entryAttachment.count()).toBe(0);
+    expect(storedFiles()).toEqual([]);
+  });
+
+  it("가변 행 표는 엔트리가 없으면 행도 없으므로 400 row_not_saved(엔트리를 만들지 않는다)", async () => {
+    const t = await seedTemplate(cid(), GROW);
+    const res = await uploadFirst(st1, t.id, fixture("sample.png"), "x.png", { row: "g1" });
+    expect(res.status).toBe(400);
+    expect(await errorCode(res)).toBe("row_not_saved");
+    expect(await db.sheetEntry.count()).toBe(0);
+  });
+
+  it("미게시·다른 강좌 템플릿·관찰기록 표는 같은 403, 닫힌 시간 423, 읽기 전용 409, X-Student-Id 검사, 교사·다른 학생 거부", async () => {
+    const t = await seedTemplate(cid(), FIXED);
     const hidden = await seedTemplate(cid(), FIXED, { published: false });
-    expect((await first(st1, hidden.id, { cells: [], ensure: true })).status).toBe(403);
+    const foreign = await seedTemplate(world.courseB.id);
+    const before = await dbSnapshot();
+    for (const id of [hidden.id, foreign.id, crypto.randomUUID(), "not-a-uuid"]) expect((await uploadFirst(st1, id, fixture("sample.png"), "x.png")).status, id).toBe(403);
+    expect((await uploadFirst(sA, t.id, fixture("sample.png"), "x.png")).status).toBe(403);
+    expect((await uploadFirst(undefined, t.id, fixture("sample.png"), "x.png")).status).toBe(401);
+    expect((await uploadFirst(stB, t.id, fixture("sample.png"), "x.png")).status).toBe(403);
+    const wrong = await uploadFirst(st1, t.id, fixture("sample.png"), "x.png", {}, { "x-student-id": world.studentA2.id });
+    expect(wrong.status).toBe(409);
+    expect(await errorCode(wrong)).toBe("session_changed");
+    expect(await dbSnapshot()).toBe(before);
+    access.open = false;
+    expect((await uploadFirst(st1, t.id, fixture("sample.png"), "x.png")).status).toBe(423);
+    expect(access.calls.at(-1)?.slice(0, 2)).toEqual([cid(), "assessment"]);
+    access.open = true;
+    const ro = await seedTemplate(courseRO.id);
+    const readOnly = await uploadFirst(stRO, ro.id, fixture("sample.png"), "x.png", {}, {}, courseRO.id);
+    expect(readOnly.status).toBe(409);
+    expect(await errorCode(readOnly)).toBe("read_only");
+    expect(await db.sheetEntry.count()).toBe(0);
+    expect(storedFiles()).toEqual([]);
+  });
+
+  it("템플릿 행을 FOR UPDATE로 잡은 수정이 끝나기를 기다렸다가 새 상태로 검사한다(게시 취소 뒤라 403, 엔트리·파일 없음)", async () => {
+    const t = await seedTemplate(cid(), FIXED);
+    let uploading!: Promise<Response>;
+    await db.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM sheet_templates WHERE id = ${t.id}::uuid FOR UPDATE`;
+      uploading = uploadFirst(st1, t.id, fixture("sample.png"), "x.png");
+      for (let i = 0; ; i++) {
+        const waiting = await db.$queryRaw<{ n: bigint }[]>`SELECT count(*) AS n FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query ILIKE '%FROM sheet_templates%FOR KEY SHARE%'`;
+        if (waiting[0].n > 0n) break;
+        if (i > 200) throw new Error("업로드가 템플릿 잠금을 기다리지 않는다");
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+      await tx.sheetTemplate.update({ where: { id: t.id }, data: { published: false } });
+    });
+    expect((await uploading).status).toBe(403);
+    expect(await db.sheetEntry.count()).toBe(0);
+    expect(storedFiles()).toEqual([]);
+  });
+
+  it("같은 학생의 동시 첫 업로드 둘은 엔트리 하나에 붙는다", async () => {
+    const t = await seedTemplate(cid(), FIXED);
+    const results = await Promise.all([uploadFirst(st1, t.id, fixture("sample.png"), "a.png", { row: "r1" }), uploadFirst(st1, t.id, fixture("sample.jpg"), "b.jpg", { row: "r2" })]);
+    expect(results.map((r) => r.status)).toEqual([201, 201]);
+    expect(await db.sheetEntry.count()).toBe(1);
+    expect(await db.entryAttachment.count()).toBe(2);
+  });
+});
+
+describe("가변 행·칸 한도·셀에 안 붙은 업로드", () => {
+  it("가변 행은 그 행이 엔트리에 있어야 올릴 수 있다: 없는 행 400개는 모두 400 row_not_saved이고 아무것도 남기지 않는다", async () => {
+    const t = await seedTemplate(cid(), GROW);
+    const e = await seedEntry(t.id, world.studentA1.id, { data: { rows: [{ id: "g1", cells: { memo: "a" } }] } });
+    for (let i = 0; i < 400; i++) {
+      const res = await upload(st1, e.id, Buffer.alloc(0), "x.png", { row: `ghost${i}` });
+      if (res.status !== 400 || i === 0) expect(await errorCode(res)).toBe("row_not_saved");
+    }
+    expect(await db.entryAttachment.count()).toBe(0);
+    expect(storedFiles()).toEqual([]);
+    expect((await upload(st1, e.id, fixture("sample.png"), "x.png", { row: "g1" })).status).toBe(201); // 있는 행은 된다
+  });
+
+  it("본문을 받는 동안 그 행이 지워졌으면 잠금 뒤 재검사로 400 row_not_saved이고 파일도 남지 않는다", async () => {
+    const t = await seedTemplate(cid(), GROW);
+    const e = await seedEntry(t.id, world.studentA1.id, { data: { rows: [{ id: "g1", cells: { memo: "a" } }] } });
+    let uploading!: Promise<Response>;
+    await db.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM sheet_entries WHERE id = ${e.id}::uuid FOR UPDATE`;
+      uploading = upload(st1, e.id, fixture("sample.png"), "x.png", { row: "g1" });
+      for (let i = 0; ; i++) {
+        const waiting = await db.$queryRaw<{ n: bigint }[]>`SELECT count(*) AS n FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query ILIKE '%FROM sheet_entries e JOIN sheet_templates t%FOR UPDATE OF e%'`;
+        if (waiting[0].n > 0n) break;
+        if (i > 200) throw new Error("업로드가 엔트리 잠금을 기다리지 않는다");
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+      await tx.sheetEntry.update({ where: { id: e.id }, data: { dataJson: { rows: [] } } });
+    });
+    const res = await uploading;
+    expect(res.status).toBe(400);
+    expect(await errorCode(res)).toBe("row_not_saved");
+    expect(storedFiles()).toEqual([]);
+  });
+
+  it("칸 한도는 셀이 가리키는 수로 센다: 응답이 유실돼 셀에 못 붙은 업로드가 있어도 다시 올릴 수 있다", async () => {
+    const t = await seedTemplate(cid());
+    const e = await seedEntry(t.id, world.studentA1.id);
+    await uploadOk(st1, e.id, "sample.png", { column: "single" }); // 응답이 유실됐다고 보자: 셀에 못 붙은 채 서버에 있다
+    const retry = await uploadOk(st1, e.id, "sample.jpg", { column: "single" }); // 최대 1장인 칸이 막히지 않는다
+    expect((await patch(st1, e.id, { cells: [cell("r1", "single", [retry.id])] }, '"1"')).status).toBe(200);
+    const full = await upload(st1, e.id, fixture("sample.png"), "x.png", { column: "single" });
+    expect(full.status).toBe(409); // 이제 셀이 한 장을 가리킨다
+    expect(await errorCode(full)).toBe("attachment_limit");
+    expect(await db.entryAttachment.count({ where: { entryId: e.id } })).toBe(2); // 유실된 업로드는 worker가 24시간 뒤 정리한다
+  });
+
+  it("업로드는 성공했는데 셀 저장(PATCH)이 실패해도(옛 버전 409) 첨부는 남고, 다시 보내면 붙는다", async () => {
+    const t = await seedTemplate(cid());
+    const e = await seedEntry(t.id, world.studentA1.id);
+    const a = await uploadOk(st1, e.id, "sample.png");
+    expect((await patch(st1, e.id, { cells: [cell("r1", "photo", [a.id])] }, '"7"')).status).toBe(409);
+    expect(await db.entryAttachment.count()).toBe(1);
+    expect((await patch(st1, e.id, { cells: [cell("r1", "photo", [a.id])] }, '"1"')).status).toBe(200);
+    expect(storedFiles()).toHaveLength(1);
+  });
+
+  it("셀에 안 붙은 첨부는 엔트리당 20개까지다. 닿으면 10분 지난 것을 지워 자리를 비우고, 모두 새것이면 409 attachment_pending_limit", async () => {
+    const t = await seedTemplate(cid());
+    const e = await seedEntry(t.id, world.studentA1.id);
+    const seeded = [];
+    for (let i = 0; i < 20; i++) seeded.push(await seedAttachmentRow(e.id, world.studentA1.id, { column: "photo", row: i % 2 ? "r2" : "r1", createdAt: new Date() }));
+    const blocked = await upload(st1, e.id, fixture("sample.png"), "x.png", { column: "single" });
+    expect(blocked.status).toBe(409);
+    expect(await errorCode(blocked)).toBe("attachment_pending_limit");
+    expect(await db.entryAttachment.count()).toBe(20);
+    // 3개를 11분 전 것으로 만들면 그것들이 지워지고 올라간다
+    const old = seeded.slice(0, 3);
+    await db.entryAttachment.updateMany({ where: { id: { in: old.map((a) => a.id) } }, data: { createdAt: new Date(Date.now() - 11 * 60_000) } });
+    expect((await upload(st1, e.id, fixture("sample.png"), "x.png", { column: "single" })).status).toBe(201);
+    expect(await db.entryAttachment.count()).toBe(18);
+    for (const a of old) expect(existsSync(pathForKey(a.storageKey)), a.storageKey).toBe(false);
+    expect(existsSync(pathForKey(seeded[10].storageKey))).toBe(true);
+  });
+});
+
+describe("학생당 업로드 상한 (사용자 결정 R)", () => {
+  it("분당 20장: 21번째 요청은 429 too_many_uploads(Retry-After)이고 본문을 받지 않는다. 형식 오류도 센다", async () => {
+    const t = await seedTemplate(cid());
+    const e = await seedEntry(t.id, world.studentA1.id);
+    for (let i = 0; i < 20; i++) expect((await upload(st1, e.id, Buffer.alloc(0), "x.png")).status).toBe(400);
+    const res = await upload(st1, e.id, fixture("sample.png"), "x.png");
+    expect(res.status).toBe(429);
+    expect(await errorCode(res.clone())).toBe("too_many_uploads");
+    expect(Number(res.headers.get("retry-after"))).toBeGreaterThan(0);
+    expect((await json<{ error: { message: string } }>(res)).error.message).toBe("잠시 뒤에 다시 올려 주세요.");
+    expect(await db.entryAttachment.count()).toBe(0);
+    // 다른 학생은 영향이 없다
+    const other = await seedEntry(t.id, world.studentA2.id);
+    expect((await upload(st2, other.id, fixture("sample.png"), "x.png")).status).toBe(201);
+  });
+
+  it("학생 총량 100MB: 선언한 크기가 넘으면 본문을 받기 전에, 받은 뒤 합이 넘으면 트랜잭션에서 409 storage_quota(보존된 것도 센다)", async () => {
+    const t = await seedTemplate(cid());
+    const other = await seedTemplate(cid());
+    const e = await seedEntry(t.id, world.studentA1.id);
+    const holder = await seedEntry(other.id, world.studentA1.id);
+    for (let i = 0; i < 19; i++) await seedAttachmentRow(holder.id, world.studentA1.id, { size: 5 * MiB, file: false });
+    await seedAttachmentRow(holder.id, world.studentA1.id, { size: 5 * MiB - 30, file: false }); // 합계: 100MiB - 30바이트(sample.png는 70바이트)
+    const png = fixture("sample.png");
+    expect(png.length).toBeGreaterThan(30);
+    const message = "사진을 더 올릴 공간이 없습니다. 선생님께 알려 주세요.";
+    const declared = await upload(st1, e.id, png, "x.png", {}, { headers: { "content-length": "200" } });
+    expect(declared.status).toBe(409);
+    expect(await errorCode(declared.clone())).toBe("storage_quota");
+    expect((await json<{ error: { message: string } }>(declared)).error.message).toBe(message);
+    const received = await upload(st1, e.id, png, "x.png"); // 선언 없음: 받은 뒤 트랜잭션에서
+    expect(received.status).toBe(409);
+    expect(await errorCode(received)).toBe("storage_quota");
+    expect(await db.entryAttachment.count({ where: { entryId: e.id } })).toBe(0);
+    expect(storedFiles()).toEqual([]);
+    const first = await uploadFirst(st1, t.id, png, "x.png"); // 엔트리 있는 템플릿이어도 같다
+    expect(first.status).toBe(409);
+    // 다른 학생의 총량은 세지 않는다
+    const mate = await seedEntry(t.id, world.studentA2.id);
+    expect((await upload(st2, mate.id, png, "x.png")).status).toBe(201);
+  });
+});
+
+describe("무효한 첨부 id (invalid_attachment)와 제출본 사진 보존 (사용자 결정 Q)", () => {
+  it("worker가 정리한 오래된 첨부의 id를 보관분이 보내면 400 invalid_attachment이고 본문의 invalid에 그 id만 실린다(글자 변경은 쓰이지 않는다)", async () => {
+    const t = await seedTemplate(cid());
+    const e = await seedEntry(t.id, world.studentA1.id);
+    const stale = await seedAttachmentRow(e.id, world.studentA1.id, { createdAt: new Date(Date.now() - 25 * 3_600_000) });
+    const fresh = await uploadOk(st1, e.id, "sample.jpg");
+    expect((await deleteOrphanAttachments()).length).toBe(1); // worker 정리: stale만 지워진다
+    await db.entryAttachment.findUniqueOrThrow({ where: { id: fresh.id } });
+    const res = await patch(st1, e.id, { cells: [cell("r1", "memo", "글자"), cell("r1", "photo", [stale.id, fresh.id])] }, '"1"');
+    expect(res.status).toBe(400);
+    const body = await json<{ error: { code: string }; invalid: string[] }>(res);
+    expect(body.error.code).toBe("invalid_attachment");
+    expect(body.invalid).toEqual([stale.id]);
+    expect((await db.sheetEntry.findUniqueOrThrow({ where: { id: e.id } })).version).toBe(1);
+    // 문제 id만 빼고 다시 보내면 글자와 남은 사진이 저장된다
+    expect((await patch(st1, e.id, { cells: [cell("r1", "memo", "글자"), cell("r1", "photo", [fresh.id])] }, '"1"')).status).toBe(200);
+  });
+
+  it("문제 id는 모두 모아 알려 준다(다른 학생 것·없는 id 포함, 중복 없이)", async () => {
+    const t = await seedTemplate(cid());
+    const e1 = await seedEntry(t.id, world.studentA1.id);
+    const e2 = await seedEntry(t.id, world.studentA2.id);
+    const theirs = await uploadOk(st2, e2.id);
+    const ghost = crypto.randomUUID();
+    const res = await patch(st1, e1.id, { cells: [cell("r1", "photo", [theirs.id, ghost]), cell("r2", "photo", [ghost])] }, '"1"');
+    expect((await json<{ invalid: string[] }>(res)).invalid.sort()).toEqual([theirs.id, ghost].sort());
+  });
+
+  async function submittedWithPhotos() {
+    const t = await seedTemplate(cid());
+    const e = await seedEntry(t.id, world.studentA1.id, { data: { rows: [{ id: "r1", cells: { memo: "a" } }, { id: "r2", cells: { memo: "b" } }] } });
+    const a1 = await uploadOk(st1, e.id, "sample.png", { row: "r1" });
+    const a2 = await uploadOk(st1, e.id, "sample.jpg", { row: "r2" });
+    expect((await patch(st1, e.id, { cells: [cell("r1", "photo", [a1.id]), cell("r2", "photo", [a2.id])] }, '"1"')).status).toBe(200);
+    expect((await submit(st1, e.id)).status).toBe(200);
+    expect((await call(reopenPost, "POST", `/api/admin/courses/${cid()}/entries/${e.id}/reopen`, { as: sA, params: { courseId: cid(), entryId: e.id }, empty: true })).status).toBe(200);
+    return { e, a1, a2 };
+  }
+
+  it("제출본이 가리키는 사진은 재작성 뒤 셀에서 빼도·행을 지워도·DELETE로도 행·파일이 남고, 교사가 계속 읽는다", async () => {
+    const { e, a1, a2 } = await submittedWithPhotos();
+    const keyOf = async (id: string) => (await db.entryAttachment.findUniqueOrThrow({ where: { id } })).storageKey;
+    const [k1, k2] = [await keyOf(a1.id), await keyOf(a2.id)];
+    const removed = await patch(st1, e.id, { cells: [cell("r1", "photo", null)] }, '"4"');
+    expect(removed.status).toBe(200);
+    expect((await entryOf(removed)).data.rows.find((r) => r.id === "r1")!.cells).toEqual({ memo: "a" });
+    expect(await db.entryAttachment.count({ where: { entryId: e.id } })).toBe(2);
+    const del = await remove(st1, e.id, a2.id); // DELETE도 셀에서만 빼고 보존한다
+    expect(del.status).toBe(200);
+    expect((await entryOf(del)).data.rows.find((r) => r.id === "r2")!.cells).toEqual({ memo: "b" });
+    expect(await db.entryAttachment.count({ where: { entryId: e.id } })).toBe(2);
+    for (const key of [k1, k2]) expect(existsSync(pathForKey(key)), key).toBe(true);
+    expect((await teacherRead(sA, e.id, a1.id)).status).toBe(200);
+    expect((await read(st1, e.id, a2.id)).status).toBe(200);
+  });
+
+  it("보존된 사진은 worker 고아 정리에서도 제외되고, 셀 밖이므로 칸 한도·셀에 안 붙은 상한에서 빠지지만 총량에는 센다", async () => {
+    const { e, a1 } = await submittedWithPhotos();
+    expect((await patch(st1, e.id, { cells: [cell("r1", "photo", null)] }, '"4"')).status).toBe(200);
+    await db.entryAttachment.updateMany({ where: { entryId: e.id }, data: { createdAt: new Date(Date.now() - 48 * 3_600_000) } });
+    expect(await deleteOrphanAttachments()).toEqual([]);
+    expect(await db.entryAttachment.count({ where: { entryId: e.id } })).toBe(2);
+    // 칸 한도(최대 2장): 셀이 비어 있으니 보존분이 있어도 2장까지 올릴 수 있다
+    await uploadOk(st1, e.id, "sample.webp", { row: "r1" });
+    await uploadOk(st1, e.id, "sample.png", { row: "r1" });
+    expect((await upload(st1, e.id, fixture("sample.png"), "x.png", { row: "r1" })).status).toBe(201); // 셀에 안 붙은 것은 한도에 세지 않는다
+    // 총량: 보존분도 합에 든다
+    const used = await db.entryAttachment.aggregate({ where: { studentId: world.studentA1.id }, _sum: { size: true } });
+    expect(used._sum.size).toBeGreaterThan(a1.size);
+  });
+
+  it("가변 행을 지워도 제출본이 가리키는 사진은 남는다", async () => {
+    const t = await seedTemplate(cid(), { ...GROW, columns: GROW.columns.map((c) => (c.key === "photo" ? { ...c, required: true } : c)), mode: "assessment" });
+    const e = await seedEntry(t.id, world.studentA1.id, { data: { rows: [{ id: "g1", cells: { memo: "x" } }] } });
+    const a = await uploadOk(st1, e.id, "sample.png", { row: "g1" });
+    expect((await patch(st1, e.id, { cells: [cell("g1", "photo", [a.id])] }, '"1"')).status).toBe(200);
+    expect((await submit(st1, e.id)).status).toBe(200);
+    await call(reopenPost, "POST", `/api/admin/courses/${cid()}/entries/${e.id}/reopen`, { as: sA, params: { courseId: cid(), entryId: e.id }, empty: true });
+    expect((await patch(st1, e.id, { cells: [], rows: { remove: ["g1"] } }, '"4"')).status).toBe(200);
+    expect(await db.entryAttachment.count({ where: { id: a.id } })).toBe(1);
+    expect(existsSync(pathForKey((await db.entryAttachment.findUniqueOrThrow({ where: { id: a.id } })).storageKey))).toBe(true);
   });
 });
 
