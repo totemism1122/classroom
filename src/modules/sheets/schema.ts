@@ -288,3 +288,88 @@ function parseExport(
   }
   return ok ? out : undefined;
 }
+
+export interface MergeOptions {
+  /**
+   * 이 템플릿에 엔트리(학생 데이터)가 하나라도 있는가. 기본 true(안전한 쪽).
+   * true: 열 삭제는 hidden으로 남기고, 같은 key의 유형·teacherOnly 변경은 거부한다.
+   * false: 지워도 잃을 데이터가 없으므로 삭제는 그대로 지우고 유형·teacherOnly 변경도 허용한다.
+   */
+  hasEntries?: boolean;
+  /** false면 mode 변경을 거부한다. 허용 여부 판단은 호출자(#106) 몫이고 기본은 허용. */
+  allowModeChange?: boolean;
+}
+
+export interface MergeResult {
+  schema: TemplateSchema;
+  /** 이번 수정으로 새로 숨겨진 열의 key. */
+  hidden: string[];
+  /** 숨겼던 열을 같은 key로 되살린 key. */
+  restored: string[];
+}
+
+/**
+ * 템플릿 수정 병합. `next`는 parseTemplateSchema를 통과한 편집 결과다.
+ * - version = previous.version + 1(next.version은 무시).
+ * - key 기준 병합: next의 열 정의·순서를 따르고, next에 없는 previous 열은 hidden으로 뒤에 남긴다(데이터 보존).
+ * - 숨긴 열의 key를 next가 다시 보내면 복원이다. 유형·teacherOnly가 같아야 한다(기존 데이터와의 일치).
+ *   ADR 1절의 "삭제한 열의 key는 hidden으로 남아 재사용할 수 없다"는 "다른 열로 재사용할 수 없다"의 뜻이다.
+ * - 보이는 열이든 숨긴 열이든 같은 key의 type·teacherOnly 변경은 거부한다(엔트리가 있을 때). 유형을 바꾸려면 새 key로 새 열을 만든다.
+ */
+export function mergeTemplateSchema(
+  previous: TemplateSchema,
+  next: TemplateSchema,
+  options: MergeOptions = {},
+): Result<MergeResult> {
+  const { hasEntries = true, allowModeChange = true } = options;
+  const issues: SchemaIssue[] = [];
+  const prevByKey = new Map(previous.columns.map((c) => [c.key, c]));
+  const restored: string[] = [];
+
+  if (!allowModeChange && previous.mode !== next.mode) {
+    issues.push({ path: "mode", code: "mode_change_not_allowed", message: "이 템플릿은 수행평가/포트폴리오 종류를 바꿀 수 없습니다." });
+  }
+
+  next.columns.forEach((c, i) => {
+    const old = prevByKey.get(c.key);
+    if (!old || !hasEntries) return;
+    const name = `열 "${c.label}"(${c.key})`;
+    if (old.type !== c.type) {
+      issues.push({
+        path: `columns[${i}].type`,
+        code: "type_change",
+        message: old.hidden
+          ? `${name}: 삭제한 열의 key를 다른 유형(${old.type}→${c.type})으로 다시 쓸 수 없습니다. 새 key로 열을 만들어 주세요.`
+          : `${name}: 이미 학생이 입력했을 수 있어 유형(${old.type}→${c.type})을 바꿀 수 없습니다. 새 key로 새 열을 만들고 이 열은 삭제해 주세요.`,
+      });
+    } else if (Boolean(old.teacherOnly) !== Boolean(c.teacherOnly)) {
+      issues.push({
+        path: `columns[${i}].teacherOnly`,
+        code: "teacher_only_change",
+        message: `${name}: 학생 입력과 교사 값은 저장 위치가 달라 교사 전용 여부를 바꿀 수 없습니다. 새 key로 새 열을 만들어 주세요.`,
+      });
+    } else if (old.hidden && !c.hidden) {
+      restored.push(c.key);
+    }
+  });
+  if (issues.length > 0) return { ok: false, issues };
+
+  const nextKeys = new Set(next.columns.map((c) => c.key));
+  const hidden: string[] = [];
+  const kept: SheetColumn[] = [];
+  if (hasEntries) {
+    for (const old of previous.columns) {
+      if (nextKeys.has(old.key)) continue;
+      if (!old.hidden) hidden.push(old.key);
+      // 숨긴 열은 입력 대상이 아니므로 required를 떼어 둔다(mode가 portfolio로 바뀌어도 검증을 통과한다).
+      const copy: SheetColumn = { ...old, hidden: true };
+      delete copy.required;
+      kept.push(copy);
+    }
+  }
+
+  const merged = { ...next, version: previous.version + 1, columns: [...next.columns, ...kept] };
+  const parsed = parseTemplateSchema(merged);
+  if (!parsed.ok) return parsed;
+  return { ok: true, value: { schema: parsed.value, hidden, restored } };
+}
