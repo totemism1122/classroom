@@ -14,6 +14,7 @@ import { dropInvalidChanges } from "@/modules/sheets/client/validate";
 import type { EntryView } from "@/modules/sheets/entries";
 import type { StudentTemplate } from "@/modules/sheets/templates";
 import { LIMITS } from "@/modules/sheets/types";
+import { ImageDialog } from "./image-dialog";
 import { LongTextDialog } from "./long-text-dialog";
 import { SaveStatus } from "./save-status";
 import { cellId, SheetGrid } from "./sheet-grid";
@@ -51,6 +52,7 @@ export function StudentSheet({ courseId, studentId, template: initialTemplate, e
   const [submitMessage, setSubmitMessage] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [openLong, setOpenLong] = useState<{ rowId: string; key: string } | null>(null);
+  const [openImage, setOpenImage] = useState<{ rowId: string; key: string } | null>(null);
   const [ready, setReady] = useState(false); // 마운트 때 서버의 최신 엔트리를 읽는 동안 입력을 막는다
   const scrollRef = useRef<HTMLDivElement>(null);
 
@@ -170,6 +172,29 @@ export function StudentSheet({ courseId, studentId, template: initialTemplate, e
   );
   const onLeave = useCallback(() => saver?.blur(), [saver]);
   const onOpenLong = useCallback((rowId: string, key: string) => setOpenLong({ rowId, key }), []);
+  const onOpenImage = useCallback((rowId: string, key: string) => setOpenImage({ rowId, key }), []);
+
+  // 사진: 올린 사진의 id를 image 셀 값(id 배열)에 더하고 빼는 일반 셀 변경이다(자동 저장·오프라인 보관·409 병합이 그대로 적용된다). 값은 저장기의 최신 화면 값에서 읽는다.
+  const photoIds = useCallback((rowId: string, key: string): string[] => {
+    const value = saver?.getSnapshot().rows.find((r) => r.id === rowId)?.cells[key];
+    return Array.isArray(value) ? value.filter((v): v is string => typeof v === "string") : [];
+  }, [saver]);
+  const onAddPhoto = useCallback(
+    (rowId: string, key: string, id: string) => {
+      if (!saver?.edit((p) => setCell(p, rowId, key, [...photoIds(rowId, key), id]))) return false;
+      saver.blur(); // 사진은 올리자마자 저장한다
+      return true;
+    },
+    [saver, photoIds],
+  );
+  const onRemovePhoto = useCallback(
+    (rowId: string, key: string, id: string) => {
+      const rest = photoIds(rowId, key).filter((x) => x !== id);
+      saver?.edit((p) => setCell(p, rowId, key, rest.length > 0 ? rest : null));
+      saver?.blur();
+    },
+    [saver, photoIds],
+  );
   const onAddRow = useCallback(() => {
     const id = newRowId();
     saver?.edit((p) => addRow(p, id));
@@ -227,6 +252,8 @@ export function StudentSheet({ courseId, studentId, template: initialTemplate, e
   const dialogRow = openLong ? rows.find((r) => r.id === openLong.rowId) : undefined;
   const dialogColumn = openLong ? template.columns.find((c) => c.key === openLong.key) : undefined;
   const dialogLabel = dialogRow && dialogColumn ? `${rows.indexOf(dialogRow) + 1}번째 행 ${dialogColumn.label}` : "";
+  const imageRow = openImage ? rows.find((r) => r.id === openImage.rowId) : undefined;
+  const imageColumn = openImage ? template.columns.find((c) => c.key === openImage.key) : undefined;
   const submittable = template.mode === "assessment";
   // 템플릿이 바뀌어 버린 값이 있던 칸도 잠깐 강조한다(남아 있는 칸만 보인다).
   const flagged = useMemo(() => new Set([...missing, ...snapshot.dropped.map((d) => cellId(d.rowId, d.key))]), [missing, snapshot.dropped]);
@@ -290,11 +317,30 @@ export function StudentSheet({ courseId, studentId, template: initialTemplate, e
         missing={flagged}
         onCellChange={onCellChange}
         onOpenLong={onOpenLong}
+        onOpenImage={onOpenImage}
         onLeave={onLeave}
         onAddRow={onAddRow}
         onRemoveRow={onRemoveRow}
       />
 
+      {openImage && imageRow && imageColumn?.type === "image" && saver && (
+        <ImageDialog
+          title={`${rows.indexOf(imageRow) + 1}번째 행 ${imageColumn.label}`}
+          courseId={courseId}
+          studentId={studentId}
+          entryId={snapshot.entry.id}
+          column={openImage.key}
+          rowId={openImage.rowId}
+          maxCount={imageColumn.maxCount ?? LIMITS.imageDefaultMaxCount}
+          ids={photoIds(openImage.rowId, openImage.key)}
+          editable={!disabled}
+          lockedNote={snapshot.readOnly ? lockedText(snapshot) : null}
+          ensureEntry={() => saver.ensureEntry()}
+          onAdd={(id) => onAddPhoto(openImage.rowId, openImage.key, id)}
+          onRemove={(id) => onRemovePhoto(openImage.rowId, openImage.key, id)}
+          onClose={() => setOpenImage(null)}
+        />
+      )}
       {openLong && dialogRow && (
         <LongTextDialog
           title={dialogLabel}

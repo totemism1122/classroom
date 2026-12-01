@@ -15,6 +15,8 @@ export type PendingChanges = {
 export type ChangeBody = {
   cells: { rowId: string; key: string; value: unknown }[];
   rows?: { add?: { id: string }[]; remove?: string[] };
+  /** 첫 저장에만: 내용이 없어도 빈 엔트리를 만든다(사진을 올리기 위한 엔트리, ADR 0022 이슈 109) */
+  ensure?: boolean;
 };
 
 export const emptyChanges = (): PendingChanges => ({ cells: {}, addRows: [], removeRows: [] });

@@ -219,6 +219,29 @@ export class Autosaver {
     this.set("session_changed", MESSAGES.sessionChanged);
   }
 
+  /**
+   * 사진 첨부는 엔트리에 매달리므로 엔트리가 서버에 있어야 한다. 아직 없으면(저장한 적 없음) 빈 엔트리를 만들고(첫 저장 ensure) 그 id를 돌려준다.
+   * 먼저 대기 중인 변경을 보낸다(그 변경이 엔트리를 만들 수도 있다). 다른 기기가 먼저 만들었으면(409) 그 엔트리를 쓴다. 실패하면 이유를 돌려준다.
+   */
+  async ensureEntry(): Promise<{ ok: true; id: string } | { ok: false; message: string }> {
+    await this.flush();
+    if (this.confirmed.id !== null) return { ok: true, id: this.confirmed.id };
+    if (this.state === "locked" || this.state === "session_changed") return { ok: false, message: this.message ?? MESSAGES.submitted };
+    let result: SendResult;
+    try {
+      result = await this.o.transport.createFirst(this.o.templateId, { cells: [], ensure: true });
+    } catch {
+      return { ok: false, message: MESSAGES.offline };
+    }
+    const entry = result.kind === "ok" ? result.entry : result.kind === "conflict" ? result.current : null;
+    if (!entry || entry.id === null) {
+      if (result.kind === "session_changed") this.stopForSessionChange();
+      return { ok: false, message: "message" in result ? result.message : "저장할 수 없는 상태입니다." };
+    }
+    if (this.confirmed.id === null) this.setConfirmed(entry); // 그사이 자동 저장이 먼저 만들었으면 그 기준을 덮어쓰지 않는다
+    return { ok: true, id: entry.id };
+  }
+
   /** 서버가 확인한 엔트리로 기준을 바꾼다(제출 응답 등). 보낼 변경은 그대로 둔다. */
   setConfirmed(entry: Confirmed): void {
     this.confirmed = entry;

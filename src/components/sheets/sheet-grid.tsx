@@ -30,12 +30,13 @@ type Props = {
   missing: ReadonlySet<string>;
   onCellChange: (rowId: string, key: string, value: unknown) => void;
   onOpenLong: (rowId: string, key: string) => void;
+  onOpenImage: (rowId: string, key: string) => void;
   onLeave: () => void;
   onAddRow: () => void;
   onRemoveRow: (rowId: string) => void;
 };
 
-type Meta = Pick<Props, "mode" | "disabled" | "missing" | "onCellChange" | "onOpenLong" | "onLeave" | "growable" | "onRemoveRow">;
+type Meta = Pick<Props, "mode" | "disabled" | "missing" | "onCellChange" | "onOpenLong" | "onOpenImage" | "onLeave" | "growable" | "onRemoveRow">;
 
 const IndexCell = memo(function IndexCell({ rowId, number, growable, disabled, onRemoveRow }: { rowId: string; number: number; growable: boolean; disabled: boolean; onRemoveRow: (rowId: string) => void }) {
   return (
@@ -56,8 +57,8 @@ const IndexCell = memo(function IndexCell({ rowId, number, growable, disabled, o
   );
 });
 
-export function SheetGrid({ scrollRef, mode, columns, rows, growable, atRowLimit, rowLimit, disabled, missing, onCellChange, onOpenLong, onLeave, onAddRow, onRemoveRow }: Props) {
-  const meta: Meta = { mode, disabled, missing, onCellChange, onOpenLong, onLeave, growable, onRemoveRow };
+export function SheetGrid({ scrollRef, mode, columns, rows, growable, atRowLimit, rowLimit, disabled, missing, onCellChange, onOpenLong, onOpenImage, onLeave, onAddRow, onRemoveRow }: Props) {
+  const meta: Meta = { mode, disabled, missing, onCellChange, onOpenLong, onOpenImage, onLeave, growable, onRemoveRow };
 
   const defs = useMemo<ColumnDef<RowData>[]>(
     () => [
@@ -91,6 +92,7 @@ export function SheetGrid({ scrollRef, mode, columns, rows, growable, atRowLimit
                 label={`${row.index + 1}번째 행 ${column.label}`}
                 onCellChange={m.onCellChange}
                 onOpenLong={m.onOpenLong}
+                onOpenImage={m.onOpenImage}
                 onLeave={m.onLeave}
               />
             );
