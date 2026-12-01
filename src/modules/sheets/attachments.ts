@@ -129,6 +129,8 @@ async function placeAttachment(tx: Prisma.TransactionClient, scope: Scope, entry
   const data = dataOf(row);
   assertRowSaved(schema, data, slot);
   assertWritableEntry(row);
+  // 총량은 학생의 모든 엔트리에 걸치므로 엔트리 잠금만으로는 다른 엔트리의 동시 업로드와 함께 통과한다: 학생 단위 advisory 잠금 아래에서 다시 센다(순서 엔트리 → 학생).
+  await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`attachment-quota:${scope.studentId}`}))`;
   if ((await usedBytes(tx, scope.studentId)) + received.size > STUDENT_QUOTA_BYTES) throw quotaExceeded();
   const max = column.maxCount ?? LIMITS.imageDefaultMaxCount;
   if (cellCount(data, slot) >= max) throw limitReached(max);

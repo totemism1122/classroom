@@ -923,6 +923,24 @@ describe("학생당 업로드 상한 (사용자 결정 R)", () => {
   });
 });
 
+describe("총량 동시성", () => {
+  it("서로 다른 두 엔트리에 동시에 올려 합이 100MB를 넘으면 한 건만 통과한다(학생 단위 잠금)", async () => {
+    const t1 = await seedTemplate(cid());
+    const t2 = await seedTemplate(cid());
+    const holderTemplate = await seedTemplate(cid());
+    const e1 = await seedEntry(t1.id, world.studentA1.id);
+    const e2 = await seedEntry(t2.id, world.studentA1.id);
+    const holder = await seedEntry(holderTemplate.id, world.studentA1.id);
+    for (let i = 0; i < 19; i++) await seedAttachmentRow(holder.id, world.studentA1.id, { size: 5 * MiB, file: false });
+    await seedAttachmentRow(holder.id, world.studentA1.id, { size: 5 * MiB - 100, file: false }); // 남은 100바이트: sample.png(70바이트) 한 장만 들어간다
+    const png = fixture("sample.png");
+    const results = await Promise.all([upload(st1, e1.id, png, "a.png"), upload(st1, e2.id, png, "b.png")]);
+    expect(results.map((r) => r.status).sort()).toEqual([201, 409]);
+    expect(await db.entryAttachment.count({ where: { entryId: { in: [e1.id, e2.id] } } })).toBe(1);
+    expect(storedFiles()).toHaveLength(1);
+  });
+});
+
 describe("무효한 첨부 id (invalid_attachment)와 제출본 사진 보존 (사용자 결정 Q)", () => {
   it("worker가 정리한 오래된 첨부의 id를 보관분이 보내면 400 invalid_attachment이고 본문의 invalid에 그 id만 실린다(글자 변경은 쓰이지 않는다)", async () => {
     const t = await seedTemplate(cid());
