@@ -2,6 +2,7 @@
 
 import { Send } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import type { WatermarkStudent } from "@/components/protect/watermark";
 import { setSidebarOverride } from "@/lib/sidebar-state";
 import { useHydrated } from "@/lib/use-hydrated";
 import type { MissingRequired } from "@/modules/sheets/cells";
@@ -14,15 +15,17 @@ import { dropInvalidChanges } from "@/modules/sheets/client/validate";
 import type { EntryView } from "@/modules/sheets/entries";
 import type { StudentTemplate } from "@/modules/sheets/templates";
 import { LIMITS } from "@/modules/sheets/types";
+import type { ProblemRefView } from "@/modules/sheets/problem-cells";
 import { ImageDialog } from "./image-dialog";
 import { LongTextDialog } from "./long-text-dialog";
+import { ProblemDialog } from "./problem-dialog";
 import { SaveStatus } from "./save-status";
 import { cellId, SheetGrid } from "./sheet-grid";
 import { gridMaxHeight, placeActiveCell } from "./viewport";
 
 // 학생 그리드 화면(이슈 108): 자동 저장·오프라인 보관·제출. 저장 규칙은 modules/sheets/client/autosave.ts에 있고 여기는 화면과 이어 주는 일만 한다.
 
-type Props = { courseId: string; studentId: string; template: StudentTemplate; entry: EntryView };
+type Props = { courseId: string; studentId: string; /** 문항 창의 워터마크에 쓰는 내 번호·이름 */ student: WatermarkStudent; template: StudentTemplate; entry: EntryView };
 
 const noopSubscribe = () => () => {};
 const BTN_PRIMARY = "inline-flex min-h-touch items-center justify-center gap-2 rounded bg-accent px-6 font-semibold text-white hover:bg-accent-hover disabled:cursor-not-allowed disabled:bg-fg-muted";
@@ -44,7 +47,7 @@ function lockedText(snapshot: SaveSnapshot): string {
   return snapshot.message ?? "지금은 고칠 수 없습니다.";
 }
 
-export function StudentSheet({ courseId, studentId, template: initialTemplate, entry }: Props) {
+export function StudentSheet({ courseId, studentId, student, template: initialTemplate, entry }: Props) {
   const hydrated = useHydrated();
   const [template, setTemplate] = useState(initialTemplate);
   const [saver, setSaver] = useState<Autosaver | null>(null);
@@ -53,6 +56,7 @@ export function StudentSheet({ courseId, studentId, template: initialTemplate, e
   const [submitting, setSubmitting] = useState(false);
   const [openLong, setOpenLong] = useState<{ rowId: string; key: string } | null>(null);
   const [openImage, setOpenImage] = useState<{ rowId: string; key: string } | null>(null);
+  const [openProblem, setOpenProblem] = useState<{ rowId: string; key: string; kind: "pick" | "view" } | null>(null);
   const [ready, setReady] = useState(false); // 마운트 때 서버의 최신 엔트리를 읽는 동안 입력을 막는다
   const scrollRef = useRef<HTMLDivElement>(null);
 
@@ -173,6 +177,7 @@ export function StudentSheet({ courseId, studentId, template: initialTemplate, e
   const onLeave = useCallback(() => saver?.blur(), [saver]);
   const onOpenLong = useCallback((rowId: string, key: string) => setOpenLong({ rowId, key }), []);
   const onOpenImage = useCallback((rowId: string, key: string) => setOpenImage({ rowId, key }), []);
+  const onOpenProblem = useCallback((rowId: string, key: string, kind: "pick" | "view") => setOpenProblem({ rowId, key, kind }), []);
 
   // 사진: 올린 사진의 id를 image 셀 값(id 배열)에 더하고 빼는 일반 셀 변경이다(자동 저장·오프라인 보관·409 병합이 그대로 적용된다). 값은 저장기의 최신 화면 값에서 읽는다.
   const photoIds = useCallback((rowId: string, key: string): string[] => {
@@ -254,10 +259,16 @@ export function StudentSheet({ courseId, studentId, template: initialTemplate, e
   const dialogLabel = dialogRow && dialogColumn ? `${rows.indexOf(dialogRow) + 1}번째 행 ${dialogColumn.label}` : "";
   const imageRow = openImage ? rows.find((r) => r.id === openImage.rowId) : undefined;
   const imageColumn = openImage ? template.columns.find((c) => c.key === openImage.key) : undefined;
+  const problemRow = openProblem ? rows.find((r) => r.id === openProblem.rowId) : undefined;
+  const problemColumn = openProblem ? template.columns.find((c) => c.key === openProblem.key) : undefined;
+  const problemLabel = problemRow && problemColumn ? `${rows.indexOf(problemRow) + 1}번째 행 ${problemColumn.label}` : "";
+  // 펼쳐 볼 문항: 서버가 알려 준 현재 상태가 공개일 때만 위치(소단원·난이도)가 있다.
+  const problemRef = openProblem && problemRow ? (problemRow.cells[openProblem.key] as Partial<ProblemRefView> | undefined) : undefined;
   const submittable = template.mode === "assessment";
   // 템플릿이 바뀌어 버린 값이 있던 칸도 잠깐 강조한다(남아 있는 칸만 보인다).
   const droppedPhotos = useMemo(() => snapshot.dropped.filter((d) => d.kind === "photo"), [snapshot.dropped]);
-  const droppedValues = useMemo(() => snapshot.dropped.filter((d) => d.kind !== "photo"), [snapshot.dropped]);
+  const droppedProblems = useMemo(() => snapshot.dropped.filter((d) => d.kind === "problem"), [snapshot.dropped]);
+  const droppedValues = useMemo(() => snapshot.dropped.filter((d) => d.kind === undefined), [snapshot.dropped]);
   const flagged = useMemo(() => new Set([...missing, ...snapshot.dropped.map((d) => cellId(d.rowId, d.key))]), [missing, snapshot.dropped]);
 
   return (
@@ -300,6 +311,18 @@ export function StudentSheet({ courseId, studentId, template: initialTemplate, e
           </ul>
         </div>
       )}
+      {droppedProblems.length > 0 && (
+        <div role="status" data-testid="dropped-problems" className="rounded border border-warning p-3 text-warning">
+          <p className="font-semibold">저장하지 못한 문항:</p>
+          <ul className="mt-1 list-disc pl-5">
+            {droppedProblems.map((d) => (
+              <li key={`${d.rowId}|${d.key}`}>
+                {rows.findIndex((r) => r.id === d.rowId) + 1}번째 행 {template.columns.find((c) => c.key === d.key)?.label ?? d.key}: {d.reason}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
       {droppedValues.length > 0 && (
         <div role="status" data-testid="dropped-values" className="rounded border border-warning p-3 text-warning">
           <p className="font-semibold">템플릿이 바뀌어 저장하지 못한 값:</p>
@@ -332,6 +355,7 @@ export function StudentSheet({ courseId, studentId, template: initialTemplate, e
         onCellChange={onCellChange}
         onOpenLong={onOpenLong}
         onOpenImage={onOpenImage}
+        onOpenProblem={onOpenProblem}
         onLeave={onLeave}
         onAddRow={onAddRow}
         onRemoveRow={onRemoveRow}
@@ -357,6 +381,26 @@ export function StudentSheet({ courseId, studentId, template: initialTemplate, e
           onAdd={(id) => onAddPhoto(openImage.rowId, openImage.key, id)}
           onRemove={(id) => onRemovePhoto(openImage.rowId, openImage.key, id)}
           onClose={() => setOpenImage(null)}
+        />
+      )}
+      {openProblem && problemRow && problemColumn?.type === "problem_ref" && (openProblem.kind === "pick" ? !disabled : problemRef?.state === "open" && problemRef.unitId !== undefined && problemRef.difficulty !== undefined) && (
+        <ProblemDialog
+          title={openProblem.kind === "pick" ? `${problemLabel}: 문항 고르기` : `${problemLabel}: 문항 보기`}
+          courseId={courseId}
+          student={student}
+          mode={
+            openProblem.kind === "pick"
+              ? {
+                  kind: "pick",
+                  onPick: (problemId) => {
+                    onCellChange(openProblem.rowId, openProblem.key, { id: problemId });
+                    onLeave(); // 고르자마자 저장한다
+                    setOpenProblem(null);
+                  },
+                }
+              : { kind: "view", problemId: problemRef!.id!, unitId: problemRef!.unitId!, difficulty: problemRef!.difficulty! }
+          }
+          onClose={() => setOpenProblem(null)}
         />
       )}
       {openLong && dialogRow && (

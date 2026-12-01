@@ -31,12 +31,13 @@ type Props = {
   onCellChange: (rowId: string, key: string, value: unknown) => void;
   onOpenLong: (rowId: string, key: string) => void;
   onOpenImage: (rowId: string, key: string) => void;
+  onOpenProblem: (rowId: string, key: string, kind: "pick" | "view") => void;
   onLeave: () => void;
   onAddRow: () => void;
   onRemoveRow: (rowId: string) => void;
 };
 
-type Meta = Pick<Props, "mode" | "disabled" | "missing" | "onCellChange" | "onOpenLong" | "onOpenImage" | "onLeave" | "growable" | "onRemoveRow">;
+type Meta = Pick<Props, "mode" | "disabled" | "missing" | "onCellChange" | "onOpenLong" | "onOpenImage" | "onOpenProblem" | "onLeave" | "growable" | "onRemoveRow">;
 
 const IndexCell = memo(function IndexCell({ rowId, number, growable, disabled, onRemoveRow }: { rowId: string; number: number; growable: boolean; disabled: boolean; onRemoveRow: (rowId: string) => void }) {
   return (
@@ -57,8 +58,8 @@ const IndexCell = memo(function IndexCell({ rowId, number, growable, disabled, o
   );
 });
 
-export function SheetGrid({ scrollRef, mode, columns, rows, growable, atRowLimit, rowLimit, disabled, missing, onCellChange, onOpenLong, onOpenImage, onLeave, onAddRow, onRemoveRow }: Props) {
-  const meta: Meta = { mode, disabled, missing, onCellChange, onOpenLong, onOpenImage, onLeave, growable, onRemoveRow };
+export function SheetGrid({ scrollRef, mode, columns, rows, growable, atRowLimit, rowLimit, disabled, missing, onCellChange, onOpenLong, onOpenImage, onOpenProblem, onLeave, onAddRow, onRemoveRow }: Props) {
+  const meta: Meta = { mode, disabled, missing, onCellChange, onOpenLong, onOpenImage, onOpenProblem, onLeave, growable, onRemoveRow };
 
   const defs = useMemo<ColumnDef<RowData>[]>(
     () => [
@@ -93,6 +94,7 @@ export function SheetGrid({ scrollRef, mode, columns, rows, growable, atRowLimit
                 onCellChange={m.onCellChange}
                 onOpenLong={m.onOpenLong}
                 onOpenImage={m.onOpenImage}
+                onOpenProblem={m.onOpenProblem}
                 onLeave={m.onLeave}
               />
             );

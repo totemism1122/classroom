@@ -11,7 +11,7 @@
 //   409 session_changed(다른 탭에서 학생이 바뀜)는 저장기를 멈추고 보관분은 지우지 않는다(ADR 0022 M1). 그 밖의 400·413은 rejected(보관 유지, 다음 변경 때 다시 시도).
 // - 시스템은 제출하지 않는다. 제출은 UI가 따로 부른다.
 
-import { applyChanges, countChanges, emptyChanges, isEmptyChanges, mergeChanges, removeAttachmentIds, toBody, type ChangeBody, type PendingChanges, type RowData } from "./changes";
+import { applyChanges, countChanges, emptyChanges, isEmptyChanges, mergeChanges, removeAttachmentIds, removeProblemRefs, toBody, type ChangeBody, type PendingChanges, type RowData } from "./changes";
 import type { PendingStore } from "./offline-store";
 
 export type EntryStatus = "empty" | "draft" | "submitted" | "graded";
@@ -28,6 +28,8 @@ export type SendResult =
   | { kind: "invalid_cells"; message: string }
   /** 셀에 넣은 사진 id가 서버에 없거나 이 칸의 것이 아니다(오래된 첨부를 worker가 정리한 뒤 등). ids만 떼어 내고 나머지를 보낸다. */
   | { kind: "invalid_attachments"; ids: string[]; message: string }
+  /** 셀에 고른 문항이 비공개가 되었거나 지워졌다(고르는 사이·오래된 보관분). ids를 가리키는 셀 변경만 떼어 내고 나머지를 보낸다. */
+  | { kind: "invalid_problems"; ids: string[]; message: string }
   | { kind: "session_changed"; message: string }
   | { kind: "rejected"; message: string }
   | { kind: "offline"; message: string };
@@ -40,7 +42,7 @@ export interface SaveTransport {
 export type SaveState = "saved" | "dirty" | "saving" | "offline" | "conflict" | "closed" | "locked" | "rejected" | "session_changed";
 
 /** 템플릿이 바뀌어 맞지 않게 된 미전송 값(사용자 결정 P). 화면이 잠깐 보여 준 뒤 버린다. */
-export type DroppedValue = { rowId: string; key: string; label: string; text: string; reason: string; /** 사진 칸이면 "photo"(화면이 따로 안내한다) */ kind?: "photo" };
+export type DroppedValue = { rowId: string; key: string; label: string; text: string; reason: string; /** 사진 칸이면 "photo", 문항 칸이면 "problem"(화면이 따로 안내한다) */ kind?: "photo" | "problem" };
 export type Revalidated = { changes: PendingChanges; dropped: DroppedValue[] };
 
 export type SaveSnapshot = {
@@ -417,6 +419,18 @@ export class Autosaver {
         }
         this.pending = stripped.changes;
         this.showDropped(stripped.affected.map((a) => ({ rowId: a.rowId, key: a.key, label: a.key, text: `사진 ${a.count}장`, reason: `사진 ${a.count}장을 다시 올려 주세요`, kind: "photo" as const })));
+        this.persist();
+        continue;
+      }
+      if (result.kind === "invalid_problems") {
+        // 거부된 문항을 고른 셀 변경만 대기 변경에서 떼어 내고(서버의 기존 값은 그대로) 나머지를 다시 보낸다. 대기 변경에 없는 id면 멈춘다.
+        const stripped = removeProblemRefs(this.pending, result.ids);
+        if (stripped.affected.length === 0) {
+          this.persist();
+          return this.set("rejected", result.message || MESSAGES.invalid);
+        }
+        this.pending = stripped.changes;
+        this.showDropped(stripped.affected.map((a) => ({ rowId: a.rowId, key: a.key, label: a.key, text: "연습문제", reason: "비공개이거나 지워진 문항이라 고를 수 없습니다. 다시 골라 주세요", kind: "problem" as const })));
         this.persist();
         continue;
       }

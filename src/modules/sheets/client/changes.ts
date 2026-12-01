@@ -98,6 +98,23 @@ export function applyChanges(rows: RowData[], p: PendingChanges): RowData[] {
   return [...map.values()];
 }
 
+/** 대기 변경의 problem_ref 셀 값 `{id}` 중 서버가 거부한 문항을 가리키는 것만 뗀다(그 셀의 변경만 사라지고 서버의 기존 값은 그대로다). 뗀 셀 목록을 함께 돌려준다. */
+export function removeProblemRefs(p: PendingChanges, ids: string[]): { changes: PendingChanges; affected: { rowId: string; key: string }[] } {
+  const bad = new Set(ids.map((id) => id.toLowerCase()));
+  const next = copy(p);
+  const affected: { rowId: string; key: string }[] = [];
+  for (const [rowId, row] of Object.entries(next.cells)) {
+    for (const [key, value] of Object.entries(row)) {
+      const id = typeof value === "object" && value !== null ? (value as { id?: unknown }).id : undefined;
+      if (typeof id !== "string" || !bad.has(id.toLowerCase())) continue;
+      delete row[key];
+      affected.push({ rowId, key });
+    }
+    if (Object.keys(row).length === 0) delete next.cells[rowId];
+  }
+  return { changes: next, affected };
+}
+
 export type DroppedPhoto = { rowId: string; key: string; count: number };
 
 /**
