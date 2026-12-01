@@ -16,17 +16,19 @@ export type ApiFailure = {
   message: string | null;
   /** Retry-After 헤더(초) */
   retryAfter: number | null;
+  /** 오류 본문에 `error`와 나란히 온 필드(409 version_conflict의 current, 400 required_missing의 missing 등). 없으면 필드가 없다. */
+  extra?: Record<string, unknown>;
 };
 export type ApiResult<T> = ApiSuccess<T> | ApiFailure;
 
 type Method = "GET" | "POST" | "PATCH" | "PUT" | "DELETE";
 
-async function send<T>(method: Method, path: string, init: { body?: BodyInit; contentType?: string; signal?: AbortSignal; keepalive?: boolean }): Promise<ApiResult<T>> {
+async function send<T>(method: Method, path: string, init: { body?: BodyInit; contentType?: string; headers?: Record<string, string>; signal?: AbortSignal; keepalive?: boolean }): Promise<ApiResult<T>> {
   let res: Response;
   try {
     res = await fetch(path, {
       method,
-      headers: init.contentType ? { "content-type": init.contentType } : undefined,
+      headers: init.contentType || init.headers ? { ...(init.contentType ? { "content-type": init.contentType } : {}), ...init.headers } : undefined,
       body: init.body,
       cache: "no-store",
       signal: init.signal,
@@ -49,12 +51,14 @@ async function send<T>(method: Method, path: string, init: { body?: BodyInit; co
 
   const error = (json as { error?: { code?: unknown; message?: unknown } } | null)?.error;
   const retry = Number(res.headers.get("Retry-After"));
+  const rest = Object.fromEntries(Object.entries(json !== null && typeof json === "object" && !Array.isArray(json) ? json : {}).filter(([name]) => name !== "error"));
   return {
     ok: false,
     status: res.status,
     code: typeof error?.code === "string" ? error.code : null,
     message: typeof error?.message === "string" ? error.message : null,
     retryAfter: Number.isFinite(retry) && retry > 0 ? retry : null,
+    ...(Object.keys(rest).length > 0 ? { extra: rest } : {}),
   };
 }
 
@@ -72,8 +76,9 @@ export function postJsonKeepalive(path: string, body: unknown): void {
   void send("POST", path, { body: JSON.stringify(body), contentType: "application/json", keepalive: true });
 }
 
-export function patchJson<T = unknown>(path: string, body: unknown): Promise<ApiResult<T>> {
-  return send<T>("PATCH", path, { body: JSON.stringify(body), contentType: "application/json" });
+/** headers는 If-Match 같은 요청 헤더(content-type은 JSON으로 고정). */
+export function patchJson<T = unknown>(path: string, body: unknown, headers?: Record<string, string>): Promise<ApiResult<T>> {
+  return send<T>("PATCH", path, { body: JSON.stringify(body), contentType: "application/json", headers });
 }
 
 export function putJson<T = unknown>(path: string, body: unknown): Promise<ApiResult<T>> {

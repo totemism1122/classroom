@@ -1,0 +1,59 @@
+import { describe, expect, it } from "vitest";
+import { addRow, applyChanges, countChanges, emptyChanges, isEmptyChanges, mergeChanges, removeRow, setCell, toBody } from "@/modules/sheets/client/changes";
+
+describe("자기 변경 묶음(PendingChanges)", () => {
+  it("셀은 마지막에 쓴 값이 이기고 null은 지움이다", () => {
+    let p = setCell(emptyChanges(), "r1", "a", "첫");
+    p = setCell(p, "r1", "a", "둘");
+    p = setCell(p, "r2", "b", null);
+    expect(toBody(p)).toEqual({ cells: [{ rowId: "r1", key: "a", value: "둘" }, { rowId: "r2", key: "b", value: null }] });
+    expect(countChanges(p)).toBe(2);
+    expect(isEmptyChanges(p)).toBe(false);
+    expect(isEmptyChanges(emptyChanges())).toBe(true);
+  });
+
+  it("원본을 바꾸지 않는다", () => {
+    const base = setCell(emptyChanges(), "r1", "a", 1);
+    setCell(base, "r1", "a", 2);
+    addRow(base, "x");
+    expect(base.cells.r1.a).toBe(1);
+    expect(base.addRows).toEqual([]);
+  });
+
+  it("행 추가·삭제는 rows 연산이 되고, 보낸 적 없는 행의 추가와 삭제는 상쇄한다", () => {
+    let p = addRow(emptyChanges(), "n1");
+    p = setCell(p, "n1", "a", "값");
+    expect(toBody(p)).toEqual({ cells: [{ rowId: "n1", key: "a", value: "값" }], rows: { add: [{ id: "n1" }] } });
+    p = removeRow(p, "n1");
+    expect(isEmptyChanges(p)).toBe(true);
+
+    const q = removeRow(setCell(emptyChanges(), "old", "a", "x"), "old");
+    expect(toBody(q)).toEqual({ cells: [], rows: { remove: ["old"] } });
+  });
+
+  it("합치면 뒤의 값이 이기고, 앞에서 추가한 행을 뒤에서 지우면 둘 다 사라진다", () => {
+    const a = setCell(addRow(emptyChanges(), "n1"), "n1", "k", "앞");
+    const b = setCell(emptyChanges(), "n1", "k", "뒤");
+    expect(mergeChanges(a, b).cells.n1.k).toBe("뒤");
+    expect(mergeChanges(a, b).addRows).toEqual(["n1"]);
+    const c = removeRow(emptyChanges(), "n1");
+    expect(isEmptyChanges(mergeChanges(a, c))).toBe(true);
+    // 서버에 있던 행의 삭제는 남는다
+    expect(mergeChanges(setCell(emptyChanges(), "s1", "k", 1), removeRow(emptyChanges(), "s1")).removeRows).toEqual(["s1"]);
+  });
+
+  it("서버가 확인한 행 위에 변경을 얹는다(없는 행은 만들고 null은 지우고 지운 행은 뺀다)", () => {
+    const rows = [
+      { id: "r1", cells: { a: "x", b: 1 } },
+      { id: "r2", cells: { a: "y" } },
+    ];
+    let p = setCell(emptyChanges(), "r1", "a", null);
+    p = setCell(p, "r3", "a", "새");
+    p = removeRow(p, "r2");
+    expect(applyChanges(rows, p)).toEqual([
+      { id: "r1", cells: { b: 1 } },
+      { id: "r3", cells: { a: "새" } },
+    ]);
+    expect(rows[0].cells).toEqual({ a: "x", b: 1 });
+  });
+});
