@@ -26,7 +26,8 @@
   },
   "pnpm": {
     "overrides": {
-      "@prisma/config>effect": "^3.22.1"
+      "@prisma/config>effect": "^3.22.1",
+      "cross-spawn": "^7.1.0"
     },
     "onlyBuiltDependencies": [
       "@embedded-postgres/darwin-arm64",
