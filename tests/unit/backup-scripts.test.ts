@@ -36,6 +36,13 @@ describe.skipIf(!bash)("셸 스크립트 문법", { timeout: 30_000 }, () => {
 describe.skipIf(!flowBash)("backup.sh · restore.sh", { timeout: 60_000 }, () => {
   let work: string;
   let shims: string;
+  // 스크립트는 자기 위치의 부모(ROOT_DIR)에서 .env를 읽는다. 개발 PC의 .env가 시험에 섞이지 않도록
+  // 흐름 검사는 스크립트만 복사한 임시 루트(.env 없음)에서 돌린다.
+  let scriptRoot: string;
+  const copyScripts = (dest: string) => {
+    mkdirSync(join(dest, "scripts"), { recursive: true });
+    for (const name of ["backup.sh", "restore.sh"]) copyFileSync(join(root, "scripts", name), join(dest, "scripts", name));
+  };
   let dir: string;
   let log: string;
   let out: string;
@@ -43,6 +50,8 @@ describe.skipIf(!flowBash)("backup.sh · restore.sh", { timeout: 60_000 }, () =>
 
   beforeAll(() => {
     work = mkdtempSync(join(tmpdir(), "classroom-bk-"));
+    scriptRoot = join(work, "root");
+    copyScripts(scriptRoot);
     shims = join(work, "shims");
     mkdirSync(shims);
     const shim = (name: string, body: string) => {
@@ -97,14 +106,14 @@ esac`,
 
   const run = (script: string, args: string[], env: Record<string, string> = {}, input?: string) =>
     spawnSync(bash!, [script, ...args], {
-      cwd: root,
+      cwd: scriptRoot,
       encoding: "utf8",
       input: input ?? "",
       env: {
         ...process.env,
         PATH: [posix(shims), process.env.PATH ?? ""].join(delimiter),
         BACKUP_AGE_RECIPIENT: recipient,
-        // 개발 PC의 .env 값이 시험에 섞이지 않게 훅은 비워 둔다(지정된 빈 값은 .env보다 우선한다).
+        // 셸에 내보낸 BACKUP_OFFSITE_HOOK이 섞이지 않게 훅은 비워 둔다(임시 루트에는 .env가 없다).
         BACKUP_OFFSITE_HOOK: "",
         SHIM_LOG: posix(log),
         SHIM_OUT: posix(out),
@@ -181,7 +190,7 @@ esac`,
     // 자동으로 /dev/null이 되지 않아, tty를 읽는 docker compose exec/run -T가 SIGTTIN으로 멈춘다. util-linux의 script로 tty를 붙인다.
     it.skipIf(!hasScript)("터미널(tty)에서 docker 모드로 실행해도 docker에는 tty가 stdin으로 넘어가지 않는다", () => {
       const result = spawnSync("script", ["-qec", "bash scripts/backup.sh", "/dev/null"], {
-        cwd: root,
+        cwd: scriptRoot,
         encoding: "utf8",
         input: "",
         timeout: 30_000,
@@ -325,12 +334,11 @@ esac`,
         }
       });
 
-      // .env는 저장소 루트에서 읽으므로 스크립트를 임시 루트에 복사해 시험한다.
+      // .env를 두고 시험해야 하므로 실행마다 따로 임시 루트를 만든다(공용 scriptRoot에는 .env를 두지 않는다).
       describe.skipIf(process.platform === "win32")(".env", () => {
         const runIn = (envMode: number) => {
           const tmpRoot = join(dir, "root");
-          mkdirSync(join(tmpRoot, "scripts"), { recursive: true });
-          copyFileSync(join(root, "scripts", "backup.sh"), join(tmpRoot, "scripts", "backup.sh"));
+          copyScripts(tmpRoot);
           writeFileSync(join(tmpRoot, ".env"), `BACKUP_AGE_RECIPIENT=${recipient}\nBACKUP_KEEP=5\n`);
           chmodSync(join(tmpRoot, ".env"), envMode);
           const env = { ...process.env, PATH: [posix(shims), process.env.PATH ?? ""].join(delimiter), SHIM_LOG: posix(log), BACKUP_MODE: "local", BACKUP_DATABASE_URL: "postgresql://x/y", BACKUP_DIR: posix(join(dir, "bk")), BACKUP_OFFSITE_HOOK: "" };
@@ -379,7 +387,7 @@ esac`,
         SHIM_LOG: posix(log),
         FAKE_DUMP_SLEEP: "1",
       };
-      const child = spawn(bash!, ["scripts/backup.sh"], { cwd: root, env, stdio: "ignore" });
+      const child = spawn(bash!, ["scripts/backup.sh"], { cwd: scriptRoot, env, stdio: "ignore" });
       const exited = new Promise<number | null>((resolve) => child.on("exit", (code) => resolve(code)));
       // 가짜 pg_dump가 자는 동안 .partial이 생길 때까지 기다린다.
       for (let i = 0; i < 100 && !backups().some((n) => n.includes(".partial")); i++) await new Promise((r) => setTimeout(r, 100));
@@ -404,7 +412,7 @@ esac`,
       mkdirSync(fixture);
       writeFileSync(join(fixture, "key.txt"), recipient);
       const made = spawnSync(bash!, ["scripts/backup.sh"], {
-        cwd: root,
+        cwd: scriptRoot,
         encoding: "utf8",
         env: {
           ...process.env,
