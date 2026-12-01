@@ -436,3 +436,172 @@ test("학생 로그인 화면의 다른 학생으로 로그인은 JS가 오기 �
   expect((await loggedOut).ok()).toBe(true);
   await expect(page.getByLabel("개별 코드")).toBeVisible();
 });
+
+// 이슈 #78: 이 기기의 로그인 확인(remember) 응답이 오면 화면이 "확인 중"에서 입력 폼으로 바뀌고, 버튼이 아래로 밀린다.
+// 손가락이 버튼을 누르고 있는 사이에 밀리면 뗄 때의 대상이 달라 click이 일어나지 않고 눌림이 조용히 사라진다(로그아웃 요청이 나가지 않는다).
+// 일반 click은 눌림과 뗌 사이가 몇 ms라 드물게만 걸린다. 눌러 둔 채로 remember 응답을 보내 그 순간을 결정적으로 만든다.
+test("학생 로그인 화면의 다른 학생으로 로그인은 누르고 있는 사이에 확인이 끝나도 눌림이 유실되지 않는다", async ({ page }) => {
+  let releaseRemember!: () => void;
+  const rememberGate = new Promise<void>((resolve) => (releaseRemember = resolve));
+  await page.route("**/api/auth/remember", async (route) => {
+    await rememberGate;
+    await route.continue();
+  });
+  await page.goto("/login");
+  const switchStudent = page.getByRole("button", { name: "다른 학생으로 로그인" });
+  await expect(switchStudent).toBeEnabled();
+  await page.evaluate(() => {
+    document.addEventListener("pointerdown", () => ((window as unknown as { __down: boolean }).__down = true), true);
+  });
+
+  const rememberAnswered = page.waitForResponse((response) => response.url().endsWith("/api/auth/remember"));
+  const loggedOut = page.waitForResponse((response) => response.url().endsWith("/api/auth/logout"), { timeout: 30_000 });
+  loggedOut.catch(() => undefined); // 아래에서 기다리기 전에 시간 초과가 나도 처리되지 않은 거부로 남지 않게 한다
+  const pressed = switchStudent.click({ delay: 2_000 }); // 눌렀다가 2초 뒤에 뗀다
+  await page.waitForFunction(() => (window as unknown as { __down?: boolean }).__down);
+  releaseRemember(); // 누르고 있는 동안 remember 응답(401)이 온다
+  await rememberAnswered;
+  await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))); // 응답을 받은 화면이 그려질 때까지
+  await pressed;
+
+  expect((await loggedOut).ok()).toBe(true);
+  await expect(page.getByLabel("개별 코드")).toBeVisible();
+});
+
+// 이슈 #78 구조 시험: 학생 로그인 화면은 하이드레이션 전, 확인 중, 로그아웃 실패, 폼 어느 상태에서도 "다른 학생으로 로그인" 버튼이 같은 요소·같은 좌표에 머문다.
+// 눌림이 어느 틱에 오든 전환이 버튼을 밀거나 새로 만들지 않으므로 눌림이 다른 대상에 떨어질 수 없다(setState→커밋 사이 틈 포함).
+
+/** remember 응답을 release() 전까지 붙잡는다. */
+async function holdRemember(page: Page) {
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  await page.route("**/api/auth/remember", async (route) => {
+    await gate;
+    await route.continue();
+  });
+  return release;
+}
+
+/** 버튼에 표식을 달고, 이후 매 프레임의 위치·크기를 모은다(하이드레이션 순간의 이동까지 잡는다). */
+async function trackSwitchButton(page: Page) {
+  await page.evaluate(() => {
+    const button = [...document.querySelectorAll("button")].find((b) => b.textContent === "다른 학생으로 로그인")!;
+    (button as unknown as { __mark: boolean }).__mark = true;
+    const rects = new Set<string>();
+    (window as unknown as { __rects: () => string[] }).__rects = () => [...rects];
+    const tick = () => {
+      const r = button.getBoundingClientRect();
+      rects.add(`${r.x},${r.y},${r.height}`); // 너비는 웹폰트가 들어올 때 글자 폭만큼 달라지므로(밀림이 아님) 왼쪽 위 좌표와 높이를 본다
+      requestAnimationFrame(tick);
+    };
+    tick();
+  });
+}
+
+const sameSwitchButton = (page: Page) =>
+  page.evaluate(() => {
+    const buttons = [...document.querySelectorAll("button")].filter((b) => b.textContent === "다른 학생으로 로그인");
+    return buttons.length === 1 && (buttons[0] as unknown as { __mark?: boolean }).__mark === true;
+  });
+
+const switchButtonRects = (page: Page) => page.evaluate(() => (window as unknown as { __rects: () => string[] }).__rects());
+
+test("학생 로그인 화면은 서버 HTML에 form·input이 없고, 하이드레이션 전후와 확인 중·로그아웃 실패·폼에서 다른 학생으로 로그인 버튼이 같은 요소·같은 자리에 있다", async ({ page }) => {
+  const releaseRemember = await holdRemember(page);
+  const releaseScripts = await holdScripts(page);
+  const switchStudent = page.getByRole("button", { name: "다른 학생으로 로그인" });
+  try {
+    await page.goto("/login", { waitUntil: "domcontentloaded" });
+    // 하이드레이션 전(서버 HTML): 입력·제출 수단이 없다. Enter로 코드 평문이 문서 POST로 실릴 길이 없다.
+    await expect(page.locator("form")).toHaveCount(0);
+    await expect(page.locator("input")).toHaveCount(0);
+    await expect(switchStudent).toBeDisabled();
+    await trackSwitchButton(page);
+  } finally {
+    releaseScripts();
+  }
+
+  // 하이드레이션 뒤, 확인 중
+  await expect(switchStudent).toBeEnabled();
+  await expect(page.locator("form")).toHaveCount(1);
+  await expect(page.locator("#code")).toBeHidden();
+
+  // 로그아웃 실패 상태: 확인 중 화면에 머물고 입력란은 열리지 않는다
+  await page.route("**/api/auth/logout", (route) =>
+    route.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ error: { code: "internal", message: "x" } }) }),
+  );
+  await switchStudent.click();
+  releaseRemember(); // 누른 쪽이 remember 시도의 끝을 기다린다. 누른 뒤에 풀면 응답이 화면을 바꾸지 못하고(취소됨) 로그아웃 실패만 남는다
+  await expect(page.getByRole("alert").filter({ hasText: "로그아웃하지 못했습니다" })).toBeVisible();
+  await expect(page.locator("#code")).toBeHidden();
+  expect(await sameSwitchButton(page)).toBe(true);
+
+  // 폼 상태: 로그아웃이 되면 입력란이 열리고 포커스를 받는다
+  await page.unroute("**/api/auth/logout");
+  await switchStudent.click();
+  await expect(page.locator("#code")).toBeVisible();
+  await expect(page.locator("#code")).toBeFocused();
+
+  expect(await sameSwitchButton(page)).toBe(true);
+  expect(await switchButtonRects(page)).toHaveLength(1); // 어느 프레임에서도 위치·크기가 달라지지 않았다
+});
+
+test("학생 로그인 화면은 확인 중에서 폼으로 바뀌어도 버튼이 같은 요소·같은 자리에 있고, 확인 중에는 입력 수단이 보이지도 포커스를 받지도 못한다", async ({ page }) => {
+  const releaseRemember = await holdRemember(page);
+  await page.goto("/login");
+  const switchStudent = page.getByRole("button", { name: "다른 학생으로 로그인" });
+  const code = page.locator("#code");
+  await expect(switchStudent).toBeEnabled();
+  await expect(page.getByText("이 기기에 저장된 로그인을 확인하는 중입니다.")).toBeVisible();
+
+  // 확인 중: 입력란·체크박스·제출 버튼·교사 로그인 링크는 보이지 않고 접근성 트리에도 없다
+  await expect(code).toBeHidden();
+  await expect(page.getByRole("textbox", { name: "개별 코드" })).toHaveCount(0); // getByLabel은 숨은 요소도 찾으므로 역할로 본다
+  await expect(page.getByRole("checkbox")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "들어가기" })).toHaveCount(0);
+  await expect(page.getByRole("link", { name: "교사 로그인" })).toHaveCount(0);
+
+  // 포커스를 직접 주거나 Tab으로 돌아도 숨은 컨트롤에는 닿지 않는다
+  const hiddenFocused = await page.evaluate(() => {
+    const control = document.querySelector<HTMLElement>("#code, input, a[href='/admin/login'], button[type='submit']");
+    control?.focus();
+    return control !== null && document.activeElement === control;
+  });
+  expect(hiddenFocused).toBe(false);
+  for (let i = 0; i < 6; i++) {
+    await page.keyboard.press("Tab");
+    const active = await page.evaluate(() => {
+      const el = document.activeElement as HTMLElement | null;
+      return el === null || el === document.body ? "body" : `${el.tagName}|${el.getAttribute("type")}|${el.getAttribute("href")}|${el.id}`;
+    });
+    expect(active).toMatch(/^(body|BUTTON\|button\|null\|)$/); // 본문이거나 "다른 학생으로 로그인"뿐
+  }
+
+  await trackSwitchButton(page);
+  const answered = page.waitForResponse((response) => response.url().endsWith("/api/auth/remember"));
+  releaseRemember();
+  await answered;
+  await expect(code).toBeVisible();
+
+  expect(await sameSwitchButton(page)).toBe(true);
+  expect(await switchButtonRects(page)).toHaveLength(1);
+  await expect(code).toBeFocused();
+});
+
+// 터치(tap) 경로 동작 확인: 탭하는 순간 remember 응답을 풀어 줘도 로그아웃되고 입력란이 열린다. 터치 기기가 아닌 프로젝트(크롬북)에서는 건너뛴다.
+// 이 시험은 눌림~뗌 사이 전환 유실을 가려내지 못한다: 원본 폼(96ba89d)에서도 WebKit의 tap은 눌림과 뗌이 붙어 전달돼 통과했다(눌림 처리 중 페이지를 멈춰
+// 응답을 먼저 처리시켜도 마찬가지였다). 그 유실의 판별은 위의 "누른 채" 시험과 구조 시험이 맡는다.
+test("학생 로그인 화면의 다른 학생으로 로그인은 탭으로 눌러도 로그아웃되고 입력란이 열린다", async ({ page, hasTouch }) => {
+  test.skip(!hasTouch, "터치 기기 프로젝트에서만");
+  const releaseRemember = await holdRemember(page);
+  await page.goto("/login");
+  const switchStudent = page.getByRole("button", { name: "다른 학생으로 로그인" });
+  await expect(switchStudent).toBeEnabled();
+  const loggedOut = page.waitForResponse((response) => response.url().endsWith("/api/auth/logout"), { timeout: 30_000 });
+  loggedOut.catch(() => undefined);
+  const tapped = switchStudent.tap();
+  releaseRemember();
+  await tapped;
+  expect((await loggedOut).ok()).toBe(true);
+  await expect(page.getByLabel("개별 코드")).toBeVisible();
+});

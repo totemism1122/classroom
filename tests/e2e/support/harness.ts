@@ -1,9 +1,10 @@
 import { spawn as nodeSpawn, type ChildProcess, type StdioOptions } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { request as httpRequest, type IncomingHttpHeaders } from "node:http";
 import { request as httpsRequest } from "node:https";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
+import { StringDecoder } from "node:string_decoder";
 import { hasListener } from "./ports";
 import { killTreeSync, terminateTree } from "./process-tree";
 
@@ -64,6 +65,7 @@ function spawnDetached(command: string, args: string[], options: { env?: SpawnOp
 // 정리는 동기여야 한다: 신호·exit 핸들러 안에서도, 감시자에서도 돌아야 하기 때문이다.
 export class Harness {
   readonly runDir: string;
+  private readonly logDir: string | undefined;
   private readonly reaper: ChildProcess;
   private readonly tracked: Tracked[] = [];
   private finished = false;
@@ -71,6 +73,9 @@ export class Harness {
 
   constructor() {
     this.runDir = mkdtempSync(join(tmpdir(), "classroom-e2e-"));
+    const logDir = process.env.E2E_LOG_DIR;
+    this.logDir = logDir ? resolve(root, logDir) : undefined;
+    if (this.logDir) mkdirSync(this.logDir, { recursive: true });
     // 감시자는 하네스와 별개 프로세스(POSIX: 새 세션)로 둔다. 하네스가 죽어도 살아서 EOF를 받아야 한다.
     this.reaper = spawnDetached(process.execPath, ["--import", "tsx", join(import.meta.dirname, "reaper.ts")], { stdio: ["pipe", "ignore", "ignore"] });
     this.reaper.on("error", () => {});
@@ -90,14 +95,47 @@ export class Harness {
       ? nodeSpawn(command, args, { cwd: root, env: { ...process.env, ...options.env }, stdio: "inherit", detached: process.platform !== "win32" })
       : spawnDetached(command, args, { env: options.env, stdio: ["ignore", "pipe", "pipe"] });
 
+    // E2E_LOG_DIR이 있으면 서비스 출력을 끝부분만이 아니라 전부 <이름>.log에 남긴다(줄마다 시각을 붙여 Playwright trace와 맞춰 볼 수 있다).
+    // 시험이 재시도로 통과해도 남는다: 간헐 실패의 서버 쪽 증거는 실패한 첫 시도 때의 출력뿐이다(이슈 #78).
+    const logFile = this.logDir && !options.inherit ? join(this.logDir, `${name.replace(/[^\w가-힣-]+/g, "-")}.log`) : undefined;
     let tail = "";
-    const capture = (chunk: Buffer) => {
-      const text = chunk.toString();
-      tail = (tail + text).slice(-OUTPUT_TAIL_BYTES);
-      if (verbose) for (const line of text.split("\n")) if (line.trim() !== "") process.stderr.write(`[${name}] ${line}\n`);
+    let logFailed = false;
+    const writeLog = (line: string) => {
+      if (!logFile || logFailed || line.trim() === "") return;
+      try {
+        appendFileSync(logFile, `${new Date().toISOString()} ${line.replace(/\r$/, "")}\n`);
+      } catch (error) {
+        logFailed = true; // 파일을 쓰지 못해도(디스크·권한) 하네스는 계속 간다. 한 번만 알린다.
+        process.stderr.write(`[harness] ${name} 출력을 ${logFile}에 쓰지 못했습니다: ${error instanceof Error ? error.message : String(error)}\n`);
+      }
     };
-    child.stdout?.on("data", capture);
-    child.stderr?.on("data", capture);
+    // 파이프 조각은 줄 중간에서 끊길 수 있으므로 스트림마다 아직 끝나지 않은 줄을 모아 두었다가 줄바꿈이 오면 한 줄로 쓴다.
+    const capturer = () => {
+      let partial = "";
+      const decoder = new StringDecoder("utf8"); // 조각 경계에서 잘린 멀티바이트 문자(한글)를 이어 붙인다
+      return {
+        push: (chunk: Buffer) => {
+          const text = decoder.write(chunk);
+          tail = (tail + text).slice(-OUTPUT_TAIL_BYTES);
+          if (verbose) for (const line of text.split("\n")) if (line.trim() !== "") process.stderr.write(`[${name}] ${line}\n`);
+          const lines = (partial + text).split("\n");
+          partial = lines.pop() ?? "";
+          for (const line of lines) writeLog(line);
+        },
+        flush: () => {
+          writeLog(partial + decoder.end());
+          partial = "";
+        },
+      };
+    };
+    const out = capturer();
+    const err = capturer();
+    child.stdout?.on("data", out.push);
+    child.stderr?.on("data", err.push);
+    child.on("close", () => {
+      out.flush();
+      err.flush();
+    });
 
     let exitCode: number | null | undefined;
     const exited = new Promise<number | null>((resolve) => {

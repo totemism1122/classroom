@@ -29,7 +29,9 @@ export default defineConfig({
   use: {
     baseURL: `https://localhost:${httpsPort}`,
     ignoreHTTPSErrors: true, // 프록시 인증서는 실행 때마다 만드는 자체 서명이다
-    trace: "on-first-retry",
+    // 실패한 시도의 trace를 남긴다. 재시도로 통과한 시험도 첫 시도의 trace가 test-results에 남는다(이슈 #78).
+    // 예전의 on-first-retry는 재시도(통과한 쪽)만 기록해, 간헐 실패의 실패 순간이 어디에도 남지 않았다.
+    trace: "retain-on-failure",
   },
   projects: [
     {

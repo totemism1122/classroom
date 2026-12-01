@@ -231,13 +231,17 @@ test("다른 학생으로 로그인: remember 확인 중에 누르면 로그아�
   await loginThroughForm(page, student, { remember: true });
   await context.clearCookies({ name: SESSION });
 
-  // remember 응답을 늦춰 "확인 중" 화면에서 누를 시간을 만든다. 늦게 도착한 성공 응답으로 이동하면 안 된다.
+  // remember 응답을 붙잡아 "확인 중" 화면에서 누를 시간을 만든다(고정 지연이 아니라 게이트: 부하가 큰 PC에서 클릭 준비가 길어져도 응답이 먼저 오지 않는다).
+  // 누른 뒤에 풀어 준다. 늦게 도착한 성공 응답으로 이동하면 안 된다.
+  let releaseRemember!: () => void;
+  const rememberGate = new Promise<void>((resolve) => (releaseRemember = resolve));
   await page.route("**/api/auth/remember", async (route) => {
-    await new Promise((resolve) => setTimeout(resolve, 1500));
+    await rememberGate;
     await route.continue();
   });
   await page.goto("/login");
   await page.getByRole("button", { name: "다른 학생으로 로그인" }).click();
+  releaseRemember();
   await expect(codeInput(page)).toBeVisible({ timeout: 15_000 });
   await expect(page).toHaveURL(/\/login$/);
 

@@ -328,11 +328,13 @@ test("미리보기는 한 번에 한 요청만 보낸다(single-flight): 느린 
   let inflight = 0;
   let maxInflight = 0;
   const bodies: string[] = [];
+  let releasePreview!: () => void;
+  const gate = new Promise<void>((resolve) => (releasePreview = resolve));
   await page.route("**/problems/preview", async (route) => {
     inflight += 1;
     maxInflight = Math.max(maxInflight, inflight);
     bodies.push(route.request().postDataJSON().bodyMd);
-    await new Promise((resolve) => setTimeout(resolve, 1_500)); // 서버가 느린 상황
+    await gate; // 서버가 느린 상황(고정 지연이 아니라 게이트: 부하가 큰 PC에서 아래 대기가 지연보다 길어져도 응답이 먼저 끝나지 않는다)
     const response = await route.fetch(); // 서버 응답까지 기다린 뒤 돌려준다(그때까지 진행 중)
     await route.fulfill({ response });
     inflight -= 1;
@@ -346,6 +348,8 @@ test("미리보기는 한 번에 한 요청만 보낸다(single-flight): 느린 
   await page.waitForTimeout(1_000); // 디바운스(400ms)보다 오래 기다려도 진행 중이라 새 요청은 없다
   expect(bodies).toEqual(["$a$"]);
   await body.fill("$a+b+c$");
+  expect(bodies).toEqual(["$a$"]); // 아직 첫 응답을 기다리는 중이라 새 요청이 없다
+  releasePreview();
   await expect(page.getByTestId("preview-body")).toContainText("a+b+c"); // 첫 응답 뒤 최신 글로 한 번만 다시 보낸 결과
   expect(bodies).toEqual(["$a$", "$a+b+c$"]);
   expect(maxInflight).toBe(1);
