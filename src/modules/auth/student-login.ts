@@ -1,3 +1,4 @@
+import type { Prisma } from "@/generated/prisma/client";
 import { db } from "@/lib/db";
 import { record } from "@/modules/audit";
 import { hashCode, isWellFormedCode, normalizeCode } from "./code";
@@ -13,8 +14,10 @@ import {
   clearDevice,
   limitKey,
   limitTarget,
-  recordFailure,
+  bump,
   studentIpTarget,
+  type Lock,
+  type LimitTarget,
 } from "./rate-limit";
 import { issueRemember, revokeRememberByCookie, type RememberCookie } from "./remember";
 import { createSession, revokeSession, type CreatedSession } from "./session";
@@ -54,6 +57,46 @@ export type StudentLoginResult =
   | { kind: "invalid" }
   | { kind: "locked"; retryAfterSeconds: number };
 
+/**
+ * IP 잠금 확인. 잠겨 있으면 그 잠금을 돌려준다(호출한 쪽이 locked로 응답한다). 잠기지 않았거나 면제를 받으면 null.
+ * 서명이 유효한 신뢰 기기(did 있음)는 IP가 잠겨 있어도 시도할 수 있다. 면제를 실제로 쓰는 시도는 해시를 계산하기 전에 원자적으로 먼저 센다(동시 요청으로 앞지를 수 없다).
+ * 하루 10회를 넘으면 해시 없이 거부한다. 성공해도 지우지 않는다. IP가 잠기지 않았을 때는 이 카운터를 건드리지 않는다.
+ */
+async function checkIpLock(
+  ipTarget: LimitTarget,
+  device: { did: string | undefined; trusted: boolean },
+  at: Date,
+): Promise<Lock | null> {
+  const ipLock = await checkLocked([ipTarget], at);
+  if (!ipLock) return null;
+  if (!device.trusted || !device.did) return ipLock;
+  const bypass = limitTarget("student:trusted-bypass", device.did, TRUSTED_BYPASS_RULE, "trusted-bypass");
+  const [used] = await bump([bypass], at);
+  if (used.newlyLocked) {
+    await record({ actorType: "system", actorId: null, action: "student.login.locked", meta: { scope: used.scope } });
+  }
+  if (used.failCount > TRUSTED_BYPASS_MAX) {
+    const exhausted = await checkLocked([bypass], at);
+    return { retryAfterSeconds: exhausted?.retryAfterSeconds ?? ipLock.retryAfterSeconds };
+  }
+  return null;
+}
+
+/**
+ * 응답 did 쿠키에 서명을 붙일지(신뢰 표시 발급) 정한다. 학생당 90일에 5개까지다. 이미 신뢰 표시가 있는 did를 다시 내려줄 때는 세지 않는다.
+ * 넘으면 로그인은 성공시키되 새 did에 서명을 붙이지 않는다(센 뒤 한도와 비교하므로 동시 로그인에도 5개를 넘지 않는다).
+ */
+async function decideTrust(
+  tx: Pick<Prisma.TransactionClient, "$queryRaw">,
+  studentId: string,
+  alreadyTrusted: boolean,
+  at: Date,
+): Promise<boolean> {
+  if (alreadyTrusted) return true;
+  const [issued] = await bump([limitTarget("student:trust-issue", studentId, TRUST_ISSUE_RULE, "trust-issue")], at, tx);
+  return issued.failCount <= TRUST_ISSUE_MAX;
+}
+
 export async function loginStudent(input: StudentLoginInput): Promise<StudentLoginResult> {
   const { at } = input;
   const device = input.did ? [limitTarget("student:did", input.did, DEVICE_RULE, "device")] : [];
@@ -63,25 +106,12 @@ export async function loginStudent(input: StudentLoginInput): Promise<StudentLog
   const deviceLock = device.length > 0 ? await checkLocked(device, at) : null;
   if (deviceLock) return { kind: "locked", retryAfterSeconds: deviceLock.retryAfterSeconds };
 
-  const ipLock = await checkLocked([ipTarget], at);
-  if (ipLock) {
-    if (!input.trusted || !input.did) return { kind: "locked", retryAfterSeconds: ipLock.retryAfterSeconds };
-    // 신뢰 기기가 면제를 실제로 쓰는 시도다. 해시를 계산하기 전에 원자적으로 먼저 센다(동시 요청으로 앞지를 수 없다).
-    // 하루 10회를 넘으면 해시 없이 거부한다. 성공해도 지우지 않는다. IP가 잠기지 않았을 때는 이 카운터를 건드리지 않는다.
-    const bypass = limitTarget("student:trusted-bypass", input.did, TRUSTED_BYPASS_RULE, "trusted-bypass");
-    const [used] = await recordFailure([bypass], at);
-    if (used.newlyLocked) {
-      await record({ actorType: "system", actorId: null, action: "student.login.locked", meta: { scope: used.scope } });
-    }
-    if (used.failCount > TRUSTED_BYPASS_MAX) {
-      const exhausted = await checkLocked([bypass], at);
-      return { kind: "locked", retryAfterSeconds: exhausted?.retryAfterSeconds ?? ipLock.retryAfterSeconds };
-    }
-  }
+  const ipLock = await checkIpLock(ipTarget, { did: input.did, trusted: input.trusted }, at);
+  if (ipLock) return { kind: "locked", retryAfterSeconds: ipLock.retryAfterSeconds };
 
   const fail = async (): Promise<StudentLoginResult> => {
     // 실패는 하나씩 audit에 남기지 않는다. 잠금이 걸리는 순간만 남기고 입력값은 싣지 않는다.
-    for (const failure of await recordFailure(targets, at)) {
+    for (const failure of await bump(targets, at)) {
       if (!failure.newlyLocked) continue;
       await record({ actorType: "system", actorId: null, action: "student.login.locked", meta: { scope: failure.scope } });
     }
@@ -134,13 +164,7 @@ export async function loginStudent(input: StudentLoginInput): Promise<StudentLog
       at,
     );
 
-    // 신뢰 표시 발급은 학생당 90일에 5개까지다. 이미 신뢰 표시가 있는 did를 다시 내려줄 때는 세지 않는다.
-    // 넘으면 로그인은 성공시키되 새 did에 서명을 붙이지 않는다(센 뒤 한도와 비교하므로 동시 로그인에도 5개를 넘지 않는다).
-    let trust = input.trusted;
-    if (!trust) {
-      const [issued] = await recordFailure([limitTarget("student:trust-issue", student.id, TRUST_ISSUE_RULE, "trust-issue")], at, tx);
-      trust = issued.failCount <= TRUST_ISSUE_MAX;
-    }
+    const trust = await decideTrust(tx, student.id, input.trusted, at);
     return { session: created, trustDevice: trust, remember };
   });
   if (!committed) return fail(); // 조회와 트랜잭션 사이에 코드가 바뀌었거나 비활성화됐다: 일반 실패와 같다

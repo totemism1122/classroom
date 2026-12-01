@@ -1,4 +1,5 @@
-import { timingSafeEqual } from "node:crypto";
+import { clearedCookieHeader, cookieHeader } from "./cookie";
+import { constantTimeEqual } from "./crypto";
 import { TRUST_DAYS, generateDid, isValidDid } from "./device";
 import { hmacSha256 } from "./secret";
 
@@ -40,9 +41,7 @@ export function parseTeacherDevice(
   if (teacherId !== expected.teacherId) return undefined;
   const issuedDay = Number(day);
   if (issuedDay > today || today - issuedDay > TRUST_DAYS) return undefined;
-  const given = Buffer.from(tag, "utf8");
-  const wanted = Buffer.from(tagOf(tdid, expected.teacherId, issuedDay, expected.passwordChangedAt), "utf8");
-  return given.length === wanted.length && timingSafeEqual(given, wanted) ? { tdid, issuedDay } : undefined;
+  return constantTimeEqual(tag, tagOf(tdid, expected.teacherId, issuedDay, expected.passwordChangedAt)) ? { tdid, issuedDay } : undefined;
 }
 
 /** 쿠키 값이 가리키는 교사 id (서명 확인 없음). 형식이 맞지 않으면 undefined. 낡은·무효한 표시를 지울 때 "같은 교사의 것인가"만 보는 데 쓴다. */
@@ -57,12 +56,12 @@ export function claimedTeacherId(value: string | undefined): string | undefined 
 export type DeviceCookieAction = { kind: "set"; value: string } | { kind: "clear" } | { kind: "none" };
 
 export function teacherDeviceCookie(value: string): string {
-  return [`${TEACHER_DEVICE_COOKIE}=${value}`, `Max-Age=${TEACHER_DEVICE_MAX_AGE_SECONDS}`, "Path=/", "HttpOnly", "Secure", "SameSite=Lax"].join("; ");
+  return cookieHeader(TEACHER_DEVICE_COOKIE, value, TEACHER_DEVICE_MAX_AGE_SECONDS);
 }
 
 /** 삭제 쿠키: __Host- 접두 규칙에 맞게 Secure·Path=/·Domain 없음으로 같은 이름을 즉시 만료시킨다. */
 export function clearedTeacherDeviceCookie(): string {
-  return [`${TEACHER_DEVICE_COOKIE}=`, "Max-Age=0", "Path=/", "HttpOnly", "Secure", "SameSite=Lax"].join("; ");
+  return clearedCookieHeader(TEACHER_DEVICE_COOKIE);
 }
 
 /** 응답에 붙일 Set-Cookie 값. 건드리지 않으면 null. */

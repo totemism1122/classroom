@@ -11,7 +11,7 @@ import {
   checkLocked,
   clearDevice,
   limitTarget,
-  recordFailure,
+  bump,
   type LimitTarget,
 } from "./rate-limit";
 import { hashPassword, verifyPassword } from "./password";
@@ -99,7 +99,7 @@ export async function issueDeviceMark(
   at: Date,
 ): Promise<string | null> {
   if (existing) return signTeacherDevice(existing.tdid, teacher.id, existing.issuedDay, teacher.passwordChangedAt);
-  const [issued] = await recordFailure([limitTarget("teacher:trust-issue", teacher.id, TEACHER_TRUST_ISSUE_RULE, "trust-issue")], at, tx);
+  const [issued] = await bump([limitTarget("teacher:trust-issue", teacher.id, TEACHER_TRUST_ISSUE_RULE, "trust-issue")], at, tx);
   if (issued.failCount > TEACHER_TRUST_ISSUE_MAX) {
     // 발급이 처음 거부되는 순간만 남긴다(동시 로그인에도 센 값이 모두 달라 한 번뿐). 입력값 없이 어느 교사인지만 적는다.
     if (issued.failCount === TEACHER_TRUST_ISSUE_MAX + 1) {
@@ -131,7 +131,7 @@ async function auditNewLocks(failures: { scope: string; newlyLocked: boolean }[]
 
 /** 실패 1회를 주어진 키에 센다. */
 async function recordTeacherFailure(targets: LimitTarget[], at: Date): Promise<void> {
-  await auditNewLocks(await recordFailure(targets, at));
+  await auditNewLocks(await bump(targets, at));
 }
 
 export type AttemptCharge =
@@ -144,7 +144,7 @@ export type AttemptCharge =
  * 검증까지 가지 않는 요청(형식 오류 등)은 이 함수를 부르지 않는다.
  */
 export async function chargeAttempt(targets: { attempt: LimitTarget }, at: Date): Promise<AttemptCharge> {
-  const [charged] = await recordFailure([targets.attempt], at);
+  const [charged] = await bump([targets.attempt], at);
   if (charged.failCount > targets.attempt.max) {
     const lock = await checkLocked([targets.attempt], at);
     return { allowed: false, retryAfterSeconds: lock?.retryAfterSeconds ?? Math.ceil(targets.attempt.lockMs / 1000) };

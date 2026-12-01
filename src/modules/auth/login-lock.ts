@@ -1,7 +1,7 @@
 import { db } from "@/lib/db";
 import { HttpError } from "@/lib/errors";
 import { record } from "@/modules/audit";
-import { UNLOCK_MAX, UNLOCK_RULE, checkLocked, limitTarget, recordFailure, studentIpTarget } from "./rate-limit";
+import { UNLOCK_MAX, UNLOCK_RULE, checkLocked, limitTarget, bump, studentIpTarget } from "./rate-limit";
 import { UNKNOWN_IP } from "./request-info";
 
 // 학생 로그인 IP 잠금의 확인·해제 (ADR 0016, ADR 0012 이월). 호출하는 라우트가 requireTeacher(courseId)를 통과한 뒤에만 부른다.
@@ -32,7 +32,7 @@ export async function releaseIpLock(teacherId: string, courseId: string, ip: str
   if ((await checkLocked([target], at)) === null) return { released: false };
 
   const budget = limitTarget("teacher:unlock", teacherId, UNLOCK_RULE, "unlock");
-  const [used] = await recordFailure([budget], at);
+  const [used] = await bump([budget], at);
   if (used.failCount > UNLOCK_MAX) {
     const wait = await checkLocked([budget], at);
     throw new HttpError(429, "잠금 해제를 너무 자주 했습니다. 잠시 후 다시 시도해 주세요.", "too_many_unlocks", {

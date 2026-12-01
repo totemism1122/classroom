@@ -1,4 +1,5 @@
 import type { Prisma } from "@/generated/prisma/client";
+import { studentLabel } from "@/lib/format";
 
 export type NoticeStudent = {
   id: string;
@@ -33,7 +34,7 @@ export async function noteDuplicateSessions(
       courseId: student.courseId,
       studentId: student.id,
       kind: "duplicate_session",
-      body: `${student.number}번${student.name ? ` ${student.name}` : ""} 학생이 여러 기기에서 동시에 로그인해 있습니다.`,
+      body: `${studentLabel(student)} 학생이 여러 기기에서 동시에 로그인해 있습니다.`,
     },
   });
 }

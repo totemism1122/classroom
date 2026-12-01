@@ -2,7 +2,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 import { GET as lockGet } from "@/app/api/admin/courses/[courseId]/login-lock/route";
 import { POST as lockRelease } from "@/app/api/admin/courses/[courseId]/login-lock/release/route";
 import { db } from "@/lib/db";
-import { DEVICE_RULE, IP_MAX_FAILURES, IP_RULE, LOCK_MS, UNLOCK_MAX, UNLOCK_WINDOW_MS, limitKey, limitTarget, recordFailure } from "@/modules/auth/rate-limit";
+import { DEVICE_RULE, IP_MAX_FAILURES, IP_RULE, LOCK_MS, UNLOCK_MAX, UNLOCK_WINDOW_MS, limitKey, limitTarget, bump } from "@/modules/auth/rate-limit";
 import { normalizeIp } from "@/modules/auth/request-info";
 import { createSession } from "@/modules/auth/session";
 import { TEST_SESSION_SECRET } from "../support/test-secrets";
@@ -157,7 +157,7 @@ describe("POST login-lock/release", () => {
   });
 
   it("잠기지 않은 IP는 카운트를 건드리지 않고 released=false, audit도 없다", async () => {
-    const [failure] = await recordFailure([limitTarget("student:ip", MY_IP, IP_RULE, "ip")], new Date());
+    const [failure] = await bump([limitTarget("student:ip", MY_IP, IP_RULE, "ip")], new Date());
     expect(failure.failCount).toBe(1);
     const res = await call(lockRelease, "POST", courseA.id, { as: sA });
     expect(await json(res)).toEqual({ released: false });
