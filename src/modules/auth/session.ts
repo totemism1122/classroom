@@ -1,7 +1,9 @@
-import { createHash, randomBytes } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import type { Prisma } from "@/generated/prisma/client";
 import { db } from "@/lib/db";
 import { now } from "@/lib/time";
+import { clearedCookieHeader, cookieHeader } from "./cookie";
+import { sha256Hex } from "./crypto";
 
 // __Host- 접두사: 브라우저가 Secure · Path=/ · Domain 없음을 강제한다.
 export const SESSION_COOKIE = "__Host-classroom_session";
@@ -17,15 +19,12 @@ export const PASSWORD_CHANGE_SESSION_SECONDS = 10 * 60;
 /** last_seen_at 갱신 최소 간격: 매 요청마다 쓰지 않는다 */
 export const LAST_SEEN_INTERVAL_MS = 5 * 60_000;
 
-// Secure를 끄는 옵션은 두지 않는다. 개발도 localhost(브라우저가 Secure 쿠키를 허용)나 HTTPS로 한다.
-const COOKIE_ATTRS = ["Path=/", "HttpOnly", "Secure", "SameSite=Lax"];
-
 export function sessionCookie(token: string, maxAgeSeconds: number): string {
-  return [`${SESSION_COOKIE}=${token}`, `Max-Age=${maxAgeSeconds}`, ...COOKIE_ATTRS].join("; ");
+  return cookieHeader(SESSION_COOKIE, token, maxAgeSeconds);
 }
 
 export function clearedSessionCookie(): string {
-  return [`${SESSION_COOKIE}=`, "Max-Age=0", ...COOKIE_ATTRS].join("; ");
+  return clearedCookieHeader(SESSION_COOKIE);
 }
 
 /** 32바이트 CSPRNG, base64url 43자 */
@@ -34,7 +33,7 @@ export function generateSessionToken(): string {
 }
 
 export function hashSessionToken(token: string): string {
-  return createHash("sha256").update(token).digest("hex");
+  return sha256Hex(token);
 }
 
 // 교사 세션에는 "비밀번호 교체 전" 표지가 없다. 그 상태는 teachers.must_change_password가 정하고 가드가 요청마다 읽는다(ADR 0021).

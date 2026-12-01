@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { courseLabel, formatFileSize, formatSeoulDateTime } from "@/lib/format";
+import { courseLabel, formatFileSize, formatSeoulDateTime, studentLabel } from "@/lib/format";
 
 describe("formatFileSize", () => {
   it("1024 단위로 줄이고 10 미만은 소수 한 자리", () => {
@@ -32,5 +32,16 @@ describe("formatSeoulDateTime", () => {
 describe("courseLabel", () => {
   it("과목 학년 반", () => {
     expect(courseLabel({ subject: "수학", grade: 1, classNo: 3 })).toBe("수학 1학년 3반");
+  });
+});
+
+describe("studentLabel", () => {
+  it("번호와 이름을 붙인다", () => {
+    expect(studentLabel({ number: 7, name: "홍길동" })).toBe("7번 홍길동");
+  });
+
+  it("이름이 없으면(null·빈 문자열) 번호만", () => {
+    expect(studentLabel({ number: 7, name: null })).toBe("7번");
+    expect(studentLabel({ number: 7, name: "" })).toBe("7번");
   });
 });

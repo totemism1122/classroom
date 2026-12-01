@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import { LoginNotice } from "@/components/auth/login-notice";
+import { studentLabel } from "@/lib/format";
 import { parseNotice } from "@/lib/notice-kinds";
 import { getStudentContext } from "./student-context";
 
@@ -22,9 +23,7 @@ export default async function CourseHomePage({
     <>
       {kind && <LoginNotice kind={kind} studentNumber={me.number} />}
       <h1 className="text-2xl font-semibold">{me.courseLabel}</h1>
-      <p className="mt-2 text-fg-muted">
-        {me.number}번{me.name ? ` ${me.name}` : ""}
-      </p>
+      <p className="mt-2 text-fg-muted">{studentLabel(me)}</p>
       <p className="mt-6 rounded border border-line bg-bg-subtle p-4 text-fg-muted">수업자료, 연습문제, 포트폴리오, 수행평가는 준비 중입니다.</p>
     </>
   );

@@ -9,6 +9,9 @@ export function formatSeoulDateTime(iso: string | null): string {
   return `${p.date} ${String(p.hour).padStart(2, "0")}:${String(p.minute).padStart(2, "0")}`;
 }
 
+/** "7번 홍길동". 이름이 없으면(null·빈 문자열) "7번". */
+export const studentLabel = (s: { number: number; name: string | null }) => `${s.number}번${s.name ? ` ${s.name}` : ""}`;
+
 export const courseLabel = (c: { subject: string; grade: number; classNo: number }) => `${c.subject} ${c.grade}학년 ${c.classNo}반`;
 
 /** 파일 크기를 사람이 읽는 말로(1024 단위, 10 미만은 소수 한 자리). */

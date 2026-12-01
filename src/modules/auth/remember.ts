@@ -1,8 +1,11 @@
-import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import type { Prisma } from "@/generated/prisma/client";
 import { db } from "@/lib/db";
+import { studentLabel } from "@/lib/format";
 import { now } from "@/lib/time";
 import { record } from "@/modules/audit";
+import { clearedCookieHeader, cookieHeader } from "./cookie";
+import { constantTimeEqual, sha256Hex } from "./crypto";
 import { noteDuplicateSessions, type NoticeStudent } from "./duplicate-session";
 import { createSession, revokeAllForStudent, revokeSession, type CreatedSession } from "./session";
 
@@ -23,22 +26,14 @@ export const REMEMBER_ROTATION_GRACE_MS = 30_000;
 
 const COOKIE_PATTERN = /^([A-Za-z0-9_-]{22})\.([A-Za-z0-9_-]{43})$/; // 16바이트 · 32바이트의 base64url
 
-const sha256 = (value: string) => createHash("sha256").update(value).digest("hex");
-
-function equalHashes(a: string, b: string): boolean {
-  const left = Buffer.from(a, "utf8");
-  const right = Buffer.from(b, "utf8");
-  return left.length === right.length && timingSafeEqual(left, right);
-}
-
 export type RememberCookie = { value: string; maxAgeSeconds: number };
 
 export function rememberCookieHeader({ value, maxAgeSeconds }: RememberCookie): string {
-  return [`${REMEMBER_COOKIE}=${value}`, `Max-Age=${maxAgeSeconds}`, "Path=/", "HttpOnly", "Secure", "SameSite=Lax"].join("; ");
+  return cookieHeader(REMEMBER_COOKIE, value, maxAgeSeconds);
 }
 
 export function clearedRememberCookie(): string {
-  return [`${REMEMBER_COOKIE}=`, "Max-Age=0", "Path=/", "HttpOnly", "Secure", "SameSite=Lax"].join("; ");
+  return clearedCookieHeader(REMEMBER_COOKIE);
 }
 
 export function parseRememberCookie(value: string | undefined): { selector: string; validator: string } | undefined {
@@ -87,7 +82,7 @@ export async function issueRemember(tx: Prisma.TransactionClient, input: IssueIn
     data: {
       studentId,
       selector,
-      validatorHash: sha256(validator),
+      validatorHash: sha256Hex(validator),
       deviceLabel,
       expiresAt,
       hardExpiresAt: new Date(at.getTime() + REMEMBER_HARD_MS),
@@ -132,9 +127,9 @@ export async function revokeRememberByCookie(
     select: { id: true, validatorHash: true, prevValidatorHash: true },
   });
   if (!row) return false;
-  const presented = sha256(parsed.validator);
-  const isCurrent = equalHashes(presented, row.validatorHash);
-  const isPrev = row.prevValidatorHash !== null && equalHashes(presented, row.prevValidatorHash);
+  const presented = sha256Hex(parsed.validator);
+  const isCurrent = constantTimeEqual(presented, row.validatorHash);
+  const isPrev = row.prevValidatorHash !== null && constantTimeEqual(presented, row.prevValidatorHash);
   if (!isCurrent && !isPrev) return false;
   const { count } = await client.rememberToken.updateMany({ where: { id: row.id, revokedAt: null }, data: { revokedAt: at } });
   return count === 1;
@@ -234,7 +229,7 @@ async function rotate(row: TokenRow, selector: string, input: RememberLoginInput
   return db.$transaction(async (tx) => {
     const { count } = await tx.rememberToken.updateMany({
       where: { id: row.id, validatorHash: row.validatorHash, revokedAt: null },
-      data: { validatorHash: sha256(validator), prevValidatorHash: row.validatorHash, lastUsedAt: at, expiresAt },
+      data: { validatorHash: sha256Hex(validator), prevValidatorHash: row.validatorHash, lastUsedAt: at, expiresAt },
     });
     if (count !== 1) return null;
     const session = await startSession(tx, row, input);
@@ -278,7 +273,7 @@ async function theft(row: TokenRow, input: RememberLoginInput): Promise<Remember
         courseId: row.student.courseId,
         studentId: row.studentId,
         kind: "remember_reuse",
-        body: `${row.student.number}번${row.student.name ? ` ${row.student.name}` : ""} 학생의 '이 기기 기억' 쿠키가 폐기되었거나 이미 바뀐 값으로 다시 쓰였습니다. 쿠키 도난이 의심되어 이 학생의 기억된 기기와 로그인을 모두 해제했습니다.`,
+        body: `${studentLabel(row.student)} 학생의 '이 기기 기억' 쿠키가 폐기되었거나 이미 바뀐 값으로 다시 쓰였습니다. 쿠키 도난이 의심되어 이 학생의 기억된 기기와 로그인을 모두 해제했습니다.`,
       },
     });
     await record(
@@ -302,7 +297,7 @@ async function theft(row: TokenRow, input: RememberLoginInput): Promise<Remember
 export async function loginWithRemember(input: RememberLoginInput): Promise<RememberLoginResult> {
   const parsed = parseRememberCookie(input.cookie);
   if (!parsed) return rejected("malformed");
-  const presented = sha256(parsed.validator);
+  const presented = sha256Hex(parsed.validator);
 
   // 회전 경쟁에서 지면 다시 읽는다. 이긴 쪽이 validator를 바꿨으므로 두 번째 판정에서는 구 validator(prev)로 보인다.
   for (let pass = 0; pass < 2; pass++) {
@@ -314,8 +309,8 @@ export async function loginWithRemember(input: RememberLoginInput): Promise<Reme
     // 강좌 OFF면 401이고 라우트가 쿠키도 지운다(의도). 토큰은 폐기하지 않지만, 강좌를 다시 켜도 지워진 쿠키는 브라우저에 돌아오지 않는다.
     if (!row.student.course.rememberEnabled) return rejected("disabled");
 
-    const isCurrent = equalHashes(presented, row.validatorHash);
-    const isPrev = row.prevValidatorHash !== null && equalHashes(presented, row.prevValidatorHash);
+    const isCurrent = constantTimeEqual(presented, row.validatorHash);
+    const isPrev = row.prevValidatorHash !== null && constantTimeEqual(presented, row.prevValidatorHash);
     if (isCurrent) {
       const result = await rotate(row, parsed.selector, input);
       if (result) return result;

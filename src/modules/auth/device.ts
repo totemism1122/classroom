@@ -1,4 +1,6 @@
-import { randomBytes, timingSafeEqual } from "node:crypto";
+import { randomBytes } from "node:crypto";
+import { cookieHeader } from "./cookie";
+import { constantTimeEqual } from "./crypto";
 import { hmacSha256 } from "./secret";
 
 // ADR 0012: rate limit용 기기 키. 로그인 응답에서 심고, 없거나 형식이 틀리면 새로 준다.
@@ -48,12 +50,9 @@ export function parseDeviceCookie(value: string | undefined, today: number): Dev
   if (day === undefined || tag === undefined || extra.length > 0 || !ISSUED_DAY.test(day)) return { did, trusted: false };
   const issuedDay = Number(day);
   if (issuedDay > today || today - issuedDay > TRUST_DAYS) return { did, trusted: false };
-  const given = Buffer.from(tag, "utf8");
-  const expected = Buffer.from(tagOf(did, issuedDay), "utf8");
-  const valid = given.length === expected.length && timingSafeEqual(given, expected);
-  return valid ? { did, trusted: true, issuedDay } : { did, trusted: false };
+  return constantTimeEqual(tag, tagOf(did, issuedDay)) ? { did, trusted: true, issuedDay } : { did, trusted: false };
 }
 
 export function didCookie(value: string): string {
-  return [`${DID_COOKIE}=${value}`, `Max-Age=${DID_MAX_AGE_SECONDS}`, "Path=/", "HttpOnly", "Secure", "SameSite=Lax"].join("; ");
+  return cookieHeader(DID_COOKIE, value, DID_MAX_AGE_SECONDS);
 }
