@@ -339,6 +339,15 @@ describe("첫 저장 (POST templates/:templateId/entry)", () => {
     expect(await db.sheetEntry.count()).toBe(0);
   });
 
+  it("엔트리가 이미 있으면 내용 없는 첫 저장도 409 version_conflict와 current", async () => {
+    const t = await seedTemplate(cid());
+    const e = await seedEntry(t.id, world.studentA1.id);
+    const res = await first(st1, t.id, { cells: [] });
+    expect(res.status).toBe(409);
+    expect(await errorCode(res.clone())).toBe("version_conflict");
+    expect((await json<{ current: EntryView }>(res)).current).toMatchObject({ id: e.id, version: 1 });
+  });
+
   it("락을 기다리는 동안 템플릿 mode가 바뀌면 409 template_stale(current 없음)이고 엔트리를 만들지 않는다", async () => {
     const t = await seedTemplate(cid());
     let saving!: Promise<Response>;

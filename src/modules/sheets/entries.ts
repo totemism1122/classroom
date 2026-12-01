@@ -312,7 +312,12 @@ export async function createFirstEntry(scope: Scope, templateId: string, mode: S
       assertDataSize(data);
       const course = await tx.course.findFirstOrThrow({ where: { id: scope.courseId }, select: { schoolYear: { select: { readOnly: true } } } });
       assertEntryWritable({ template: { course } });
-      if (data.rows.length === 0) return virtualEmpty(templateId); // 내용이 없으면 행을 만들지 않는다(교사 화면에서 '미작성' 유지)
+      if (data.rows.length === 0) {
+        // 내용이 없으면 행을 만들지 않는다(교사 화면에서 '미작성' 유지). 이미 엔트리가 있으면 계약대로 409다.
+        const existing = await tx.sheetEntry.findFirst({ where: { templateId, studentId: scope.studentId, template: { courseId: scope.courseId } }, select: ENTRY_SELECT });
+        if (existing) throw versionConflict(await toView(tx, scope.studentId, existing));
+        return virtualEmpty(templateId);
+      }
 
       const created = await tx.sheetEntry.create({
         data: { templateId, studentId: scope.studentId, dataJson: data as unknown as Prisma.InputJsonObject, status: "draft", version: 1, lastSavedAt: at, createdAt: at, updatedAt: at },
