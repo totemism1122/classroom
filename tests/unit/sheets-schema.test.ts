@@ -76,6 +76,16 @@ describe("parseTemplateSchema 정상", () => {
     });
     expect(i[0]).toMatchObject({ path: "columns", code: "no_visible_column" });
   });
+  it("관찰기록 표는 수행평가·고정 행만(growable·portfolio 거부)", () => {
+    const cols = [{ key: "obs", label: "관찰", type: "long_text", teacherOnly: true }];
+    const grow = { ...example(), columns: cols, rowMode: "growable" } as Record<string, unknown>;
+    delete grow.rowCount;
+    expect(issues(grow)[0]).toMatchObject({ code: "observation_sheet_constraints" });
+    expect(issues(grow)[0].message).toContain("관찰기록 표");
+    expect(issues({ ...grow, mode: "portfolio" }).some((x) => x.code === "observation_sheet_constraints")).toBe(true);
+    // 학생 열이 있으면 제약 없음
+    expect(parseTemplateSchema({ ...grow, columns: [...cols, { key: "a", label: "A", type: "text" }] }).ok).toBe(true);
+  });
   it("교사 전용 열만 있는 관찰기록 표를 허용한다(결정 H)", () => {
     const r = parseTemplateSchema({
       ...example(),

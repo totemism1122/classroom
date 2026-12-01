@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   findMissingRequired,
   fixedRowIds,
+  isObservationSheet,
   isValidRowId,
   resolveWritableColumn,
   studentColumns,
@@ -232,6 +233,10 @@ describe("findMissingRequired", () => {
     expect(resolveWritableColumn(s, "obs", "student")).toMatchObject({ ok: false, status: 403 });
     expect(resolveWritableColumn(s, "obs", "teacher")).toMatchObject({ ok: true });
     expect(studentColumns(s)).toEqual([]);
+    expect(isObservationSheet(s)).toBe(true);
+    expect(isObservationSheet(schema([{ key: "a", label: "A", type: "text" }, { key: "t", label: "T", type: "text", teacherOnly: true }]))).toBe(false);
+    // 학생 열이 숨겨졌으면 관찰기록 표다.
+    expect(isObservationSheet(schema([{ key: "a", label: "A", type: "text", hidden: true }, { key: "t", label: "T", type: "text", teacherOnly: true }]))).toBe(true);
     expect(findMissingRequired(s, {})).toEqual([]);
   });
   it("필수 열이 없으면 항상 빈 배열", () => {

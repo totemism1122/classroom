@@ -89,6 +89,14 @@ export function validateCellValue(column: SheetColumn, value: unknown): CellChec
   }
 }
 
+/**
+ * 관찰기록 표인가: 학생 열(숨기지 않은 비 teacherOnly 열)이 0개인 템플릿(사용자 결정 H).
+ * 학생에게 보이지 않는다(학생 경로의 목록·entries/mine·쓰기·제출·첨부에서 제외, 미게시 템플릿과 같은 403).
+ * parseTemplateSchema가 이런 템플릿을 assessment·고정 행으로 제한한다.
+ */
+export const isObservationSheet = (schema: TemplateSchema): boolean =>
+  !schema.columns.some((c) => !c.hidden && !c.teacherOnly);
+
 /** 학생이 보고 쓰는 열(hidden·teacherOnly 제외). */
 export const studentColumns = (schema: TemplateSchema): SheetColumn[] =>
   schema.columns.filter((c) => !c.hidden && !c.teacherOnly);

@@ -121,6 +121,16 @@ describe("mergeTemplateSchema", () => {
     const v2 = merged(schema([col("a"), col("b")]), schema([col("a")]));
     expect(failed(v2.schema, schema([col("a"), col("b", { teacherOnly: true })]))[0].path).toBe("columns[1].teacherOnly");
   });
+  it("엔트리가 있는 가변 행 템플릿에서 학생 열을 모두 지우면 관찰기록 표 제약으로 거부, 고정 행이면 허용", () => {
+    const t = (extra: Partial<SheetColumn>) => col("t", { type: "number", teacherOnly: true, ...extra });
+    const g = (cols: SheetColumn[]) => {
+      const x = schema(cols, { rowMode: "growable" });
+      delete x.rowCount;
+      return x;
+    };
+    expect(failed(g([col("a"), t({})]), g([t({})]))[0].code).toBe("observation_sheet_constraints");
+    expect(merged(schema([col("a"), t({})]), schema([t({})])).schema.columns.map((c) => c.key)).toEqual(["t", "a"]);
+  });
   it("병합 결과도 스키마 규칙을 지킨다(숨긴 열 포함 열 상한)", () => {
     const many = Array.from({ length: 60 }, (_, n) => col(`c${n}`));
     const i = failed(schema(many), schema([col("n1")]));
