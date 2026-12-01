@@ -191,14 +191,15 @@ export class Autosaver {
   /** 지금 저장한다. 진행 중이면 그것이 끝난 뒤 한 번 더 돈다. 끝나면(성공·실패 모두) 이행한다. */
   flush(signal?: AbortSignal): Promise<void> {
     this.clearDebounce();
-    if (signal) this.signal = signal;
     if (this.state === "session_changed") return this.running ?? Promise.resolve();
     if (this.running) {
       this.flushAgain = true;
       return this.running;
     }
+    this.signal = signal; // 이 한 번의 저장에만 쓴다(다음 저장에 남기지 않는다)
     this.running = this.drain().finally(() => {
       this.running = null;
+      this.signal = undefined;
     });
     return this.running;
   }
@@ -323,8 +324,8 @@ export class Autosaver {
     const body = toBody(this.inflight);
     try {
       return this.confirmed.id === null
-        ? await this.o.transport.createFirst(this.o.templateId, body, this.signal)
-        : await this.o.transport.patch(this.confirmed.id, this.confirmed.version, body, this.signal);
+        ? await this.o.transport.createFirst(this.o.templateId, body, this.signal?.aborted ? undefined : this.signal)
+        : await this.o.transport.patch(this.confirmed.id, this.confirmed.version, body, this.signal?.aborted ? undefined : this.signal);
     } catch {
       return { kind: "offline", message: MESSAGES.offline };
     }

@@ -102,7 +102,7 @@ describe("보관분 전송(재방문·로그아웃)", () => {
   it("보관소가 없으면(IndexedDB 불가) 열린 저장기의 미전송 변경 수를 남은 것으로 센다", async () => {
     const { sync, transport } = setup([], async () => ({ kind: "offline", message: "x" }), null);
     const confirmed: Confirmed = { id: "e1", version: 1, status: "draft", rows: [] };
-    const held = sync.acquire("t1", () => new Autosaver({ studentId: "s1", courseId: C, templateId: "t1", confirmed, transport, store: null }));
+    const held = sync.acquire("s1", "t1", () => new Autosaver({ studentId: "s1", courseId: C, templateId: "t1", confirmed, transport, store: null }));
     held.saver.edit((p) => setCell(p, "r1", "a", "값"));
     expect(await sync.flushAll("s1", C)).toMatchObject({ remaining: 1, unknown: false });
     held.release();
@@ -127,20 +127,34 @@ describe("키마다 저장기 하나, flushAll 단일 실행", () => {
       created++;
       return new Autosaver({ studentId: "s1", courseId: C, templateId: "t1", confirmed, transport, store: null });
     };
-    const a = sync.acquire("t1", create);
-    const b = sync.acquire("t1", create);
+    const a = sync.acquire("s1", "t1", create);
+    const b = sync.acquire("s1", "t1", create);
     expect(a.saver).toBe(b.saver);
     expect(created).toBe(1);
     a.release();
     a.release(); // 두 번 돌려줘도 한 번으로 센다
-    expect(sync.acquire("t1", create).saver).toBe(a.saver);
+    expect(sync.acquire("s1", "t1", create).saver).toBe(a.saver);
+    b.release();
+  });
+
+  it("같은 템플릿이라도 다른 학생은 저장기를 나눠 쓰지 않고, 다른 학생의 저장기는 그 학생의 전송에 끼지 않는다", async () => {
+    const { sync, transport, calls } = setup([myEntry("t1")]);
+    const mk = (studentId: string) => () => new Autosaver({ studentId, courseId: C, templateId: "t1", confirmed: { id: "e-t1", version: 1, status: "draft", rows: [] }, transport, store: null });
+    const a = sync.acquire("sA", "t1", mk("sA"));
+    const b = sync.acquire("sB", "t1", mk("sB"));
+    expect(a.saver).not.toBe(b.saver);
+    a.saver.edit((p) => setCell(p, "r1", "a", "A의 값"));
+    expect(b.saver.getSnapshot().rows).toEqual([]);
+    expect(await sync.flushAll("sB", C)).toMatchObject({ remaining: 0 });
+    expect(calls).toHaveLength(0); // B의 전송이 A의 저장기를 건드리지 않는다
+    a.release();
     b.release();
   });
 
   it("열려 있는 그리드가 있는 템플릿의 보관분은 화면 없이 또 보내지 않는다", async () => {
     const { store, sync, calls, transport, fetchEntries } = setup([myEntry("t1")]);
     const confirmed: Confirmed = { id: "e-t1", version: 1, status: "draft", rows: [] };
-    const held = sync.acquire("t1", () => new Autosaver({ studentId: "s1", courseId: C, templateId: "t1", confirmed, transport, store }));
+    const held = sync.acquire("s1", "t1", () => new Autosaver({ studentId: "s1", courseId: C, templateId: "t1", confirmed, transport, store }));
     held.saver.edit((p) => setCell(p, "r1", "a", "쓰는 중"));
     expect(await sync.flushAll("s1", C)).toMatchObject({ remaining: 0 });
     expect(calls).toHaveLength(1);

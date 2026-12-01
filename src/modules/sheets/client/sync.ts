@@ -7,7 +7,7 @@ import type { MyEntry } from "../entries";
 import { Autosaver, type SaveTransport } from "./autosave";
 import { countChanges } from "./changes";
 import { confirmedOf, type MyEntriesResult } from "./http";
-import { PENDING_TTL_MS, type PendingStore } from "./offline-store";
+import { PENDING_TTL_MS, pendingKey, type PendingStore } from "./offline-store";
 
 export type SyncDeps = {
   store: PendingStore | null;
@@ -28,7 +28,7 @@ export type FlushOutcome = {
   sessionChanged: boolean;
 };
 
-type Entry = { saver: Autosaver; refs: number };
+type Entry = { saver: Autosaver; refs: number; studentId: string };
 
 export class PendingSync {
   private readonly savers = new Map<string, Entry>();
@@ -37,12 +37,13 @@ export class PendingSync {
 
   constructor(private readonly deps: SyncDeps) {}
 
-  /** 이 템플릿의 저장기를 빌린다. 이미 있으면 그것을, 없으면 create로 만든다. release로 돌려주면 빌린 곳이 없을 때 정리한다. */
-  acquire(templateId: string, create: () => Autosaver): { saver: Autosaver; release: () => void } {
-    let entry = this.savers.get(templateId);
+  /** 이 학생·템플릿의 저장기를 빌린다(키는 학생 id를 포함한다: 같은 탭에서 학생이 바뀌어도 남의 저장기를 받지 않는다). 이미 있으면 그것을, 없으면 create로 만든다. release로 돌려주면 빌린 곳이 없을 때 정리한다. */
+  acquire(studentId: string, templateId: string, create: () => Autosaver): { saver: Autosaver; release: () => void } {
+    const key = pendingKey(studentId, templateId);
+    let entry = this.savers.get(key);
     if (!entry) {
-      entry = { saver: create(), refs: 0 };
-      this.savers.set(templateId, entry);
+      entry = { saver: create(), refs: 0, studentId };
+      this.savers.set(key, entry);
     }
     entry.refs++;
     const held = entry;
@@ -54,8 +55,8 @@ export class PendingSync {
         released = true;
         if (--held.refs > 0) return;
         void held.saver.flush().finally(() => {
-          if (held.refs === 0 && this.savers.get(templateId) === held) {
-            this.savers.delete(templateId);
+          if (held.refs === 0 && this.savers.get(key) === held) {
+            this.savers.delete(key);
             held.saver.dispose();
           }
         });
@@ -92,7 +93,7 @@ export class PendingSync {
   private async run(studentId: string, courseId: string, signal?: AbortSignal): Promise<FlushOutcome> {
     const { store } = this.deps;
     const out: FlushOutcome = { remaining: 0, unknown: false, discarded: 0, sessionChanged: false };
-    const live = [...this.savers.values()].map((e) => e.saver);
+    const live = [...this.savers.values()].filter((e) => e.studentId === studentId).map((e) => e.saver);
     await Promise.all(
       live.map(async (saver) => {
         await saver.retry(signal);
@@ -104,7 +105,7 @@ export class PendingSync {
     if (!store) return { ...out, remaining: liveUnsaved };
 
     try {
-      const records = (await store.listForStudent(studentId)).filter((r) => r.courseId === courseId && !this.savers.has(r.templateId));
+      const records = (await store.listForStudent(studentId)).filter((r) => r.courseId === courseId && !this.savers.has(pendingKey(studentId, r.templateId)));
       if (records.length > 0 && !out.sessionChanged) {
         const fetched = await this.deps.fetchEntries(courseId, studentId, signal);
         if (fetched.kind === "session_changed") out.sessionChanged = true;
@@ -119,6 +120,7 @@ export class PendingSync {
             continue;
           }
           const held = this.acquire(
+            studentId,
             record.templateId,
             () =>
               new Autosaver({

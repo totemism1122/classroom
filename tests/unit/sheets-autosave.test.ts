@@ -586,6 +586,27 @@ describe("정리와 중단", () => {
     expect(calls).toHaveLength(1);
   });
 
+  it("시간 초과로 중단된 신호는 그 저장 한 번에만 쓰이고, 이어서 입력하면 다시 저장된다", async () => {
+    const signals: (AbortSignal | undefined)[] = [];
+    const transport: SaveTransport = {
+      createFirst: async () => ok(entry()),
+      patch: async (_e, version, _b, signal) => {
+        signals.push(signal);
+        return signal?.aborted ? { kind: "offline", message: "중단" } : ok(entry({ version: version + 1 }));
+      },
+    };
+    const { saver } = make({ transport });
+    const controller = new AbortController();
+    controller.abort(); // 로그아웃 훅이 시간 초과로 중단한 뒤 사용자가 로그아웃을 취소했다
+    saver.edit((p) => setCell(p, "r1", "a", "1"));
+    await saver.retry(controller.signal);
+    saver.edit((p) => setCell(p, "r1", "a", "2"));
+    saver.blur();
+    await saver.settled();
+    expect(signals.at(-1)).toBeUndefined();
+    expect(saver.getSnapshot()).toMatchObject({ state: "saved", unsaved: false });
+  });
+
   it("flush·retry에 준 중단 신호가 전송에 전달된다", async () => {
     const signals: (AbortSignal | undefined)[] = [];
     const transport: SaveTransport = {

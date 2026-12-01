@@ -82,6 +82,7 @@ export function StudentSheet({ courseId, studentId, template: initialTemplate, e
       const record = (await store?.get(studentId, templateId).catch(() => null)) ?? null;
       if (!alive) return;
       const held = getPendingSync().acquire(
+        studentId,
         templateId,
         () =>
           new Autosaver({
