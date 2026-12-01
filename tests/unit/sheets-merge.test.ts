@@ -129,7 +129,22 @@ describe("mergeTemplateSchema", () => {
       return x;
     };
     expect(failed(g([col("a"), t({})]), g([t({})]))[0].code).toBe("observation_sheet_constraints");
-    expect(merged(schema([col("a"), t({})]), schema([t({})])).schema.columns.map((c) => c.key)).toEqual(["t", "a"]);
+    // 고정 행이어도 엔트리가 있으면 일반 표 → 관찰기록 표 전환은 표 종류 변경이라 거부(결정 F).
+    const fixedPrev = schema([col("a"), t({})]);
+    expect(failed(fixedPrev, schema([t({})]))[0]).toMatchObject({ code: "observation_change" });
+    expect(failed(fixedPrev, schema([t({})]))[0].message).toContain("복제");
+    // 엔트리가 없으면 허용.
+    expect(merged(fixedPrev, schema([t({})]), { hasEntries: false }).schema.columns.map((c) => c.key)).toEqual(["t"]);
+  });
+  it("관찰기록 표에 학생 열을 추가하거나 숨긴 학생 열을 복원하면(엔트리 있음) 거부, 엔트리 없으면 허용", () => {
+    const t = col("t", { type: "number", teacherOnly: true });
+    const obs = schema([t]);
+    expect(failed(obs, schema([t, col("a")]))[0].code).toBe("observation_change");
+    expect(merged(obs, schema([t, col("a")]), { hasEntries: false }).schema.columns).toHaveLength(2);
+    // 일반 표에서 학생 열을 hidden으로만 남겨도 같은 전환이다. 반대로 숨긴 학생 열 복원은 관찰기록 표 → 일반 표다.
+    const hiddenA = schema([t, col("a", { hidden: true })]);
+    expect(failed(hiddenA, schema([t, col("a")]))[0].code).toBe("observation_change");
+    expect(failed(schema([col("a"), t]), schema([col("a", { hidden: true }), t]))[0].code).toBe("observation_change");
   });
   it("병합 결과도 스키마 규칙을 지킨다(숨긴 열 포함 열 상한)", () => {
     const many = Array.from({ length: 60 }, (_, n) => col(`c${n}`));

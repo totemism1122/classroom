@@ -2,6 +2,7 @@
 // 라우트는 parseTemplateSchema의 issues를 400 본문에 그대로 쓴다(메시지는 한국어, "어느 열의 무엇이 틀렸는지").
 // 셀 값 검증과 엔트리 도움 함수는 cells.ts.
 
+import { isObservationSheet } from "./cells";
 import { UNSAFE_CHAR_MESSAGE, hasUnsafeChar } from "./text";
 import {
   COLUMN_KEY_PATTERN,
@@ -352,7 +353,7 @@ export interface MergeResult {
  * - 숨긴 열의 key를 next가 다시 보내면 복원이다. 유형·teacherOnly가 같아야 한다(기존 데이터와의 일치).
  *   ADR 1절: 삭제한 열은 hidden으로 남아 key를 다른 열이 쓸 수 없다.
  * - 엔트리가 있으면(hasEntries) 같은 key의 type·teacherOnly 변경, mode 변경, rowCount 감소, growable→fixed를 거부한다.
- *   유형을 바꾸려면 새 key로 새 열을 만든다. 행 구성이나 종류를 줄이려면 템플릿을 복제해 새로 만든다.
+ *   일반 표 ↔ 관찰기록 표 전환도 거부한다. 유형을 바꾸려면 새 key로 새 열을 만든다. 행 구성이나 종류를 줄이려면 템플릿을 복제해 새로 만든다.
  *   rowCount 증가와 fixed→growable은 허용한다(기존 행 id가 그대로 유효).
  * - 오류 path의 열 인덱스는 next.columns 기준이다.
  */
@@ -419,5 +420,12 @@ export function mergeTemplateSchema(
 
   const parsed = parseTemplateSchema({ ...next, version: previous.version + 1, columns });
   if (!parsed.ok) return parsed;
+  // 일반 표 ↔ 관찰기록 표 전환도 표 종류 변경이다(결정 F). 학생 열을 hidden으로만 남기는 경우도 포함한다.
+  if (hasEntries && isObservationSheet(previous) !== isObservationSheet(parsed.value)) {
+    return {
+      ok: false,
+      issues: [{ path: "columns", code: "observation_change", message: `학생 기록이 있는 템플릿은 일반 표와 관찰기록 표(교사 전용 열만 있는 표) 사이를 바꿀 수 없습니다. ${clone}` }],
+    };
+  }
   return { ok: true, value: { schema: parsed.value, hidden, restored } };
 }

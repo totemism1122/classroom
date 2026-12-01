@@ -51,10 +51,10 @@
 - **사용자 결정(2026-12-01) D**: teacherOnly 값과 셀 메모는 assessment에서는 `graded` 뒤에만, portfolio에서는 쓰자마자 학생에게 보인다(채점 전 점수·의견이 새지 않게 서버가 학생 응답에서 거른다. #111).
 - **D와 재작성 허용**: 문자 그대로 적용한다. `graded → draft`로 재작성이 허용되면 다시 `graded`가 될 때까지 assessment의 teacherOnly 값·메모는 학생에게 숨겨진다(값은 지우지 않는다).
 - **사용자 결정(2026-12-01) E**: 엔트리가 있는 템플릿은 행 수(rowCount) 감소와 가변 행→고정 행 전환을 거부한다(학생 행이 사라진다). 이때 '템플릿을 복제해 새로 만드세요'로 안내한다. rowCount 증가와 고정→가변은 허용한다. 엔트리가 없으면 모두 허용.
-- **사용자 결정(2026-12-01) F**: 엔트리가 있는 템플릿은 mode(수행평가/포트폴리오) 변경을 금지한다. 엔트리가 없으면 허용.
+- **사용자 결정(2026-12-01) F**: 엔트리가 있는 템플릿은 mode(수행평가/포트폴리오) 변경을 금지한다. 엔트리가 없으면 허용. 일반 표 ↔ 관찰기록 표(결정 H) 전환도 같은 종류 변경이라 금지한다(학생 열을 hidden으로만 남기는 경우 포함).
 - **사용자 결정(2026-12-01) G**: assessment 제출의 필수 검사는 고정 행이면 r1…rN 모든 행의 필수 열, 가변 행이면 최소 1행이 있어야 하고 있는 행의 필수 열이다(행 0개 + 필수 열 있음 → 빠짐). 필수 체크박스는 true여야 한다. 저장한 적 없는 empty 엔트리는 그 전에 `entry_empty`로 막는다.
 - **사용자 결정(2026-12-01) H(관찰기록 표)**: 학생 열(숨기지 않은 비 teacherOnly 열)이 0개인 템플릿은 교사만 기록하는 관찰기록 표이고 **assessment·고정 행으로만** 만들 수 있다(`parseTemplateSchema`가 거부, 사용자 답: 행은 고정 행만, 학생에게는 보이지 않게 쉬운 쪽). 판정은 `isObservationSheet(schema)`.
-  - **학생에게 보이지 않는다**. 학생 경로의 템플릿 목록과 `entries/mine`에서 빠지고, 학생의 첫 저장·PATCH·submit·첨부는 미게시 템플릿과 같은 응답인 **403**으로 거부한다(3절 ②의 소유자 조건 조회가 이 표를 찾지 못하게 하므로 별도 코드를 만들지 않는다. 존재 여부도 새지 않는다). 따라서 결정 D(학생 공개)는 이 표에 적용되지 않는다. 필수 열 검사는 빈 배열이다.
+  - **학생에게 보이지 않는다**. 학생 경로의 템플릿 목록과 `entries/mine`에서 빠지고, 학생의 첫 저장·PATCH·submit·첨부는 미게시 템플릿과 같은 응답인 **403**으로 거부한다(3절 ②의 소유자 조건 조회 직후 `isObservationSheet`이면 미게시 템플릿과 같은 403이다. isOpen보다 앞이라 닫힌 시간에도 423이 아니라 403이므로 존재가 새지 않는다). 따라서 결정 D(학생 공개)는 이 표에 적용되지 않는다. 필수 열 검사는 빈 배열이다.
   - **상태(이 표에 한한 예외, 2절의 draft·graded·portfolio 문장에 대한)**: 교사가 엔트리 행을 만들고(`POST admin/courses/:courseId/templates/:templateId/entries {studentId}`) teacherOnly 값을 쓰기 시작하면 `draft`(`last_saved_at`을 채움. `empty`로 만든 행은 `data_json`이 `{}`이고 `last_saved_at`이 null이라 `empty_has_no_input`·`saved_at_by_status`를 만족). 교사의 '기록 완료'는 `empty` 또는 `draft`에서 곧바로 `graded`가 되고 이때 `last_saved_at`·`submitted_at`·`graded_at`을 같은 시각으로 채운다(`submitted_at_by_status`·`graded_at_by_status`·`saved_at_by_status`를 만족, 스키마 변경 없음. 이 표에서 `submitted_at`은 기록 확정 시각이다). 학생 제출은 없다. `reopen`은 `submitted_at`·`graded_at`을 지우고 `draft`로 되돌린다.
   - **교사 목록·xlsx 상태 문구**: '기록 없음'(행 없음·`empty`)·'기록 중'(`draft`)·'기록 완료'(`graded`). '미제출(임시저장)'·'제출'은 쓰지 않는다. xlsx의 제출 시각 열은 이 표에서 '기록 확정 시각'으로 쓴다(#112).
   - **audit**: `sheet.grade`(기록 완료)와 `sheet.reopen`만 남고 `sheet.submit`은 없다.
