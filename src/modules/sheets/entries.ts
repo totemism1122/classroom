@@ -13,7 +13,7 @@ import type { EntryData, SheetMode, TemplateSchema } from "./types";
 // 학생 엔트리 서비스(이슈 107, ADR 0022 2·3절)와 교사의 재작성 허용.
 // 학생 경로의 모든 조회에는 `studentId = session.studentId`와 `template.courseId`를 건다(절대 규칙 2). studentId 조건 없는 선조회는 금지다.
 // 라우트의 순서는 가드 → loadOwnEntry/loadWritableTemplate(소유자 조건 조회, 403) → isOpen(423) → 이 파일의 쓰기 함수다.
-// 쓰기 함수는 트랜잭션 안에서 다시 소유자 조건으로 읽고(행 잠금 뒤) 형식 400 → teacherOnly 403 → 제출 뒤 403 → 읽기 전용 409 → 버전 409 순으로 검사한다.
+// 쓰기 함수는 트랜잭션 안에서 다시 소유자 조건으로 읽고(행 잠금 뒤) 형식 400 → teacherOnly 403 → 제출 뒤 403 → data 1MiB 초과 413 → 읽기 전용 409 → 버전 409 순으로 검사한다.
 // 학생 응답의 teacher는 어떤 경우에도 `{}`다(결정 L). 셀 메모는 결정 D: assessment는 graded일 때만, portfolio는 항상.
 
 const forbidden = () => new HttpError(403, "접근 권한이 없습니다.");
@@ -55,7 +55,7 @@ export type EntryView = {
 };
 export type MyEntry = { template: StudentTemplate; entry: EntryView };
 
-const ENTRY_SELECT = {
+const ENTRY_FIELDS = {
   id: true,
   templateId: true,
   studentId: true,
@@ -69,6 +69,9 @@ const ENTRY_SELECT = {
   lastSavedAt: true,
   createdAt: true,
   teacherJson: true,
+} satisfies Prisma.SheetEntrySelect;
+const ENTRY_SELECT = {
+  ...ENTRY_FIELDS,
   template: {
     select: {
       id: true,
@@ -95,16 +98,29 @@ function assertStudentVisible(template: { published: boolean; archivedAt: Date |
 /** 셀 메모는 결정 D로 학생에게 거른다: assessment는 graded일 때만, portfolio는 항상. */
 const notesVisible = (mode: SheetMode, status: SheetEntryStatus) => mode === "portfolio" || status === "graded";
 
-async function loadNotes(client: Pick<Client, "cellNote">, row: EntryRow): Promise<NoteView[]> {
-  const mode = row.template.mode;
-  if (!notesVisible(mode, row.status)) return [];
-  const columns = new Set(studentColumns(schemaOf(row.template)).map((c) => c.key));
-  const notes = await client.cellNote.findMany({
-    where: { entryId: row.id, studentId: row.studentId },
-    select: { rowId: true, columnKey: true, body: true, updatedAt: true },
+type RawNote = { entryId: string; rowId: string; columnKey: string; body: string; updatedAt: Date };
+type ViewRow = Prisma.SheetEntryGetPayload<{ select: typeof ENTRY_FIELDS }> & { template: { mode: SheetMode; schemaJson: unknown } };
+
+/** 이 엔트리의 메모를 읽어야 하는가(결정 D). 아니면 쿼리도 하지 않는다. */
+const wantsNotes = (row: ViewRow) => notesVisible(row.template.mode, row.status);
+
+/** 학생 본인의 메모를 한 번에 읽는다(소유자 조건: 세션 학생). */
+async function readNotes(client: Pick<Client, "cellNote">, studentId: string, entryIds: string[]): Promise<RawNote[]> {
+  if (entryIds.length === 0) return [];
+  return client.cellNote.findMany({
+    where: { studentId, entryId: { in: entryIds } },
+    select: { entryId: true, rowId: true, columnKey: true, body: true, updatedAt: true },
     orderBy: [{ rowId: "asc" }, { columnKey: "asc" }],
   });
-  return notes.filter((n) => columns.has(n.columnKey)).map((n) => ({ rowId: n.rowId, key: n.columnKey, body: n.body, updatedAt: n.updatedAt.toISOString() }));
+}
+
+/** 학생 열(숨기지 않은 비 teacherOnly)의 메모만. */
+function visibleNotes(row: ViewRow, notes: RawNote[]): NoteView[] {
+  if (!wantsNotes(row)) return [];
+  const columns = new Set(studentColumns(schemaOf(row.template)).map((c) => c.key));
+  return notes
+    .filter((n) => n.entryId === row.id && columns.has(n.columnKey))
+    .map((n) => ({ rowId: n.rowId, key: n.columnKey, body: n.body, updatedAt: n.updatedAt.toISOString() }));
 }
 
 /** 학생에게 보이는 셀만(숨긴 열·teacherOnly 열의 값은 data_json에 남아 있어도 주지 않는다). */
@@ -113,7 +129,7 @@ function visibleRows(schema: TemplateSchema, data: EntryData): EntryRowView[] {
   return (data.rows ?? []).map((r) => ({ id: r.id, cells: Object.fromEntries(Object.entries(r.cells).filter(([k]) => keys.has(k))) }));
 }
 
-async function toView(client: Pick<Client, "cellNote">, row: EntryRow): Promise<EntryView> {
+function buildView(row: ViewRow, notes: RawNote[]): EntryView {
   return {
     id: row.id,
     templateId: row.templateId,
@@ -121,12 +137,16 @@ async function toView(client: Pick<Client, "cellNote">, row: EntryRow): Promise<
     status: row.status,
     data: { rows: visibleRows(schemaOf(row.template), dataOf(row)) },
     teacher: {},
-    notes: await loadNotes(client, row),
+    notes: visibleNotes(row, notes),
     submittedAt: iso(row.submittedAt),
     gradedAt: iso(row.gradedAt),
     reopenedAt: iso(row.reopenedAt),
     lastSavedAt: iso(row.lastSavedAt),
   };
+}
+
+async function toView(client: Pick<Client, "cellNote">, studentId: string, row: ViewRow): Promise<EntryView> {
+  return buildView(row, wantsNotes(row) ? await readNotes(client, studentId, [row.id]) : []);
 }
 
 const virtualEmpty = (templateId: string): EntryView => ({
@@ -151,19 +171,16 @@ const versionConflict = (current: EntryView) => new HttpError(409, "다른 곳�
 export async function listMyEntries(studentId: string, courseId: string): Promise<MyEntry[]> {
   const templates = await db.sheetTemplate.findMany({
     where: { courseId, published: true, archivedAt: null },
-    select: { id: true, title: true, schemaJson: true, entries: { where: { studentId }, select: { id: true } } },
+    select: { id: true, title: true, mode: true, schemaJson: true, entries: { where: { studentId }, select: ENTRY_FIELDS } },
     orderBy: [{ createdAt: "asc" }, { id: "asc" }],
   });
-  const out: MyEntry[] = [];
-  for (const template of templates) {
-    if (isObservationSheet(schemaOf(template))) continue;
+  const shown = templates.filter((t) => !isObservationSheet(schemaOf(t)));
+  const wanted = shown.flatMap((t) => t.entries.map((e) => ({ ...e, template: t }))).filter(wantsNotes).map((e) => e.id);
+  const notes = await readNotes(db, studentId, wanted);
+  return shown.map((template) => {
     const mine = template.entries[0];
-    const row = mine
-      ? await db.sheetEntry.findFirst({ where: { id: mine.id, studentId, template: { courseId } }, select: ENTRY_SELECT })
-      : null;
-    out.push({ template: toStudentTemplate(template), entry: row ? await toView(db, row) : virtualEmpty(template.id) });
-  }
-  return out;
+    return { template: toStudentTemplate(template), entry: mine ? buildView({ ...mine, template }, notes) : virtualEmpty(template.id) };
+  });
 }
 
 // ---- 소유자 조건 조회(라우트가 isOpen 앞에서 부른다) ----
@@ -193,14 +210,14 @@ function assertEntryWritable(row: { template: { course: { schoolYear: { readOnly
 
 // ---- 스냅숏 ----
 
-type SnapshotSource = { id: string; studentId: string; version: number; dataJson: unknown; teacherJson: unknown; status: SheetEntryStatus; score: Prisma.Decimal | null; submittedAt: Date | null; gradedAt: Date | null };
+type SnapshotSource = { id: string; version: number; dataJson: unknown; teacherJson: unknown; status: SheetEntryStatus; score: Prisma.Decimal | null; submittedAt: Date | null; gradedAt: Date | null };
 
 /** 쓰기 직후 상태를 그대로 복사한다(ADR 0022 1절). 엔트리를 쓴 같은 트랜잭션에서 부른다. */
-async function snapshot(tx: Client, row: SnapshotSource, reason: "submit" | "reopen" | "periodic", at: Date): Promise<void> {
+async function snapshot(tx: Client, studentId: string, row: SnapshotSource, reason: "submit" | "reopen" | "periodic", at: Date): Promise<void> {
   await tx.sheetEntryVersion.create({
     data: {
       entryId: row.id,
-      studentId: row.studentId,
+      studentId,
       version: row.version,
       dataJson: row.dataJson as Prisma.InputJsonObject,
       teacherJson: row.teacherJson as Prisma.InputJsonObject,
@@ -215,18 +232,18 @@ async function snapshot(tx: Client, row: SnapshotSource, reason: "submit" | "reo
 }
 
 /** 마지막 스냅숏(없으면 엔트리를 만든 때)에서 10분 이상 지났으면 periodic을 남기고 최근 50개만 둔다. */
-async function maybePeriodicSnapshot(tx: Client, row: EntryRow, at: Date): Promise<void> {
-  const last = await tx.sheetEntryVersion.findFirst({ where: { entryId: row.id, studentId: row.studentId }, orderBy: { version: "desc" }, select: { createdAt: true } });
+async function maybePeriodicSnapshot(tx: Client, studentId: string, row: EntryRow, at: Date): Promise<void> {
+  const last = await tx.sheetEntryVersion.findFirst({ where: { entryId: row.id, studentId }, orderBy: { version: "desc" }, select: { createdAt: true } });
   const baseline = last?.createdAt ?? row.createdAt;
   if (at.getTime() - baseline.getTime() < PERIODIC_SNAPSHOT_MS) return;
-  await snapshot(tx, row, "periodic", at);
+  await snapshot(tx, studentId, row, "periodic", at);
   const stale = await tx.sheetEntryVersion.findMany({
-    where: { entryId: row.id, studentId: row.studentId, reason: "periodic" },
+    where: { entryId: row.id, studentId, reason: "periodic" },
     orderBy: { version: "desc" },
     skip: PERIODIC_SNAPSHOT_KEEP,
     select: { id: true },
   });
-  if (stale.length > 0) await tx.sheetEntryVersion.deleteMany({ where: { id: { in: stale.map((s) => s.id) }, entryId: row.id, studentId: row.studentId } });
+  if (stale.length > 0) await tx.sheetEntryVersion.deleteMany({ where: { id: { in: stale.map((s) => s.id) }, entryId: row.id, studentId } });
 }
 
 // ---- 쓰기 ----
@@ -261,22 +278,22 @@ export async function saveEntryChanges(scope: Scope, entryId: string, expected: 
     const next = applyEntryChanges(schema, dataOf(row), checked);
     assertDataSize(next);
     assertEntryWritable(row); // ⑦
-    if (row.version !== expected) throw versionConflict(await toView(tx, row)); // ⑧
+    if (row.version !== expected) throw versionConflict(await toView(tx, scope.studentId, row)); // ⑧
 
-    if (canonical(next) === canonical(before)) return toView(tx, row);
+    if (canonical(next) === canonical(before)) return toView(tx, scope.studentId, row);
     const done = await tx.sheetEntry.updateMany({
-      where: { id: row.id, studentId: row.studentId, version: expected },
+      where: { id: row.id, studentId: scope.studentId, version: expected },
       data: { dataJson: next as unknown as Prisma.InputJsonObject, status: "draft", version: { increment: 1 }, lastSavedAt: at, updatedAt: at },
     });
-    if (done.count !== 1) throw versionConflict(await toView(tx, row));
+    if (done.count !== 1) throw versionConflict(await toView(tx, scope.studentId, row));
     const saved = await loadOwnEntry(scope.studentId, scope.courseId, entryId, tx);
-    await maybePeriodicSnapshot(tx, saved, at);
-    return toView(tx, saved);
+    await maybePeriodicSnapshot(tx, scope.studentId, saved, at);
+    return toView(tx, scope.studentId, saved);
   });
 }
 
 /**
- * 첫 저장(POST): 행이 없는 학생이 처음 쓸 때 엔트리를 만든다(draft, version 1).
+ * 첫 저장(POST): 행이 없는 학생이 처음 쓸 때 엔트리를 만든다(draft, version 1). 적용 결과에 행이 없으면 만들지 않고 version 0의 empty를 돌려준다(id null).
  * 트랜잭션 첫머리에 템플릿 행을 FOR KEY SHARE로 잠근 뒤에 게시·보관·관찰기록 표·mode를 읽는다(템플릿 수정·삭제의 FOR UPDATE와 직렬화, 잠금 순서 템플릿 → 엔트리, ADR 0022 3절).
  * `mode`는 라우트가 isOpen에 쓴 값이다. 잠근 뒤의 mode가 다르면(엔트리가 없는 템플릿은 mode를 바꿀 수 있다) 시간대를 잘못 검사한 것이므로 409 template_stale로 다시 시도하게 한다.
  * 이미 엔트리가 있으면(같은 학생의 동시 첫 저장 포함) 유일 제약 위반 → 409 version_conflict와 현재 엔트리.
@@ -284,8 +301,8 @@ export async function saveEntryChanges(scope: Scope, entryId: string, expected: 
 export async function createFirstEntry(scope: Scope, templateId: string, mode: SheetMode, changes: EntryChanges, at: Date = new Date()): Promise<EntryView> {
   try {
     return await db.$transaction(async (tx) => {
-      const locked = await tx.$queryRaw<{ id: string }[]>`SELECT id FROM sheet_templates WHERE id = ${templateId}::uuid AND course_id = ${scope.courseId}::uuid FOR KEY SHARE`;
-      if (locked.length !== 1) throw forbidden();
+      const lockedRows = await tx.$queryRaw<{ id: string }[]>`SELECT id FROM sheet_templates WHERE id = ${templateId}::uuid AND course_id = ${scope.courseId}::uuid FOR KEY SHARE`;
+      if (lockedRows.length !== 1) throw forbidden();
       const template = await loadWritableTemplate(scope.courseId, templateId, tx);
       if (template.mode !== mode) throw new HttpError(409, "템플릿이 바뀌었습니다. 새로 고친 뒤 다시 저장하세요.", "template_stale");
       const schema = schemaOf(template);
@@ -295,18 +312,19 @@ export async function createFirstEntry(scope: Scope, templateId: string, mode: S
       assertDataSize(data);
       const course = await tx.course.findFirstOrThrow({ where: { id: scope.courseId }, select: { schoolYear: { select: { readOnly: true } } } });
       assertEntryWritable({ template: { course } });
+      if (data.rows.length === 0) return virtualEmpty(templateId); // 내용이 없으면 행을 만들지 않는다(교사 화면에서 '미작성' 유지)
 
       const created = await tx.sheetEntry.create({
         data: { templateId, studentId: scope.studentId, dataJson: data as unknown as Prisma.InputJsonObject, status: "draft", version: 1, lastSavedAt: at, createdAt: at, updatedAt: at },
         select: { id: true },
       });
-      return toView(tx, await loadOwnEntry(scope.studentId, scope.courseId, created.id, tx));
+      return toView(tx, scope.studentId, await loadOwnEntry(scope.studentId, scope.courseId, created.id, tx));
     });
   } catch (error) {
     if (error instanceof Prisma.PrismaClientKnownRequestError) {
       if (error.code === "P2002") {
         const existing = await db.sheetEntry.findFirst({ where: { templateId, studentId: scope.studentId, template: { courseId: scope.courseId } }, select: ENTRY_SELECT });
-        if (existing) throw versionConflict(await toView(db, existing));
+        if (existing) throw versionConflict(await toView(db, scope.studentId, existing));
         throw forbidden();
       }
       if (error.code === "P2003") throw forbidden(); // 기다리는 동안 템플릿이 지워졌다
@@ -335,18 +353,18 @@ export async function submitEntry(scope: Scope, entryId: string, expected: numbe
       throw new HttpError(400, message, "required_missing", undefined, { missing });
     }
     assertEntryWritable(row);
-    if (expected !== null && row.version !== expected) throw versionConflict(await toView(tx, row));
+    if (expected !== null && row.version !== expected) throw versionConflict(await toView(tx, scope.studentId, row));
 
     const done = await tx.sheetEntry.updateMany({
-      where: { id: row.id, studentId: row.studentId, version: row.version },
+      where: { id: row.id, studentId: scope.studentId, version: row.version },
       data: { status: "submitted", submittedAt: at, version: { increment: 1 }, updatedAt: at },
     });
-    if (done.count !== 1) throw versionConflict(await toView(tx, row));
+    if (done.count !== 1) throw versionConflict(await toView(tx, scope.studentId, row));
     const saved = await loadOwnEntry(scope.studentId, scope.courseId, entryId, tx);
-    await snapshot(tx, saved, "submit", at);
+    await snapshot(tx, scope.studentId, saved, "submit", at);
     const student = await tx.student.findFirstOrThrow({ where: { id: scope.studentId }, select: { number: true } });
     await record({ actorType: "student", actorId: scope.studentId, courseId: scope.courseId, action: "sheet.submit", target: saved.id, meta: { templateId: saved.templateId, studentNumber: student.number } }, tx);
-    return toView(tx, saved);
+    return toView(tx, scope.studentId, saved);
   });
 }
 
@@ -362,10 +380,10 @@ export type ReopenedEntry = { id: string; templateId: string; status: SheetEntry
 export async function reopenEntry(teacherId: string, courseId: string, entryId: string, at: Date = new Date()): Promise<ReopenedEntry> {
   const owned = { id: entryId, template: { courseId, course: { teacherId } } } satisfies Prisma.SheetEntryWhereInput;
   return db.$transaction(async (tx) => {
-    const locked = await tx.$queryRaw<{ id: string }[]>`
+    const lockedRows = await tx.$queryRaw<{ id: string }[]>`
       SELECT e.id FROM sheet_entries e JOIN sheet_templates t ON t.id = e.template_id JOIN courses c ON c.id = t.course_id
       WHERE e.id = ${entryId}::uuid AND t.course_id = ${courseId}::uuid AND c.teacher_id = ${teacherId}::uuid FOR UPDATE OF e`;
-    if (locked.length !== 1) throw forbidden();
+    if (lockedRows.length !== 1) throw forbidden();
     const row = await tx.sheetEntry.findFirst({ where: owned, select: { ...ENTRY_SELECT, student: { select: { number: true } } } });
     if (!row) throw forbidden();
     assertEntryWritable(row);
@@ -378,7 +396,7 @@ export async function reopenEntry(teacherId: string, courseId: string, entryId: 
     });
     if (done.count !== 1) throw new HttpError(409, "다른 곳에서 바뀌었습니다. 새로 고친 뒤 다시 시도하세요.", "version_conflict");
     const saved = await tx.sheetEntry.findFirstOrThrow({ where: owned, select: ENTRY_SELECT });
-    await snapshot(tx, saved, "reopen", at);
+    await snapshot(tx, saved.studentId, saved, "reopen", at);
     await record({ actorType: "teacher", actorId: teacherId, courseId, action: "sheet.reopen", target: saved.id, meta: { templateId: saved.templateId, studentNumber: row.student.number } }, tx);
     return { id: saved.id, templateId: saved.templateId, status: saved.status, version: saved.version, submittedAt: null, gradedAt: null, reopenedAt: at.toISOString() };
   });

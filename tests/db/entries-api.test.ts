@@ -146,6 +146,18 @@ describe("내 엔트리 읽기 (GET entries/mine)", () => {
     expect(JSON.stringify(entries)).not.toContain("score");
   });
 
+  it("총점(score)은 어떤 상태에서도 학생 응답에 없다(결정 M)", async () => {
+    const t = await seedTemplate(cid(), { ...FIXED, rowCount: 1 });
+    const e = await seedEntry(t.id, world.studentA1.id, { status: "graded", score: 87.5, teacher: { cells: { r1: { score: 87.5 } } } });
+    const listed = JSON.stringify(await json(await mine(st1)));
+    expect(listed).not.toMatch(/87\.5|"score"/);
+    await reopen(sA, e.id);
+    const written = await patch(st1, e.id, { cells: [cell("r1", "note", "x")] }, '"2"');
+    expect(JSON.stringify(await json(written))).not.toMatch(/87\.5|"score"/);
+    const stale = await patch(st1, e.id, { cells: [] }, '"1"');
+    expect(JSON.stringify(await json(stale))).not.toMatch(/87\.5|"score"/);
+  });
+
   it("셀 메모(결정 D): assessment는 graded일 때만, portfolio는 항상. teacherOnly·숨긴 열의 메모는 어느 경우에도 거른다", async () => {
     const assessment = await seedTemplate(cid());
     const portfolio = await seedTemplate(cid(), PORTFOLIO);
@@ -315,6 +327,37 @@ describe("첫 저장 (POST templates/:templateId/entry)", () => {
       await tx.sheetTemplate.delete({ where: { id: t.id } });
     });
     expect((await saving).status).toBe(403);
+  });
+
+  it("내용이 없는 첫 저장은 엔트리를 만들지 않고 200으로 version 0의 empty를 돌려준다", async () => {
+    const t = await seedTemplate(cid());
+    for (const body of [{ cells: [] }, { cells: [cell("r1", "memo", null)] }]) {
+      const res = await first(st1, t.id, body);
+      expect(res.status).toBe(200);
+      expect(await entryOf(res)).toMatchObject({ id: null, version: 0, status: "empty", data: { rows: [] } });
+    }
+    expect(await db.sheetEntry.count()).toBe(0);
+  });
+
+  it("락을 기다리는 동안 템플릿 mode가 바뀌면 409 template_stale(current 없음)이고 엔트리를 만들지 않는다", async () => {
+    const t = await seedTemplate(cid());
+    let saving!: Promise<Response>;
+    await db.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM sheet_templates WHERE id = ${t.id}::uuid FOR UPDATE`;
+      saving = first(st1, t.id, { cells: [cell("r1", "memo", "경합")] });
+      for (let i = 0; ; i++) {
+        const waiting = await db.$queryRaw<{ n: bigint }[]>`SELECT count(*) AS n FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query ILIKE '%FROM sheet_templates%FOR KEY SHARE%'`;
+        if (waiting[0].n > 0n) break;
+        if (i > 200) throw new Error("첫 저장이 템플릿 잠금을 기다리지 않는다");
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+      await tx.sheetTemplate.update({ where: { id: t.id }, data: { mode: "portfolio", schemaJson: PORTFOLIO as never } });
+    });
+    const res = await saving;
+    expect(res.status).toBe(409);
+    expect(await errorCode(res.clone())).toBe("template_stale");
+    expect(await json<Record<string, unknown>>(res)).not.toHaveProperty("current");
+    expect(await db.sheetEntry.count()).toBe(0);
   });
 
   it("미게시·보관·관찰기록 표·다른 강좌 템플릿·없는 템플릿은 같은 403이고 행을 만들지 않는다", async () => {
@@ -497,6 +540,20 @@ describe("자동 저장 (PATCH entries/:entryId)", () => {
     expect(res.status).toBe(413);
     expect(await errorCode(res)).toBe("entry_too_large");
     expect((await row(e.id)).version).toBe(2);
+  });
+
+  it("가변 행은 500개까지(사용자 결정 N), 넘으면 400 too_many_rows이고 쓰지 않는다", async () => {
+    const t = await seedTemplate(cid(), GROW);
+    const e = await seedEntry(t.id, world.studentA1.id, { data: { rows: [] } });
+    const ids = (from: number, to: number) => Array.from({ length: to - from }, (_, i) => ({ id: `g${from + i}` }));
+    expect((await patch(st1, e.id, { cells: [], rows: { add: ids(0, 500) } }, '"1"')).status).toBe(200);
+    const res = await patch(st1, e.id, { cells: [], rows: { add: ids(500, 501) } }, '"2"');
+    expect(res.status).toBe(400);
+    expect(await errorCode(res)).toBe("too_many_rows");
+    expect((await row(e.id)).version).toBe(2);
+    const firstSave = await first(st2, t.id, { cells: [], rows: { add: ids(0, 501) } });
+    expect(firstSave.status).toBe(400);
+    expect(await db.sheetEntry.count({ where: { studentId: world.studentA2.id } })).toBe(0);
   });
 
   it("제출·채점된 엔트리의 쓰기는 403 entry_locked", async () => {

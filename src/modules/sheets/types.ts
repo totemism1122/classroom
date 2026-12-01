@@ -30,6 +30,8 @@ export const LIMITS = {
   /** hidden 열을 포함한 전체 열 수. */
   columns: 60,
   rowCount: 200,
+  /** 가변 행 엔트리의 행 수 상한(사용자 결정 N). 고정 행은 rowCount 상한이 있다. */
+  growableRows: 500,
   labelLength: 60,
   optionCount: 30,
   optionLength: 60,

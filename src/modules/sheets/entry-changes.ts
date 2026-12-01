@@ -7,7 +7,7 @@
 import { HttpError } from "@/lib/errors";
 import { invalid } from "@/modules/courses/input";
 import { isValidRowId, resolveWritableColumn, validateCellValue } from "./cells";
-import type { EntryData, TemplateSchema } from "./types";
+import { LIMITS, type EntryData, type TemplateSchema } from "./types";
 
 export type CellChange = { rowId: string; key: string; value: unknown };
 export type EntryChanges = {
@@ -61,11 +61,8 @@ export function parseEntryChanges(body: Raw): EntryChanges {
   };
 }
 
-/** 검사를 통과한 변경: 값은 유형별로 정규화되었다. */
-export type CheckedChanges = EntryChanges;
-
-/** 3절 ④⑤: 형식을 모두 보고(400) 그다음 teacherOnly 열 쓰기를 거부한다(403). 값은 정규화해서 돌려준다. */
-export function checkEntryChanges(schema: TemplateSchema, changes: EntryChanges): CheckedChanges {
+/** 3절 ④⑤: 형식을 모두 보고(400) 그다음 teacherOnly 열 쓰기를 거부한다(403). 값은 유형별로 정규화해서 돌려준다. */
+export function checkEntryChanges(schema: TemplateSchema, changes: EntryChanges): EntryChanges {
   const hasRowOps = changes.rows.add.length + changes.rows.remove.length + changes.rows.order.length > 0;
   if (hasRowOps && schema.rowMode === "fixed") {
     throw new HttpError(400, "행 수가 정해진 표에서는 행을 추가·삭제·정렬할 수 없습니다.", "rows_not_allowed");
@@ -96,7 +93,7 @@ export function checkEntryChanges(schema: TemplateSchema, changes: EntryChanges)
 const rowNumber = (id: string) => Number(id.slice(1));
 
 /** 정규화된 변경을 현재 data_json에 적용한다. 값이 쓰인 행만 남기는 고정 행은 번호 순, 가변 행은 위 순서 규칙을 따른다. */
-export function applyEntryChanges(schema: TemplateSchema, data: EntryData, changes: CheckedChanges): { rows: { id: string; cells: Record<string, unknown> }[] } {
+export function applyEntryChanges(schema: TemplateSchema, data: EntryData, changes: EntryChanges): { rows: { id: string; cells: Record<string, unknown> }[] } {
   const rows = new Map<string, Record<string, unknown>>((data.rows ?? []).map((r) => [r.id, { ...r.cells }]));
   for (const id of changes.rows.add) if (!rows.has(id)) rows.set(id, {});
   for (const { rowId, key, value } of changes.cells) {
@@ -113,6 +110,9 @@ export function applyEntryChanges(schema: TemplateSchema, data: EntryData, chang
   } else if (changes.rows.order.length > 0) {
     const first = [...new Set(changes.rows.order)].filter((id) => rows.has(id));
     ids = [...first, ...ids.filter((id) => !first.includes(id))];
+  }
+  if (schema.rowMode === "growable" && ids.length > LIMITS.growableRows) {
+    throw new HttpError(400, `행은 ${LIMITS.growableRows}개까지 쓸 수 있습니다.`, "too_many_rows");
   }
   return { rows: ids.map((id) => ({ id, cells: rows.get(id)! })) };
 }
