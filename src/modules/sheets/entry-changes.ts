@@ -61,15 +61,6 @@ export function parseEntryChanges(body: Raw): EntryChanges {
   };
 }
 
-/**
- * 첫 저장 본문: PATCH와 같은 본문에 `ensure`(불리언, 선택)를 더한 것. ensure: true면 내용이 없어도 빈 엔트리를 만든다(ADR 0022 2절 이슈 109, 사진을 올리기 위한 엔트리).
- */
-export function parseFirstSave(body: Raw): { changes: EntryChanges; ensure: boolean } {
-  const { ensure, ...rest } = body;
-  if (ensure !== undefined && typeof ensure !== "boolean") throw invalid("ensure는 true 또는 false여야 합니다.");
-  return { changes: parseEntryChanges(rest), ensure: ensure === true };
-}
-
 /** 3절 ④⑤: 형식을 모두 보고(400) 그다음 teacherOnly 열 쓰기를 거부한다(403). 값은 유형별로 정규화해서 돌려준다. */
 export function checkEntryChanges(schema: TemplateSchema, changes: EntryChanges): EntryChanges {
   const hasRowOps = changes.rows.add.length + changes.rows.remove.length + changes.rows.order.length > 0;

@@ -311,9 +311,8 @@ export async function saveEntryChanges(scope: Scope, entryId: string, expected: 
  * 트랜잭션 첫머리에 템플릿 행을 FOR KEY SHARE로 잠근 뒤에 게시·보관·관찰기록 표·mode를 읽는다(템플릿 수정·삭제의 FOR UPDATE와 직렬화, 잠금 순서 템플릿 → 엔트리, ADR 0022 3절).
  * `mode`는 라우트가 isOpen에 쓴 값이다. 잠근 뒤의 mode가 다르면(엔트리가 없는 템플릿은 mode를 바꿀 수 있다) 시간대를 잘못 검사한 것이므로 409 template_stale로 다시 시도하게 한다.
  * 이미 엔트리가 있으면(같은 학생의 동시 첫 저장 포함) 유일 제약 위반 → 409 version_conflict와 현재 엔트리.
- * ensure: 적용 결과에 행이 없어도 빈 엔트리(draft, version 1, data {rows: []})를 만든다. 사진을 올리려는 학생에게 첨부를 매달 엔트리를 주려는 것이다(이슈 109).
  */
-export async function createFirstEntry(scope: Scope, templateId: string, mode: SheetMode, changes: EntryChanges, at: Date = new Date(), ensure = false): Promise<EntryView> {
+export async function createFirstEntry(scope: Scope, templateId: string, mode: SheetMode, changes: EntryChanges, at: Date = new Date()): Promise<EntryView> {
   try {
     return await db.$transaction(async (tx) => {
       const lockedRows = await tx.$queryRaw<{ id: string }[]>`SELECT id FROM sheet_templates WHERE id = ${templateId}::uuid AND course_id = ${scope.courseId}::uuid FOR KEY SHARE`;
@@ -328,7 +327,7 @@ export async function createFirstEntry(scope: Scope, templateId: string, mode: S
       assertDataSize(data);
       const course = await tx.course.findFirstOrThrow({ where: { id: scope.courseId }, select: { schoolYear: { select: { readOnly: true } } } });
       assertEntryWritable({ template: { course } });
-      if (data.rows.length === 0 && !ensure) {
+      if (data.rows.length === 0) {
         // 내용이 없으면 행을 만들지 않는다(교사 화면에서 '미작성' 유지). 이미 엔트리가 있으면 계약대로 409다.
         const existing = await tx.sheetEntry.findFirst({ where: { templateId, studentId: scope.studentId, template: { courseId: scope.courseId } }, select: ENTRY_SELECT });
         if (existing) throw versionConflict(await toView(tx, scope.studentId, existing));
