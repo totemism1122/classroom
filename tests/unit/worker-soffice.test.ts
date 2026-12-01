@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -122,7 +122,8 @@ describe("soffice 실행", () => {
     expect(seen.env.TMPDIR).toBe(paths.tmpDir);
     expect(seen.env).not.toHaveProperty("DATABASE_URL");
     expect(seen.env).not.toHaveProperty("ANTHROPIC_API_KEY");
-    expect(seen.cwd).toBe(paths.homeDir);
+    // macOS는 자식 프로세스의 cwd를 심볼릭 링크를 푼 경로(/var → /private/var)로 돌려준다.
+    expect(seen.cwd).toBe(realpathSync(paths.homeDir));
   });
 
   it("soffice가 0이 아닌 코드로 끝나면 exit 오류와 stderr 끝부분을 담는다", async () => {

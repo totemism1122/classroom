@@ -182,7 +182,7 @@ export function StudentProblems({ courseId, student }: Props) {
                 const next = units.find((u) => u.id === event.target.value);
                 if (next) select({ unitId: next.id, difficulty: DIFFICULTIES.find((d) => next.problemCounts[d] > 0) ?? "low" });
               }}
-              className="min-h-touch rounded border border-line-strong bg-bg px-3"
+              className="h-touch min-h-touch rounded border border-line-strong bg-bg px-3"
             >
               {groupByChapter(units).map((group) => (
                 <optgroup key={group.chapter} label={group.chapter}>

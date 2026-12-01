@@ -14,7 +14,7 @@ import { ConfirmDialog } from "./confirm-dialog";
 import { LoginLockCard } from "./login-lock-card";
 import { PanelMessage, type PanelMessageValue } from "./panel-message";
 import { RosterImport } from "./roster-import";
-import { BTN, BTN_PRIMARY, CARD, INPUT, LABEL, TD, TH } from "./ui";
+import { BTN, BTN_PRIMARY, CARD, INPUT, SELECT, LABEL, TD, TH } from "./ui";
 
 // 명단 화면(이슈 #9, ADR 0007·0016). 서버가 내 강좌의 명단을 처음 한 번 내려주고, 이후에는 API 응답으로 이 상태를 갱신한다.
 // 평문 코드는 발급·재발급·명단 확정 응답을 받아 이 컴포넌트의 상태(codes: 번호 → 코드)에만 둔다(절대 규칙 5).
@@ -298,7 +298,7 @@ export function StudentsPanel({ course, initialStudents, targets }: Props) {
       >
         <label className="flex flex-col gap-1">
           <span className={LABEL}>옮길 강좌 (내 강좌만)</span>
-          <select value={moveTarget} onChange={(event) => setMoveTarget(event.target.value)} className={INPUT}>
+          <select value={moveTarget} onChange={(event) => setMoveTarget(event.target.value)} className={SELECT}>
             {targets.map((t) => (
               <option key={t.id} value={t.id}>
                 {t.label}

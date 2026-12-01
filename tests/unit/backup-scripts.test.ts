@@ -307,6 +307,24 @@ esac`,
         expect(logged()).not.toContain("hook ");
       });
 
+      it.skipIf(process.platform === "win32")("find가 실패하면 쓰기 가능 여부를 확인하지 못한 것이므로 통과시키지 않는다(fail-closed)", () => {
+        const hook = join(dir, "hook-for-find");
+        writeFileSync(hook, "#!/usr/bin/env bash\necho \"hook $*\" >> \"$SHIM_LOG\"\n");
+        chmodSync(hook, 0o755);
+        const findShim = join(shims, "find");
+        writeFileSync(findShim, "#!/usr/bin/env bash\necho \"find: illegal option\" >&2\nexit 1\n");
+        chmodSync(findShim, 0o755);
+        try {
+          const result = backup({ BACKUP_OFFSITE_HOOK: hook });
+          expect(result.status).not.toBe(0);
+          expect(result.stderr).toContain("BACKUP_OFFSITE_HOOK 파일의 권한을 확인하지 못했습니다");
+          expect(backups()).toEqual([]);
+          expect(logged()).not.toContain("hook ");
+        } finally {
+          rmSync(findShim, { force: true });
+        }
+      });
+
       // .env는 저장소 루트에서 읽으므로 스크립트를 임시 루트에 복사해 시험한다.
       describe.skipIf(process.platform === "win32")(".env", () => {
         const runIn = (envMode: number) => {
@@ -331,6 +349,20 @@ esac`,
           expect(result.status).not.toBe(0);
           expect(result.stderr).toContain("쓰기 가능");
           expect(backups()).toEqual([]);
+        });
+
+        it("find가 실패하면 .env 권한을 확인하지 못한 것이므로 통과시키지 않는다(fail-closed)", () => {
+          const findShim = join(shims, "find");
+          writeFileSync(findShim, "#!/usr/bin/env bash\necho \"find: illegal option\" >&2\nexit 1\n");
+          chmodSync(findShim, 0o755);
+          try {
+            const result = runIn(0o600);
+            expect(result.status).not.toBe(0);
+            expect(result.stderr).toContain(".env의 권한을 확인하지 못했습니다");
+            expect(backups()).toEqual([]);
+          } finally {
+            rmSync(findShim, { force: true });
+          }
         });
       });
     });

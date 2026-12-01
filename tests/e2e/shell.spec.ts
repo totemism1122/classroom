@@ -60,7 +60,7 @@ test("저장소를 쓸 수 없어도 접기·펼치기는 동작한다", async (
   await expect(sidebar(page)).toHaveCSS("width", "64px");
 });
 
-test("768px 미만에서는 사이드바가 숨고 햄버거로 서랍이 열린다", async ({ page }) => {
+test("768px 미만에서는 사이드바가 숨고 햄버거로 서랍이 열린다", async ({ page, browserName }) => {
   await openCourseHome(page);
   await page.setViewportSize({ width: 375, height: 812 });
   await expect(sidebar(page)).toBeHidden();
@@ -75,12 +75,14 @@ test("768px 미만에서는 사이드바가 숨고 햄버거로 서랍이 열린
   await expect(sidebar(page)).toHaveAttribute("aria-modal", "true");
   await expect(sidebar(page)).toHaveAttribute("role", "dialog");
   const focusInsideSidebar = () => page.evaluate(() => !!document.activeElement?.closest("#app-sidebar"));
+  // macOS Safari(WebKit) 기본값은 Tab이 폼 컨트롤 사이만 옮긴다. 버튼·링크까지 옮기는 키는 Option+Tab이다.
+  const [next, prev] = browserName === "webkit" && process.platform === "darwin" ? ["Alt+Tab", "Alt+Shift+Tab"] : ["Tab", "Shift+Tab"];
   for (let i = 0; i < 8; i++) {
-    await page.keyboard.press("Tab");
+    await page.keyboard.press(next);
     expect(await focusInsideSidebar()).toBe(true);
   }
   for (let i = 0; i < 8; i++) {
-    await page.keyboard.press("Shift+Tab");
+    await page.keyboard.press(prev);
     expect(await focusInsideSidebar()).toBe(true);
   }
 
