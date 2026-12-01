@@ -25,22 +25,22 @@ test("진입점: 강좌 홈과 사이드바에서 목록·그리드로 가고, �
   await expect(page.getByText("준비 중입니다")).toHaveCount(0);
   await expect(sidebar(page)).toHaveCSS("width", "240px");
 
-  await page.getByRole("link", { name: "수행평가" }).first().click();
+  await sidebar(page).getByRole("link", { name: "수행평가" }).click();
   await page.waitForURL(`**/courses/${seed.courseId}/assessment`);
   await expect(page.getByRole("heading", { name: "수행평가" })).toBeVisible();
   await expect(page.getByTestId("sheet-item")).toHaveCount(1);
   await expect(page.getByTestId("sheet-item")).toContainText(ASSESSMENT_TITLE);
   await expect(page.getByTestId("sheet-item")).toContainText("시작 전");
-  await expect(page.getByRole("link", { name: "수행평가" }).first()).toHaveAttribute("aria-current", "page");
+  await expect(sidebar(page).getByRole("link", { name: "수행평가" })).toHaveAttribute("aria-current", "page");
 
   await page.getByTestId("sheet-item").click();
   await page.waitForURL(`**/assessment/${seed.assessmentId}`);
   await expect(page.getByRole("heading", { name: ASSESSMENT_TITLE })).toBeVisible();
   await expect(sidebar(page)).toHaveCSS("width", "64px"); // 그리드 진입 시 자동 접기
   expect(await page.evaluate(() => localStorage.getItem("classroom.sidebar"))).toBeNull(); // 사용자의 선택으로 저장하지 않는다
-  await expect(page.getByRole("link", { name: "수행평가" }).first()).toHaveAttribute("aria-current", "page");
+  await expect(sidebar(page).getByRole("link", { name: "수행평가" })).toHaveAttribute("aria-current", "page");
 
-  await page.getByRole("link", { name: "포트폴리오" }).click();
+  await sidebar(page).getByRole("link", { name: "포트폴리오" }).click();
   await page.waitForURL(`**/courses/${seed.courseId}/portfolio`);
   await expect(sidebar(page)).toHaveCSS("width", "240px");
   await expect(page.getByTestId("sheet-item")).toContainText(PORTFOLIO_TITLE);
@@ -50,7 +50,7 @@ test("진입점: 강좌 홈과 사이드바에서 목록·그리드로 가고, �
   expect(bad?.status()).toBe(404);
 });
 
-test("유형별 입력기·터치 크기·교사 열 없음, 입력 → 자동 저장 → 새로고침 후 유지", async ({ page }) => {
+test("유형별 입력기·터치 크기·교사 열 없음, 입력 → 자동 저장 → 새로고침 후 유지", async ({ page }, testInfo) => {
   const seed = await seedSheetCourse();
   const [student] = seed.students;
   await loginStudent(page, student.code, seed.courseId);
@@ -99,6 +99,7 @@ test("유형별 입력기·터치 크기·교사 열 없음, 입력 → 자동 �
     ],
   });
 
+  await page.screenshot({ path: testInfo.outputPath("grid.png") }); // 화면 확인용(시험 결과 폴더에 남는다)
   await page.reload();
   await expect(cell(page, 1, "이름")).toHaveValue("홍길동");
   await expect(cell(page, 1, "점수")).toHaveValue("85");

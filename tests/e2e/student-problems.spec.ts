@@ -91,7 +91,7 @@ async function openProblems(page: Page, seed: Seed): Promise<void> {
   await page.waitForURL(`**/courses/${seed.courseId}`);
   await hydrated(page);
   await page.waitForLoadState("networkidle");
-  await page.getByRole("link", { name: "연습문제" }).click();
+  await page.locator("#app-sidebar").getByRole("link", { name: "연습문제" }).click(); // 강좌 홈 카드에도 같은 이름의 링크가 있다
   await page.waitForURL(`**/courses/${seed.courseId}/problems`);
   await expect(page.getByTestId("problem-surface")).toBeVisible();
 }
@@ -128,7 +128,7 @@ test("문항 화면: DOM에는 현재 문항 하나, 그림은 canvas(img 없음
   await expect(page.getByLabel("소단원")).toHaveValue(s.unitId);
   await expect(page.getByRole("tab", { name: /하 \(2\)/ })).toHaveAttribute("aria-selected", "true");
   await expect(page.getByRole("tab", { name: /중 \(0\)/ })).toBeDisabled();
-  await expect(page.getByRole("link", { name: "연습문제" })).toHaveAttribute("aria-current", "page");
+  await expect(page.locator("#app-sidebar").getByRole("link", { name: "연습문제" })).toHaveAttribute("aria-current", "page");
 
   // 터치 영역 44px
   for (const target of [page.getByLabel("소단원"), page.getByRole("tab", { name: /하 \(2\)/ }), page.getByRole("button", { name: "이전" }), page.getByRole("button", { name: "다음" }), page.getByRole("button", { name: "확인", exact: true })]) {
