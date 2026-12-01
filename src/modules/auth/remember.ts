@@ -135,18 +135,6 @@ export async function revokeRememberByCookie(
   return count === 1;
 }
 
-export type RememberRejection =
-  | "malformed"
-  | "unknown"
-  | "revoked"
-  | "expired"
-  | "inactive"
-  | "disabled"
-  | "mismatch"
-  /** 마지막 회전 뒤 30초 안의 불일치(직전 값이 아니거나 재확인에서 바뀐 경우). 브라우저의 최신 쿠키를 지우지 않도록 쿠키 삭제를 내려주지 않는다. */
-  | "concurrent"
-  | "theft";
-
 export type RememberLoginInput = {
   /** remember 쿠키 값 그대로 (없으면 undefined) */
   cookie: string | undefined;
@@ -165,9 +153,17 @@ export type RememberLoginResult =
       /** 회전해서 새로 내려줄 쿠키. 30초 유예로 들어온 동시 요청이면 null (먼저 끝난 요청이 새 쿠키를 줬다). */
       rotated: RememberCookie | null;
     }
-  | { kind: "rejected"; reason: RememberRejection };
+  | {
+      kind: "rejected";
+      /**
+       * 응답에서 remember 쿠키를 지울지. 거부 사유(도난·만료·불일치 …)는 구분하지 않고 응답에도 싣지 않는다.
+       * 마지막 회전 뒤 30초 안의 불일치(직전 값이 아니거나 재확인에서 바뀐 경우)만 false다: 같은 기기의 다른 요청이 새 쿠키를 이미 줬을 수 있어 브라우저의 최신 쿠키를 지우지 않는다.
+       */
+      clearCookie: boolean;
+    };
 
-const rejected = (reason: RememberRejection): RememberLoginResult => ({ kind: "rejected", reason });
+const rejected = (clearCookie = true): RememberLoginResult => ({ kind: "rejected", clearCookie });
+const rejectedKeepingCookie = () => rejected(false);
 
 type TokenRow = NonNullable<Awaited<ReturnType<typeof findToken>>>;
 
@@ -243,7 +239,7 @@ async function rotate(row: TokenRow, selector: string, input: RememberLoginInput
 async function reuse(row: TokenRow, isPrev: boolean, input: RememberLoginInput): Promise<RememberLoginResult> {
   const { at } = input;
   if (row.lastUsedAt && at.getTime() - row.lastUsedAt.getTime() <= REMEMBER_ROTATION_GRACE_MS) {
-    return isPrev ? graceSession(row, input) : rejected("concurrent");
+    return isPrev ? graceSession(row, input) : rejectedKeepingCookie();
   }
   return theft(row, input);
 }
@@ -254,8 +250,8 @@ async function graceSession(row: TokenRow, input: RememberLoginInput): Promise<R
   return db.$transaction(async (tx): Promise<RememberLoginResult> => {
     const [current] = await tx.$queryRaw<{ revoked_at: Date | null; prev_validator_hash: string | null }[]>`
       SELECT revoked_at, prev_validator_hash FROM remember_tokens WHERE id = ${row.id}::uuid FOR NO KEY UPDATE`;
-    if (!current || current.revoked_at) return rejected("revoked");
-    if (current.prev_validator_hash !== row.prevValidatorHash) return rejected("concurrent");
+    if (!current || current.revoked_at) return rejected();
+    if (current.prev_validator_hash !== row.prevValidatorHash) return rejectedKeepingCookie();
     const session = await startSession(tx, row, input);
     return { kind: "ok", courseId: row.student.courseId, session, rotated: null };
   });
@@ -287,7 +283,7 @@ async function theft(row: TokenRow, input: RememberLoginInput): Promise<Remember
       tx,
     );
   });
-  return rejected("theft");
+  return rejected();
 }
 
 /**
@@ -296,18 +292,18 @@ async function theft(row: TokenRow, input: RememberLoginInput): Promise<Remember
  */
 export async function loginWithRemember(input: RememberLoginInput): Promise<RememberLoginResult> {
   const parsed = parseRememberCookie(input.cookie);
-  if (!parsed) return rejected("malformed");
+  if (!parsed) return rejected();
   const presented = sha256Hex(parsed.validator);
 
   // 회전 경쟁에서 지면 다시 읽는다. 이긴 쪽이 validator를 바꿨으므로 두 번째 판정에서는 구 validator(prev)로 보인다.
   for (let pass = 0; pass < 2; pass++) {
     const row = await findToken(parsed.selector);
-    if (!row) return rejected("unknown");
-    if (row.revokedAt) return rejected("revoked");
-    if (row.expiresAt <= input.at || row.hardExpiresAt <= input.at) return rejected("expired");
-    if (row.student.status !== "active") return rejected("inactive");
+    if (!row) return rejected();
+    if (row.revokedAt) return rejected();
+    if (row.expiresAt <= input.at || row.hardExpiresAt <= input.at) return rejected();
+    if (row.student.status !== "active") return rejected();
     // 강좌 OFF면 401이고 라우트가 쿠키도 지운다(의도). 토큰은 폐기하지 않지만, 강좌를 다시 켜도 지워진 쿠키는 브라우저에 돌아오지 않는다.
-    if (!row.student.course.rememberEnabled) return rejected("disabled");
+    if (!row.student.course.rememberEnabled) return rejected();
 
     const isCurrent = constantTimeEqual(presented, row.validatorHash);
     const isPrev = row.prevValidatorHash !== null && constantTimeEqual(presented, row.prevValidatorHash);
@@ -320,5 +316,5 @@ export async function loginWithRemember(input: RememberLoginInput): Promise<Reme
   }
   // 도달하지 않는다: 회전에서 졌다는 것은 이긴 쪽이 validator를 새 난수로 바꿨다는 뜻이라, 두 번째 판정에서는 현재 값과 일치할 수 없다.
   // 타입 완결성을 위한 안전한 기본값(거부)이다.
-  return rejected("mismatch");
+  return rejected();
 }

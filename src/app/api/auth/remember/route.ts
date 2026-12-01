@@ -21,10 +21,10 @@ export const POST = apiRoute(async (req: Request) => {
   });
 
   if (result.kind === "rejected") {
-    // 거부 사유(도난·만료·불일치 …)는 응답에 싣지 않는다. 쿠키는 지운다. 단 회전 직후 30초 안의 불일치(concurrent)는
+    // 거부 사유(도난·만료·불일치 …)는 응답에 싣지 않는다. 쿠키는 지운다. 단 회전 직후 30초 안의 불일치는
     // 같은 기기의 다른 요청이 새 쿠키를 이미 줬을 수 있으므로 지우지 않는다(늦게 도착한 응답이 최신 쿠키를 지우지 않게, ADR 0013).
     const res = errorResponse(401, "invalid_remember", "다시 로그인해 주세요.");
-    if (result.reason !== "concurrent") res.headers.append("Set-Cookie", clearedRememberCookie());
+    if (result.clearCookie) res.headers.append("Set-Cookie", clearedRememberCookie());
     return res;
   }
 
