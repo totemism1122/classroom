@@ -94,7 +94,7 @@ describe("열 목록과 열거형", () => {
       ],
     );
     expect(await columnsOf("sheet_entry_versions")).toEqual(
-      ["created_at", "data_json", "entry_id", "id", "reason", "status", "student_id", "teacher_json", "version"],
+      ["created_at", "data_json", "entry_id", "graded_at", "id", "reason", "score", "status", "student_id", "submitted_at", "teacher_json", "version"],
     );
     expect(await columnsOf("entry_attachments")).toEqual(
       ["column_key", "created_at", "entry_id", "id", "mime", "original_name", "row_id", "sha256", "size", "storage_key", "student_id"],
@@ -130,6 +130,11 @@ describe("sheet_templates", () => {
     await expect(makeTemplate({ version: 2, schemaJson: schemaDoc({ version: 2 }) })).resolves.toMatchObject({ version: 2 });
     await expect(makeTemplate({ schemaJson: { mode: "assessment" } })).rejects.toThrow(/sheet_templates_schema_version_matches/); // 키가 없는 문서
     await expect(makeTemplate({ schemaJson: { version: 1 } })).rejects.toThrow(/sheet_templates_schema_mode_matches/);
+  });
+
+  it("CHECK: schema_json은 256KiB 이하", async () => {
+    const big = { ...schemaDoc(), note: "가".repeat(100_000) };
+    await expect(makeTemplate({ schemaJson: big })).rejects.toThrow(/sheet_templates_schema_size/);
   });
 
   it("copied_from_id: 같은 표를 가리키고 원본을 지우면 사본의 값이 null이 된다 (ADR 0014)", async () => {
@@ -254,6 +259,24 @@ describe("sheet_entry_versions", () => {
     await expect(snapshot(entry.id, entry.studentId, 4, { reason: "auto" as never })).rejects.toThrow();
   });
 
+  it("증거 열: 쓰기 직후의 점수·제출·채점 시각을 담고 점수는 0 이상", async () => {
+    const entry = await makeDraft();
+    const row = await snapshot(entry.id, entry.studentId, 1, { reason: "submit", status: "graded", score: "8.5", submittedAt: NOW, gradedAt: NOW });
+    expect(row).toMatchObject({ submittedAt: NOW, gradedAt: NOW });
+    expect(Number(row.score)).toBe(8.5);
+    await expect(snapshot(entry.id, entry.studentId, 2, { score: -1 })).rejects.toThrow(/sheet_entry_versions_score_nonneg/);
+  });
+
+  it("복합 FK의 ON UPDATE는 NO ACTION이다 (id·student_id 변경을 전파하지 않는다)", async () => {
+    const rows = await db.$queryRaw<{ conname: string; confupdtype: string }[]>`
+      SELECT conname, confupdtype::text AS confupdtype FROM pg_constraint
+      WHERE contype = 'f' AND confrelid = 'sheet_entries'::regclass AND conrelid <> 'sheet_entries'::regclass AND array_length(conkey, 1) = 2`;
+    expect(rows.map((r) => r.conname).sort()).toEqual([
+      "cell_notes_entry_id_student_id_fkey", "entry_attachments_entry_id_student_id_fkey", "sheet_entry_versions_entry_id_student_id_fkey",
+    ]);
+    for (const row of rows) expect(row.confupdtype, row.conname).toBe("a");
+  });
+
   it("CHECK: version 1 이상, JSON은 객체이고 크기 상한이 있다", async () => {
     const entry = await makeDraft();
     await expect(snapshot(entry.id, entry.studentId, 0)).rejects.toThrow(/sheet_entry_versions_version_positive/);
@@ -298,6 +321,15 @@ describe("entry_attachments", () => {
     await expect(attach(entry.id, entry.studentId, { rowId: "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d" })).resolves.toBeTruthy();
   });
 
+  it("CHECK: column_key는 열 key 규칙(영문으로 시작, 영숫자·밑줄 40자)이고 original_name은 1~255자", async () => {
+    const entry = await makeDraft();
+    for (const columnKey of ["", "1abc", "a-b", "a b", "../x", "가", "a".repeat(41)]) await expect(attach(entry.id, entry.studentId, { columnKey }), columnKey).rejects.toThrow(/entry_attachments_column_key_format/);
+    await expect(attach(entry.id, entry.studentId, { columnKey: "photo_2" })).resolves.toBeTruthy();
+    await expect(attach(entry.id, entry.studentId, { originalName: "" })).rejects.toThrow(/entry_attachments_original_name_length/);
+    await expect(attach(entry.id, entry.studentId, { originalName: "가".repeat(256) })).rejects.toThrow(/entry_attachments_original_name_length/);
+    await expect(attach(entry.id, entry.studentId, { originalName: "가".repeat(255) })).resolves.toBeTruthy();
+  });
+
   it("CHECK: 저장 키는 entry/<ab>/<uuid>이고 교수 자료의 키(ab/<uuid>)·경로 조작은 거부, 키는 유일", async () => {
     const entry = await makeDraft();
     const uuid = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
@@ -323,6 +355,7 @@ describe("cell_notes", () => {
     await expect(note(entry.id, entry.studentId, world.teacherA.id, { body: "" })).rejects.toThrow(/cell_notes_body_length/);
     await expect(note(entry.id, entry.studentId, world.teacherA.id, { body: "가".repeat(2001) })).rejects.toThrow(/cell_notes_body_length/);
     await expect(note(entry.id, entry.studentId, world.teacherA.id, { rowId: "r 1" })).rejects.toThrow(/cell_notes_row_id_format/);
+    await expect(note(entry.id, entry.studentId, world.teacherA.id, { columnKey: "1a" })).rejects.toThrow(/cell_notes_column_key_format/);
     await expect(note(entry.id, entry.studentId, world.teacherA.id, { body: "가".repeat(2000) })).resolves.toBeTruthy();
   });
 

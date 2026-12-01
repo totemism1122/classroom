@@ -518,10 +518,14 @@ model SheetEntryVersion {
   dataJson    Json               @map("data_json")
   teacherJson Json               @map("teacher_json")
   status      SheetEntryStatus
+  /// 증거용: 쓰기 직후의 점수·제출·채점 시각
+  score       Decimal?           @db.Decimal(7, 2)
+  submittedAt DateTime?          @map("submitted_at") @db.Timestamptz(3)
+  gradedAt    DateTime?          @map("graded_at") @db.Timestamptz(3)
   reason      EntryVersionReason
   createdAt   DateTime           @default(now()) @map("created_at") @db.Timestamptz(3)
 
-  entry   SheetEntry @relation(fields: [entryId, studentId], references: [id, studentId], onDelete: Cascade)
+  entry   SheetEntry @relation(fields: [entryId, studentId], references: [id, studentId], onDelete: Cascade, onUpdate: NoAction)
   student Student    @relation(fields: [studentId], references: [id], onDelete: Restrict)
 
   @@unique([entryId, version])
@@ -548,7 +552,7 @@ model EntryAttachment {
   sha256       String
   createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
 
-  entry   SheetEntry @relation(fields: [entryId, studentId], references: [id, studentId], onDelete: Restrict)
+  entry   SheetEntry @relation(fields: [entryId, studentId], references: [id, studentId], onDelete: Restrict, onUpdate: NoAction)
   student Student    @relation(fields: [studentId], references: [id], onDelete: Restrict)
 
   @@index([entryId, rowId, columnKey])
@@ -568,7 +572,7 @@ model CellNote {
   createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
 
-  entry   SheetEntry @relation(fields: [entryId, studentId], references: [id, studentId], onDelete: Cascade)
+  entry   SheetEntry @relation(fields: [entryId, studentId], references: [id, studentId], onDelete: Cascade, onUpdate: NoAction)
   student Student    @relation(fields: [studentId], references: [id], onDelete: Restrict)
   teacher Teacher    @relation(fields: [teacherId], references: [id], onDelete: Restrict)
 

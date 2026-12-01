@@ -7,10 +7,12 @@ import { isAdminRoute, routeFiles, urlSegments } from "./support/route-files";
 // ADR 0022 6절: 학생이 엔트리를 쓰는 모든 라우트는 가드 다음에 시간대 검사를 직접 한다.
 //   export const PATCH = apiRoute(async (req, { params }) => {
 //     await requireStudent((await params).courseId);
-//     if (!(await isOpen(courseId, tab, new Date()))) throw new HttpError(423, "…", "closed");
+//     const entry = …소유자 조건(studentId = 세션 학생)으로 조회… // tab은 이 조회의 템플릿 mode에서 얻는다
+//     if (!(await isOpen((await params).courseId, tab, new Date()))) throw new HttpError(423, "…", "closed");
 //     ...
 //   });
 // 3단계의 isOpen은 항상 true인 자리 구현이라, 연결이 빠져도 3단계 시험은 모두 통과한다. 이 시험이 연결 누락을 막는다(4단계는 isOpen 안만 채운다).
+// 한계: 호출이 있고 가드 뒤인지까지만 본다. isOpen이 쓰기보다 앞인지는 정적으로 보지 않는다(코드 리뷰, ADR 0022 6절).
 // 반대로 교사의 엔트리 쓰기(채점은 마감 뒤에 한다)는 isOpen을 부르지 않는다.
 
 const ACCESS_MODULE = "@/modules/access";
@@ -20,13 +22,17 @@ const COURSE_SEGMENT = "[courseId]";
 /** 엔트리를 다루는 경로: [courseId] 뒤에 이 세그먼트가 나온다(entries/…, templates/[templateId]/entry). 첨부·제출·메모도 entries 아래다. */
 const ENTRY_SEGMENTS = new Set(["entries", "entry"]);
 
-type EntryRouteKind = "student" | "admin";
+type EntryRouteKind = "student" | "admin" | "outside-course";
 
-/** 엔트리 경로면 누구의 라우트인지(학생·교사), 아니면 null. route는 src/app 기준 디렉터리 경로. */
+/**
+ * 엔트리 경로면 누구의 라우트인지(학생·교사), 아니면 null. route는 src/app 기준 디렉터리 경로.
+ * admin이 아닌 경로에 entries·entry가 있는데 [courseId]가 없으면 "outside-course"(위반: 엔트리 경로는 courses/[courseId] 아래, ADR 0022 5절).
+ */
 function entryRouteKind(route: string): EntryRouteKind | null {
   const segments = urlSegments(route);
-  const afterCourse = segments.slice(segments.indexOf(COURSE_SEGMENT) + 1);
-  if (!segments.includes(COURSE_SEGMENT) || !afterCourse.some((seg) => ENTRY_SEGMENTS.has(seg))) return null;
+  const at = segments.indexOf(COURSE_SEGMENT);
+  if (at < 0) return !isAdminRoute(route) && segments.some((seg) => ENTRY_SEGMENTS.has(seg)) ? "outside-course" : null;
+  if (!segments.slice(at + 1).some((seg) => ENTRY_SEGMENTS.has(seg))) return null;
   return isAdminRoute(route) ? "admin" : "student";
 }
 
@@ -59,15 +65,30 @@ function isAwaitedOpenCall(expr: ts.Expression): boolean {
   return ts.isCallExpression(call) && ts.isIdentifier(call.expression) && call.expression.text === OPEN_FN && call.arguments.length === 3;
 }
 
-const containsThrow = (node: ts.Node): boolean => ts.isThrowStatement(node) || (ts.forEachChild(node, (c) => (containsThrow(c) ? true : undefined)) ?? false);
+/** then 분기가 throw 하나이거나 블록의 마지막 문장이 throw일 때만(앞선 return·중첩 if 안의 throw로는 닫힘이 보장되지 않는다). */
+const endsWithThrow = (node: ts.Statement): boolean =>
+  ts.isThrowStatement(node) || (ts.isBlock(node) && node.statements.length > 0 && ts.isThrowStatement(node.statements[node.statements.length - 1]));
 
 /** 본문의 최상위 문장 중 `if (!(await isOpen(…))) { …throw… }`의 위치(없으면 -1). */
-function openGuardIndex(body: ts.Block): number {
+function openGuardIndex(body: ts.Block, courseArg: string): number {
   return body.statements.findIndex((stmt) => {
     if (!ts.isIfStatement(stmt)) return false;
     const cond = unwrap(stmt.expression);
-    return ts.isPrefixUnaryExpression(cond) && cond.operator === ts.SyntaxKind.ExclamationToken && isAwaitedOpenCall(cond.operand) && containsThrow(stmt.thenStatement);
+    if (!ts.isPrefixUnaryExpression(cond) || cond.operator !== ts.SyntaxKind.ExclamationToken || !isAwaitedOpenCall(cond.operand)) return false;
+    const call = unwrap((unwrap(cond.operand) as ts.AwaitExpression).expression) as ts.CallExpression;
+    // 첫 인자는 가드에 넘긴 courseId와 같은 식이어야 한다(다른 강좌의 시간표로 검사하지 못하게).
+    return call.arguments[0].getText() === courseArg && endsWithThrow(stmt.thenStatement);
   });
+}
+
+/** 본문 첫 문장의 `await requireX(arg)`에서 arg의 소스 텍스트. 모양이 다르면 undefined. */
+function guardArg(body: ts.Block): string | undefined {
+  const first = body.statements[0];
+  let expr: ts.Expression | undefined;
+  if (first && ts.isExpressionStatement(first)) expr = first.expression;
+  else if (first && ts.isVariableStatement(first)) expr = first.declarationList.declarations[0]?.initializer;
+  const call = expr && ts.isAwaitExpression(expr) ? expr.expression : undefined;
+  return call && ts.isCallExpression(call) && ts.isIdentifier(call.expression) && call.expression.text.startsWith("require") ? call.arguments[0]?.getText() : undefined;
 }
 
 const mentionsIsOpen = (sf: ts.SourceFile): boolean => {
@@ -79,6 +100,7 @@ const mentionsIsOpen = (sf: ts.SourceFile): boolean => {
 function findEntryWriteViolations(source: string, route: string): string[] {
   const kind = entryRouteKind(route);
   if (!kind) return [];
+  if (kind === "outside-course") return ["엔트리 경로는 courses/[courseId] 아래여야 함(강좌 가드를 걸 수 없다, ADR 0022 5절)"];
   const sf = ts.createSourceFile("route.ts", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
   const violations: string[] = [];
 
@@ -110,9 +132,13 @@ function findEntryWriteViolations(source: string, route: string): string[] {
         violations.push(`${method}: ${OPEN_FN}가 ${ACCESS_MODULE}에서 import되지 않음`);
         continue;
       }
-      const at = openGuardIndex(fn.body);
-      if (at < 0) violations.push(`${method}: 본문 최상위에 'if (!(await ${OPEN_FN}(courseId, tab, now))) throw …'가 없음`);
-      else if (at === 0) violations.push(`${method}: ${OPEN_FN} 검사가 가드보다 앞에 있음(첫 문장은 가드)`);
+      const courseArg = guardArg(fn.body);
+      if (courseArg === undefined) {
+        violations.push(`${method}: 첫 문장이 'await requireX(courseId)' 모양이 아니라 ${OPEN_FN}의 courseId를 대조할 수 없음`);
+        continue;
+      }
+      const at = openGuardIndex(fn.body, courseArg);
+      if (at < 0) violations.push(`${method}: 본문 최상위에 'if (!(await ${OPEN_FN}(<가드와 같은 courseId>, tab, now))) throw …'가 없음`);
     }
   }
   return violations;
@@ -156,6 +182,15 @@ describe("엔트리 경로 판정 (고정 예제)", () => {
     }
   });
 
+  it("강좌 밖의 학생 엔트리 경로는 위반이다 (courses/[courseId] 아래여야 한다)", () => {
+    for (const r of ["api/entries/[entryId]", "api/entries/[entryId]/submit", "api/templates/[templateId]/entry", "api/me/entry"]) {
+      expect(entryRouteKind(r), r).toBe("outside-course");
+      expect(findEntryWriteViolations(`export const GET = 1;`, r), r).toEqual([expect.stringContaining("courses/[courseId] 아래")]);
+    }
+    // 교사 경로는 ADR 0010의 가드 규칙이 따로 본다
+    expect(entryRouteKind("api/admin/entries/[entryId]")).toBeNull();
+  });
+
   it("엔트리와 무관한 경로는 대상이 아니다 (템플릿 목록·자료·문항·강좌 밖)", () => {
     for (const r of [
       "api/courses/[courseId]/templates",
@@ -164,7 +199,6 @@ describe("엔트리 경로 판정 (고정 예제)", () => {
       "api/admin/courses/[courseId]/templates/[templateId]/export.xlsx",
       "api/admin/library",
       "api/me",
-      "api/entries/[entryId]",
     ]) {
       expect(entryRouteKind(r), r).toBeNull();
     }
@@ -189,30 +223,54 @@ describe("학생 엔트리 쓰기 라우트의 isOpen 검사 (고정 예제)", (
   });
 
   it("결과를 쓰지 않는 호출은 실패한다 (await만 하고 버림)", () => {
-    const src = routeSource("student", "PATCH", `await requireStudent((await params).courseId);\n  await isOpen("c", "assessment", new Date());`);
+    const src = routeSource("student", "PATCH", `await requireStudent((await params).courseId);\n  await isOpen((await params).courseId, "assessment", new Date());`);
     expect(findEntryWriteViolations(src, student)).not.toEqual([]);
   });
 
   it("await 없이 부르면 실패한다 (Promise는 항상 참이라 닫혀 있어도 통과한다)", () => {
-    const src = routeSource("student", "PATCH", `await requireStudent((await params).courseId);\n  if (!isOpen("c", "assessment", new Date())) throw new HttpError(423, "x");`);
+    const src = routeSource("student", "PATCH", `await requireStudent((await params).courseId);\n  if (!isOpen((await params).courseId, "assessment", new Date())) throw new HttpError(423, "x");`);
     expect(findEntryWriteViolations(src, student)).not.toEqual([]);
   });
 
   it("조건이 거꾸로이거나 throw가 없으면 실패한다", () => {
-    const reversed = routeSource("student", "PATCH", `await requireStudent((await params).courseId);\n  if (await isOpen("c", "assessment", new Date())) throw new HttpError(423, "x");`);
-    const noThrow = routeSource("student", "PATCH", `await requireStudent((await params).courseId);\n  if (!(await isOpen("c", "assessment", new Date()))) return Response.json({});`);
+    const reversed = routeSource("student", "PATCH", `await requireStudent((await params).courseId);\n  if (await isOpen((await params).courseId, "assessment", new Date())) throw new HttpError(423, "x");`);
+    const noThrow = routeSource("student", "PATCH", `await requireStudent((await params).courseId);\n  if (!(await isOpen((await params).courseId, "assessment", new Date()))) return Response.json({});`);
     expect(findEntryWriteViolations(reversed, student)).not.toEqual([]);
     expect(findEntryWriteViolations(noThrow, student)).not.toEqual([]);
   });
 
   it("분기·반복 안에 숨겨 부르면 실패한다 (최상위 문장이어야 한다)", () => {
-    const src = routeSource("student", "PATCH", `await requireStudent((await params).courseId);\n  if (params) { if (!(await isOpen("c", "assessment", new Date()))) throw new HttpError(423, "x"); }`);
+    const src = routeSource("student", "PATCH", `await requireStudent((await params).courseId);\n  if (params) { if (!(await isOpen((await params).courseId, "assessment", new Date()))) throw new HttpError(423, "x"); }`);
     expect(findEntryWriteViolations(src, student)).not.toEqual([]);
   });
 
   it("가드보다 앞에서 부르면 실패한다", () => {
-    const src = routeSource("student", "PATCH", `if (!(await isOpen("c", "assessment", new Date()))) throw new HttpError(423, "x");\n  await requireStudent((await params).courseId);`);
-    expect(findEntryWriteViolations(src, student)).toEqual([expect.stringContaining("가드보다 앞")]);
+    const src = routeSource("student", "PATCH", `if (!(await isOpen((await params).courseId, "assessment", new Date()))) throw new HttpError(423, "x");\n  await requireStudent((await params).courseId);`);
+    expect(findEntryWriteViolations(src, student)).toEqual([expect.stringContaining("첫 문장이")]); // 첫 문장이 가드가 아니면 대조 자체가 안 된다
+  });
+
+  it("throw는 then 분기가 throw 하나이거나 블록의 마지막 문장일 때만 인정한다", () => {
+    const guard = `await requireStudent((await params).courseId);\n  `;
+    const open = `!(await isOpen((await params).courseId, "assessment", new Date()))`;
+    const ok = [`if (${open}) throw new HttpError(423, "x");`, `if (${open}) { console.log("닫힘"); throw new HttpError(423, "x"); }`];
+    const bad = [
+      `if (${open}) { throw new HttpError(423, "x"); console.log("뒤"); }`,
+      `if (${open}) { if (params) throw new HttpError(423, "x"); }`,
+      `if (${open}) { return Response.json({}); }`,
+      `if (${open}) {}`,
+    ];
+    for (const body of ok) expect(findEntryWriteViolations(routeSource("student", "PATCH", guard + body), student), body).toEqual([]);
+    for (const body of bad) expect(findEntryWriteViolations(routeSource("student", "PATCH", guard + body), student), body).not.toEqual([]);
+  });
+
+  it("isOpen의 첫 인자는 가드에 넘긴 courseId와 같은 식이어야 한다", () => {
+    const other = `await requireStudent((await params).courseId);\n  if (!(await isOpen("other", "assessment", new Date()))) throw new HttpError(423, "x");`;
+    expect(findEntryWriteViolations(routeSource("student", "PATCH", other), student)).not.toEqual([]);
+    const sameIdent = `const { courseId } = await params;\n  await requireStudent(courseId);\n  if (!(await isOpen(courseId, "assessment", new Date()))) throw new HttpError(423, "x");`;
+    // 첫 문장이 가드가 아니면 대조할 수 없어 실패한다(ADR 0010의 첫 줄 가드 규칙)
+    expect(findEntryWriteViolations(routeSource("student", "PATCH", sameIdent), student)).not.toEqual([]);
+    const ident = `await requireStudent(courseId);\n  if (!(await isOpen(courseId, "assessment", new Date()))) throw new HttpError(423, "x");`;
+    expect(findEntryWriteViolations(routeSource("student", "PATCH", ident), student)).toEqual([]);
   });
 
   it("지정 모듈이 아닌 곳의 isOpen·별칭·같은 이름의 로컬 함수는 인정하지 않는다", () => {
@@ -227,7 +285,7 @@ describe("학생 엔트리 쓰기 라우트의 isOpen 검사 (고정 예제)", (
   });
 
   it("인자가 셋이 아니면 실패한다 (courseId, tab, now)", () => {
-    const src = routeSource("student", "PATCH", `await requireStudent((await params).courseId);\n  if (!(await isOpen("c", "assessment"))) throw new HttpError(423, "x");`);
+    const src = routeSource("student", "PATCH", `await requireStudent((await params).courseId);\n  if (!(await isOpen((await params).courseId, "assessment"))) throw new HttpError(423, "x");`);
     expect(findEntryWriteViolations(src, student)).not.toEqual([]);
   });
 
@@ -259,7 +317,7 @@ describe("교사 엔트리 쓰기 라우트는 isOpen을 부르지 않는다 (�
 
   it("import하거나 부르면 실패한다", () => {
     expect(findEntryWriteViolations(routeSource("admin", "PATCH", teacherBody), admin)).not.toEqual([]);
-    const called = routeSource("admin", "POST", `await requireTeacher((await params).courseId);\n  await isOpen("c", "assessment", new Date());`, "");
+    const called = routeSource("admin", "POST", `await requireTeacher((await params).courseId);\n  await isOpen((await params).courseId, "assessment", new Date());`, "");
     expect(findEntryWriteViolations(called, admin)).not.toEqual([]);
   });
 });

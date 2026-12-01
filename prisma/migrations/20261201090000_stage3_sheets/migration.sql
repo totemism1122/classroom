@@ -55,6 +55,9 @@ CREATE TABLE "sheet_entry_versions" (
     "data_json" JSONB NOT NULL,
     "teacher_json" JSONB NOT NULL,
     "status" "sheet_entry_status" NOT NULL,
+    "score" DECIMAL(7,2),
+    "submitted_at" TIMESTAMPTZ(3),
+    "graded_at" TIMESTAMPTZ(3),
     "reason" "entry_version_reason" NOT NULL,
     "created_at" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
 
@@ -148,26 +151,25 @@ ALTER TABLE "sheet_entries" ADD CONSTRAINT "sheet_entries_template_id_fkey" FORE
 ALTER TABLE "sheet_entries" ADD CONSTRAINT "sheet_entries_student_id_fkey" FOREIGN KEY ("student_id") REFERENCES "students"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
 
 -- AddForeignKey
-ALTER TABLE "sheet_entry_versions" ADD CONSTRAINT "sheet_entry_versions_entry_id_student_id_fkey" FOREIGN KEY ("entry_id", "student_id") REFERENCES "sheet_entries"("id", "student_id") ON DELETE CASCADE ON UPDATE CASCADE;
+ALTER TABLE "sheet_entry_versions" ADD CONSTRAINT "sheet_entry_versions_entry_id_student_id_fkey" FOREIGN KEY ("entry_id", "student_id") REFERENCES "sheet_entries"("id", "student_id") ON DELETE CASCADE ON UPDATE NO ACTION;
 
 -- AddForeignKey
 ALTER TABLE "sheet_entry_versions" ADD CONSTRAINT "sheet_entry_versions_student_id_fkey" FOREIGN KEY ("student_id") REFERENCES "students"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
 
 -- AddForeignKey
-ALTER TABLE "entry_attachments" ADD CONSTRAINT "entry_attachments_entry_id_student_id_fkey" FOREIGN KEY ("entry_id", "student_id") REFERENCES "sheet_entries"("id", "student_id") ON DELETE RESTRICT ON UPDATE CASCADE;
+ALTER TABLE "entry_attachments" ADD CONSTRAINT "entry_attachments_entry_id_student_id_fkey" FOREIGN KEY ("entry_id", "student_id") REFERENCES "sheet_entries"("id", "student_id") ON DELETE RESTRICT ON UPDATE NO ACTION;
 
 -- AddForeignKey
 ALTER TABLE "entry_attachments" ADD CONSTRAINT "entry_attachments_student_id_fkey" FOREIGN KEY ("student_id") REFERENCES "students"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
 
 -- AddForeignKey
-ALTER TABLE "cell_notes" ADD CONSTRAINT "cell_notes_entry_id_student_id_fkey" FOREIGN KEY ("entry_id", "student_id") REFERENCES "sheet_entries"("id", "student_id") ON DELETE CASCADE ON UPDATE CASCADE;
+ALTER TABLE "cell_notes" ADD CONSTRAINT "cell_notes_entry_id_student_id_fkey" FOREIGN KEY ("entry_id", "student_id") REFERENCES "sheet_entries"("id", "student_id") ON DELETE CASCADE ON UPDATE NO ACTION;
 
 -- AddForeignKey
 ALTER TABLE "cell_notes" ADD CONSTRAINT "cell_notes_student_id_fkey" FOREIGN KEY ("student_id") REFERENCES "students"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
 
 -- AddForeignKey
 ALTER TABLE "cell_notes" ADD CONSTRAINT "cell_notes_teacher_id_fkey" FOREIGN KEY ("teacher_id") REFERENCES "teachers"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
-
 
 -- CHECK 제약(Prisma가 표현하지 못한다). 이름은 시험(tests/db/stage3-schema.test.ts)과 1:1이다.
 ALTER TABLE "sheet_templates" ADD CONSTRAINT "sheet_templates_title_not_blank"
@@ -176,6 +178,8 @@ ALTER TABLE "sheet_templates" ADD CONSTRAINT "sheet_templates_version_positive"
   CHECK ("version" >= 1);
 ALTER TABLE "sheet_templates" ADD CONSTRAINT "sheet_templates_schema_is_object"
   CHECK (jsonb_typeof("schema_json") = 'object');
+ALTER TABLE "sheet_templates" ADD CONSTRAINT "sheet_templates_schema_size"
+  CHECK (octet_length("schema_json"::text) <= 262144);
 -- 열(mode·version)이 기준이고 문서 안의 같은 값은 항상 일치해야 한다(내보내기·복사가 문서만 보고도 자기 자신을 설명한다).
 -- 문서에 키가 없으면 ->>가 NULL이라 `=`로는 CHECK가 통과해 버리므로 IS NOT DISTINCT FROM으로 비교한다.
 ALTER TABLE "sheet_templates" ADD CONSTRAINT "sheet_templates_schema_mode_matches"
@@ -204,6 +208,8 @@ ALTER TABLE "sheet_entries" ADD CONSTRAINT "sheet_entries_empty_has_no_input"
 
 ALTER TABLE "sheet_entry_versions" ADD CONSTRAINT "sheet_entry_versions_version_positive"
   CHECK ("version" >= 1);
+ALTER TABLE "sheet_entry_versions" ADD CONSTRAINT "sheet_entry_versions_score_nonneg"
+  CHECK ("score" IS NULL OR "score" >= 0);
 ALTER TABLE "sheet_entry_versions" ADD CONSTRAINT "sheet_entry_versions_json_objects"
   CHECK (jsonb_typeof("data_json") = 'object' AND jsonb_typeof("teacher_json") = 'object');
 ALTER TABLE "sheet_entry_versions" ADD CONSTRAINT "sheet_entry_versions_json_size"
@@ -220,8 +226,15 @@ ALTER TABLE "entry_attachments" ADD CONSTRAINT "entry_attachments_storage_key_fo
   CHECK ("storage_key" ~ '^entry/[0-9a-f]{2}/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$');
 ALTER TABLE "entry_attachments" ADD CONSTRAINT "entry_attachments_row_id_format"
   CHECK ("row_id" ~ '^[A-Za-z0-9_-]{1,40}$');
+-- 열 key 규칙(ADR 0022 1절): schema 검증(#105)과 같은 형식
+ALTER TABLE "entry_attachments" ADD CONSTRAINT "entry_attachments_column_key_format"
+  CHECK ("column_key" ~ '^[A-Za-z][A-Za-z0-9_]{0,39}$');
+ALTER TABLE "entry_attachments" ADD CONSTRAINT "entry_attachments_original_name_length"
+  CHECK (char_length("original_name") BETWEEN 1 AND 255);
 
 ALTER TABLE "cell_notes" ADD CONSTRAINT "cell_notes_row_id_format"
   CHECK ("row_id" ~ '^[A-Za-z0-9_-]{1,40}$');
+ALTER TABLE "cell_notes" ADD CONSTRAINT "cell_notes_column_key_format"
+  CHECK ("column_key" ~ '^[A-Za-z][A-Za-z0-9_]{0,39}$');
 ALTER TABLE "cell_notes" ADD CONSTRAINT "cell_notes_body_length"
   CHECK (char_length("body") BETWEEN 1 AND 2000);
