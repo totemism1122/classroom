@@ -1,0 +1,236 @@
+"use client";
+
+import { memo, useCallback, useState } from "react";
+import { validateCellValue } from "@/modules/sheets/cells";
+import { LIMITS, type ProblemRefValue, type SheetColumn } from "@/modules/sheets/types";
+
+// 학생 그리드의 유형별 입력기(ADR 0022 결정 L: teacherOnly 열은 학생 화면에 없다).
+// 입력창 글자는 전역 규칙(globals.css)의 16px이다: 16px 미만이면 iPad Safari가 초점이 갈 때 화면을 확대한다. 읽기 전용 글은 셀 글자(15px)다.
+// 값의 형식 검사는 서버와 같은 validateCellValue를 쓴다. 통과하지 못한 값은 보내지 않고 셀에 이유를 보인다.
+
+export type EditorProps = {
+  column: SheetColumn;
+  value: unknown;
+  /** 입력할 수 없다(제출·채점됨, 읽기 전용, 하이드레이션 전) */
+  disabled: boolean;
+  invalid: boolean;
+  /** 접근성 이름: "3번째 행 풀이" */
+  label: string;
+  onChange: (value: unknown) => void;
+  /** 셀을 떠났다(자동 저장을 기다리지 않고 저장한다) */
+  onLeave: () => void;
+};
+
+const FIELD = "h-row w-full min-w-0 bg-transparent px-3 disabled:text-fg-muted";
+const INVALID = "outline outline-2 -outline-offset-2 outline-danger";
+const PLAIN = "flex h-row items-center px-3 text-cell text-fg-muted";
+
+const asText = (value: unknown): string => (typeof value === "string" ? value : "");
+
+function TextEditor({ value, disabled, invalid, label, onChange, onLeave }: EditorProps) {
+  return (
+    <input
+      type="text"
+      aria-label={label}
+      aria-invalid={invalid || undefined}
+      value={asText(value)}
+      maxLength={LIMITS.textLength}
+      disabled={disabled}
+      onChange={(e) => onChange(e.target.value === "" ? null : e.target.value)}
+      onBlur={onLeave}
+      className={`${FIELD} ${invalid ? INVALID : ""}`}
+    />
+  );
+}
+
+/** 숫자·날짜처럼 입력 도중의 문자열이 값이 아닐 수 있는 입력기: 초안을 따로 두고 값이 되는 것만 올린다. */
+function useDraft(value: unknown, show: (v: unknown) => string) {
+  const [draft, setDraft] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  return {
+    text: draft ?? show(value),
+    error,
+    set: (text: string, problem: string | null) => {
+      setDraft(text);
+      setError(problem);
+    },
+    reset: () => {
+      setDraft(null);
+      setError(null);
+    },
+  };
+}
+
+function NumberEditor({ column, value, disabled, invalid, label, onChange, onLeave }: EditorProps & { column: Extract<SheetColumn, { type: "number" }> }) {
+  const draft = useDraft(value, (v) => (typeof v === "number" ? String(v) : ""));
+  const range = column.min !== undefined || column.max !== undefined ? `${column.min ?? ""}~${column.max ?? ""}` : null;
+  return (
+    <>
+      <input
+        type="text"
+        inputMode="decimal"
+        aria-label={label}
+        aria-invalid={invalid || draft.error !== null || undefined}
+        title={range ? `범위 ${range}` : undefined}
+        value={draft.text}
+        disabled={disabled}
+        onChange={(e) => {
+          const text = e.target.value;
+          if (text.trim() === "") {
+            draft.set(text, null);
+            onChange(null);
+            return;
+          }
+          const n = Number(text);
+          if (!Number.isFinite(n)) return draft.set(text, /^[-+.\d]*$/.test(text.trim()) ? null : "숫자만 입력할 수 있습니다."); // 입력 도중("-", "1.")은 말없이 기다린다
+          const checked = validateCellValue(column, n);
+          if (!checked.ok) return draft.set(text, checked.message);
+          draft.set(text, null);
+          onChange(n);
+        }}
+        onBlur={() => {
+          draft.reset();
+          onLeave();
+        }}
+        className={`${FIELD} ${invalid || draft.error ? INVALID : ""}`}
+      />
+      {draft.error && <span role="alert" className="block px-3 pb-1 text-head font-normal text-danger">{draft.error}</span>}
+    </>
+  );
+}
+
+function DateEditor({ column, value, disabled, invalid, label, onChange, onLeave }: EditorProps) {
+  const draft = useDraft(value, asText);
+  return (
+    <>
+      <input
+        type="date"
+        aria-label={label}
+        aria-invalid={invalid || draft.error !== null || undefined}
+        min={`${LIMITS.dateYear.min}-01-01`}
+        max={`${LIMITS.dateYear.max}-12-31`}
+        value={draft.text}
+        disabled={disabled}
+        onChange={(e) => {
+          const text = e.target.value;
+          if (text === "") {
+            draft.set(text, null);
+            onChange(null);
+            return;
+          }
+          const checked = validateCellValue(column, text);
+          if (!checked.ok) return draft.set(text, checked.message);
+          draft.set(text, null);
+          onChange(text);
+        }}
+        onBlur={() => {
+          draft.reset();
+          onLeave();
+        }}
+        className={`${FIELD} ${invalid || draft.error ? INVALID : ""}`}
+      />
+      {draft.error && <span role="alert" className="block px-3 pb-1 text-head font-normal text-danger">{draft.error}</span>}
+    </>
+  );
+}
+
+function SelectEditor({ column, value, disabled, invalid, label, onChange, onLeave }: EditorProps & { column: Extract<SheetColumn, { type: "select" }> }) {
+  const current = asText(value);
+  const removed = current !== "" && !column.options.includes(current); // 교사가 지운 선택지의 기존 값은 그대로 보인다
+  return (
+    <select
+      aria-label={label}
+      aria-invalid={invalid || undefined}
+      value={current}
+      disabled={disabled}
+      onChange={(e) => {
+        onChange(e.target.value === "" ? null : e.target.value);
+        onLeave(); // 목록에서 고르면 그 자리에서 끝난 것이다
+      }}
+      className={`h-touch ${FIELD} ${invalid ? INVALID : ""}`}
+    >
+      <option value="">선택</option>
+      {removed && <option value={current}>{current}</option>}
+      {column.options.map((option) => (
+        <option key={option} value={option}>
+          {option}
+        </option>
+      ))}
+    </select>
+  );
+}
+
+function CheckboxEditor({ value, disabled, invalid, label, onChange, onLeave }: EditorProps) {
+  return (
+    <label className={`flex h-row w-full items-center justify-center ${invalid ? INVALID : ""}`}>
+      <input
+        type="checkbox"
+        aria-label={label}
+        aria-invalid={invalid || undefined}
+        checked={value === true}
+        disabled={disabled}
+        onChange={(e) => {
+          onChange(e.target.checked ? true : null);
+          onLeave();
+        }}
+        className="size-6 accent-accent"
+      />
+    </label>
+  );
+}
+
+function LongTextButton({ value, disabled, invalid, label, onOpen }: Pick<EditorProps, "value" | "disabled" | "invalid" | "label"> & { onOpen: () => void }) {
+  const text = asText(value);
+  return (
+    <button
+      type="button"
+      aria-label={`${label} (긴 글 편집창 열기)`}
+      data-invalid={invalid || undefined}
+      disabled={disabled}
+      onClick={onOpen}
+      className={`flex h-row w-full min-w-0 items-center px-3 text-left text-cell hover:bg-accent-soft disabled:text-fg-muted ${invalid ? INVALID : ""}`}
+    >
+      <span className={`block min-w-0 truncate ${text === "" ? "text-fg-muted" : ""}`}>{text === "" ? "눌러서 쓰기" : text.replace(/\s+/g, " ")}</span>
+    </button>
+  );
+}
+
+/** 사진·연습문제 선택은 다음 이슈(첨부·문항 참조)의 몫이라 지금은 읽기 전용이다. 값이 있으면 개수·문항을 보여 준다. */
+function ReadOnlyCell({ column, value }: { column: SheetColumn; value: unknown }) {
+  if (column.type === "image") {
+    const count = Array.isArray(value) ? value.length : 0;
+    return <span className={PLAIN}>{count > 0 ? `사진 ${count}장` : "사진은 곧 지원됩니다"}</span>;
+  }
+  const ref = typeof value === "object" && value !== null ? (value as Partial<ProblemRefValue>) : null;
+  return <span className={PLAIN}>{ref?.id ? `문항 ${ref.summary ?? ref.id}` : "문항 고르기는 곧 지원됩니다"}</span>;
+}
+
+type CellEditorProps = Omit<EditorProps, "onChange"> & {
+  rowId: string;
+  /** 모든 셀이 함께 쓰는 처리기(안정된 함수여야 입력한 셀만 다시 그려진다) */
+  onCellChange: (rowId: string, key: string, value: unknown) => void;
+  onOpenLong: (rowId: string, key: string) => void;
+};
+
+export const CellEditor = memo(function CellEditor(props: CellEditorProps) {
+  const { column, rowId, onCellChange, onOpenLong } = props;
+  const onChange = useCallback((value: unknown) => onCellChange(rowId, column.key, value), [onCellChange, rowId, column.key]);
+  const editor: EditorProps = { column, value: props.value, disabled: props.disabled, invalid: props.invalid, label: props.label, onChange, onLeave: props.onLeave };
+  switch (column.type) {
+    case "text":
+      return <TextEditor {...editor} />;
+    case "long_text":
+      return <LongTextButton value={props.value} disabled={props.disabled} invalid={props.invalid} label={props.label} onOpen={() => onOpenLong(rowId, column.key)} />;
+    case "number":
+      return <NumberEditor {...editor} column={column} />;
+    case "date":
+      return <DateEditor {...editor} />;
+    case "select":
+      return <SelectEditor {...editor} column={column} />;
+    case "checkbox":
+      return <CheckboxEditor {...editor} />;
+    case "image":
+    case "problem_ref":
+      return <ReadOnlyCell column={column} value={props.value} />;
+  }
+});

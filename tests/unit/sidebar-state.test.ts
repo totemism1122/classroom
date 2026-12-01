@@ -60,3 +60,27 @@ describe("사이드바 접힘 상태", () => {
     expect(listener).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("사이드바 임시 접기(그리드 진입)", () => {
+  it("임시 값은 저장하지 않고 저장된 선택을 바꾸지 않으며, 해제하면 저장된 선택으로 돌아간다", async () => {
+    const { setSidebarOverride } = await import("@/lib/sidebar-state");
+    const storage = memoryStorage();
+    vi.stubGlobal("localStorage", storage);
+    writeSidebarPref("expanded");
+    setSidebarOverride("collapsed");
+    expect(readSidebarPref()).toBe("collapsed");
+    expect(storage.map.get(SIDEBAR_KEY)).toBe("expanded");
+    setSidebarOverride(null);
+    expect(readSidebarPref()).toBe("expanded");
+  });
+
+  it("사용자가 직접 접기·펼치기를 하면 임시 값이 사라지고 그 선택이 이긴다", async () => {
+    const { setSidebarOverride } = await import("@/lib/sidebar-state");
+    vi.stubGlobal("localStorage", memoryStorage());
+    setSidebarOverride("collapsed");
+    writeSidebarPref("expanded");
+    expect(readSidebarPref()).toBe("expanded");
+    setSidebarOverride(null);
+    expect(readSidebarPref()).toBe("expanded");
+  });
+});

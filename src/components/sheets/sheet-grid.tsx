@@ -1,0 +1,166 @@
+"use client";
+
+import { flexRender, getCoreRowModel, useReactTable, type ColumnDef } from "@tanstack/react-table";
+import { Plus, Trash2 } from "lucide-react";
+import { memo, useMemo, type RefObject } from "react";
+import type { RowData } from "@/modules/sheets/client/changes";
+import type { SheetColumn, SheetMode } from "@/modules/sheets/types";
+import { CellEditor } from "./cell-editors";
+
+// 학생 그리드(ADR 0002 유형 그리드, 이슈 108): TanStack Table로 열·행 모델을 만들고 셀은 유형별 입력기가 그린다.
+// 열 머리글은 위에, 행 번호 열은 왼쪽에 고정하고(sticky) 행은 그리드 안에서 스크롤한다. 행·터치 높이는 44px(디자인 토큰 row·touch), 머리글 글자는 head(13/600), 셀 글자는 cell(15).
+
+export const cellId = (rowId: string, key: string) => `${rowId}|${key}`;
+
+const DEFAULT_WIDTH = 160;
+const INDEX_WIDTH = 96;
+
+type Props = {
+  scrollRef: RefObject<HTMLDivElement | null>;
+  mode: SheetMode;
+  columns: SheetColumn[];
+  rows: RowData[];
+  growable: boolean;
+  atRowLimit: boolean;
+  rowLimit: number;
+  disabled: boolean;
+  /** 제출 검사에서 빠진 셀(cellId) */
+  missing: ReadonlySet<string>;
+  onCellChange: (rowId: string, key: string, value: unknown) => void;
+  onOpenLong: (rowId: string, key: string) => void;
+  onLeave: () => void;
+  onAddRow: () => void;
+  onRemoveRow: (rowId: string) => void;
+};
+
+type Meta = Pick<Props, "mode" | "disabled" | "missing" | "onCellChange" | "onOpenLong" | "onLeave" | "growable" | "onRemoveRow">;
+
+const IndexCell = memo(function IndexCell({ rowId, number, growable, disabled, onRemoveRow }: { rowId: string; number: number; growable: boolean; disabled: boolean; onRemoveRow: (rowId: string) => void }) {
+  return (
+    <div className="flex h-row items-center justify-between gap-1 px-3 text-cell text-fg-muted">
+      <span>{number}</span>
+      {growable && (
+        <button
+          type="button"
+          aria-label={`${number}번째 행 삭제`}
+          disabled={disabled}
+          onClick={() => onRemoveRow(rowId)}
+          className="inline-flex min-h-touch min-w-touch items-center justify-center rounded text-fg-muted hover:bg-accent-soft disabled:opacity-50"
+        >
+          <Trash2 aria-hidden className="size-4" />
+        </button>
+      )}
+    </div>
+  );
+});
+
+export function SheetGrid({ scrollRef, mode, columns, rows, growable, atRowLimit, rowLimit, disabled, missing, onCellChange, onOpenLong, onLeave, onAddRow, onRemoveRow }: Props) {
+  const meta: Meta = { mode, disabled, missing, onCellChange, onOpenLong, onLeave, growable, onRemoveRow };
+
+  const defs = useMemo<ColumnDef<RowData>[]>(
+    () => [
+      {
+        id: "__index",
+        header: () => "번호",
+        cell: ({ row, table }) => {
+          const m = table.options.meta as Meta;
+          return <IndexCell rowId={row.original.id} number={row.index + 1} growable={m.growable} disabled={m.disabled} onRemoveRow={m.onRemoveRow} />;
+        },
+      },
+      ...columns.map(
+        (column): ColumnDef<RowData> => ({
+          id: column.key,
+          header: () => (
+            <>
+              {column.label}
+              {column.required && <span aria-label="필수" className="ml-1 text-danger">*</span>}
+            </>
+          ),
+          cell: ({ row, table }) => {
+            const m = table.options.meta as Meta;
+            const rowId = row.original.id;
+            return (
+              <CellEditor
+                column={column}
+                rowId={rowId}
+                value={row.original.cells[column.key]}
+                disabled={m.disabled}
+                invalid={m.missing.has(cellId(rowId, column.key))}
+                label={`${row.index + 1}번째 행 ${column.label}`}
+                onCellChange={m.onCellChange}
+                onOpenLong={m.onOpenLong}
+                onLeave={m.onLeave}
+              />
+            );
+          },
+        }),
+      ),
+    ],
+    [columns],
+  );
+
+  // TanStack Table의 훅은 React Compiler가 메모이제이션을 건너뛴다는 경고를 낸다. 이 컴포넌트는 메모이제이션에 기대지 않고(셀은 memo된 CellEditor가 막는다) 그대로 둔다.
+  // eslint-disable-next-line react-hooks/incompatible-library
+  const table = useReactTable({ data: rows, columns: defs, getCoreRowModel: getCoreRowModel(), getRowId: (row) => row.id, meta });
+  const widths = [INDEX_WIDTH, ...columns.map((c) => c.width ?? DEFAULT_WIDTH)];
+
+  return (
+    <div className="flex flex-col gap-3">
+      <div ref={scrollRef} data-testid="sheet-scroll" tabIndex={-1} className="overflow-auto rounded border border-line bg-bg" style={{ maxHeight: "70dvh" }}>
+        <table aria-label="표" className="border-collapse text-cell" style={{ width: widths.reduce((a, b) => a + b, 0), tableLayout: "fixed" }}>
+          <colgroup>
+            {widths.map((w, i) => (
+              <col key={i} style={{ width: w }} />
+            ))}
+          </colgroup>
+          <thead>
+            {table.getHeaderGroups().map((group) => (
+              <tr key={group.id}>
+                {group.headers.map((header, i) => (
+                  <th
+                    key={header.id}
+                    scope="col"
+                    className={`sticky top-0 border-b border-r border-line-strong bg-bg-subtle px-3 py-2 text-left text-head ${i === 0 ? "left-0 z-30" : "z-20"}`}
+                  >
+                    {flexRender(header.column.columnDef.header, header.getContext())}
+                  </th>
+                ))}
+              </tr>
+            ))}
+          </thead>
+          <tbody>
+            {table.getRowModel().rows.map((row) => (
+              <tr key={row.id} className="h-row">
+                {row.getVisibleCells().map((cell, i) => {
+                  const bad = i > 0 && missing.has(cellId(row.id, cell.column.id));
+                  return (
+                    <td
+                      key={cell.id}
+                      data-missing={bad || undefined}
+                      className={`h-row border-b border-r border-line p-0 align-top ${i === 0 ? "sticky left-0 z-10 bg-bg-subtle" : bad ? "bg-bg-subtle" : "bg-bg"}`}
+                    >
+                      {flexRender(cell.column.columnDef.cell, cell.getContext())}
+                    </td>
+                  );
+                })}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      {growable && (
+        <div className="flex flex-wrap items-center gap-3">
+          <button
+            type="button"
+            onClick={onAddRow}
+            disabled={disabled || atRowLimit}
+            className="inline-flex min-h-touch items-center justify-center gap-2 rounded border border-line-strong bg-bg px-4 hover:bg-accent-soft disabled:cursor-not-allowed disabled:text-fg-muted"
+          >
+            <Plus aria-hidden className="size-4" />행 추가
+          </button>
+          <p className="text-head font-normal text-fg-muted">{atRowLimit ? `행은 ${rowLimit}개까지 쓸 수 있습니다.` : `행은 ${rowLimit}개까지 쓸 수 있습니다. (지금 ${rows.length}개)`}</p>
+        </div>
+      )}
+    </div>
+  );
+}
