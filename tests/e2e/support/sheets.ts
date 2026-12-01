@@ -167,3 +167,45 @@ export async function setTemplate(templateId: string, change: { published?: bool
     await db.$disconnect();
   }
 }
+
+export type ProblemSeed = { unitId: string; lowId: string; midId: string; hiddenId: string };
+
+/**
+ * 강좌에 소단원 하나와 문항 셋을 DB에 넣는다(이슈 110 시험). 하 난이도는 해설 공개, 중 난이도는 해설 비공개이고, 하 난이도에 비공개 문항이 하나 더 있다.
+ * HTML은 저장해 두지 않았으므로(render_version 0) 처음 읽을 때 서버가 렌더한다.
+ */
+export async function seedProblems(courseId: string): Promise<ProblemSeed> {
+  const db = createTestDb();
+  try {
+    const unit = await db.unit.create({ data: { courseId, chapter: "1. 수와 식", section: "1-1", title: "다항식", sort: 1, solutionVisibleLow: true, solutionVisibleMid: false } });
+    const make = (difficulty: "low" | "mid", sort: number, published: boolean, bodyMd: string, answerMd: string, solutionMd: string) =>
+      db.problem.create({ data: { unitId: unit.id, difficulty, sort, published, bodyMd, answerMd, solutionMd } });
+    const low = await make("low", 1, true, "하 문항 본문", "하 정답", "하 해설 풀이");
+    const mid = await make("mid", 1, true, "중 문항 본문", "중 정답", "중 비공개 해설");
+    const hidden = await make("low", 2, false, "비공개 문항 본문", "비공개 정답", "비공개 해설");
+    return { unitId: unit.id, lowId: low.id, midId: mid.id, hiddenId: hidden.id };
+  } finally {
+    await db.$disconnect();
+  }
+}
+
+/** 문항의 공개 여부·삭제를 DB에서 바꾼다(교사가 문항을 고친 것). */
+export async function changeProblem(problemId: string, change: { published?: boolean; remove?: boolean }): Promise<void> {
+  const db = createTestDb();
+  try {
+    if (change.remove) await db.problem.delete({ where: { id: problemId } });
+    else await db.problem.update({ where: { id: problemId }, data: { published: change.published } });
+  } finally {
+    await db.$disconnect();
+  }
+}
+
+/** 학생이 이 문항을 연 열람 기록 수. */
+export async function countProblemViews(studentId: string, problemId: string): Promise<number> {
+  const db = createTestDb();
+  try {
+    return await db.problemView.count({ where: { studentId, problemId } });
+  } finally {
+    await db.$disconnect();
+  }
+}

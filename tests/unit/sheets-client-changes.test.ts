@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { addRow, applyChanges, countChanges, emptyChanges, isEmptyChanges, mergeChanges, removeRow, setCell, toBody, removeAttachmentIds } from "@/modules/sheets/client/changes";
+import { addRow, applyChanges, countChanges, emptyChanges, isEmptyChanges, mergeChanges, removeRow, setCell, toBody, removeAttachmentIds, removeProblemRefs } from "@/modules/sheets/client/changes";
 
 describe("자기 변경 묶음(PendingChanges)", () => {
   it("셀은 마지막에 쓴 값이 이기고 null은 지움이다", () => {
@@ -70,5 +70,25 @@ describe("removeAttachmentIds", () => {
 
   it("대기 변경에 없는 id면 affected가 비어 있다", () => {
     expect(removeAttachmentIds(setCell(emptyChanges(), "r1", "memo", "x"), ["zzz"]).affected).toEqual([]);
+  });
+});
+
+describe("removeProblemRefs (이슈 110)", () => {
+  const A = "11111111-1111-4111-8111-111111111111";
+  const B = "22222222-2222-4222-8222-222222222222";
+
+  it("거부된 문항을 가리키는 셀 변경만 떼고 다른 셀·행 변경은 그대로 둔다. 비게 된 행은 없앤다", () => {
+    const p = addRow(setCell(setCell(setCell(setCell(emptyChanges(), "r1", "ref", { id: A }), "r1", "memo", "글자"), "r2", "ref", { id: A }), "r3", "ref", { id: B }), "r4");
+    const { changes, affected } = removeProblemRefs(p, [A]);
+    expect(changes.cells).toEqual({ r1: { memo: "글자" }, r3: { ref: { id: B } } });
+    expect(changes.addRows).toEqual(["r4"]);
+    expect(affected).toEqual([{ rowId: "r1", key: "ref" }, { rowId: "r2", key: "ref" }]);
+    expect(p.cells.r2.ref).toEqual({ id: A }); // 원본은 그대로
+  });
+
+  it("id 대소문자는 구분하지 않고, 지움(null)·다른 값은 건드리지 않으며, 대기 변경에 없는 id면 affected가 비어 있다", () => {
+    const p = setCell(setCell(emptyChanges(), "r1", "ref", null), "r1", "memo", "x");
+    expect(removeProblemRefs(p, [A]).affected).toEqual([]);
+    expect(removeProblemRefs(setCell(emptyChanges(), "r1", "ref", { id: A.toUpperCase() }), [A]).affected).toEqual([{ rowId: "r1", key: "ref" }]);
   });
 });

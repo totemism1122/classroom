@@ -662,3 +662,32 @@ describe("서버가 거부한 사진 id (invalid_attachments, 이슈 109)", () =
     expect(await store!.get(S, T)).not.toBeNull();
   });
 });
+
+describe("서버가 거부한 문항 id (invalid_problems, 이슈 110)", () => {
+  const A = "11111111-1111-4111-8111-111111111111";
+  const B = "22222222-2222-4222-8222-222222222222";
+
+  it("그 문항을 고른 셀 변경만 보관분에서 떼고 나머지는 그대로 보낸다. 뗀 셀은 잠깐 알린다", async () => {
+    const { transport, calls } = fakeTransport((_c, n) => (n === 0 ? { kind: "invalid_problems", ids: [A], message: "비공개" } : ok(entry({ version: 2 }))));
+    const { saver, store } = make({ transport });
+    saver.edit((p) => setCell(setCell(setCell(p, "r1", "memo", "글자"), "r1", "ref", { id: A }), "r2", "ref", { id: B }));
+    saver.blur();
+    await saver.settled();
+    expect(calls).toHaveLength(2);
+    expect(calls[1].body).toEqual({ cells: [{ rowId: "r1", key: "memo", value: "글자" }, { rowId: "r2", key: "ref", value: { id: B } }] });
+    expect(saver.getSnapshot()).toMatchObject({ state: "saved", unsaved: false });
+    expect(saver.getSnapshot().dropped).toEqual([{ rowId: "r1", key: "ref", label: "ref", text: "연습문제", reason: expect.stringContaining("고를 수 없습니다"), kind: "problem" }]);
+    expect(await store!.get(S, T)).toBeNull();
+  });
+
+  it("보관분에 없는 id를 알려 오면 무한히 다시 보내지 않고 멈춘다(rejected, 보관 유지)", async () => {
+    const { transport, calls } = fakeTransport([{ kind: "invalid_problems", ids: [A], message: "문제" }]);
+    const { saver, store } = make({ transport });
+    saver.edit((p) => setCell(p, "r1", "memo", "글자"));
+    saver.blur();
+    await saver.settled();
+    expect(calls).toHaveLength(1);
+    expect(saver.getSnapshot()).toMatchObject({ state: "rejected", unsaved: true });
+    expect(await store!.get(S, T)).not.toBeNull();
+  });
+});

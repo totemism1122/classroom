@@ -43,6 +43,14 @@ describe("무효한 사진 id (invalid_attachment)", () => {
   });
 });
 
+describe("무효한 문항 id (invalid_problem_ref, 이슈 110)", () => {
+  it("본문의 invalid 목록을 싣는 invalid_problems로, 목록이 없으면 거부로 해석한다(보관분을 버리지 않는다)", () => {
+    expect(toSendResult(fail(400, "invalid_problem_ref", { invalid: ["a"] }))).toEqual({ kind: "invalid_problems", ids: ["a"], message: "메시지" });
+    expect(toSendResult(fail(400, "invalid_problem_ref")).kind).toBe("rejected");
+    expect(toSendResult(fail(400, "invalid_problem_ref", { invalid: [] })).kind).toBe("rejected");
+  });
+});
+
 describe("HTTP 전송", () => {
   afterEach(() => vi.unstubAllGlobals());
   const respond = (status: number, body: unknown) => vi.fn(async () => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } }));
