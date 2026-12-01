@@ -53,6 +53,21 @@ export function parseDeviceCookie(value: string | undefined, today: number): Dev
   return constantTimeEqual(tag, tagOf(did, issuedDay)) ? { did, trusted: true, issuedDay } : { did, trusted: false };
 }
 
+/**
+ * 로그인 응답에 실을 did 쿠키 값. 쿠키가 없으면 새 did를 만든다(다음 시도부터 이 기기의 실패가 따로 세어진다).
+ * 이미 신뢰 표시가 있으면 발급일을 그대로 유지한다(만료를 연장하지 않는다). 성공하고 trustDevice이면 (새로 발급하면 오늘을 발급일로) 서명을 붙이고,
+ * 성공했는데 한도를 넘어 trustDevice가 false이면 서명 없는 did로 돌려놓는다. 실패 응답은 기존 값을 그대로 유지한다.
+ */
+export function nextDidCookie(
+  device: DeviceCookie | undefined,
+  result: { kind: "ok"; trustDevice: boolean } | { kind: "invalid" | "locked" },
+  today: number,
+): string {
+  const did = device?.did ?? generateDid();
+  if (result.kind === "ok") return result.trustDevice ? signDid(did, device?.issuedDay ?? today) : did;
+  return device?.trusted && device.issuedDay !== undefined ? signDid(did, device.issuedDay) : did;
+}
+
 export function didCookie(value: string): string {
   return cookieHeader(DID_COOKIE, value, DID_MAX_AGE_SECONDS);
 }
