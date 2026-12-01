@@ -1,0 +1,159 @@
+import { expect, type Page } from "@playwright/test";
+import { createTestDb } from "../../db/helpers";
+import { addStudentsTo, createCourseFor, createTeacherAccount, ensureSchoolYear } from "./fixtures";
+
+// 학생 그리드 시험(이슈 108)의 데이터 준비: 교사·강좌·게시된 템플릿 두 개(수행평가 고정 행, 포트폴리오 가변 행)와 학생.
+// 템플릿은 DB에 직접 넣는다(학생 화면이 읽는 것은 게시된 템플릿뿐이다). 학생 입력은 실제 화면·API를 거친다.
+
+const YEAR = 2088;
+
+export const ASSESSMENT_TITLE = "과학 탐구 보고서";
+export const PORTFOLIO_TITLE = "독서 기록";
+
+const assessmentSchema = {
+  version: 1,
+  mode: "assessment",
+  layout: "rows",
+  rowMode: "fixed",
+  rowCount: 2,
+  columns: [
+    { key: "name", label: "이름", type: "text", required: true },
+    { key: "memo", label: "소감", type: "long_text" },
+    { key: "score", label: "점수", type: "number", min: 0, max: 100 },
+    { key: "day", label: "날짜", type: "date" },
+    { key: "grade", label: "등급", type: "select", options: ["상", "중", "하"] },
+    { key: "done", label: "확인", type: "checkbox" },
+    { key: "photo", label: "사진", type: "image" },
+    { key: "ref", label: "문항", type: "problem_ref" },
+    { key: "secret", label: "교사 의견", type: "text", teacherOnly: true },
+  ],
+};
+
+const portfolioSchema = {
+  version: 1,
+  mode: "portfolio",
+  layout: "rows",
+  rowMode: "growable",
+  columns: [
+    { key: "book", label: "책 제목", type: "text" },
+    { key: "day", label: "읽은 날", type: "date" },
+  ],
+};
+
+export type SheetSeed = {
+  courseId: string;
+  assessmentId: string;
+  portfolioId: string;
+  students: { id: string; number: number; name: string; code: string }[];
+};
+
+/** 학생 `count`명이 있는 강좌와 게시된 템플릿 둘. */
+export async function seedSheetCourse(count = 1): Promise<SheetSeed> {
+  const teacher = await createTeacherAccount("active");
+  const course = await createCourseFor(teacher.id, await ensureSchoolYear(YEAR));
+  const made = await addStudentsTo(course.id, Array.from({ length: count }, (_, i) => i + 1));
+  const db = createTestDb();
+  try {
+    const assessment = await db.sheetTemplate.create({ data: { courseId: course.id, title: ASSESSMENT_TITLE, mode: "assessment", schemaJson: assessmentSchema, published: true } });
+    const portfolio = await db.sheetTemplate.create({ data: { courseId: course.id, title: PORTFOLIO_TITLE, mode: "portfolio", schemaJson: portfolioSchema, published: true } });
+    const rows = await db.student.findMany({ where: { courseId: course.id }, select: { id: true, number: true } });
+    return {
+      courseId: course.id,
+      assessmentId: assessment.id,
+      portfolioId: portfolio.id,
+      students: made.map((m) => ({ ...m, id: rows.find((r) => r.number === m.number)!.id })),
+    };
+  } finally {
+    await db.$disconnect();
+  }
+}
+
+/** React가 문서에 hydration을 끝냈다. */
+export const hydrated = (page: Page) => page.waitForFunction(() => Object.keys(document).some((k) => k.startsWith("__reactContainer")));
+
+/** 개별 코드로 로그인해 강좌 홈까지 간다. */
+export async function loginStudent(page: Page, code: string, courseId: string): Promise<void> {
+  await page.goto("/login");
+  await page.getByLabel("개별 코드").fill(code); // 8자가 되면 자동 제출된다
+  await page.waitForURL(`**/courses/${courseId}`);
+  await hydrated(page);
+}
+
+/** 그리드 화면을 연다(주소로 직접). 입력창이 켜질 때(하이드레이션·저장기 준비)까지 기다린다. */
+export async function openGrid(page: Page, courseId: string, mode: "assessment" | "portfolio", templateId: string): Promise<void> {
+  await page.goto(`/courses/${courseId}/${mode}/${templateId}`);
+  await expect(page.getByTestId("save-status")).toBeVisible();
+  await expect(page.getByRole("button", { name: /^(제출|행 추가)$/ })).toBeEnabled(); // 하이드레이션과 저장기 준비가 끝나야 켜진다
+}
+
+export const saveState = (page: Page) => page.getByTestId("save-status");
+
+/** 저장됨이 될 때까지 기다린다(자동 저장은 2초 디바운스). */
+export const expectSaved = (page: Page) => expect(saveState(page)).toHaveAttribute("data-state", "saved", { timeout: 20_000 });
+
+/** 이 기기의 오프라인 보관소(IndexedDB)에 있는 보관분의 키 목록. */
+export function pendingKeys(page: Page): Promise<string[]> {
+  return page.evaluate(
+    () =>
+      new Promise<string[]>((resolve, reject) => {
+        const open = indexedDB.open("classroom-sheets", 1);
+        open.onupgradeneeded = () => open.result.createObjectStore("pending", { keyPath: "key" }); // 아직 없으면 빈 보관소
+        open.onsuccess = () => {
+          const req = open.result.transaction("pending").objectStore("pending").getAllKeys();
+          req.onsuccess = () => {
+            open.result.close();
+            resolve(req.result as string[]);
+          };
+          req.onerror = () => reject(req.error);
+        };
+        open.onerror = () => reject(open.error);
+      }),
+  );
+}
+
+/** 이 기기의 보관분 전체를 JSON 문자열로(개인정보가 들어 있지 않은지 확인하는 시험용). */
+export function pendingDump(page: Page): Promise<string> {
+  return page.evaluate(
+    () =>
+      new Promise<string>((resolve, reject) => {
+        const open = indexedDB.open("classroom-sheets", 1);
+        open.onsuccess = () => {
+          const req = open.result.transaction("pending").objectStore("pending").getAll();
+          req.onsuccess = () => {
+            open.result.close();
+            resolve(JSON.stringify(req.result));
+          };
+          req.onerror = () => reject(req.error);
+        };
+        open.onerror = () => reject(open.error);
+      }),
+  );
+}
+
+/** DB에서 학생의 엔트리를 읽는다(시험의 정답 확인용). */
+export async function readEntry(templateId: string, studentId: string) {
+  const db = createTestDb();
+  try {
+    return await db.sheetEntry.findFirst({ where: { templateId, studentId }, select: { id: true, version: true, status: true, dataJson: true } });
+  } finally {
+    await db.$disconnect();
+  }
+}
+
+/** 템플릿을 DB에서 바꾼다(게시 취소, 열 삭제 = 교사가 템플릿을 고친 것). 열을 지우면 문서와 열의 version을 함께 올린다. */
+export async function setTemplate(templateId: string, change: { published?: boolean; dropColumn?: string }): Promise<void> {
+  const db = createTestDb();
+  try {
+    const row = await db.sheetTemplate.findUniqueOrThrow({ where: { id: templateId } });
+    const schema = row.schemaJson as { version: number; columns: { key: string }[] };
+    const data: { published?: boolean; schemaJson?: object; version?: number } = {};
+    if (change.published !== undefined) data.published = change.published;
+    if (change.dropColumn) {
+      data.version = row.version + 1;
+      data.schemaJson = { ...schema, version: row.version + 1, columns: schema.columns.filter((c) => c.key !== change.dropColumn) };
+    }
+    await db.sheetTemplate.update({ where: { id: templateId }, data });
+  } finally {
+    await db.$disconnect();
+  }
+}

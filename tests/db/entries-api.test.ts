@@ -29,7 +29,13 @@ vi.mock("@/modules/access", () => ({
   },
 }));
 
-const call = routeCaller((token) => (cookie.token = token));
+const rawCall = routeCaller((token) => (cookie.token = token));
+// 학생 세션 토큰 → 학생 id. 화면 클라이언트처럼 학생 요청에는 기대 학생 헤더(X-Student-Id)를 항상 싣는다(ADR 0022 2절 M1). 헤더 없는 요청·다른 학생 값은 rawCall로 직접 부른다.
+const studentOf = new Map<string, string>();
+const call: typeof rawCall = (handler, method, path, opts = {}) => {
+  const id = opts.as ? studentOf.get(opts.as) : undefined;
+  return rawCall(handler, method, path, id ? { ...opts, headers: { "x-student-id": id, ...opts.headers } } : opts);
+};
 
 let world: World;
 let courseRO: { id: string }; // 교사 A의 읽기 전용 학년도 강좌
@@ -61,6 +67,8 @@ beforeEach(async () => {
   st2 = (await createSession({ studentId: world.studentA2.id })).token;
   stB = (await createSession({ studentId: world.studentB1.id })).token;
   stRO = (await createSession({ studentId: studentRO.id })).token;
+  studentOf.clear();
+  for (const [token, id] of [[st1, world.studentA1.id], [st2, world.studentA2.id], [stB, world.studentB1.id], [stRO, studentRO.id]]) studentOf.set(token, id);
 });
 
 const FIXED: TemplateSchema = {
@@ -814,5 +822,62 @@ describe("스냅숏 (periodic·submit·reopen)", () => {
     const id = (await createFirstEntry(scope(), t.id, "assessment", { ...write("v1"), cells: [cell("r1", "memo", "m"), cell("r1", "note", "v1")] }, T0)).id!;
     await submitEntry(scope(), id, null, at(1000));
     expect(await db.sheetEntryVersion.findMany({ where: { entryId: id }, select: { reason: true, version: true } })).toEqual([{ reason: "submit", version: 2 }]);
+  });
+});
+
+describe("기대 학생 헤더 (X-Student-Id, ADR 0022 2절 M1)", () => {
+  const BODY = { cells: [cell("r1", "memo", "A의 값")] };
+
+  it("세션의 학생과 다른 값이면 409 session_changed이고 아무것도 쓰지 않는다(첫 저장·PATCH·제출)", async () => {
+    const t = await seedTemplate(cid());
+    const e = await seedEntry(t.id, world.studentA1.id);
+    const wrong = { "x-student-id": world.studentA2.id };
+
+    const firstRes = await rawCall(firstSavePost, "POST", `/api/courses/${cid()}/templates/${t.id}/entry`, { as: st2, params: { courseId: cid(), templateId: t.id }, body: BODY, headers: { "x-student-id": world.studentA1.id } });
+    expect(firstRes.status).toBe(409);
+    expect(await errorCode(firstRes)).toBe("session_changed");
+    expect(await db.sheetEntry.count({ where: { templateId: t.id, studentId: world.studentA2.id } })).toBe(0);
+
+    const patchRes = await rawCall(entryPatch, "PATCH", `/api/courses/${cid()}/entries/${e.id}`, { as: st1, params: { courseId: cid(), entryId: e.id }, body: BODY, headers: { ...wrong, "if-match": '"1"' } });
+    expect(patchRes.status).toBe(409);
+    expect(await errorCode(patchRes)).toBe("session_changed");
+    expect(await row(e.id)).toMatchObject({ version: 1, status: "draft" });
+
+    const submitRes = await rawCall(submitPost, "POST", `/api/courses/${cid()}/entries/${e.id}/submit`, { as: st1, params: { courseId: cid(), entryId: e.id }, empty: true, headers: wrong });
+    expect(submitRes.status).toBe(409);
+    expect(await errorCode(submitRes)).toBe("session_changed");
+    expect(await row(e.id)).toMatchObject({ version: 1, status: "draft" });
+  });
+
+  it("entries/mine도 다른 학생 값이면 409이고 엔트리를 주지 않는다", async () => {
+    await seedTemplate(cid());
+    const res = await rawCall(mineGet, "GET", `/api/courses/${cid()}/entries/mine`, { as: st1, params: { courseId: cid() }, headers: { "x-student-id": world.studentA2.id } });
+    expect(res.status).toBe(409);
+    expect(JSON.stringify(await res.json())).not.toContain("entries"); // 오류 본문뿐, 엔트리 목록이 아니다
+  });
+
+  it("헤더가 없으면 400 student_id_required이고 아무것도 쓰지 않는다", async () => {
+    const t = await seedTemplate(cid());
+    const e = await seedEntry(t.id, world.studentA1.id);
+    const calls = [
+      rawCall(mineGet, "GET", `/api/courses/${cid()}/entries/mine`, { as: st1, params: { courseId: cid() } }),
+      rawCall(firstSavePost, "POST", `/api/courses/${cid()}/templates/${t.id}/entry`, { as: st2, params: { courseId: cid(), templateId: t.id }, body: BODY }),
+      rawCall(entryPatch, "PATCH", `/api/courses/${cid()}/entries/${e.id}`, { as: st1, params: { courseId: cid(), entryId: e.id }, body: BODY, headers: { "if-match": '"1"' } }),
+      rawCall(submitPost, "POST", `/api/courses/${cid()}/entries/${e.id}/submit`, { as: st1, params: { courseId: cid(), entryId: e.id }, empty: true }),
+    ];
+    for (const res of await Promise.all(calls)) {
+      expect(res.status).toBe(400);
+      expect(await errorCode(res)).toBe("student_id_required");
+    }
+    expect(await row(e.id)).toMatchObject({ version: 1, status: "draft" });
+    expect(await db.sheetEntry.count({ where: { templateId: t.id, studentId: world.studentA2.id } })).toBe(0);
+  });
+
+  it("본인 id면(대소문자 무관) 통과한다. 로그인하지 않은 요청은 헤더와 상관없이 가드가 401로 막는다", async () => {
+    const t = await seedTemplate(cid());
+    const ok = await rawCall(firstSavePost, "POST", `/api/courses/${cid()}/templates/${t.id}/entry`, { as: st2, params: { courseId: cid(), templateId: t.id }, body: BODY, headers: { "x-student-id": world.studentA2.id.toUpperCase() } });
+    expect(ok.status).toBe(201);
+    const anon = await rawCall(mineGet, "GET", `/api/courses/${cid()}/entries/mine`, { params: { courseId: cid() }, headers: { "x-student-id": world.studentA1.id } });
+    expect(anon.status).toBe(401);
   });
 });

@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { postJson, type ApiResult } from "@/lib/api-client";
+import { announceSessionChange } from "@/lib/session-channel";
 import { useHydrated } from "@/lib/use-hydrated";
 import { studentLoginFailureMessage } from "@/lib/auth-messages";
 import { CODE_LENGTH } from "@/modules/auth/code-format";
@@ -76,6 +77,7 @@ export function StudentLoginForm() {
     }
     // 기기 기억을 요청했지만 이 강좌가 쓰지 않으면(응답 remember:false) 강좌 홈에서 알려 준다. 이동이 끝날 때까지 inFlight·pending을 유지한다.
     const notice = remember && !result.data.remember ? "?notice=remember-off" : "";
+    announceSessionChange(); // 다른 탭의 옛 학생 화면을 새로 고치게 한다
     router.replace(`/courses/${encodeURIComponent(result.data.courseId)}${notice}`);
   };
 
@@ -112,6 +114,7 @@ export function StudentLoginForm() {
       setError("로그아웃하지 못했습니다. 다시 시도해 주세요.");
       return;
     }
+    announceSessionChange();
     setCode("");
     armed.current = true;
     setPhase("form");

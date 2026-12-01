@@ -4,7 +4,7 @@ import { requireStudent } from "@/modules/auth/guards";
 import { assertSameSiteRequest } from "@/modules/auth/request-info";
 import { isOpen } from "@/modules/access";
 import { loadOwnEntry, ownedPathId, saveEntryChanges } from "@/modules/sheets/entries";
-import { ENTRY_BODY_MAX_BYTES, entryResponse, parseIfMatch } from "@/modules/sheets/entries-http";
+import { ENTRY_BODY_MAX_BYTES, assertExpectedStudent, entryResponse, parseIfMatch } from "@/modules/sheets/entries-http";
 import { parseEntryChanges } from "@/modules/sheets/entry-changes";
 
 type Context = { params: Promise<{ courseId: string; entryId: string }> };
@@ -14,6 +14,7 @@ type Context = { params: Promise<{ courseId: string; entryId: string }> };
 export const PATCH = apiRoute(async (req: Request, { params }: Context) => {
   const { courseId, studentId } = await requireStudent((await params).courseId);
   assertSameSiteRequest(req);
+  assertExpectedStudent(req, studentId);
   const entryId = ownedPathId((await params).entryId);
   const entry = await loadOwnEntry(studentId, courseId, entryId);
   if (!(await isOpen((await params).courseId, entry.template.mode, new Date()))) throw new HttpError(423, "지금은 작성할 수 있는 시간이 아닙니다.", "closed");

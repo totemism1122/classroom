@@ -1,0 +1,88 @@
+// 학생 그리드의 HTTP 연결(ADR 0022 3·5절). api-client의 결과를 자동 저장 모듈이 아는 모양(SendResult)으로 바꾼다.
+// 모든 요청에 화면이 기대하는 학생 id(X-Student-Id)를 싣는다: 다른 탭에서 학생이 바뀌었으면 서버가 409 session_changed로 거부한다(M1).
+import { getJson, patchJson, postEmpty, postJson, type ApiFailure, type ApiResult } from "@/lib/api-client";
+import type { MissingRequired } from "../cells";
+import type { EntryView, MyEntry } from "../entries";
+import type { ChangeBody } from "./changes";
+import { MESSAGES, type Confirmed, type SaveTransport, type SendResult } from "./autosave";
+
+export const confirmedOf = (view: EntryView): Confirmed => ({ id: view.id, version: view.version, status: view.status, rows: view.data.rows });
+
+const studentHeader = (studentId: string) => ({ "X-Student-Id": studentId });
+
+function currentOf(failure: ApiFailure): Confirmed | null {
+  const current = failure.extra?.current as Partial<EntryView> | undefined;
+  if (!current || typeof current.version !== "number" || !current.data?.rows) return null;
+  return { id: current.id ?? null, version: current.version, status: current.status ?? "draft", rows: current.data.rows };
+}
+
+/**
+ * 네트워크 실패·서버 오류·로그인 끊김은 offline(보관하고 다시 시도), 세션의 학생이 바뀌면 session_changed, 시간 외·게시 취소·읽기 전용·그 밖의 403은 closed(보관하고 멈춤),
+ * 제출·채점된 엔트리(403 entry_locked)는 locked(보관분 폐기), 셀 값 오류는 invalid_cells(템플릿이 바뀜), 나머지 400·413은 rejected.
+ */
+export function toSendResult(result: ApiResult<{ entry: EntryView }>): SendResult {
+  if (result.ok) return { kind: "ok", entry: confirmedOf(result.data.entry) };
+  const message = result.message ?? "저장하지 못했습니다.";
+  if (result.status === 0 || result.status >= 500) return { kind: "offline", message: MESSAGES.offline };
+  if (result.status === 401) return { kind: "offline", message: "로그인이 끝났습니다. 내용은 이 기기에 보관했고, 다시 로그인하면 저장합니다." };
+  if (result.status === 409) {
+    if (result.code === "session_changed") return { kind: "session_changed", message: MESSAGES.sessionChanged };
+    if (result.code === "version_conflict") {
+      const current = currentOf(result);
+      return current ? { kind: "conflict", current } : { kind: "rejected", message };
+    }
+    if (result.code === "template_stale") return { kind: "template_stale" };
+    if (result.code === "read_only") return { kind: "closed", message };
+  }
+  if (result.status === 423) return { kind: "closed", message: MESSAGES.closed };
+  if (result.status === 403) {
+    if (result.code === "entry_locked") return { kind: "locked", message };
+    if (result.code === "teacher_only_column") return { kind: "invalid_cells", message };
+    return { kind: "closed", message };
+  }
+  if (result.status === 400 && result.code === "invalid_request") return { kind: "invalid_cells", message };
+  return { kind: "rejected", message };
+}
+
+export function createHttpTransport(courseId: string, studentId: string): SaveTransport {
+  const headers = studentHeader(studentId);
+  return {
+    createFirst: async (templateId: string, body: ChangeBody, signal?: AbortSignal) =>
+      toSendResult(await postJson<{ entry: EntryView }>(`/api/courses/${courseId}/templates/${templateId}/entry`, body, { headers, signal })),
+    patch: async (entryId: string, version: number, body: ChangeBody, signal?: AbortSignal) =>
+      toSendResult(await patchJson<{ entry: EntryView }>(`/api/courses/${courseId}/entries/${entryId}`, body, { headers: { ...headers, "If-Match": `"${version}"` }, signal })),
+  };
+}
+
+export type SubmitResult =
+  | { kind: "ok"; entry: Confirmed }
+  | { kind: "missing"; message: string; missing: MissingRequired[] }
+  /** 확인한 버전 뒤에 서버 내용이 바뀌었다(다른 곳에서 저장). current로 기준을 바꾸고 다시 확인해야 한다. */
+  | { kind: "conflict"; current: Confirmed }
+  | { kind: "session_changed" }
+  | { kind: "error"; message: string };
+
+/** 제출(assessment만). 저장되지 않은 변경이 없을 때(자동 저장이 끝난 뒤) 부른다. `version`은 화면이 확인한 버전(If-Match)이다. */
+export async function submitEntry(courseId: string, studentId: string, entryId: string, version: number): Promise<SubmitResult> {
+  const result = await postEmpty<{ entry: EntryView }>(`/api/courses/${courseId}/entries/${entryId}/submit`, { headers: { ...studentHeader(studentId), "If-Match": `"${version}"` } });
+  if (result.ok) return { kind: "ok", entry: confirmedOf(result.data.entry) };
+  if (result.code === "session_changed") return { kind: "session_changed" };
+  if (result.code === "required_missing" && Array.isArray(result.extra?.missing)) {
+    return { kind: "missing", message: result.message ?? "필수 항목이 비어 있습니다.", missing: result.extra.missing as MissingRequired[] };
+  }
+  if (result.status === 409 && result.code === "version_conflict") {
+    const current = currentOf(result);
+    if (current) return { kind: "conflict", current };
+  }
+  if (result.status === 0) return { kind: "error", message: "인터넷에 연결되지 않아 제출하지 못했습니다. 연결을 확인하고 다시 눌러 주세요." };
+  return { kind: "error", message: result.message ?? "제출하지 못했습니다." };
+}
+
+export type MyEntriesResult = { kind: "ok"; entries: MyEntry[] } | { kind: "session_changed" } | { kind: "error" };
+
+/** 내 강좌의 템플릿별 엔트리(마운트 때 최신 읽기·템플릿 다시 읽기·재방문 전송용). */
+export async function fetchMyEntries(courseId: string, studentId: string, signal?: AbortSignal): Promise<MyEntriesResult> {
+  const result = await getJson<{ entries: MyEntry[] }>(`/api/courses/${courseId}/entries/mine`, { headers: studentHeader(studentId), signal });
+  if (result.ok) return { kind: "ok", entries: result.data.entries };
+  return result.code === "session_changed" ? { kind: "session_changed" } : { kind: "error" };
+}

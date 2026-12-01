@@ -24,3 +24,16 @@ export function entryResponse(entry: { version: number }, status = 200): Respons
   res.headers.set("ETag", `"${entry.version}"`);
   return res;
 }
+
+/** 화면이 기대하는 학생 id를 싣는 요청 헤더(ADR 0022 2절 M1). */
+export const STUDENT_ID_HEADER = "x-student-id";
+
+/**
+ * 한 브라우저의 여러 탭은 세션 쿠키를 공유하므로, 다른 탭에서 학생이 바뀌면 이 요청의 세션 학생이 화면의 학생과 달라진다.
+ * 헤더가 없으면 400 student_id_required, 세션의 학생과 다르면 409 session_changed다. 가드(와 같은 사이트 검사) 바로 뒤, 어떤 조회·쓰기보다 앞에서 부른다.
+ */
+export function assertExpectedStudent(req: Request, studentId: string): void {
+  const expected = req.headers.get(STUDENT_ID_HEADER);
+  if (expected === null || expected === "") throw new HttpError(400, "화면이 기대하는 학생 id(X-Student-Id 헤더)가 필요합니다.", "student_id_required");
+  if (expected.toLowerCase() !== studentId.toLowerCase()) throw new HttpError(409, "다른 학생으로 로그인되어 있습니다. 새로 고침하세요.", "session_changed");
+}

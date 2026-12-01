@@ -16,17 +16,19 @@ export type ApiFailure = {
   message: string | null;
   /** Retry-After 헤더(초) */
   retryAfter: number | null;
+  /** 오류 본문에 `error`와 나란히 온 필드(409 version_conflict의 current, 400 required_missing의 missing 등). 없으면 필드가 없다. */
+  extra?: Record<string, unknown>;
 };
 export type ApiResult<T> = ApiSuccess<T> | ApiFailure;
 
 type Method = "GET" | "POST" | "PATCH" | "PUT" | "DELETE";
 
-async function send<T>(method: Method, path: string, init: { body?: BodyInit; contentType?: string; signal?: AbortSignal; keepalive?: boolean }): Promise<ApiResult<T>> {
+async function send<T>(method: Method, path: string, init: { body?: BodyInit; contentType?: string; headers?: Record<string, string>; signal?: AbortSignal; keepalive?: boolean }): Promise<ApiResult<T>> {
   let res: Response;
   try {
     res = await fetch(path, {
       method,
-      headers: init.contentType ? { "content-type": init.contentType } : undefined,
+      headers: init.contentType || init.headers ? { ...(init.contentType ? { "content-type": init.contentType } : {}), ...init.headers } : undefined,
       body: init.body,
       cache: "no-store",
       signal: init.signal,
@@ -49,18 +51,24 @@ async function send<T>(method: Method, path: string, init: { body?: BodyInit; co
 
   const error = (json as { error?: { code?: unknown; message?: unknown } } | null)?.error;
   const retry = Number(res.headers.get("Retry-After"));
+  const rest = Object.fromEntries(Object.entries(json !== null && typeof json === "object" && !Array.isArray(json) ? json : {}).filter(([name]) => name !== "error"));
   return {
     ok: false,
     status: res.status,
     code: typeof error?.code === "string" ? error.code : null,
     message: typeof error?.message === "string" ? error.message : null,
     retryAfter: Number.isFinite(retry) && retry > 0 ? retry : null,
+    ...(Object.keys(rest).length > 0 ? { extra: rest } : {}),
   };
 }
 
+/** 요청 헤더(If-Match·X-Student-Id 등. content-type은 JSON·본문 종류가 정한다)와 중단 신호. */
+export type RequestOptions = { headers?: Record<string, string>; signal?: AbortSignal };
+
 /** signal을 주면 abort 때 요청을 끊는다(끊긴 요청은 network 실패로 돌아온다). */
-export function postJson<T = unknown>(path: string, body: unknown = {}, signal?: AbortSignal): Promise<ApiResult<T>> {
-  return send<T>("POST", path, { body: JSON.stringify(body), contentType: "application/json", signal });
+export function postJson<T = unknown>(path: string, body: unknown = {}, options?: AbortSignal | RequestOptions): Promise<ApiResult<T>> {
+  const extra = options instanceof AbortSignal ? { signal: options } : (options ?? {});
+  return send<T>("POST", path, { body: JSON.stringify(body), contentType: "application/json", ...extra });
 }
 
 /**
@@ -72,21 +80,21 @@ export function postJsonKeepalive(path: string, body: unknown): void {
   void send("POST", path, { body: JSON.stringify(body), contentType: "application/json", keepalive: true });
 }
 
-export function patchJson<T = unknown>(path: string, body: unknown): Promise<ApiResult<T>> {
-  return send<T>("PATCH", path, { body: JSON.stringify(body), contentType: "application/json" });
+export function patchJson<T = unknown>(path: string, body: unknown, options: RequestOptions = {}): Promise<ApiResult<T>> {
+  return send<T>("PATCH", path, { body: JSON.stringify(body), contentType: "application/json", ...options });
 }
 
 export function putJson<T = unknown>(path: string, body: unknown): Promise<ApiResult<T>> {
   return send<T>("PUT", path, { body: JSON.stringify(body), contentType: "application/json" });
 }
 
-export function getJson<T = unknown>(path: string): Promise<ApiResult<T>> {
-  return send<T>("GET", path, {});
+export function getJson<T = unknown>(path: string, options: RequestOptions = {}): Promise<ApiResult<T>> {
+  return send<T>("GET", path, { ...options });
 }
 
 /** 본문이 없는 POST(예: 잠금 해제). 서버가 같은 사이트 요청인지 Origin으로 확인한다. */
-export function postEmpty<T = unknown>(path: string): Promise<ApiResult<T>> {
-  return send<T>("POST", path, {});
+export function postEmpty<T = unknown>(path: string, options: RequestOptions = {}): Promise<ApiResult<T>> {
+  return send<T>("POST", path, { ...options });
 }
 
 /** 파일 바이트를 그대로 보내는 POST(명단 xlsx, 자료 첨부). 고른 File을 그대로 넘기면 메모리에 따로 복사하지 않는다. */
