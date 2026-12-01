@@ -12,5 +12,5 @@ export const getStudentContext = cache(async (courseId: string) => {
     select: { number: true, name: true, course: { select: { subject: true, grade: true, classNo: true } } },
   });
   if (!student) notFound(); // 가드를 통과한 직후 사라진 학생(경합)
-  return { number: student.number, name: student.name, courseLabel: `${student.course.subject} ${student.course.grade}학년 ${student.course.classNo}반` };
+  return { studentId, number: student.number, name: student.name, courseLabel: `${student.course.subject} ${student.course.grade}학년 ${student.course.classNo}반` };
 });
