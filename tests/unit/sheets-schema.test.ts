@@ -63,8 +63,18 @@ describe("parseTemplateSchema 정상", () => {
     expect(r.ok).toBe(true);
   });
   it("숨긴 열(hidden)을 보존한다", () => {
-    const r = parseTemplateSchema(withCol({ key: "a", label: "A", type: "text", hidden: true }));
-    expect(r.ok && r.value.columns[0].hidden).toBe(true);
+    const r = parseTemplateSchema({
+      ...example(),
+      columns: [{ key: "a", label: "A", type: "text" }, { key: "b", label: "B", type: "text", hidden: true }],
+    });
+    expect(r.ok && r.value.columns[1].hidden).toBe(true);
+  });
+  it("학생이 입력하는 보이는 열이 1개 이상 필요", () => {
+    const i = issues({
+      ...example(),
+      columns: [{ key: "a", label: "A", type: "text", hidden: true }, { key: "t", label: "T", type: "number", teacherOnly: true }],
+    });
+    expect(i[0]).toMatchObject({ path: "columns", code: "no_student_column" });
   });
 });
 
@@ -75,7 +85,7 @@ describe("parseTemplateSchema 최상위 오류", () => {
     expect(issues(input)[0].code).toBe("not_object");
   });
   it("version은 양의 정수", () => {
-    for (const v of [0, -1, 1.5, "1", undefined]) {
+    for (const v of [0, -1, 1.5, "1", undefined, 2147483648]) {
       const i = issues({ ...example(), version: v });
       expect(i.some((x) => x.path === "version"), String(v)).toBe(true);
     }
@@ -154,6 +164,9 @@ describe("parseTemplateSchema 열 공통", () => {
   });
   it("모르는 type 거부, formula는 2학기 안내", () => {
     expect(issues(withCol({ key: "a", label: "A", type: "video" }))[0].code).toBe("invalid_type");
+    // 유형이 틀리면 유형별 항목 소음은 내지 않는다.
+    expect(issues(withCol({ key: "a", label: "A", type: "video", options: ["x"] }))).toHaveLength(1);
+    expect(parseTemplateSchema({ ...example(), version: 2147483647 }).ok).toBe(true);
     const f = issues(withCol({ key: "total", label: "합계", type: "formula" }))[0];
     expect(f.code).toBe("formula_unsupported");
     expect(f.message).toContain("2학기");
@@ -217,6 +230,11 @@ describe("parseTemplateSchema 유형별 옵션", () => {
     expect(r.ok && (r.value.columns[0] as { options: string[] }).options).toEqual(["정답", "오답"]);
   });
   const num = (extra: Record<string, unknown>) => withCol({ key: "n", label: "점수", type: "number", ...extra });
+  it("number min/max는 |x| ≤ 1e15", () => {
+    expect(parseTemplateSchema(num({ min: -1e15, max: 1e15 })).ok).toBe(true);
+    expect(issues(num({ max: 1.1e15 }))[0].path).toBe("columns[0].max");
+    expect(issues(num({ min: -1e300 }))[0].path).toBe("columns[0].min");
+  });
   it("number min/max는 유한수이고 min ≤ max", () => {
     expect(parseTemplateSchema(num({ min: 0, max: 0 })).ok).toBe(true);
     expect(parseTemplateSchema(num({ min: -5 })).ok).toBe(true);
@@ -253,7 +271,25 @@ describe("parseTemplateSchema export", () => {
   });
 });
 
+describe("parseTemplateSchema 문자열 안전", () => {
+  it("NUL·외톨이 서로게이트는 label·options·sheetName에서 거부", () => {
+    for (const bad of ["a\u0000b", "a\ud800b", "a\udc00b"]) {
+      expect(issues(withCol({ key: "a", label: bad, type: "text" }))[0].code).toBe("unsafe_text");
+      expect(issues(withCol({ key: "a", label: "A", type: "select", options: [bad] }))[0].code).toBe("unsafe_text");
+      expect(issues({ ...example(), export: { sheetName: bad } })[0].code).toBe("unsafe_text");
+    }
+    expect(issues(withCol({ key: "a", label: "x\u0000", type: "text" }))[0].message).toContain("쓸 수 없는 문자");
+    expect(parseTemplateSchema(withCol({ key: "a", label: "풀이 😀", type: "text" })).ok).toBe(true);
+  });
+});
+
 describe("parseTemplateSchema 크기", () => {
+  it("jsonbTextBytes는 숫자를 지수 없이 풀어서 센다", () => {
+    expect(jsonbTextBytes({ n: 1e21 })).toBe(29);
+    expect(jsonbTextBytes({ n: 1e-7 })).toBe(16);
+    expect(jsonbTextBytes({ n: -5e-324 })).toBe(334);
+    expect(jsonbTextBytes({ n: 1.5e22 })).toBe(Buffer.byteLength(`{"n": 15${"0".repeat(21)}}`));
+  });
   it("jsonbTextBytes는 jsonb::text처럼 구분자 뒤 공백을 센다", () => {
     expect(jsonbTextBytes({ a: 1, b: [1, 2] })).toBe(Buffer.byteLength('{"a": 1, "b": [1, 2]}'));
     expect(jsonbTextBytes("가")).toBe(Buffer.byteLength('"가"'));

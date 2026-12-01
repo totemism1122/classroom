@@ -42,6 +42,18 @@ describe("validateCellValue", () => {
     expect(() => ok(col({ type: "long_text" }), "가".repeat(LIMITS.longTextLength + 1))).toThrow();
     expect(() => ok(col({ type: "long_text" }), { a: 1 })).toThrow();
   });
+  it("문자열 값에 NUL·외톨이 서로게이트는 거부", () => {
+    for (const t of ["text", "long_text"]) {
+      expect(msg(col({ type: t, label: "메모" }), "a\u0000b")).toContain("쓸 수 없는 문자");
+      expect(() => ok(col({ type: t }), "a\ud800")).toThrow();
+      expect(ok(col({ type: t }), "😀")).toBe("😀");
+    }
+  });
+  it("number: |x| ≤ 1e15", () => {
+    expect(ok(col({ type: "number" }), 1e15)).toBe(1e15);
+    expect(() => ok(col({ type: "number" }), 1e16)).toThrow();
+    expect(() => ok(col({ type: "number" }), -1e300)).toThrow();
+  });
   it("number: 유한수, min/max 경계 포함", () => {
     const c = col({ type: "number", min: 0, max: 10 });
     expect(ok(c, 0)).toBe(0);
@@ -56,6 +68,11 @@ describe("validateCellValue", () => {
     const c = col({ type: "date" });
     expect(ok(c, "2027-03-02")).toBe("2027-03-02");
     expect(ok(c, "2028-02-29")).toBe("2028-02-29");
+    expect(ok(c, "1900-01-01")).toBe("1900-01-01");
+    expect(ok(c, "2100-12-31")).toBe("2100-12-31");
+    expect(() => ok(c, "1899-12-31")).toThrow();
+    expect(() => ok(c, "2101-01-01")).toThrow();
+    expect(() => ok(c, "0000-01-01")).toThrow();
     for (const v of ["2027-02-29", "2027-13-01", "2027-3-2", "2027/03/02", "2027-03-02T00:00", "", 20270302]) {
       expect(() => ok(c, v), String(v)).toThrow();
     }
@@ -63,7 +80,7 @@ describe("validateCellValue", () => {
   it("select: options 중 하나", () => {
     const c = col({ type: "select", options: ["정답", "오답"] });
     expect(ok(c, "정답")).toBe("정답");
-    expect(msg(c, "미완")).toContain("정답");
+    expect(msg(c, "미완")).toContain("선택지");
     expect(() => ok(c, 1)).toThrow();
   });
   it("checkbox: boolean", () => {
@@ -81,16 +98,21 @@ describe("validateCellValue", () => {
     const two = col({ type: "image", maxCount: 2 });
     expect(ok(two, [UUID, "223e4567-e89b-42d3-a456-426614174000"])).toHaveLength(2);
     expect(() => ok(two, [UUID, UUID])).toThrow();
+    // 대문자는 소문자로 정규화하고 중복도 정규화 뒤에 본다.
+    expect(ok(two, [UUID.toUpperCase()])).toEqual([UUID]);
+    expect(() => ok(two, [UUID, UUID.toUpperCase()])).toThrow();
+    // maxCount를 줄인 뒤 줄이는 방향의 쓰기(3장→2장)는 새 상한 안이라 통과한다.
+    expect(ok(col({ type: "image", maxCount: 2 }), [UUID, "223e4567-e89b-42d3-a456-426614174000"])).toHaveLength(2);
     expect(() => ok(two, ["nope"])).toThrow();
     expect(() => ok(two, UUID)).toThrow();
   });
-  it("problem_ref: { id: uuid, summary? } 객체만", () => {
+  it("problem_ref: { id: uuid }만 남기고 학생 입력의 summary는 버린다(서버가 채움)", () => {
     const c = col({ type: "problem_ref" });
     expect(ok(c, { id: UUID })).toEqual({ id: UUID });
-    expect(ok(c, { id: UUID, summary: "이차방정식 3번" })).toEqual({ id: UUID, summary: "이차방정식 3번" });
+    expect(ok(c, { id: UUID.toUpperCase() })).toEqual({ id: UUID });
+    expect(ok(c, { id: UUID, summary: "조작된 요약" })).toEqual({ id: UUID });
     expect(() => ok(c, UUID)).toThrow();
     expect(() => ok(c, { id: "x" })).toThrow();
-    expect(() => ok(c, { id: UUID, summary: "가".repeat(LIMITS.problemSummaryLength + 1) })).toThrow();
     expect(() => ok(c, { id: UUID, extra: 1 })).toThrow();
   });
   it("값 검증은 hidden 열도 같은 규칙(쓰기 허용 여부는 resolveWritableColumn)", () => {
@@ -119,6 +141,7 @@ describe("행 id", () => {
     expect(isValidRowId(g, "")).toBe(false);
     expect(isValidRowId(g, "a".repeat(41))).toBe(false);
     expect(isValidRowId(g, "a b")).toBe(false);
+    for (const bad of ["__proto__", "constructor", "prototype"]) expect(isValidRowId(g, bad), bad).toBe(false);
   });
 });
 
@@ -176,13 +199,33 @@ describe("findMissingRequired", () => {
     const s = schema(cols, { rowCount: 1 });
     expect(findMissingRequired(s, { rows: [{ id: "r1", cells: full }] })).toEqual([]);
   });
-  it("growable: 데이터에 있는 행만 검사, data가 비어도 오류 없음(빈 엔트리는 호출자가 막는다)", () => {
+  it("growable: 있는 행의 필수 열을 본다", () => {
     const s = schema(cols, { rowMode: "growable", rowCount: undefined });
-    expect(findMissingRequired(s, {})).toEqual([]);
     const m = findMissingRequired(s, { rows: [{ id: UUID, cells: { a: "x" } }] });
     expect(m.map((x) => x.key)).toEqual(["n", "c", "p"]);
     expect(m[0].rowId).toBe(UUID);
     expect(m[0].message).toContain("1번째 행");
+  });
+  it("growable: 행이 0개인데 필수 열이 있으면 행 없음으로 보고(결정 G)", () => {
+    const s = schema(cols, { rowMode: "growable", rowCount: undefined });
+    for (const d of [{}, { rows: [] }]) {
+      const m = findMissingRequired(s, d);
+      expect(m).toHaveLength(1);
+      expect(m[0]).toMatchObject({ rowId: null, key: null });
+      expect(m[0].message).toContain("행");
+    }
+  });
+  it("portfolio는 검사하지 않는다", () => {
+    const s = schema(cols, { mode: "portfolio", rowMode: "growable", rowCount: undefined });
+    expect(findMissingRequired(s, {})).toEqual([]);
+  });
+  it("프로토타입 키를 값으로 읽지 않는다", () => {
+    const s = schema([{ key: "toString", label: "T", type: "text", required: true }], { rowCount: 1 });
+    expect(findMissingRequired(s, { rows: [{ id: "r1", cells: {} }] })).toHaveLength(1);
+    const g = schema([{ key: "a", label: "A", type: "text", required: true }], { rowMode: "growable", rowCount: undefined });
+    // __proto__ 행은 Map으로 다뤄 다른 행에 영향이 없다.
+    const rows = JSON.parse('{"rows":[{"id":"__proto__","cells":{"a":"x"}},{"id":"k1","cells":{}}]}');
+    expect(findMissingRequired(g, rows).map((x) => x.rowId)).toEqual(["k1"]);
   });
   it("필수 열이 없으면 항상 빈 배열", () => {
     expect(findMissingRequired(schema([{ key: "a", label: "A", type: "text" }]), {})).toEqual([]);

@@ -2,6 +2,7 @@
 // 라우트는 parseTemplateSchema의 issues를 400 본문에 그대로 쓴다(메시지는 한국어, "어느 열의 무엇이 틀렸는지").
 // 셀 값 검증과 엔트리 도움 함수는 cells.ts.
 
+import { UNSAFE_CHAR_MESSAGE, hasUnsafeChar } from "./text";
 import {
   COLUMN_KEY_PATTERN,
   COLUMN_TYPES,
@@ -42,6 +43,7 @@ const isInt = (v: unknown): v is number => typeof v === "number" && Number.isInt
  */
 export function jsonbTextBytes(value: unknown): number {
   const text = (v: unknown): string => {
+    if (typeof v === "number") return numericText(v);
     if (Array.isArray(v)) return `[${v.map(text).join(", ")}]`;
     if (isObject(v)) {
       return `{${Object.entries(v)
@@ -51,7 +53,20 @@ export function jsonbTextBytes(value: unknown): number {
     }
     return JSON.stringify(v);
   };
-  return Buffer.byteLength(text(value), "utf8");
+  return new TextEncoder().encode(text(value)).length;
+}
+
+/** jsonb numeric의 텍스트: 지수 없이 풀어 쓴다(1e21 → 1000000000000000000000, 1e-7 → 0.0000001). */
+function numericText(n: number): string {
+  const s = JSON.stringify(n);
+  const m = /^(-?)(\d)(?:\.(\d+))?e([+-]\d+)$/.exec(s);
+  if (!m) return s;
+  const [, sign, int, frac = "", e] = m;
+  const digits = int + frac;
+  const exp = Number(e);
+  if (exp < 0) return `${sign}0.${"0".repeat(-exp - 1)}${digits}`;
+  const point = 1 + exp;
+  return digits.length <= point ? sign + digits + "0".repeat(point - digits.length) : `${sign}${digits.slice(0, point)}.${digits.slice(point)}`;
 }
 
 /** 열을 사람이 알아보는 이름: `열 "라벨"(key)`. 라벨·key가 쓸 만하지 않으면 순번. */
@@ -79,7 +94,10 @@ export function parseTemplateSchema(input: unknown): Result<TemplateSchema> {
   }
 
   const version = input.version;
-  if (!isInt(version) || version < 1) add("version", "invalid_version", "version은 1 이상의 정수여야 합니다.");
+  // 새 템플릿의 version은 생성 경로(이슈 106)가 1로 강제한다. 클라이언트가 보낸 값을 믿지 않는다.
+  if (!isInt(version) || version < 1 || version > LIMITS.version) {
+    add("version", "invalid_version", `version은 1~${LIMITS.version}의 정수여야 합니다.`);
+  }
 
   const mode = input.mode;
   const modeOk = (SHEET_MODES as readonly unknown[]).includes(mode);
@@ -115,6 +133,9 @@ export function parseTemplateSchema(input: unknown): Result<TemplateSchema> {
       const col = parseColumn(raw, i, mode, seen, add);
       if (col) columns.push(col);
     });
+    if (columns.length === rawColumns.length && !columns.some((c) => !c.hidden && !c.teacherOnly)) {
+      add("columns", "no_student_column", "학생이 입력하는 열(교사 전용·숨김이 아닌 열)이 1개 이상 있어야 합니다.");
+    }
   }
 
   const exp = parseExport(input.export, add);
@@ -168,10 +189,11 @@ function parseColumn(
   } else {
     bad("type", "invalid_type", `유형 "${String(type)}"은 쓸 수 없습니다(${COLUMN_TYPES.join("·")}).`);
   }
-  const allowed = typed ? [...COMMON_KEYS, ...TYPE_KEYS[typed]] : COMMON_KEYS;
-  for (const k of Object.keys(raw)) {
-    if (!allowed.includes(k)) {
-      bad(k, "unknown_key", typed ? `${typed} 유형에는 "${k}" 항목이 없습니다.` : `알 수 없는 항목 "${k}"입니다.`);
+  // 유형이 틀렸으면 유형별 항목을 따질 수 없으므로(오류가 겹쳐 시끄럽다) 항목 검사는 건너뛴다.
+  if (typed) {
+    const allowed = [...COMMON_KEYS, ...TYPE_KEYS[typed]];
+    for (const k of Object.keys(raw)) {
+      if (!allowed.includes(k)) bad(k, "unknown_key", `${typed} 유형에는 "${k}" 항목이 없습니다.`);
     }
   }
 
@@ -186,6 +208,7 @@ function parseColumn(
 
   const label = typeof raw.label === "string" ? raw.label.trim() : "";
   if (!label) bad("label", "invalid_label", "라벨(이름)이 비어 있습니다.");
+  else if (hasUnsafeChar(label)) bad("label", "unsafe_text", UNSAFE_CHAR_MESSAGE);
   else if (label.length > LIMITS.labelLength) bad("label", "invalid_label", `라벨은 ${LIMITS.labelLength}자 이하여야 합니다.`);
 
   const { width } = raw;
@@ -193,7 +216,7 @@ function parseColumn(
     bad("width", "invalid_width", `너비는 ${LIMITS.width.min}~${LIMITS.width.max} 사이의 정수여야 합니다.`);
   }
   for (const f of ["required", "teacherOnly", "hidden"] as const) {
-    if (raw[f] !== undefined && typeof raw[f] !== "boolean") bad(f, "invalid_flag", `${f}는 true 또는 false여야 합니다.`);
+    if (raw[f] !== undefined && typeof raw[f] !== "boolean") bad(f, "invalid_flag", `${f}${f === "hidden" ? "은" : "는"} true 또는 false여야 합니다.`);
   }
 
   // 모순 조합. teacherOnly 열은 교사가 teacher_json에 쓰므로 학생 입력 전제의 설정과 함께 둘 수 없다.
@@ -221,6 +244,7 @@ function parseColumn(
       opts.forEach((o, n) => {
         const t = typeof o === "string" ? o.trim() : "";
         if (!t) bad(`options[${n}]`, "invalid_options", `${n + 1}번째 선택지가 비어 있습니다.`);
+        else if (hasUnsafeChar(t)) bad(`options[${n}]`, "unsafe_text", `${n + 1}번째 선택지: ${UNSAFE_CHAR_MESSAGE}`);
         else if (t.length > LIMITS.optionLength) bad(`options[${n}]`, "invalid_options", `선택지는 ${LIMITS.optionLength}자 이하여야 합니다("${t.slice(0, 10)}…").`);
         else if (cleaned.includes(t)) bad(`options[${n}]`, "duplicate_option", `선택지 "${t}"가 중복됩니다.`);
         else cleaned.push(t);
@@ -232,8 +256,10 @@ function parseColumn(
     for (const f of ["min", "max"] as const) {
       const v = raw[f];
       if (v === undefined) continue;
-      if (typeof v !== "number" || !Number.isFinite(v)) bad(f, "invalid_range", `${f === "min" ? "최솟값(min)" : "최댓값(max)"}은 유한한 숫자여야 합니다.`);
-      else extra[f] = v;
+      const lim = LIMITS.numberAbs;
+      if (typeof v !== "number" || !Number.isFinite(v) || Math.abs(v) > lim) {
+        bad(f, "invalid_range", `${f === "min" ? "최솟값(min)" : "최댓값(max)"}은 절대값 ${lim.toExponential(0).replace("e+", "×10^")} 이하의 숫자여야 합니다.`);
+      } else extra[f] = v;
     }
     if (typeof extra.min === "number" && typeof extra.max === "number" && extra.min > extra.max) {
       bad("min", "invalid_range", `최솟값(${extra.min})이 최댓값(${extra.max})보다 클 수 없습니다.`);
@@ -272,7 +298,9 @@ function parseExport(
   const out: NonNullable<TemplateSchema["export"]> = {};
   if (raw.sheetName !== undefined) {
     const n = raw.sheetName;
-    if (typeof n !== "string" || n.length < 1 || n.length > LIMITS.sheetNameLength) {
+    if (typeof n === "string" && hasUnsafeChar(n)) {
+      bad("sheetName", "unsafe_text", UNSAFE_CHAR_MESSAGE);
+    } else if (typeof n !== "string" || n.length < 1 || n.length > LIMITS.sheetNameLength) {
       bad("sheetName", "invalid_sheet_name", `엑셀 시트 이름은 1~${LIMITS.sheetNameLength}자여야 합니다.`);
     } else if (SHEET_NAME_FORBIDDEN.test(n)) {
       bad("sheetName", "invalid_sheet_name", "엑셀 시트 이름에는 : \\ / ? * [ ] 를 쓸 수 없습니다.");
@@ -292,17 +320,16 @@ function parseExport(
 export interface MergeOptions {
   /**
    * 이 템플릿에 엔트리(학생 데이터)가 하나라도 있는가. 기본 true(안전한 쪽).
-   * true: 열 삭제는 hidden으로 남기고, 같은 key의 유형·teacherOnly 변경은 거부한다.
-   * false: 지워도 잃을 데이터가 없으므로 삭제는 그대로 지우고 유형·teacherOnly 변경도 허용한다.
+   * true: 열 삭제는 hidden으로 남기고, 같은 key의 유형·teacherOnly 변경, mode 변경, rowCount 감소,
+   *       가변→고정 행 전환은 거부한다(사용자 결정 E·F, ADR 0022).
+   * false: 잃을 데이터가 없으므로 삭제는 그대로 지우고 위 변경도 모두 허용한다.
    */
   hasEntries?: boolean;
-  /** false면 mode 변경을 거부한다. 허용 여부 판단은 호출자(이슈 106) 몫이고 기본은 허용. */
-  allowModeChange?: boolean;
 }
 
 export interface MergeResult {
   schema: TemplateSchema;
-  /** 이번 수정으로 새로 숨겨진 열의 key. */
+  /** 이번 수정으로 새로 숨겨진 열의 key(열 삭제와 next가 hidden: true로 명시한 열). */
   hidden: string[];
   /** 숨겼던 열을 같은 key로 되살린 key. */
   restored: string[];
@@ -312,22 +339,34 @@ export interface MergeResult {
  * 템플릿 수정 병합. `next`는 parseTemplateSchema를 통과한 편집 결과다.
  * - version = previous.version + 1(next.version은 무시).
  * - key 기준 병합: next의 열 정의·순서를 따르고, next에 없는 previous 열은 hidden으로 뒤에 남긴다(데이터 보존).
+ *   숨기는 모든 열은 required를 뗀다(입력 대상이 아니다).
  * - 숨긴 열의 key를 next가 다시 보내면 복원이다. 유형·teacherOnly가 같아야 한다(기존 데이터와의 일치).
- *   ADR 1절의 "삭제한 열의 key는 hidden으로 남아 재사용할 수 없다"는 "다른 열로 재사용할 수 없다"의 뜻이다.
- * - 보이는 열이든 숨긴 열이든 같은 key의 type·teacherOnly 변경은 거부한다(엔트리가 있을 때). 유형을 바꾸려면 새 key로 새 열을 만든다.
+ *   ADR 1절: 삭제한 열은 hidden으로 남아 key를 다른 열이 쓸 수 없다.
+ * - 엔트리가 있으면(hasEntries) 같은 key의 type·teacherOnly 변경, mode 변경, rowCount 감소, growable→fixed를 거부한다.
+ *   유형을 바꾸려면 새 key로 새 열을 만든다. 행 구성이나 종류를 줄이려면 템플릿을 복제해 새로 만든다.
+ *   rowCount 증가와 fixed→growable은 허용한다(기존 행 id가 그대로 유효).
+ * - 오류 path의 열 인덱스는 next.columns 기준이다.
  */
 export function mergeTemplateSchema(
   previous: TemplateSchema,
   next: TemplateSchema,
   options: MergeOptions = {},
 ): Result<MergeResult> {
-  const { hasEntries = true, allowModeChange = true } = options;
+  const { hasEntries = true } = options;
   const issues: SchemaIssue[] = [];
   const prevByKey = new Map(previous.columns.map((c) => [c.key, c]));
   const restored: string[] = [];
+  const clone = "템플릿을 복제해 새로 만드세요.";
 
-  if (!allowModeChange && previous.mode !== next.mode) {
-    issues.push({ path: "mode", code: "mode_change_not_allowed", message: "이 템플릿은 수행평가/포트폴리오 종류를 바꿀 수 없습니다." });
+  if (hasEntries) {
+    if (previous.mode !== next.mode) {
+      issues.push({ path: "mode", code: "mode_change", message: `학생 기록이 있는 템플릿은 수행평가/포트폴리오 종류를 바꿀 수 없습니다. ${clone}` });
+    }
+    if (previous.rowMode === "growable" && next.rowMode === "fixed") {
+      issues.push({ path: "rowMode", code: "row_mode_change", message: `학생 기록이 있는 템플릿은 가변 행에서 고정 행으로 바꿀 수 없습니다(학생이 만든 행이 사라집니다). ${clone}` });
+    } else if (previous.rowMode === "fixed" && next.rowMode === "fixed" && (next.rowCount ?? 0) < (previous.rowCount ?? 0)) {
+      issues.push({ path: "rowCount", code: "row_count_decrease", message: `학생 기록이 있는 템플릿은 행 수를 ${previous.rowCount}행보다 줄일 수 없습니다. ${clone}` });
+    }
   }
 
   next.columns.forEach((c, i) => {
@@ -355,21 +394,21 @@ export function mergeTemplateSchema(
   if (issues.length > 0) return { ok: false, issues };
 
   const nextKeys = new Set(next.columns.map((c) => c.key));
-  const hidden: string[] = [];
   const kept: SheetColumn[] = [];
   if (hasEntries) {
     for (const old of previous.columns) {
-      if (nextKeys.has(old.key)) continue;
-      if (!old.hidden) hidden.push(old.key);
-      // 숨긴 열은 입력 대상이 아니므로 required를 떼어 둔다(mode가 portfolio로 바뀌어도 검증을 통과한다).
-      const copy: SheetColumn = { ...old, hidden: true };
-      delete copy.required;
-      kept.push(copy);
+      if (!nextKeys.has(old.key)) kept.push({ ...old, hidden: true });
     }
   }
+  const columns = [...next.columns, ...kept].map((c) => {
+    if (!c.hidden) return c;
+    const copy: SheetColumn = { ...c };
+    delete copy.required;
+    return copy;
+  });
+  const hidden = columns.filter((c) => c.hidden && prevByKey.get(c.key)?.hidden !== true && prevByKey.has(c.key)).map((c) => c.key);
 
-  const merged = { ...next, version: previous.version + 1, columns: [...next.columns, ...kept] };
-  const parsed = parseTemplateSchema(merged);
+  const parsed = parseTemplateSchema({ ...next, version: previous.version + 1, columns });
   if (!parsed.ok) return parsed;
   return { ok: true, value: { schema: parsed.value, hidden, restored } };
 }

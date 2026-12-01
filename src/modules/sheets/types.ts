@@ -39,8 +39,20 @@ export const LIMITS = {
   sheetNameLength: 31,
   textLength: 500,
   longTextLength: 10_000,
-  problemSummaryLength: 200,
+  /** number min/max와 number 셀 값의 절대값 상한. 지수 표기·정밀도 문제와 jsonb 크기 폭주를 막는다. */
+  numberAbs: 1e15,
+  /** schema.version 상한(DB `version` 열이 int4). */
+  version: 2_147_483_647,
+  /** date 셀의 연도 범위. */
+  dateYear: { min: 1900, max: 2100 },
 } as const;
+// 길이 상한은 모두 UTF-16 코드 유닛 수(JS `string.length`) 기준이다.
+
+/** 학생이 고른 연습문제 참조. summary는 서버(이슈 110)가 문항에서 만들어 채운다. 학생 입력의 summary는 받지 않는다. */
+export interface ProblemRefValue {
+  id: string;
+  summary?: string;
+}
 
 interface ColumnBase {
   key: string;

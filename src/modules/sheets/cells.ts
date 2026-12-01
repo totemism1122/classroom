@@ -1,15 +1,22 @@
-// 셀 값 검증과 엔트리 도움 함수(이슈 107 PATCH·제출, 이슈 108·이슈 111 화면). 순수 함수: DB·HTTP 없음.
+// 셀 값 검증과 엔트리 도움 함수(이슈 107 PATCH·제출, 108·111 화면). 순수 함수: DB·HTTP 없음.
 // 값의 모양(ADR 0022가 "유형별 검증이 정한다"고 넘긴 부분은 이 파일이 기준):
-//   text 문자열(≤500자) · long_text 문자열(≤10000자) · number 유한수(min/max 경계 포함)
-//   date `YYYY-MM-DD` 실제 달력 날짜 · select options 중 하나 · checkbox boolean
-//   image 첨부 id(uuid) 배열(≤ maxCount, 기본 1, 중복 없음; 첨부가 실제로 있고 이 셀 것인지는 이슈 109가 확인)
-//   problem_ref `{ id: uuid, summary?: 문자열(≤200자) }`(문항 존재·공개 여부는 이슈 110이 확인)
-// null은 모든 유형에서 '빈 값'(셀 지움)이다.
+//   text 문자열(≤500자) · long_text 문자열(≤10000자) · number 유한수(|x| ≤ 1e15, min/max 경계 포함)
+//   date `YYYY-MM-DD` 실제 날짜(연도 1900~2100) · select options 중 하나 · checkbox boolean
+//   image 첨부 id(uuid, 소문자로 정규화) 배열(≤ maxCount, 기본 1, 중복 없음; 첨부가 실제로 있고 이 셀 것인지는 이슈 109가 확인)
+//   problem_ref `{ id: uuid }`(소문자로 정규화; 문항 존재·공개 여부와 summary는 이슈 110이 서버에서 채운다.
+//     학생 입력의 summary는 검사 없이 버린다)
+// null은 모든 유형에서 '빈 값'(셀 지움)이다. 문자열에는 NUL·외톨이 서로게이트를 허용하지 않는다.
+//
+// 검증은 **쓸 때만** 한다. 엔트리가 있는 템플릿도 select 선택지 제거·maxCount 감소·number 범위 축소를 허용하므로
+// 저장된 기존 값이 새 규칙 밖일 수 있다. 읽기·화면·내보내기(이슈 108·112)는 이런 값을 견뎌야 한다.
+// 쓰기는 보낸 값만 새 규칙으로 검사하므로 줄이는 방향(3장 → 2장 등)은 새 상한 안이면 통과한다.
 
+import { UNSAFE_CHAR_MESSAGE, hasUnsafeChar } from "./text";
 import {
   LIMITS,
   ROW_ID_PATTERN,
   type EntryData,
+  type ProblemRefValue,
   type SheetColumn,
   type TemplateSchema,
 } from "./types";
@@ -23,6 +30,7 @@ function isRealDate(s: string): boolean {
   const m = DATE.exec(s);
   if (!m) return false;
   const [y, mo, d] = [Number(m[1]), Number(m[2]), Number(m[3])];
+  if (y < LIMITS.dateYear.min || y > LIMITS.dateYear.max) return false;
   const t = new Date(Date.UTC(y, mo - 1, d));
   return t.getUTCFullYear() === y && t.getUTCMonth() === mo - 1 && t.getUTCDate() === d;
 }
@@ -37,21 +45,24 @@ export function validateCellValue(column: SheetColumn, value: unknown): CellChec
     case "long_text": {
       const max = column.type === "text" ? LIMITS.textLength : LIMITS.longTextLength;
       if (typeof value !== "string") return fail("글(문자열)이어야 합니다.");
+      if (hasUnsafeChar(value)) return fail(UNSAFE_CHAR_MESSAGE);
       if (value.length > max) return fail(`${max}자 이하로 써 주세요.`);
       return { ok: true, value };
     }
     case "number": {
-      if (typeof value !== "number" || !Number.isFinite(value)) return fail("숫자여야 합니다.");
+      if (typeof value !== "number" || !Number.isFinite(value) || Math.abs(value) > LIMITS.numberAbs) {
+        return fail("절대값 10^15 이하의 숫자여야 합니다.");
+      }
       if (column.min !== undefined && value < column.min) return fail(`${column.min} 이상이어야 합니다.`);
       if (column.max !== undefined && value > column.max) return fail(`${column.max} 이하여야 합니다.`);
       return { ok: true, value };
     }
     case "date":
-      if (typeof value !== "string" || !isRealDate(value)) return fail("날짜는 YYYY-MM-DD 형식의 실제 날짜여야 합니다.");
+      if (typeof value !== "string" || !isRealDate(value)) return fail(`날짜는 YYYY-MM-DD 형식의 실제 날짜(${LIMITS.dateYear.min}~${LIMITS.dateYear.max}년)여야 합니다.`);
       return { ok: true, value };
     case "select":
       if (typeof value !== "string" || !column.options.includes(value)) {
-        return fail(`선택지(${column.options.join(", ")}) 중 하나여야 합니다.`);
+        return fail("선택지 중 하나여야 합니다.");
       }
       return { ok: true, value };
     case "checkbox":
@@ -62,22 +73,18 @@ export function validateCellValue(column: SheetColumn, value: unknown): CellChec
       if (!Array.isArray(value) || !value.every((v) => typeof v === "string" && UUID.test(v))) {
         return fail("사진 첨부 id의 목록이어야 합니다.");
       }
-      if (value.length > max) return fail(`사진은 최대 ${max}장입니다.`);
-      if (new Set(value).size !== value.length) return fail("같은 사진이 중복되었습니다.");
-      return { ok: true, value };
+      const ids = value.map((v: string) => v.toLowerCase());
+      if (ids.length > max) return fail(`사진은 최대 ${max}장입니다.`);
+      if (new Set(ids).size !== ids.length) return fail("같은 사진이 중복되었습니다.");
+      return { ok: true, value: ids };
     }
     case "problem_ref": {
       if (typeof value !== "object" || Array.isArray(value)) return fail("연습문제 참조 형식이 아닙니다.");
       const v = value as Record<string, unknown>;
       if (Object.keys(v).some((k) => k !== "id" && k !== "summary")) return fail("연습문제 참조에 알 수 없는 항목이 있습니다.");
       if (typeof v.id !== "string" || !UUID.test(v.id)) return fail("연습문제 id가 올바르지 않습니다.");
-      if (v.summary !== undefined) {
-        if (typeof v.summary !== "string" || v.summary.length > LIMITS.problemSummaryLength) {
-          return fail(`연습문제 요약은 ${LIMITS.problemSummaryLength}자 이하의 글이어야 합니다.`);
-        }
-        return { ok: true, value: { id: v.id, summary: v.summary } };
-      }
-      return { ok: true, value: { id: v.id } };
+      const ref: ProblemRefValue = { id: v.id.toLowerCase() };
+      return { ok: true, value: ref };
     }
   }
 }
@@ -119,16 +126,20 @@ export function fixedRowIds(schema: TemplateSchema): string[] | null {
   return Array.from({ length: schema.rowCount ?? 0 }, (_, n) => `r${n + 1}`);
 }
 
+// 객체 키로 쓰일 때 프로토타입을 건드리는 이름은 행 id로 받지 않는다.
+const RESERVED_ROW_IDS = new Set(["__proto__", "constructor", "prototype"]);
+
 /** 이 템플릿에서 쓸 수 있는 행 id인가(고정은 r1…rN, 가변은 형식 `^[A-Za-z0-9_-]{1,40}$`; 엔트리 안 유일성은 호출자). */
 export function isValidRowId(schema: TemplateSchema, rowId: string): boolean {
   const fixed = fixedRowIds(schema);
-  return fixed ? fixed.includes(rowId) : ROW_ID_PATTERN.test(rowId);
+  return fixed ? fixed.includes(rowId) : ROW_ID_PATTERN.test(rowId) && !RESERVED_ROW_IDS.has(rowId);
 }
 
 export interface MissingRequired {
-  rowId: string;
-  key: string;
-  label: string;
+  /** 행 자체가 없어서 빠진 경우(가변 행이 하나도 없음)는 null. */
+  rowId: string | null;
+  key: string | null;
+  label: string | null;
   /** 400 본문용. 예: `2번째 행의 "풀이"을(를) 입력해 주세요.` */
   message: string;
 }
@@ -142,10 +153,11 @@ function isEmpty(column: SheetColumn, v: unknown): boolean {
 }
 
 /**
- * 제출용 필수 열 검사(assessment만. portfolio는 제출이 없어 빈 배열).
- * 고정 행은 모든 행(r1…rN)이 대상이라 값이 쓰이지 않은 행도 빠진 것으로 센다.
- * 가변 행은 data에 있는 행만 대상이다(행이 하나도 없는 엔트리는 호출자가 entry_empty로 막는다).
+ * 제출용 필수 열 검사(assessment만. portfolio는 제출이 없어 빈 배열). 사용자 결정 G.
+ * - 고정 행: r1…rN 모든 행의 필수 열(값이 쓰이지 않은 행도 빠진 것으로 센다).
+ * - 가변 행: 행이 최소 1개 있어야 하고(필수 열이 있는데 0행이면 행 없음으로 보고), 있는 행의 필수 열을 본다.
  * 학생 열만(hidden·teacherOnly 제외). 값의 형식은 쓰기 때 이미 검증되었다고 본다.
+ * 저장한 적 없는 empty 상태 엔트리의 제출은 status로 호출자가 먼저 `entry_empty`로 막는다(ADR 0022 2절).
  */
 export function findMissingRequired(schema: TemplateSchema, data: EntryData): MissingRequired[] {
   if (schema.mode !== "assessment") return [];
@@ -154,11 +166,16 @@ export function findMissingRequired(schema: TemplateSchema, data: EntryData): Mi
 
   const rows = new Map((data.rows ?? []).map((r) => [r.id, r.cells]));
   const rowIds = fixedRowIds(schema) ?? (data.rows ?? []).map((r) => r.id);
+  if (rowIds.length === 0) {
+    return [{ rowId: null, key: null, label: null, message: "행을 1개 이상 입력해 주세요." }];
+  }
   const out: MissingRequired[] = [];
   rowIds.forEach((rowId, i) => {
     const cells = rows.get(rowId) ?? {};
     for (const c of required) {
-      if (isEmpty(c, cells[c.key])) {
+      // 상속 속성(toString 등)을 값으로 읽지 않는다.
+      const value = Object.hasOwn(cells, c.key) ? cells[c.key] : undefined;
+      if (isEmpty(c, value)) {
         out.push({ rowId, key: c.key, label: c.label, message: `${i + 1}번째 행의 "${c.label}"을(를) 입력해 주세요.` });
       }
     }

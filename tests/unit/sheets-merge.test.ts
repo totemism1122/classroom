@@ -70,19 +70,56 @@ describe("mergeTemplateSchema", () => {
   });
   it("엔트리가 없으면(hasEntries: false) 유형·teacherOnly 변경과 열 삭제를 그대로 허용한다", () => {
     const prev = schema([col("a"), col("b")]);
-    const m = merged(prev, schema([col("a", { type: "number", teacherOnly: true })]), { hasEntries: false });
-    expect(m.schema.columns).toEqual([{ key: "a", label: "A", type: "number", teacherOnly: true }]);
+    const m = merged(prev, schema([col("a", { type: "number", teacherOnly: true }), col("c")]), { hasEntries: false });
+    expect(m.schema.columns.map((c) => c.key)).toEqual(["a", "c"]);
+    expect(m.schema.columns[0]).toEqual({ key: "a", label: "A", type: "number", teacherOnly: true });
     expect(m.hidden).toEqual([]);
     // 숨겨 둔 열도 정리된다.
     const m2 = merged(schema([col("a"), col("z", { hidden: true })]), schema([col("a")]), { hasEntries: false });
     expect(m2.schema.columns.map((c) => c.key)).toEqual(["a"]);
   });
-  it("mode 변경은 allowModeChange: false일 때만 막는다(기본 허용, 판단은 호출자)", () => {
+  it("mode 변경은 엔트리가 있으면 거부, 없으면 허용(결정 F)", () => {
     const prev = schema([col("a")]);
     const next = schema([col("a")], { mode: "portfolio", rowMode: "growable", rowCount: undefined });
     delete next.rowCount;
-    expect(merged(prev, next).schema.mode).toBe("portfolio");
-    expect(failed(prev, next, { allowModeChange: false })[0].path).toBe("mode");
+    expect(failed(prev, next)[0]).toMatchObject({ path: "mode" });
+    expect(failed(prev, next)[0].message).toContain("복제");
+    expect(merged(prev, next, { hasEntries: false }).schema.mode).toBe("portfolio");
+  });
+  it("엔트리가 있으면 rowCount 감소·가변→고정 거부, 증가·고정→가변 허용(결정 E)", () => {
+    const fixed = schema([col("a")], { rowCount: 5 });
+    expect(failed(fixed, schema([col("a")], { rowCount: 4 }))[0]).toMatchObject({ path: "rowCount" });
+    expect(failed(fixed, schema([col("a")], { rowCount: 4 }))[0].message).toContain("복제");
+    expect(merged(fixed, schema([col("a")], { rowCount: 5 })).schema.rowCount).toBe(5);
+    expect(merged(fixed, schema([col("a")], { rowCount: 9 })).schema.rowCount).toBe(9);
+    const grow = (): TemplateSchema => {
+      const g = schema([col("a")], { rowMode: "growable" });
+      delete g.rowCount;
+      return g;
+    };
+    expect(merged(fixed, grow()).schema.rowMode).toBe("growable");
+    expect(failed(grow(), fixed)[0]).toMatchObject({ path: "rowMode" });
+    expect(merged(fixed, schema([col("a")], { rowCount: 2 }), { hasEntries: false }).schema.rowCount).toBe(2);
+    expect(merged(grow(), fixed, { hasEntries: false }).schema.rowMode).toBe("fixed");
+  });
+  it("엔트리가 없을 때 required 열을 지우고 portfolio로 전환할 수 있다", () => {
+    const prev = schema([col("a"), col("b", { required: true })]);
+    const next = schema([col("a")], { mode: "portfolio", rowMode: "growable" });
+    delete next.rowCount;
+    const m = merged(prev, next, { hasEntries: false });
+    expect(m.schema.columns).toHaveLength(1);
+  });
+  it("next가 hidden: true로 숨긴 열도 hidden 보고에 들어가고 required가 떨어진다", () => {
+    const prev = schema([col("a"), col("b", { required: true })]);
+    const m = merged(prev, schema([col("a"), col("b", { required: true, hidden: true })]));
+    expect(m.hidden).toEqual(["b"]);
+    expect(m.schema.columns[1]).toEqual({ key: "b", label: "B", type: "text", hidden: true });
+    const m2 = merged(prev, schema([col("a")]));
+    expect(m2.schema.columns[1].required).toBeUndefined();
+  });
+  it("숨긴 열 복원 시 teacherOnly가 다르면 거부", () => {
+    const v2 = merged(schema([col("a"), col("b")]), schema([col("a")]));
+    expect(failed(v2.schema, schema([col("a"), col("b", { teacherOnly: true })]))[0].path).toBe("columns[1].teacherOnly");
   });
   it("병합 결과도 스키마 규칙을 지킨다(숨긴 열 포함 열 상한)", () => {
     const many = Array.from({ length: 60 }, (_, n) => col(`c${n}`));
