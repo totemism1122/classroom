@@ -258,6 +258,7 @@ export function TemplateEditor({ course, initial }: Props) {
               <Archive aria-hidden className="size-5" />
               보관하기
             </button>
+            {dirty && <p className="text-fg-muted">저장한 뒤 보관할 수 있습니다.</p>}
           </>
         ) : (
           <p>템플릿이 지워지고 되돌릴 수 없습니다.</p>
