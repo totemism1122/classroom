@@ -59,7 +59,9 @@ test("교사가 템플릿을 만들고 열을 추가해 미리보기·저장·�
   // 순서: 결과를 위로 → 풀이·결과·점수
   await page.getByRole("button", { name: "결과 위로" }).click();
   const preview = page.getByTestId("template-preview");
-  await expect(preview.getByRole("columnheader")).toHaveText([/#/, /풀이/, /결과/, /점수\s*교사 전용/]);
+  // 교사 전용 열은 학생 시점 미리보기 표에 없고 아래에 따로 적힌다(결정 L)
+  await expect(preview.getByRole("columnheader")).toHaveText([/#/, /풀이/, /결과/]);
+  await expect(preview.getByTestId("teacher-columns")).toContainText("점수");
   await expect(preview.getByRole("columnheader", { name: /풀이/ })).toContainText("*");
   await page.getByLabel("행 수").fill("3");
   await expect(preview.getByRole("row")).toHaveCount(1 + 3);
@@ -79,7 +81,7 @@ test("교사가 템플릿을 만들고 열을 추가해 미리보기·저장·�
   const published = ((await pageFetch(studentLogin.page, listUrl)).body as StudentTemplates).templates;
   expect(published).toHaveLength(1);
   expect(published[0].title).toBe("1학기 수행평가");
-  expect(published[0].columns.map((c) => [c.label, Boolean(c.teacherOnly)])).toEqual([["풀이", false], ["결과", false], ["점수", true]]);
+  expect(published[0].columns.map((c) => [c.label, Boolean(c.teacherOnly)])).toEqual([["풀이", false], ["결과", false]]); // 교사 전용 열 "점수"는 학생에게 정의도 가지 않는다(결정 L)
 
   // DB: 이 강좌의 템플릿, 문서의 version은 2
   const db = createTestDb();
@@ -137,9 +139,12 @@ test("학생 기록이 있는 템플릿은 종류 변경이 막히고 삭제는 
 
   // 삭제는 409이고 보관을 권한다
   await page.getByRole("button", { name: "삭제", exact: true }).click();
-  await page.getByRole("dialog").getByRole("button", { name: "지우기" }).click();
-  await expect(page.getByTestId("panel-message")).toContainText("보관");
-  await expect(page.getByTestId("panel-message")).toContainText("지울 수 없습니다");
+  const dialog = page.getByRole("dialog");
+  await expect(dialog.getByRole("button", { name: "지우기" })).toBeDisabled();
+  await expect(dialog).toContainText("지울 수 없습니다");
+  await dialog.getByRole("button", { name: "보관하기" }).click();
+  await expect(page.getByTestId("panel-message")).toContainText("보관했습니다");
+  await expect(page.getByTestId("template-status")).toContainText("보관됨");
 
   // 복제: 새 템플릿(비공개, 버전 1, 기록 없음)이 열리고 원본은 그대로
   await page.getByRole("button", { name: "복제", exact: true }).click();

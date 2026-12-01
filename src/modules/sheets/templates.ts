@@ -10,12 +10,15 @@ import type { SchemaIssue, SheetColumn, TemplateSchema } from "./types";
 // 시트 템플릿 서비스(이슈 106, ADR 0022 1·5절). 교사 쪽 함수는 모두 teacherId·courseId로 강좌 소유를 다시 확인하고(loadOwnCourse, 절대 규칙 2),
 // 템플릿 조회에는 강좌 조건(`courseId`)을 건다. 남의 강좌의 템플릿 id를 내 강좌 경로에 넣어도 404다(존재 여부를 알리지 않는다, materials와 같다).
 // 엔트리(학생 데이터)를 세는 조회는 항상 `template: { courseId, course: { teacherId } }`를 건다(절대 규칙 2).
-// 수정·삭제는 템플릿 행을 FOR UPDATE로 잠근 같은 트랜잭션에서 엔트리 존재를 확인한다: 학생의 첫 저장(엔트리 INSERT가 템플릿 행에 KEY SHARE를 건다)과 겹쳐도 결정 E·F·삭제 정책을 우회하지 못한다.
+// 수정·삭제는 템플릿 행을 FOR UPDATE로 잠근 같은 트랜잭션에서 엔트리 존재를 확인한다. 이것이 결정 E·F·삭제 정책을 지키려면 엔트리를 만드는 쪽(학생의 첫 저장, 교사의 엔트리 생성)도
+// 트랜잭션 첫머리에 템플릿 행을 FOR KEY SHARE로 잠근 뒤에 schema·published·archived를 읽고 INSERT해야 한다(잠금 순서 템플릿 → 엔트리, ADR 0022 3절). INSERT의 암묵 잠금만으로는 먼저 읽은 낡은 schema로 검증할 수 있다.
 // audit meta에는 id·필드 이름·버전만 싣는다(제목·열 이름은 싣지 않는다).
 
 const notFound = () => new HttpError(404, "템플릿을 찾을 수 없습니다.");
 export const invalidSchema = (issues: SchemaIssue[]) =>
   new HttpError(400, issues.length > 1 ? `${issues[0].message} (외 ${issues.length - 1}건)` : issues[0].message, "invalid_schema", undefined, { issues });
+export const templateStale = (current: TemplateDetail) =>
+  new HttpError(409, "다른 곳에서 바뀌었습니다. 새로 고친 뒤 다시 저장하세요.", "template_stale", undefined, { current });
 const hasEntriesError = () =>
   new HttpError(409, "학생 기록이 있는 템플릿은 지울 수 없습니다. 보관하면 학생 화면에서만 숨기고 기록은 그대로 둡니다.", "has_entries");
 
@@ -132,6 +135,13 @@ function canonical(value: unknown): string {
   return JSON.stringify(value);
 }
 
+/** 숨긴 열의 위치 차이로 내용이 같은데 버전이 오르지 않게, 숨긴 열은 key 순으로 뒤에 모아 비교한다. */
+function withoutOrderOfHidden(schema: TemplateSchema): TemplateSchema {
+  const visible = schema.columns.filter((c) => !c.hidden);
+  const hidden = schema.columns.filter((c) => c.hidden).sort((a, b) => (a.key < b.key ? -1 : 1));
+  return { ...schema, columns: [...visible, ...hidden] };
+}
+
 /** 템플릿 행을 잠근다(수정·삭제·학생의 첫 저장을 직렬화한다). 이 강좌의 템플릿이 아니면 false. */
 async function lockTemplate(tx: Prisma.TransactionClient, courseId: string, templateId: string): Promise<boolean> {
   const rows = await tx.$queryRaw<{ id: string }[]>`SELECT id FROM sheet_templates WHERE id = ${templateId}::uuid AND course_id = ${courseId}::uuid FOR UPDATE`;
@@ -170,13 +180,15 @@ export async function updateTemplate(teacherId: string, courseId: string, templa
     }
     if (patch.schema !== undefined) {
       const previous = schemaOf(current);
-      const input = typeof patch.schema === "object" && patch.schema !== null && !Array.isArray(patch.schema) ? { ...(patch.schema as Record<string, unknown>), version: previous.version } : patch.schema;
-      const parsed = parseTemplateSchema(input);
+      // 보낸 version은 편집기가 열었을 때의 저장 버전(기대 버전)이다. 다르면 오래된 화면이라 덮어쓰지 않는다(다른 탭의 저장 덮어쓰기·숨긴 열 key 오인 방지).
+      const sent = typeof patch.schema === "object" && patch.schema !== null && !Array.isArray(patch.schema) ? (patch.schema as Record<string, unknown>).version : undefined;
+      if (typeof sent === "number" && Number.isInteger(sent) && sent !== previous.version) throw templateStale(toDetail(current));
+      const parsed = parseTemplateSchema(patch.schema);
       if (!parsed.ok) throw invalidSchema(parsed.issues);
       const merged = mergeTemplateSchema(previous, parsed.value, { hasEntries: await hasEntries(tx, teacherId, courseId, templateId) });
       if (!merged.ok) throw invalidSchema(merged.issues);
       const next = merged.value.schema;
-      if (canonical({ ...next, version: previous.version }) !== canonical(previous)) {
+      if (canonical(withoutOrderOfHidden({ ...next, version: previous.version })) !== canonical(withoutOrderOfHidden(previous))) {
         data.schemaJson = next as unknown as Prisma.InputJsonObject;
         data.mode = next.mode;
         data.version = next.version;
@@ -217,20 +229,27 @@ export const TITLE_MAX_LENGTH = 100;
  */
 export async function duplicateTemplate(teacherId: string, courseId: string, templateId: string): Promise<TemplateDetail> {
   assertWritable(await loadOwnCourse(teacherId, courseId));
-  const source = await db.sheetTemplate.findFirst({ where: { id: templateId, courseId }, select: SUMMARY_SELECT });
-  if (!source) throw notFound();
-  const schema = schemaOf(source);
-  const visible: SheetColumn[] = schema.columns.filter((c) => !c.hidden);
-  const copy = parseNewSchema({ ...schema, columns: visible });
-  const title = `${[...source.title].slice(0, TITLE_MAX_LENGTH - [...COPY_SUFFIX].length).join("")}${COPY_SUFFIX}`;
-  return db.$transaction(async (tx) => {
-    const row = await tx.sheetTemplate.create({
-      data: { courseId, title, mode: copy.mode, schemaJson: copy as unknown as Prisma.InputJsonObject, version: 1, copiedFromId: source.id },
-      select: SUMMARY_SELECT,
+  try {
+    return await db.$transaction(async (tx) => {
+      // 원본을 FOR KEY SHARE로 잠그고 읽는다(그사이 삭제되지 않게, 수정 중인 값은 커밋을 기다렸다 본다).
+      const locked = await tx.$queryRaw<{ id: string }[]>`SELECT id FROM sheet_templates WHERE id = ${templateId}::uuid AND course_id = ${courseId}::uuid FOR KEY SHARE`;
+      if (locked.length !== 1) throw notFound();
+      const source = await tx.sheetTemplate.findFirstOrThrow({ where: { id: templateId, courseId }, select: SUMMARY_SELECT });
+      const schema = schemaOf(source);
+      const visible: SheetColumn[] = schema.columns.filter((c) => !c.hidden);
+      const copy = parseNewSchema({ ...schema, columns: visible });
+      const title = `${[...source.title].slice(0, TITLE_MAX_LENGTH - [...COPY_SUFFIX].length).join("")}${COPY_SUFFIX}`;
+      const row = await tx.sheetTemplate.create({
+        data: { courseId, title, mode: copy.mode, schemaJson: copy as unknown as Prisma.InputJsonObject, version: 1, copiedFromId: source.id },
+        select: SUMMARY_SELECT,
+      });
+      await record({ actorType: "teacher", actorId: teacherId, courseId, action: "template.duplicate", target: row.id, meta: { sourceId: source.id } }, tx);
+      return toDetail(row);
     });
-    await record({ actorType: "teacher", actorId: teacherId, courseId, action: "template.duplicate", target: row.id, meta: { sourceId: source.id } }, tx);
-    return toDetail(row);
-  });
+  } catch (error) {
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2003") throw notFound(); // 잠금 사이에 원본이 지워졌다
+    throw error;
+  }
 }
 
 // ---- 학생 ----
@@ -242,7 +261,7 @@ export type StudentTemplate = {
   version: number;
   rowMode: TemplateSchema["rowMode"];
   rowCount: number | null;
-  /** 숨기지 않은 열 전부. teacherOnly 열은 정의(이름·유형)만 있고 값은 엔트리 응답이 결정 D로 거른다. */
+  /** 숨기지 않은 학생 열. teacherOnly 열은 정의도 주지 않는다(결정 L). */
   columns: SheetColumn[];
 };
 
@@ -267,7 +286,7 @@ export async function listStudentTemplates(courseId: string): Promise<StudentTem
         version: schema.version,
         rowMode: schema.rowMode,
         rowCount: schema.rowCount ?? null,
-        columns: schema.columns.filter((c) => !c.hidden),
+        columns: schema.columns.filter((c) => !c.hidden && !c.teacherOnly),
       },
     ];
   });

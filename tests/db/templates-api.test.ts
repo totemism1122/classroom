@@ -229,11 +229,51 @@ describe("수정과 버전", () => {
     const row = await db.sheetTemplate.findUniqueOrThrow({ where: { id: t.id } });
     expect(row.version).toBe(2);
     expect((row.schemaJson as unknown as TemplateSchema).version).toBe(2);
-    // 보낸 version은 무시한다
-    const third = await template(await patchReq(sA, world.courseA.id, t.id, { schema: { ...next.schema, version: 99, rowCount: 4 } }));
+    const third = await template(await patchReq(sA, world.courseA.id, t.id, { schema: { ...next.schema, rowCount: 4 } }));
     expect(third.version).toBe(3);
     const audit = await db.auditLog.findMany({ where: { action: "template.update", target: t.id }, orderBy: { createdAt: "asc" } });
     expect(audit.map((a) => a.meta)).toEqual([{ fields: ["schema"], version: 2 }, { fields: ["schema"], version: 3 }]);
+  });
+
+  it("보낸 schema.version이 저장본과 다르면 409 template_stale(최신 템플릿 동봉)이고 아무것도 쓰지 않는다", async () => {
+    const t = await template(await createReq(sA, world.courseA.id, { title: "표", schema: SCHEMA }));
+    const second = await template(await patchReq(sA, world.courseA.id, t.id, { schema: { ...t.schema, rowCount: 4 } })); // 다른 탭의 저장
+    const before = await dbSnapshot();
+    for (const version of [1, 3, 99]) {
+      const res = await patchReq(sA, world.courseA.id, t.id, { title: "덮어쓰기", schema: { ...t.schema, version, rowCount: 9 } });
+      expect(res.status, `version ${version}`).toBe(409);
+      const body = await json<{ error: { code: string }; current: TemplateDetail }>(res);
+      expect(body.error.code).toBe("template_stale");
+      expect(body.current).toMatchObject({ id: t.id, version: 2, title: "표" });
+    }
+    expect(await dbSnapshot()).toBe(before);
+    expect(second.version).toBe(2);
+    // version이 없거나 정수가 아니면 stale이 아니라 문서 오류(400)
+    const noVersion: Partial<TemplateSchema> = { ...second.schema };
+    delete noVersion.version;
+    expect((await patchReq(sA, world.courseA.id, t.id, { schema: noVersion })).status).toBe(400);
+    // 제목·게시·보관만 보내는 PATCH는 버전과 무관하다
+    expect((await patchReq(sA, world.courseA.id, t.id, { title: "새 제목" })).status).toBe(200);
+  });
+
+  it("오래된 탭이 같은 key로 새 열을 만들어도 숨겨진 열을 '복원'하지 않는다(stale로 막힌다)", async () => {
+    const t = await seed(world.courseA.id);
+    await seedEntry(t.id);
+    const staleTab = (await template(await detailReq(sA, world.courseA.id, t.id))).schema; // 버전 1
+    const other = await template(await patchReq(sA, world.courseA.id, t.id, { schema: withColumns([SCHEMA.columns[0], { key: "extra", label: "옛 질문", type: "text" }]) }));
+    await patchReq(sA, world.courseA.id, t.id, { schema: { ...other.schema, columns: [SCHEMA.columns[0]] } }); // extra가 숨겨진다
+    const res = await patchReq(sA, world.courseA.id, t.id, { schema: { ...staleTab, columns: [...staleTab.columns, { key: "extra", label: "새 질문", type: "text" }] } });
+    expect(res.status).toBe(409);
+    const row = await db.sheetTemplate.findUniqueOrThrow({ where: { id: t.id } });
+    expect((row.schemaJson as unknown as TemplateSchema).columns.find((c) => c.key === "extra")).toMatchObject({ hidden: true, label: "옛 질문" });
+  });
+
+  it("숨긴 열의 위치만 다른 같은 내용은 version을 올리지 않는다", async () => {
+    const schema = withColumns([{ key: "old", label: "옛 열", type: "text", hidden: true }, ...SCHEMA.columns]);
+    const t = await seed(world.courseA.id, { schema });
+    await seedEntry(t.id);
+    const res = await template(await patchReq(sA, world.courseA.id, t.id, { schema: { ...schema, columns: SCHEMA.columns } }));
+    expect(res.version).toBe(1);
   });
 
   it("엔트리가 없으면 mode·행 수 감소·가변→고정·열 삭제가 모두 되고 열은 지워진다", async () => {
@@ -241,7 +281,7 @@ describe("수정과 버전", () => {
     const grown = await template(await patchReq(sA, world.courseA.id, t.id, { schema: { ...SCHEMA, mode: "portfolio", rowMode: "growable", rowCount: undefined, columns: [SCHEMA.columns[0]] } }));
     expect(grown).toMatchObject({ mode: "portfolio", version: 2 });
     expect((await db.sheetTemplate.findUniqueOrThrow({ where: { id: t.id } })).mode).toBe("portfolio");
-    const back = await template(await patchReq(sA, world.courseA.id, t.id, { schema: { ...SCHEMA, rowCount: 1, columns: [SCHEMA.columns[0]] } }));
+    const back = await template(await patchReq(sA, world.courseA.id, t.id, { schema: { ...SCHEMA, version: 2, rowCount: 1, columns: [SCHEMA.columns[0]] } }));
     expect(back.schema.columns.map((c) => c.key)).toEqual(["memo"]);
     expect(back.schema.columns.some((c) => c.hidden)).toBe(false);
   });
@@ -253,7 +293,7 @@ describe("수정과 버전", () => {
     expect(removed.version).toBe(2);
     expect(removed.schema.rowCount).toBe(5);
     expect(removed.schema.columns.find((c) => c.key === "score")).toMatchObject({ hidden: true });
-    const restored = await template(await patchReq(sA, world.courseA.id, t.id, { schema: withColumns(SCHEMA.columns, { rowCount: 5 }) }));
+    const restored = await template(await patchReq(sA, world.courseA.id, t.id, { schema: withColumns(SCHEMA.columns, { rowCount: 5, version: 2 }) }));
     expect(restored.schema.columns.find((c) => c.key === "score")?.hidden).toBeUndefined();
     const growable = await template(await patchReq(sA, world.courseA.id, t.id, { schema: { ...restored.schema, rowMode: "growable", rowCount: undefined } }));
     expect(growable.schema.rowMode).toBe("growable");
@@ -295,7 +335,13 @@ describe("수정과 버전", () => {
     await db.$transaction(async (tx) => {
       await tx.$queryRaw`SELECT id FROM sheet_templates WHERE id = ${t.id}::uuid FOR UPDATE`;
       patching = patchReq(sA, world.courseA.id, t.id, { schema: { ...SCHEMA, rowCount: 2 } }); // 잠금 때문에 기다린다
-      await new Promise((resolve) => setTimeout(resolve, 300));
+      // PATCH의 트랜잭션이 템플릿 행 잠금을 기다리는 중임을 확인한 뒤에 엔트리를 만든다(시간 대기가 아니라 대기 상태를 본다).
+      for (let i = 0; ; i++) {
+        const waiting = await db.$queryRaw<{ n: bigint }[]>`SELECT count(*) AS n FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query ILIKE '%FROM sheet_templates%FOR UPDATE%'`;
+        if (waiting[0].n > 0n) break;
+        if (i > 200) throw new Error("PATCH가 잠금을 기다리지 않는다");
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
       await tx.sheetEntry.create({ data: { templateId: t.id, studentId: world.studentA1.id, status: "draft", lastSavedAt: new Date() } });
     });
     const res = await patching;
@@ -393,12 +439,13 @@ describe("학생용 목록", () => {
     expect(templates.map((x) => x.id)).toEqual([portfolio.id, shown.id]);
   });
 
-  it("열 정의는 hidden만 빼고 teacherOnly 열 정의는 주되, export·출처·게시 상태 같은 교사용 필드는 없다", async () => {
+  it("열 정의는 hidden·teacherOnly 열을 빼고(결정 L) export·출처·게시 상태 같은 교사용 필드는 없다", async () => {
     const schema = withColumns([...SCHEMA.columns, { key: "old", label: "옛 열", type: "text", hidden: true }], { export: { sheetName: "비밀 시트", includeTeacherColumns: true } });
     const t = await seed(world.courseA.id, { published: true, schema });
     const { templates } = await json<{ templates: StudentTemplate[] }>(await studentList(stA, world.courseA.id));
-    expect(templates).toEqual([{ id: t.id, title: "수행평가", mode: "assessment", version: 1, rowMode: "fixed", rowCount: 3, columns: SCHEMA.columns }]);
+    expect(templates).toEqual([{ id: t.id, title: "수행평가", mode: "assessment", version: 1, rowMode: "fixed", rowCount: 3, columns: [SCHEMA.columns[0]] }]);
     expect(JSON.stringify(templates)).not.toContain("비밀 시트");
+    expect(JSON.stringify(templates)).not.toContain("score");
   });
 });
 

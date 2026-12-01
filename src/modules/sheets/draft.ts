@@ -58,12 +58,16 @@ export function toEditorState(title: string, schema: TemplateSchema): EditorStat
   };
 }
 
-/** 새 열의 초안. key는 숨긴 열까지 포함한 모든 key와 겹치지 않는 `c1`, `c2`…(key는 한 번 정하면 못 바꾼다, 라벨은 언제든 바꾼다). */
-export function newColumnDraft(usedKeys: Iterable<string>): ColumnDraft {
+/**
+ * 새 열의 초안. key는 `c` + 짧은 무작위 문자열(열 key 규칙 안)이고 숨긴 열까지 포함한 모든 key와 겹치지 않는다(key는 한 번 정하면 못 바꾼다, 라벨은 언제든 바꾼다).
+ * 순번(c1, c2…)이 아닌 이유: 오래된 화면이 다른 탭에서 지운(숨겨진) 열과 같은 key를 만들어 '복원'으로 오인되는 일을 줄인다(서버의 template_stale이 주된 방어).
+ */
+export function newColumnDraft(usedKeys: Iterable<string>, random: () => number = Math.random): ColumnDraft {
   const used = new Set(usedKeys);
-  let n = 1;
-  while (used.has(`c${n}`)) n++;
-  return { key: `c${n}`, label: "", type: "text", width: "", required: false, teacherOnly: false, options: "", min: "", max: "", maxCount: "", saved: false };
+  let key: string;
+  do key = `c${Math.floor(random() * 36 ** 6).toString(36).padStart(6, "0")}`;
+  while (used.has(key));
+  return { key, label: "", type: "text", width: "", required: false, teacherOnly: false, options: "", min: "", max: "", maxCount: "", saved: false };
 }
 
 /** 문서에 있는 모든 열의 key(숨긴 열 포함). */

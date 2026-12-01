@@ -242,9 +242,26 @@ export function TemplateEditor({ course, initial }: Props) {
       {dirty && <p className="mt-2 text-head font-normal text-fg-muted">게시·보관은 저장한 뒤에 바꿀 수 있습니다.</p>}
       {archived && <p className="mt-2 text-head font-normal text-fg-muted">보관된 템플릿은 학생에게 보이지 않습니다. 게시하려면 먼저 복원하세요.</p>}
 
-      <ConfirmDialog open={deleting} title={`「${saved.title}」을 지울까요?`} confirmLabel="지우기" danger pending={busy} onConfirm={confirmDelete} onCancel={() => setDeleting(false)}>
-        <p>템플릿이 지워지고 되돌릴 수 없습니다.</p>
-        {hasEntries && <p>학생 기록이 있어 지울 수 없습니다. 「보관」을 쓰세요.</p>}
+      <ConfirmDialog open={deleting} title={`「${saved.title}」을 지울까요?`} confirmLabel="지우기" danger pending={busy} confirmDisabled={hasEntries} onConfirm={confirmDelete} onCancel={() => setDeleting(false)}>
+        {hasEntries ? (
+          <>
+            <p>학생 기록이 {saved.entryCount}건 있어 지울 수 없습니다. 보관하면 학생 화면에서만 숨기고 기록·채점·내보내기는 그대로입니다.</p>
+            <button
+              type="button"
+              disabled={busy || dirty || archived}
+              onClick={() => {
+                setDeleting(false);
+                void patchFlags({ archived: true }, "보관했습니다. 학생 화면에서만 숨겨지고 기록·채점·내보내기는 그대로입니다.");
+              }}
+              className={BTN}
+            >
+              <Archive aria-hidden className="size-5" />
+              보관하기
+            </button>
+          </>
+        ) : (
+          <p>템플릿이 지워지고 되돌릴 수 없습니다.</p>
+        )}
       </ConfirmDialog>
     </>
   );

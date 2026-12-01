@@ -33,9 +33,14 @@ describe("편집 상태 변환", () => {
   });
 
   it("새 열의 key는 숨긴 열을 포함해 겹치지 않는다", () => {
-    expect(newColumnDraft(["c1", "c2", "c4"]).key).toBe("c3");
-    expect(newColumnDraft(schemaKeys(SAVED)).key).toBe("c1");
-    expect(newColumnDraft([]).saved).toBe(false);
+    const draft = newColumnDraft(schemaKeys(SAVED));
+    expect(draft.key).toMatch(/^c[0-9a-z]{6}$/);
+    expect(draft.saved).toBe(false);
+    // 첫 무작위 값이 이미 쓰인 key와 같으면 다시 뽑는다
+    const values = [0, 0, 0.5];
+    const taken = newColumnDraft([newColumnDraft([], () => 0).key], () => values.shift() ?? 0.9);
+    expect(taken.key).not.toBe(newColumnDraft([], () => 0).key);
+    expect(values).toEqual([]);
   });
 
   it("유형에 맞지 않는 입력·교사 전용의 필수·포트폴리오의 필수는 문서에 싣지 않는다", () => {

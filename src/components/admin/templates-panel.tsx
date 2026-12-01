@@ -230,9 +230,27 @@ export function TemplatesPanel({ course, initialTemplates }: Props) {
       </div>
       <p className="mt-2 text-head font-normal text-fg-muted">새 템플릿과 복제본은 비공개로 시작합니다. 보관하거나 게시를 취소하면 학생 화면에서만 숨겨지고 학생이 쓴 기록은 그대로 남습니다.</p>
 
-      <ConfirmDialog open={deleting !== null} title={`「${deleting?.title}」을 지울까요?`} confirmLabel="지우기" danger pending={busy} onConfirm={confirmDelete} onCancel={() => setDeleting(null)}>
-        <p>템플릿이 지워지고 되돌릴 수 없습니다.</p>
-        {(deleting?.entryCount ?? 0) > 0 ? <p>학생 기록이 {deleting?.entryCount}건 있어 지울 수 없습니다. 「보관」을 쓰세요.</p> : null}
+      <ConfirmDialog open={deleting !== null} title={`「${deleting?.title}」을 지울까요?`} confirmLabel="지우기" danger pending={busy} confirmDisabled={(deleting?.entryCount ?? 0) > 0} onConfirm={confirmDelete} onCancel={() => setDeleting(null)}>
+        {deleting && deleting.entryCount > 0 ? (
+          <>
+            <p>학생 기록이 {deleting.entryCount}건 있어 지울 수 없습니다. 보관하면 학생 화면에서만 숨기고 기록·채점·내보내기는 그대로입니다.</p>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => {
+                const target = deleting;
+                setDeleting(null);
+                void change(target, { archived: true }, `「${target.title}」을 보관했습니다. 학생 화면에서만 숨겨지고 기록·채점·내보내기는 그대로입니다.`);
+              }}
+              className={BTN}
+            >
+              <Archive aria-hidden className="size-5" />
+              보관하기
+            </button>
+          </>
+        ) : (
+          <p>템플릿이 지워지고 되돌릴 수 없습니다.</p>
+        )}
       </ConfirmDialog>
     </>
   );
