@@ -1,0 +1,141 @@
+// 템플릿 편집기의 편집 상태(문자열 입력)와 문서(TemplateSchema) 사이의 변환·검사. 순수 함수라 브라우저와 시험에서 같이 쓴다.
+// 서버가 최종 판정(parseTemplateSchema·mergeTemplateSchema)을 하고, 편집기는 같은 함수를 먼저 돌려 오류를 해당 열 옆에 바로 보여 준다.
+// 숨긴(hidden) 열은 편집 대상이 아니라 보내지 않는다: 서버가 병합 때 되살려 남긴다(ADR 0022 열 key 규칙).
+
+import { mergeTemplateSchema, parseTemplateSchema } from "./schema";
+import type { ColumnType, RowMode, SchemaIssue, SheetColumn, SheetMode, TemplateSchema } from "./types";
+
+export interface ColumnDraft {
+  key: string;
+  label: string;
+  type: ColumnType;
+  width: string;
+  required: boolean;
+  teacherOnly: boolean;
+  /** select의 선택지: 한 줄에 하나 */
+  options: string;
+  min: string;
+  max: string;
+  maxCount: string;
+  /** 저장된 문서에 있던 열(key·유형·교사 전용 여부를 학생 기록과 맞춰야 한다) */
+  saved: boolean;
+}
+
+export interface EditorState {
+  title: string;
+  mode: SheetMode;
+  rowMode: RowMode;
+  rowCount: string;
+  columns: ColumnDraft[];
+}
+
+const text = (n: number | undefined) => (n === undefined ? "" : String(n));
+
+function toColumnDraft(c: SheetColumn): ColumnDraft {
+  return {
+    key: c.key,
+    label: c.label,
+    type: c.type,
+    width: text(c.width),
+    required: c.required === true,
+    teacherOnly: c.teacherOnly === true,
+    options: c.type === "select" ? c.options.join("\n") : "",
+    min: c.type === "number" ? text(c.min) : "",
+    max: c.type === "number" ? text(c.max) : "",
+    maxCount: c.type === "image" ? text(c.maxCount) : "",
+    saved: true,
+  };
+}
+
+/** 저장된 문서에서 편집 상태를 만든다(숨긴 열은 뺀다). */
+export function toEditorState(title: string, schema: TemplateSchema): EditorState {
+  return {
+    title,
+    mode: schema.mode,
+    rowMode: schema.rowMode,
+    rowCount: text(schema.rowCount),
+    columns: schema.columns.filter((c) => !c.hidden).map(toColumnDraft),
+  };
+}
+
+/**
+ * 새 열의 초안. key는 `c` + 짧은 무작위 문자열(열 key 규칙 안)이고 숨긴 열까지 포함한 모든 key와 겹치지 않는다(key는 한 번 정하면 못 바꾼다, 라벨은 언제든 바꾼다).
+ * 순번(c1, c2…)이 아닌 이유: 오래된 화면이 다른 탭에서 지운(숨겨진) 열과 같은 key를 만들어 '복원'으로 오인되는 일을 줄인다(서버의 template_stale이 주된 방어).
+ */
+export function newColumnDraft(usedKeys: Iterable<string>, random: () => number = Math.random): ColumnDraft {
+  const used = new Set(usedKeys);
+  let key: string;
+  do key = `c${Math.floor(random() * 36 ** 6).toString(36).padStart(6, "0")}`;
+  while (used.has(key));
+  return { key, label: "", type: "text", width: "", required: false, teacherOnly: false, options: "", min: "", max: "", maxCount: "", saved: false };
+}
+
+/** 문서에 있는 모든 열의 key(숨긴 열 포함). */
+export const schemaKeys = (schema: TemplateSchema): string[] => schema.columns.map((c) => c.key);
+
+const number = (s: string): number | undefined => (s.trim() === "" ? undefined : Number(s));
+
+function toColumn(d: ColumnDraft, mode: SheetMode): Record<string, unknown> {
+  const out: Record<string, unknown> = { key: d.key, label: d.label, type: d.type };
+  const width = number(d.width);
+  if (width !== undefined) out.width = width;
+  // 교사 전용 열은 필수가 없고 포트폴리오는 제출이 없어 필수가 없다(화면에서 체크를 끈다). 문서에는 실어 보내지 않는다.
+  if (d.required && !d.teacherOnly && mode !== "portfolio") out.required = true;
+  if (d.teacherOnly) out.teacherOnly = true;
+  if (d.type === "select") out.options = d.options.split("\n").map((o) => o.trim()).filter((o) => o !== "");
+  if (d.type === "number") {
+    const [min, max] = [number(d.min), number(d.max)];
+    if (min !== undefined) out.min = min;
+    if (max !== undefined) out.max = max;
+  }
+  if (d.type === "image") {
+    const maxCount = number(d.maxCount);
+    if (maxCount !== undefined) out.maxCount = maxCount;
+  }
+  return out;
+}
+
+/** 편집 상태로 보낼 문서(검증 전). version은 저장된 값을 싣는다(서버가 이전 + 1로 정한다). export 설정은 저장된 것을 그대로 둔다. */
+export function buildSchema(state: EditorState, saved: TemplateSchema): Record<string, unknown> {
+  return {
+    version: saved.version,
+    mode: state.mode,
+    layout: "rows",
+    rowMode: state.rowMode,
+    ...(state.rowMode === "fixed" ? { rowCount: number(state.rowCount) ?? null } : {}),
+    columns: state.columns.map((d) => toColumn(d, state.mode)),
+    ...(saved.export ? { export: saved.export } : {}),
+  };
+}
+
+/** 저장 전 검사: 문서 검증(parse) → 저장된 문서와의 병합 규칙(결정 E·F·H). 오류 path의 열 인덱스는 state.columns 순서다. */
+export function checkEditorState(state: EditorState, saved: TemplateSchema, hasEntries: boolean): SchemaIssue[] {
+  const parsed = parseTemplateSchema(buildSchema(state, saved));
+  if (!parsed.ok) return parsed.issues;
+  const merged = mergeTemplateSchema(saved, parsed.value, { hasEntries });
+  return merged.ok ? [] : merged.issues;
+}
+
+const COLUMN_PATH = /^columns\[(\d+)\](?:\.(.+))?$/;
+
+/** 오류를 열별(인덱스 → 메시지들)과 열 밖(표 전체) 오류로 가른다. */
+export function groupIssues(issues: SchemaIssue[]): { byColumn: Map<number, string[]>; general: string[] } {
+  const byColumn = new Map<number, string[]>();
+  const general: string[] = [];
+  for (const issue of issues) {
+    const m = COLUMN_PATH.exec(issue.path);
+    if (!m) {
+      general.push(issue.message);
+      continue;
+    }
+    const index = Number(m[1]);
+    byColumn.set(index, [...(byColumn.get(index) ?? []), issue.message]);
+  }
+  return { byColumn, general };
+}
+
+/** 저장할 것이 있는가(저장된 문서·제목과 편집 상태가 같은지). 새 열 여부(saved)는 내용이 아니라 비교에서 뺀다. */
+export function isDirty(state: EditorState, title: string, saved: TemplateSchema): boolean {
+  const sameSaved = (s: EditorState): EditorState => ({ ...s, columns: s.columns.map((c) => ({ ...c, saved: true })) });
+  return JSON.stringify(sameSaved(state)) !== JSON.stringify(sameSaved(toEditorState(title, saved)));
+}

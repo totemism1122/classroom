@@ -24,6 +24,8 @@ export class HttpError extends Error {
     readonly code: string = DEFAULT_CODES[status],
     /** 응답에 덧붙일 헤더 (예: Retry-After) */
     readonly headers?: Record<string, string>,
+    /** 응답 본문에 `error`와 나란히 덧붙일 필드 (예: 400의 issues) */
+    readonly extra?: Record<string, unknown>,
   ) {
     super(message);
     this.name = "HttpError";
@@ -31,12 +33,12 @@ export class HttpError extends Error {
 }
 
 // CSP는 proxy가 /api 응답에 붙이지만, proxy를 거치지 않는 경로(업로드)의 오류 응답에도 같은 정책이 나가도록 여기서도 붙인다(같은 값이라 하나로 합쳐진다).
-export function errorResponse(status: number, code: string, message: string, headers?: Record<string, string>): Response {
-  return Response.json({ error: { code, message } }, { status, headers: { "Cache-Control": "no-store", "Content-Security-Policy": API_CSP, ...headers } });
+export function errorResponse(status: number, code: string, message: string, headers?: Record<string, string>, extra?: Record<string, unknown>): Response {
+  return Response.json({ error: { code, message }, ...extra }, { status, headers: { "Cache-Control": "no-store", "Content-Security-Policy": API_CSP, ...headers } });
 }
 
 export function toErrorResponse(error: unknown): Response {
-  if (error instanceof HttpError) return errorResponse(error.status, error.code, error.message, error.headers);
+  if (error instanceof HttpError) return errorResponse(error.status, error.code, error.message, error.headers, error.extra);
   // 내부 메시지에는 쿼리·값이 섞일 수 있으므로 서버 로그에만 남기고 응답에는 싣지 않는다.
   console.error(error);
   return errorResponse(500, "internal", "서버 오류가 발생했습니다.");
