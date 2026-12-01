@@ -25,7 +25,10 @@ die() { log "오류: $*"; exit 1; }
 
 # 이 스크립트가 읽거나 실행하는 파일을 다른 사용자가 고칠 수 있으면 그 사용자가 우리 권한으로 코드를 실행할 수 있다.
 reject_writable() {
-  if [ -n "$(find "$1" -maxdepth 0 -perm /022 2>/dev/null)" ]; then
+  # POSIX 형식(-perm -g+w -o -perm -o+w)만 쓴다: GNU 전용 /022는 macOS find가 거부한다. find가 실패하면 통과시키지 않는다(fail-closed).
+  local found
+  found=$(find "$1" -maxdepth 0 \( -perm -g+w -o -perm -o+w \)) || die "$2의 권한을 확인하지 못했습니다(find 실패): $1"
+  if [ -n "$found" ]; then
     die "$2이(가) 그룹 또는 다른 사용자에게 쓰기 가능합니다: $1 (chmod go-w 로 고치세요)"
   fi
 }

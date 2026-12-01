@@ -13,7 +13,7 @@ import type { ProblemDifficulty } from "@/generated/prisma/enums";
 import type { ProblemPreview, TeacherProblemView } from "@/modules/problems/problems";
 import { PanelMessage, type PanelMessageValue } from "./panel-message";
 import type { CourseHeader } from "./units-panel";
-import { BTN, BTN_PRIMARY, CARD, INPUT, LABEL } from "./ui";
+import { BTN, BTN_PRIMARY, CARD, INPUT, SELECT, LABEL } from "./ui";
 
 // 문항 편집기(이슈 #52, ADR 0018 2·7절). 마크다운 세 칸(본문·정답·해설)과 미리보기.
 // 미리보기는 클라이언트가 렌더하지 않는다: 입력이 멈추면 서버의 preview 경로가 저장과 같은 렌더러로 렌더한 HTML을 받아 RenderedHtml로 보여 준다.
@@ -192,7 +192,7 @@ export function ProblemEditor({ course, unit, problem, initialDifficulty }: Prop
             <div className="flex flex-wrap items-end gap-4">
               <label className="flex flex-col gap-1">
                 <span className={LABEL}>난이도</span>
-                <select value={difficulty} onChange={(e) => setDifficulty(e.target.value as ProblemDifficulty)} className={`${INPUT} w-28`}>
+                <select value={difficulty} onChange={(e) => setDifficulty(e.target.value as ProblemDifficulty)} className={`${SELECT} w-28`}>
                   {DIFFICULTIES.map((d) => (
                     <option key={d} value={d}>
                       {DIFFICULTY_LABEL[d]}

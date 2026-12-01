@@ -5,7 +5,7 @@ import { useState } from "react";
 import { getJson, postJson } from "@/lib/api-client";
 import { useHydrated } from "@/lib/use-hydrated";
 import type { TeacherUnitView } from "@/modules/problems/units";
-import { BTN_PRIMARY, INPUT, LABEL } from "./ui";
+import { BTN_PRIMARY, SELECT, LABEL } from "./ui";
 
 // "내 강좌로 복사"(이슈 #55, ADR 0014·0018): 복사해 넣을 내 강좌를 고르고(문항은 그 강좌의 소단원도), POST …/library-copy를 부른다.
 // 사본은 미공개로 시작하므로 결과 안내에서 사본이 있는 화면으로 가는 길을 준다. 읽기 전용 학년도의 강좌는 고를 수 없다(서버도 409).
@@ -68,7 +68,7 @@ export function LibraryCopyForm({ kind, id, courses, name }: Props) {
       <fieldset disabled={!hydrated || busy || writable.length === 0} className="contents">
         <label className="flex flex-col gap-1">
           <span className={LABEL}>복사해 넣을 내 강좌</span>
-          <select value={courseId} onChange={(e) => void chooseCourse(e.target.value)} className={`${INPUT} w-64`}>
+          <select value={courseId} onChange={(e) => void chooseCourse(e.target.value)} className={`${SELECT} w-64`}>
             <option value="">강좌를 고르세요</option>
             {courses.map((course) => (
               <option key={course.id} value={course.id} disabled={course.readOnly}>
@@ -81,7 +81,7 @@ export function LibraryCopyForm({ kind, id, courses, name }: Props) {
         {needsUnit && (
           <label className="flex flex-col gap-1">
             <span className={LABEL}>넣을 소단원</span>
-            <select value={unitId} onChange={(e) => setUnitId(e.target.value)} disabled={courseId === ""} className={`${INPUT} w-64`}>
+            <select value={unitId} onChange={(e) => setUnitId(e.target.value)} disabled={courseId === ""} className={`${SELECT} w-64`}>
               <option value="">소단원을 고르세요</option>
               {units.map((unit) => (
                 <option key={unit.id} value={unit.id}>

@@ -4,6 +4,8 @@ export const BTN = `${BUTTON_BASE} border border-line-strong bg-bg hover:bg-acce
 export const BTN_PRIMARY = `${BUTTON_BASE} bg-accent font-semibold text-white hover:bg-accent-hover disabled:bg-fg-muted`;
 export const BTN_DANGER = `${BUTTON_BASE} bg-danger font-semibold text-white disabled:bg-fg-muted`;
 export const INPUT = "min-h-touch rounded border border-line-strong bg-bg px-3 disabled:bg-bg-subtle disabled:text-fg-muted";
+// WebKit(macOS·iOS Safari)은 꾸민 <select>의 min-height를 덮어써 29px(iOS)·18px(macOS)로 줄이지만 명시한 height는 지킨다.
+export const SELECT = `h-touch ${INPUT}`;
 export const LABEL = "text-head font-normal text-fg-muted";
 export const CARD = "rounded border border-line bg-bg p-4";
 export const TH = "border-b border-line-strong bg-bg-subtle px-3 py-2 text-left text-head";

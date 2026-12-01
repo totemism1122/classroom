@@ -10,7 +10,7 @@ import type { CourseView } from "@/modules/courses/courses";
 import type { SchoolYearView } from "@/modules/courses/school-years";
 import { ConfirmDialog } from "./confirm-dialog";
 import { PanelMessage, type PanelMessageValue } from "./panel-message";
-import { BTN, BTN_PRIMARY, CARD, INPUT, LABEL, TD, TH } from "./ui";
+import { BTN, BTN_PRIMARY, CARD, INPUT, SELECT, LABEL, TD, TH } from "./ui";
 
 // 강좌 목록(이슈 #9, ADR 0016): 내 강좌만 보인다(서버가 teacherId 조건으로 내려준다). 생성·수정은 기존 /api/admin/courses를 부른다.
 // 읽기 전용 학년도의 강좌는 생성·이름 변경을 막되, 접근을 끊는 "자동 로그인 끄기"는 허용한다(서버도 같다, ARCHITECTURE 4절). 학년도 생성·읽기 전용 전환은 owner에게만 보인다(서버도 owner 전용).
@@ -133,7 +133,7 @@ export function CoursesPanel({ initialCourses, initialYears, isOwner }: Props) {
             <fieldset disabled={!hydrated} className="contents">
               <label className="flex flex-col gap-1">
                 <span className={LABEL}>학년도</span>
-                <select value={createYearId} onChange={(e) => setCreate({ ...create, schoolYearId: e.target.value })} className={INPUT}>
+                <select value={createYearId} onChange={(e) => setCreate({ ...create, schoolYearId: e.target.value })} className={SELECT}>
                   {writableYears.map((y) => (
                     <option key={y.id} value={y.id}>
                       {y.year}학년도

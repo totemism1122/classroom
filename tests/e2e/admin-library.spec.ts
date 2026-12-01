@@ -61,6 +61,7 @@ test("교사 2가 교사 1의 소단원을 읽고 내 강좌로 복사해 비공
   const form = page.getByRole("form", { name: "소단원 복사" });
   const copy = form.getByRole("button", { name: "내 강좌로 복사" });
   await expect(copy).toBeDisabled();
+  await expectTouch(form.getByLabel("복사해 넣을 내 강좌"));
   await form.getByLabel("복사해 넣을 내 강좌").selectOption({ label: `${YEAR}학년도 ${course2.subject} 1학년 1반` });
   await expectTouch(copy);
   await copy.click();
