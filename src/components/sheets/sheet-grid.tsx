@@ -1,7 +1,7 @@
 "use client";
 
 import { flexRender, getCoreRowModel, useReactTable, type ColumnDef } from "@tanstack/react-table";
-import { Plus, Trash2 } from "lucide-react";
+import { MessageSquareText, Plus, Trash2 } from "lucide-react";
 import { memo, useMemo, type RefObject } from "react";
 import type { RowData } from "@/modules/sheets/client/changes";
 import type { SheetColumn, SheetMode } from "@/modules/sheets/types";
@@ -32,6 +32,9 @@ type Props = {
   onOpenLong: (rowId: string, key: string) => void;
   onOpenImage: (rowId: string, key: string) => void;
   onOpenProblem: (rowId: string, key: string, kind: "pick" | "view") => void;
+  /** 선생님 메모가 있는 칸(cellId → 메모 본문). 서버가 결정 D로 이미 거른 것이다 */
+  notes: ReadonlyMap<string, string>;
+  onOpenNote: (rowId: string, key: string) => void;
   onLeave: () => void;
   onAddRow: () => void;
   onRemoveRow: (rowId: string) => void;
@@ -58,7 +61,7 @@ const IndexCell = memo(function IndexCell({ rowId, number, growable, disabled, o
   );
 });
 
-export function SheetGrid({ scrollRef, mode, columns, rows, growable, atRowLimit, rowLimit, disabled, missing, onCellChange, onOpenLong, onOpenImage, onOpenProblem, onLeave, onAddRow, onRemoveRow }: Props) {
+export function SheetGrid({ scrollRef, mode, columns, rows, growable, atRowLimit, rowLimit, disabled, missing, notes, onCellChange, onOpenLong, onOpenImage, onOpenProblem, onOpenNote, onLeave, onAddRow, onRemoveRow }: Props) {
   const meta: Meta = { mode, disabled, missing, onCellChange, onOpenLong, onOpenImage, onOpenProblem, onLeave, growable, onRemoveRow };
 
   const defs = useMemo<ColumnDef<RowData>[]>(
@@ -139,13 +142,32 @@ export function SheetGrid({ scrollRef, mode, columns, rows, growable, atRowLimit
               <tr key={row.id} className="h-row">
                 {row.getVisibleCells().map((cell, i) => {
                   const bad = i > 0 && missing.has(cellId(row.id, cell.column.id));
+                  const hasNote = i > 0 && notes.has(cellId(row.id, cell.column.id));
+                  const rendered = flexRender(cell.column.columnDef.cell, cell.getContext());
                   return (
                     <td
                       key={cell.id}
                       data-missing={bad || undefined}
                       className={`h-row border-b border-r border-line p-0 align-top ${i === 0 ? "sticky left-0 z-10 bg-bg-subtle" : bad ? "bg-bg-subtle" : "bg-bg"}`}
                     >
-                      {flexRender(cell.column.columnDef.cell, cell.getContext())}
+                      {i === 0 ? (
+                        rendered
+                      ) : (
+                        <div className="flex">
+                          <div className="min-w-0 flex-1">{rendered}</div>
+                          {hasNote && (
+                            <button
+                              type="button"
+                              aria-label={`${row.index + 1}번째 행 ${columns.find((c) => c.key === cell.column.id)?.label ?? ""} 선생님 메모 읽기`}
+                              data-testid="note-marker"
+                              onClick={() => onOpenNote(row.id, cell.column.id)}
+                              className="inline-flex min-h-touch min-w-touch shrink-0 items-center justify-center text-accent hover:bg-accent-soft"
+                            >
+                              <MessageSquareText aria-hidden className="size-4" />
+                            </button>
+                          )}
+                        </div>
+                      )}
                     </td>
                   );
                 })}

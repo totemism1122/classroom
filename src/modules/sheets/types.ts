@@ -30,6 +30,10 @@ export const LIMITS = {
   /** hidden 열을 포함한 전체 열 수. */
   columns: 60,
   rowCount: 200,
+  /** 엔트리 총점(`sheet_entries.score`, numeric(7,2))의 상한. 소수 둘째 자리까지. */
+  scoreMax: 99999.99,
+  /** 셀 메모 본문 상한(DB CHECK `cell_notes_body_length`와 같다). */
+  noteLength: 2000,
   /** 가변 행 엔트리의 행 수 상한(사용자 결정 N). 고정 행은 rowCount 상한이 있다. */
   growableRows: 500,
   labelLength: 60,

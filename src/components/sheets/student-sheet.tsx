@@ -12,12 +12,13 @@ import { confirmedOf, createHttpTransport, fetchMyEntries, submitEntry } from "@
 import { browserPendingStore } from "@/modules/sheets/client/offline-store";
 import { getPendingSync } from "@/modules/sheets/client/sync-singleton";
 import { dropInvalidChanges } from "@/modules/sheets/client/validate";
-import type { EntryView } from "@/modules/sheets/entries";
+import type { EntryView, NoteView } from "@/modules/sheets/entries";
 import type { StudentTemplate } from "@/modules/sheets/templates";
 import { LIMITS } from "@/modules/sheets/types";
 import type { ProblemRefView } from "@/modules/sheets/problem-cells";
 import { ImageDialog } from "./image-dialog";
 import { LongTextDialog } from "./long-text-dialog";
+import { NoteDialog } from "./note-dialog";
 import { ProblemDialog } from "./problem-dialog";
 import { SaveStatus } from "./save-status";
 import { cellId, SheetGrid } from "./sheet-grid";
@@ -57,6 +58,8 @@ export function StudentSheet({ courseId, studentId, student, template: initialTe
   const [openLong, setOpenLong] = useState<{ rowId: string; key: string } | null>(null);
   const [openImage, setOpenImage] = useState<{ rowId: string; key: string } | null>(null);
   const [openProblem, setOpenProblem] = useState<{ rowId: string; key: string; kind: "pick" | "view" } | null>(null);
+  const [notes, setNotes] = useState<NoteView[]>(entry.notes);
+  const [openNote, setOpenNote] = useState<{ rowId: string; key: string } | null>(null);
   const [ready, setReady] = useState(false); // 마운트 때 서버의 최신 엔트리를 읽는 동안 입력을 막는다
   const scrollRef = useRef<HTMLDivElement>(null);
 
@@ -119,7 +122,10 @@ export function StudentSheet({ courseId, studentId, student, template: initialTe
         const found = fetched.entries.find((e) => e.template.id === templateId);
         const mine = current.getSnapshot().entry;
         if (found && (found.entry.version > mine.version || found.entry.status !== mine.status)) current.setConfirmed(confirmedOf(found.entry));
-        if (found) setTemplate(found.template);
+        if (found) {
+          setTemplate(found.template);
+          setNotes(found.entry.notes);
+        }
       }
       setReady(true);
       if (current.getSnapshot().unsaved) void current.flush();
@@ -177,6 +183,8 @@ export function StudentSheet({ courseId, studentId, student, template: initialTe
   const onLeave = useCallback(() => saver?.blur(), [saver]);
   const onOpenLong = useCallback((rowId: string, key: string) => setOpenLong({ rowId, key }), []);
   const onOpenImage = useCallback((rowId: string, key: string) => setOpenImage({ rowId, key }), []);
+  const onOpenNote = useCallback((rowId: string, key: string) => setOpenNote({ rowId, key }), []);
+  const noteMap = useMemo(() => new Map(notes.map((n) => [cellId(n.rowId, n.key), n.body])), [notes]);
   const onOpenProblem = useCallback((rowId: string, key: string, kind: "pick" | "view") => setOpenProblem({ rowId, key, kind }), []);
 
   // 사진: 올린 사진의 id를 image 셀 값(id 배열)에 더하고 빼는 일반 셀 변경이다(자동 저장·오프라인 보관·409 병합이 그대로 적용된다). 값은 저장기의 최신 화면 값에서 읽는다.
@@ -264,6 +272,9 @@ export function StudentSheet({ courseId, studentId, student, template: initialTe
   const problemLabel = problemRow && problemColumn ? `${rows.indexOf(problemRow) + 1}번째 행 ${problemColumn.label}` : "";
   // 펼쳐 볼 문항: 서버가 알려 준 현재 상태가 공개일 때만 위치(소단원·난이도)가 있다.
   const problemRef = openProblem && problemRow ? (problemRow.cells[openProblem.key] as Partial<ProblemRefView> | undefined) : undefined;
+  const noteRow = openNote ? rows.find((r) => r.id === openNote.rowId) : undefined;
+  const noteColumn = openNote ? template.columns.find((c) => c.key === openNote.key) : undefined;
+  const noteOf = openNote ? notes.find((n) => n.rowId === openNote.rowId && n.key === openNote.key) : undefined;
   const submittable = template.mode === "assessment";
   // 템플릿이 바뀌어 버린 값이 있던 칸도 잠깐 강조한다(남아 있는 칸만 보인다).
   const droppedPhotos = useMemo(() => snapshot.dropped.filter((d) => d.kind === "photo"), [snapshot.dropped]);
@@ -352,6 +363,8 @@ export function StudentSheet({ courseId, studentId, student, template: initialTe
         rowLimit={LIMITS.growableRows}
         disabled={disabled}
         missing={flagged}
+        notes={noteMap}
+        onOpenNote={onOpenNote}
         onCellChange={onCellChange}
         onOpenLong={onOpenLong}
         onOpenImage={onOpenImage}
@@ -402,6 +415,9 @@ export function StudentSheet({ courseId, studentId, student, template: initialTe
           }
           onClose={() => setOpenProblem(null)}
         />
+      )}
+      {openNote && noteRow && noteColumn && noteOf && (
+        <NoteDialog mode="view" title={`${rows.indexOf(noteRow) + 1}번째 행 ${noteColumn.label}: 선생님 메모`} body={noteOf.body} updatedAt={noteOf.updatedAt} onClose={() => setOpenNote(null)} />
       )}
       {openLong && dialogRow && (
         <LongTextDialog

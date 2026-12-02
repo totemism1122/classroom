@@ -37,7 +37,7 @@ type Props = {
 
 const BTN = "inline-flex min-h-touch items-center justify-center gap-2 rounded border border-line-strong bg-bg px-4 hover:bg-accent-soft disabled:cursor-not-allowed disabled:text-fg-muted";
 
-function Thumb({ src, label, onRemove, removable }: { src: string; label: string; onRemove: () => void; removable: boolean }) {
+export function Thumb({ src, label, onRemove, removable }: { src: string; label: string; onRemove: () => void; removable: boolean }) {
   const [failed, setFailed] = useState(false);
   return (
     <li data-testid="photo-item" className="flex w-28 flex-col gap-2">
