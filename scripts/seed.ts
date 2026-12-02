@@ -1,5 +1,6 @@
 // 개발용 가상 데이터 시드. 가상 학년도 2027의 데이터를 지우고 다시 만들므로 여러 번 실행해도 결과가 같다(중복이 쌓이지 않고, 코드는 매번 새로 발급된다).
-// 만드는 것: 교사 2명·강좌 4개·가상 학생(학생01…), 교사 1 강좌의 수업자료·소단원·문항, 교사 2 강좌의 라이브러리 복사 시연용 항목(scripts/seed-content.ts).
+// 만드는 것: 교사 2명·강좌 4개·가상 학생(학생01…), 교사 1 강좌의 수업자료·소단원·문항, 교사 2 강좌의 라이브러리 복사 시연용 항목(scripts/seed-content.ts),
+// 교사 1 1반의 시트 템플릿 4종과 상태가 섞인 가상 엔트리(scripts/seed-sheets.ts).
 // 샘플 파일은 scripts/fixtures/, 링크는 scripts/seed-links.ts(환경변수로 교체). 업로드 파일이 놓이는 FILES_DIR가 필요하다.
 // 실제 명단·코드 발급은 개학 후 운영 단계에서 한다. 학생 이름은 "학생01" 형식의 가상 이름만 쓴다.
 import { randomBytes } from "node:crypto";
@@ -14,6 +15,7 @@ import { releaseBlob, type ReleasedBlob } from "@/modules/files/refs";
 import { removeStored } from "@/modules/files/storage";
 import { seedContent } from "./seed-content";
 import { readSeedLinks } from "./seed-links";
+import { clearSheetSeed, seedSheets } from "./seed-sheets";
 
 const SEED_YEAR = 2027;
 // 교사 간 격리(ADR 0014)를 손으로 확인할 수 있게 교사를 둘 둔다. 시드 안전 검사는 이 목록으로 판정한다.
@@ -107,13 +109,15 @@ async function main() {
   const passwordHash = await hashPassword(teacherPassword);
   const issuedAt = new Date();
 
-  const { released, courseIds, teachers } = await db.$transaction(async (tx) => {
+  const { released, sheetKeys, courseIds, teachers } = await db.$transaction(async (tx) => {
     await assertOnlySeedTeachers(tx); // 트랜잭션 안에서 다시 확인한다
     const previous = await tx.course.findMany({
       where: { teacher: { email: { in: SEED_EMAILS } }, schoolYear: { year: SEED_YEAR } },
       select: { id: true },
     });
     const previousIds = previous.map((c) => c.id);
+    // 시트 데이터는 학생·강좌를 지우기 전에 먼저(외래 키 RESTRICT): 첨부 → 엔트리 → 템플릿. 첨부 파일은 커밋한 뒤에 지운다.
+    const sheetKeys = await clearSheetSeed(tx, previousIds, { year: SEED_YEAR, emails: SEED_EMAILS });
     // 이전 시드의 수업 내용을 자식부터 지운다(문항을 지우면 그림 참조·열람 기록이 따라 지워진다).
     // 지운 참조 행(첨부·문항 그림)이 가리키던 blob만 해제 절차(releaseBlob)로 지운다: 참조 행을 지운 같은 트랜잭션에서 하고, 저장 파일은 커밋한 뒤에 지운다.
     const attached = await tx.materialFile.findMany({ where: { material: { courseId: { in: previousIds } }, blobId: { not: null } }, select: { blobId: true } });
@@ -172,9 +176,9 @@ async function main() {
       });
       courseIds.push(course.id);
     }
-    return { released, courseIds, teachers };
+    return { released, sheetKeys, courseIds, teachers };
   });
-  await removeStored(released.flatMap((blob) => [blob.storageKey, blob.previewKey]));
+  await removeStored([...released.flatMap((blob) => [blob.storageKey, blob.previewKey]), ...sheetKeys]);
 
   const report = {
     year: SEED_YEAR,
@@ -198,10 +202,18 @@ async function main() {
     teacherId: teachers.get(teacher)!,
     courseId: courseIds[COURSES.findIndex((c) => c.teacher === teacher && c.classNo === classNo)],
   });
-  const content = await seedContent(courseOf(SEED_TEACHERS[0].email, 1), courseOf(SEED_TEACHERS[1].email, 1), links);
+  const ownerCourse = courseOf(SEED_TEACHERS[0].email, 1);
+  const content = await seedContent(ownerCourse, courseOf(SEED_TEACHERS[1].email, 1), links);
+  const sheets = await seedSheets(ownerCourse);
 
   console.log(`시드 완료: 학년도 ${SEED_YEAR}, 교사 ${SEED_TEACHERS.length}명, 강좌 ${COURSES.length}개, 학생 ${codes.length}명`);
   console.log(`수업 내용: 자료 ${content.materials}개(첨부 ${content.files}개), 소단원 ${content.units}개, 문항 ${content.problems}개`);
+  console.log(`시트: 템플릿 ${sheets.templates.length}개, 엔트리 ${sheets.entries}개, 사진 ${sheets.attachments}장 (교사 1의 1반)`);
+  // device-rig가 이 줄들을 읽어 접속 주소를 만든다(경로만 싣는다). 관찰기록 표는 학생에게 보이지 않아 학생 경로가 없다.
+  for (const t of sheets.templates) {
+    console.log(`[시트 경로] ${t.title} | 학생 ${t.studentVisible ? `/courses/${ownerCourse.courseId}/${t.mode}/${t.id}` : "-"} | 교사 /admin/courses/${ownerCourse.courseId}/templates/${t.id}/entries`);
+    console.log(`[시트 상태] ${t.title}: ${sheets.states[t.key].map((s) => `${String(s.number).padStart(2, "0")}번 ${s.label}`).join(" / ")}`);
+  }
   console.log(
     `교사 ${SEED_EMAILS.join(", ")} (같은 비밀번호)` +
       (generatedPassword ? ` 비밀번호(생성됨, 이번 한 번만 표시): ${generatedPassword}` : " 비밀번호: SEED_TEACHER_PASSWORD 값"),

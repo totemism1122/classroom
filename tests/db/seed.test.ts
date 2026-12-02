@@ -1,13 +1,19 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { PrismaClient } from "@/generated/prisma/client";
 import { hashCode, isWellFormedCode } from "@/modules/auth/code";
+import { limitKey } from "@/modules/auth/rate-limit";
+import { listMyEntries } from "@/modules/sheets/entries";
+import { parseTemplateSchema } from "@/modules/sheets/schema";
+import { listTemplateEntries } from "@/modules/sheets/teacher-entries";
 import { listPublishedMaterials } from "@/modules/materials/service";
 import { getStudentAnswer, listStudentProblems } from "@/modules/problems/problems";
 import { listStudentUnits } from "@/modules/problems/units";
+import { clearSheetSeed } from "../../scripts/seed-sheets";
 import { SEED_NODE_ARGS } from "../support/seed-command";
 import { TEST_SESSION_SECRET } from "../support/test-secrets";
 import { createTestDb } from "./helpers";
@@ -43,7 +49,7 @@ function runSeed(env: Record<string, string>, codesFile: string) {
 }
 
 async function counts() {
-  const [teachers, years, courses, students, materials, materialFiles, units, problems, blobs] = await Promise.all([
+  const [teachers, years, courses, students, materials, materialFiles, units, problems, blobs, sheetTemplates, sheetEntries, entryAttachments] = await Promise.all([
     db.teacher.count(),
     db.schoolYear.count(),
     db.course.count(),
@@ -53,8 +59,11 @@ async function counts() {
     db.unit.count(),
     db.problem.count(),
     db.fileBlob.count(),
+    db.sheetTemplate.count(),
+    db.sheetEntry.count(),
+    db.entryAttachment.count(),
   ]);
-  return { teachers, years, courses, students, materials, materialFiles, units, problems, blobs };
+  return { teachers, years, courses, students, materials, materialFiles, units, problems, blobs, sheetTemplates, sheetEntries, entryAttachments };
 }
 
 /** 저장 볼륨에 놓인 파일(.tmp 제외)의 상대 경로 */
@@ -251,7 +260,106 @@ describe("시드", () => {
     const blobs = await db.fileBlob.findMany();
     const keys = blobs.flatMap((b) => [b.storageKey, ...(b.previewKey ? [b.previewKey] : [])]);
     expect(keys.length).toBe(12); // 원본 10(교사 1: 8, 교사 2: 2) + 변환본 2
-    expect(storedFiles()).toEqual([...keys].sort());
+    const photos = (await db.entryAttachment.findMany({ select: { storageKey: true } })).map((a) => a.storageKey); // 학생 사진: entry/<ab>/<uuid>
+    expect(storedFiles()).toEqual([...keys, ...photos].sort()); // 첨부 행이 가리키지 않는 고아 파일이 없다
+  });
+
+  describe("시트 템플릿 3종과 가상 엔트리(관문 시나리오)", () => {
+    const templates = async () => {
+      const course = await courseOf("owner");
+      return { course, list: await db.sheetTemplate.findMany({ where: { courseId: course.id }, orderBy: { createdAt: "asc" } }) };
+    };
+
+    it("교사 1의 1반에 게시된 템플릿 4종(수행평가 고정행·포트폴리오 가변행·이미지 제출·관찰기록 표)이 있고 schema 검증을 통과한다", async () => {
+      const { list } = await templates();
+      expect(list.map((t) => [t.mode, t.published, t.archivedAt])).toEqual([
+        ["assessment", true, null],
+        ["portfolio", true, null],
+        ["assessment", true, null],
+        ["assessment", true, null],
+      ]);
+      const schemas = list.map((t) => {
+        const parsed = parseTemplateSchema(t.schemaJson);
+        if (!parsed.ok) throw new Error(JSON.stringify(parsed.issues));
+        return parsed.value;
+      });
+      expect(schemas.map((x) => [x.mode, x.rowMode, x.rowCount ?? null])).toEqual([["assessment", "fixed", 5], ["portfolio", "growable", null], ["assessment", "fixed", 2], ["assessment", "fixed", 1]]);
+      // 수행평가: 행마다 지정 문항(결정 T)이 이 강좌의 공개 문항이고, 풀이는 필수·점수와 의견은 교사 전용
+      const [assessment, portfolio, images, observation] = schemas;
+      const ref = assessment.columns.find((c) => c.type === "problem_ref");
+      const presets = ref?.type === "problem_ref" ? Object.values(ref.presets ?? {}) : [];
+      expect(presets).toHaveLength(5);
+      expect(await db.problem.count({ where: { id: { in: presets }, published: true, unit: { course: { teacher: { email: "teacher@example.test" } } } } })).toBe(5);
+      expect(assessment.columns.filter((c) => c.teacherOnly).map((c) => c.key)).toEqual(["score", "feedback"]);
+      expect(assessment.columns.find((c) => c.key === "solution")).toMatchObject({ type: "long_text", required: true });
+      expect(portfolio.columns.map((c) => c.type)).toEqual(["date", "text", "long_text", "image", "long_text"]);
+      expect(images.columns[0]).toMatchObject({ type: "image", required: true, maxCount: 3 });
+      expect(observation.columns.every((c) => c.teacherOnly)).toBe(true); // 학생 열이 없는 관찰기록 표
+    });
+
+    it("엔트리는 empty·draft·submitted·graded가 모두 있고, 가상 학생 이름은 '학생NN' 형식이다", async () => {
+      const course = await courseOf("owner");
+      const statuses = await db.sheetEntry.groupBy({ by: ["status"], where: { template: { courseId: course.id } }, _count: true });
+      expect(Object.fromEntries(statuses.map((g) => [g.status, g._count > 0]))).toEqual({ empty: true, draft: true, submitted: true, graded: true });
+      const owners = await db.student.findMany({ where: { sheetEntries: { some: {} } }, select: { name: true, courseId: true } });
+      expect(owners.length).toBeGreaterThan(0);
+      for (const student of owners) {
+        expect(student.courseId).toBe(course.id);
+        expect(student.name).toMatch(/^학생\d{2}$/);
+      }
+    });
+
+    it("상태와 이력이 서비스 규칙대로다: 제출·채점 스냅숏, 재작성 허용 이력, 학생 칸 없는 교사 전용 값·점수·셀 메모", async () => {
+      const course = await courseOf("owner");
+      const entries = await db.sheetEntry.findMany({ where: { template: { courseId: course.id } }, include: { versions: true, template: true } });
+      const reasonsOf = (status: string) => entries.filter((e) => e.status === status).flatMap((e) => e.versions.map((v) => v.reason));
+      expect(reasonsOf("graded")).toContain("grade");
+      expect(reasonsOf("submitted")).toContain("submit");
+      expect(entries.some((e) => e.status === "draft" && e.reopenedAt !== null && e.versions.some((v) => v.reason === "reopen"))).toBe(true);
+      expect(entries.some((e) => e.versions.some((v) => v.reason === "regrade"))).toBe(true); // 채점 뒤 의견 수정
+      expect(entries.some((e) => e.score !== null)).toBe(true);
+      expect(entries.some((e) => Object.keys((e.teacherJson as { cells?: object }).cells ?? {}).length > 0)).toBe(true);
+      expect(await db.cellNote.count({ where: { entry: { template: { courseId: course.id } } } })).toBeGreaterThanOrEqual(3);
+      for (const e of entries) {
+        if (e.status === "graded" || e.status === "submitted") expect(e.submittedAt).not.toBeNull();
+        if (e.status === "empty") expect(Object.keys(e.dataJson as object)).toEqual([]);
+      }
+      // 포트폴리오는 제출이 없어 empty·draft뿐이다
+      expect(new Set(entries.filter((e) => e.template.mode === "portfolio").map((e) => e.status))).toEqual(new Set(["draft", "empty"]));
+    });
+
+    it("학생·교사 화면의 서비스가 시나리오를 채워 준다(학생에게는 3종만, 지정 문항이 열려 있고, 교사 목록에 상태 분포가 보인다)", async () => {
+      const { course, list } = await templates();
+      const student = await db.student.findFirstOrThrow({ where: { courseId: course.id, number: 1 } });
+      const mine = await listMyEntries(student.id, course.id);
+      expect(mine.map((m) => [m.template.mode, m.entry.status])).toEqual([["assessment", "graded"], ["portfolio", "draft"], ["assessment", "graded"]]); // 관찰기록 표는 학생에게 없다
+      const refs = mine[0].entry.data.rows.map((r) => (r.cells.problem as { state: string } | undefined)?.state);
+      expect(refs).toEqual(["open", "open", "open", "open", "open"]); // 행별 지정 문항(결정 T)
+      for (const t of list) {
+        const { entries } = await listTemplateEntries(course.teacherId, course.id, t.id);
+        expect(entries.length).toBe(25);
+      }
+    });
+
+    it("사진은 실제 png이고 첨부 행·파일이 있으며, 이미지 셀이 첨부 id를 가리킨다. 제출본에만 남은 사진(결정 Q)도 있다", async () => {
+      const course = await courseOf("owner");
+      const attachments = await db.entryAttachment.findMany({ where: { entry: { template: { courseId: course.id } } }, include: { entry: true } });
+      expect(attachments.length).toBeGreaterThan(0);
+      for (const a of attachments) {
+        expect(a.mime).toBe("image/png");
+        expect(a.size).toBeLessThan(20 * 1024);
+        expect(a.storageKey).toMatch(/^entry\/[0-9a-f]{2}\/[0-9a-f-]{36}$/);
+        const bytes = readFileSync(join(filesDir, a.storageKey));
+        expect(bytes.length).toBe(a.size);
+        expect([...bytes.subarray(0, 8)]).toEqual([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+      }
+      const inCells = new Set(
+        attachments.flatMap((a) =>
+          ((a.entry.dataJson as { rows?: { cells: Record<string, unknown> }[] }).rows ?? []).flatMap((r) => Object.values(r.cells).flatMap((v) => (Array.isArray(v) ? (v as string[]) : []))),
+        ),
+      );
+      expect(attachments.filter((a) => !inCells.has(a.id))).toHaveLength(1); // 05번 학생이 지운 사진: 셀에는 없고 제출본이 가리킨다
+    });
   });
 
   it("학생 화면의 서비스가 시드 내용을 채워 준다(공개 자료 6개, 소단원 3개, 공개 문항, 해설 공개 설정별 응답)", async () => {
@@ -272,7 +380,7 @@ describe("시드", () => {
 
   it("다시 실행하면 중복 없이 같은 행 수로 다시 만들어지고, 이전 파일은 지워지며 코드는 새로 발급된다", async () => {
     const before = await counts();
-    expect(before).toEqual({ teachers: 2, years: 1, courses: 4, students: 100, materials: 8, materialFiles: 13, units: 4, problems: 18, blobs: 10 });
+    expect(before).toEqual({ teachers: 2, years: 1, courses: 4, students: 100, materials: 8, materialFiles: 13, units: 4, problems: 18, blobs: 10, sheetTemplates: 4, sheetEntries: 35, entryAttachments: 31 });
     const filesBefore = storedFiles();
     const secondFile = join(workDir, "second.json");
     const result = runSeed({ NODE_ENV: "development" }, secondFile);
@@ -287,6 +395,94 @@ describe("시드", () => {
     expect(b.courses.flatMap((c) => c.students.map((s) => s.code))).not.toEqual(
       a.courses.flatMap((c) => c.students.map((s) => s.code)),
     );
+  });
+
+  /** 시드 학년도(2027) 밖에 시드 교사가 직접 만든 시트 데이터(엔트리 1·첨부 행 1·파일 1). studentOf를 주면 그 시드 학생의 엔트리로 만든다. */
+  async function makeOutsideSheet(studentOf?: string) {
+    const teacher = await db.teacher.findUniqueOrThrow({ where: { email: "teacher@example.test" } });
+    const year = await db.schoolYear.create({ data: { year: 2028, startsOn: new Date("2028-03-02"), endsOn: new Date("2029-02-28") } });
+    const course = await db.course.create({ data: { schoolYearId: year.id, teacherId: teacher.id, subject: "수학", grade: 2, classNo: 1 } });
+    const student = studentOf
+      ? { id: studentOf }
+      : await db.student.create({ data: { courseId: course.id, number: 1, name: "학생01", codeHash: `keep-${randomUUID()}`, codeIssuedAt: new Date() } });
+    const schema = { version: 1, mode: "portfolio", layout: "rows", rowMode: "growable", columns: [{ key: "memo", label: "메모", type: "text" }] };
+    const template = await db.sheetTemplate.create({ data: { courseId: course.id, title: "직접 만든 표", mode: "portfolio", schemaJson: schema, version: 1 } });
+    const entry = await db.sheetEntry.create({
+      data: { templateId: template.id, studentId: student.id, status: "draft", version: 1, lastSavedAt: new Date(), dataJson: { rows: [{ id: "a", cells: { memo: "남아야 함" } }] } },
+    });
+    const key = `entry/ab/${randomUUID()}`;
+    mkdirSync(join(filesDir, "entry", "ab"), { recursive: true });
+    writeFileSync(join(filesDir, key), "keep");
+    await db.entryAttachment.create({
+      data: { entryId: entry.id, studentId: student.id, columnKey: "memo", rowId: "a", storageKey: key, originalName: "keep.png", mime: "image/png", size: 4, sha256: "0".repeat(64) },
+    });
+    return {
+      course, entry, key,
+      cleanup: async () => {
+        await db.entryAttachment.deleteMany({ where: { entryId: entry.id } });
+        await db.sheetEntry.delete({ where: { id: entry.id } });
+        await db.sheetTemplate.delete({ where: { id: template.id } });
+        if (!studentOf) await db.student.delete({ where: { id: student.id } });
+        await db.course.delete({ where: { id: course.id } });
+        await db.schoolYear.delete({ where: { id: year.id } });
+        rmSync(join(filesDir, key), { force: true });
+      },
+    };
+  }
+
+  it("다시 실행해도 시드 학년도 밖의 시트 데이터(시드 교사가 직접 만든 것)는 엔트리·첨부 행·파일까지 그대로 남는다", async () => {
+    const outside = await makeOutsideSheet();
+    try {
+      const before = await counts();
+      const result = runSeed({ NODE_ENV: "development" }, join(workDir, "keep.json"));
+      expect(result.status).toBe(0);
+      expect(await counts()).toEqual(before); // 시드 쪽 행 수는 같고 직접 만든 것은 그대로
+      expect(await db.sheetEntry.findUnique({ where: { id: outside.entry.id } })).not.toBeNull();
+      expect(await db.entryAttachment.count({ where: { entryId: outside.entry.id } })).toBe(1);
+      expect(readFileSync(join(filesDir, outside.key), "utf8")).toBe("keep");
+    } finally {
+      await outside.cleanup();
+    }
+  });
+
+  it("clearSheetSeed는 시드 범위 밖 강좌 id를 받아도 지우지 않는다", async () => {
+    const outside = await makeOutsideSheet();
+    try {
+      const keys = await db.$transaction((tx) => clearSheetSeed(tx as never, [outside.course.id], { year: 2027, emails: ["teacher@example.test", "teacher2@example.test"] }));
+      expect(keys).toEqual([]);
+      expect(await db.sheetEntry.count({ where: { id: outside.entry.id } })).toBe(1);
+      expect(await db.entryAttachment.count({ where: { entryId: outside.entry.id } })).toBe(1);
+      expect(await db.sheetTemplate.count({ where: { courseId: outside.course.id } })).toBe(1);
+    } finally {
+      await outside.cleanup();
+    }
+  });
+
+  it("지우는 도중 실패하면(시드 학생을 가리키는 시드 밖 엔트리가 RESTRICT) 종료 코드가 0이 아니고 시드 사진 행·파일은 그대로다", async () => {
+    const seedStudent = await db.student.findFirstOrThrow({ where: { course: { schoolYear: { year: 2027 }, teacher: { email: "teacher@example.test" }, classNo: 1 }, number: 20 } });
+    const outside = await makeOutsideSheet(seedStudent.id);
+    try {
+      const before = await counts();
+      const filesBefore = storedFiles();
+      const photoIds = (await db.entryAttachment.findMany({ select: { id: true }, orderBy: { id: "asc" } })).map((a) => a.id);
+      const result = runSeed({ NODE_ENV: "development" }, join(workDir, "fail.json"));
+      expect(result.status).not.toBe(0);
+      expect(await counts()).toEqual(before);
+      expect(storedFiles()).toEqual(filesBefore); // 롤백된 행이 가리키는 파일은 지워지지 않는다
+      expect((await db.entryAttachment.findMany({ select: { id: true }, orderBy: { id: "asc" } })).map((a) => a.id)).toEqual(photoIds);
+    } finally {
+      await outside.cleanup();
+    }
+  });
+
+  it("사진 올리기 한도 기록(login_attempts)은 학생과 함께 지워져 다시 실행해도 쌓이지 않는다", async () => {
+    vi.stubEnv("SESSION_SECRET", TEST_SESSION_SECRET); // 한도 키는 이 비밀로 만든다(시드 프로세스와 같은 값)
+    const uploadKeys = async () => db.loginAttempt.count({ where: { key: { in: (await db.student.findMany({ select: { id: true } })).map((st) => limitKey("student:attachment-upload", st.id)) } } });
+    expect(await uploadKeys()).toBeGreaterThan(0); // 시드가 사진을 올리며 남긴 기록
+    const total = await db.loginAttempt.count();
+    expect(runSeed({ NODE_ENV: "development" }, join(workDir, "limits.json")).status).toBe(0);
+    expect(await db.loginAttempt.count()).toBe(total); // 이전 학생의 기록이 지워지고 새 학생의 기록이 같은 수만큼 생긴다
+    vi.unstubAllEnvs();
   });
 
   it("SEED_TEACHER_PASSWORD가 없으면 비밀번호를 생성해 stdout에 한 번 출력한다", () => {
