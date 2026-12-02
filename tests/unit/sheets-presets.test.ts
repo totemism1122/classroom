@@ -4,6 +4,7 @@ import { dropInvalidChanges } from "@/modules/sheets/client/validate";
 import { emptyChanges, setCell } from "@/modules/sheets/client/changes";
 import { checkEntryChanges, type EntryChanges } from "@/modules/sheets/entry-changes";
 import { applyPresets, problemRefIds } from "@/modules/sheets/problem-cells";
+import { checkEditorState, groupIssues, toEditorState } from "@/modules/sheets/draft";
 import { mergeTemplateSchema, parseTemplateSchema } from "@/modules/sheets/schema";
 import { toStudentTemplate } from "@/modules/sheets/templates";
 import type { SheetColumn, TemplateSchema } from "@/modules/sheets/types";
@@ -145,5 +146,33 @@ describe("지정 칸 쓰기·필수·덧씌움", () => {
     expect(r.changes.cells).toEqual({ r2: { problem: { id: B } }, r1: { attempt: "풀이" } });
     expect(r.dropped).toHaveLength(1);
     expect(r.dropped[0]).toMatchObject({ rowId: "r1", key: "problem", reason: expect.stringContaining("선생님이 정한 문항") });
+  });
+});
+
+describe("고정 → 가변 전환과 숨긴 열의 지정(재현)", () => {
+  const hiddenPreset = parsed(doc(undefined, { columns: [{ key: "memo", label: "메모", type: "text" }, { key: "ref", label: "문항", type: "problem_ref", hidden: true, presets: { r1: A } }] }));
+
+  it("엔트리가 있으면 row_mode_change(rowMode path)이고 편집기에서는 표 전체 오류로 보인다", () => {
+    const state = { ...toEditorState("표", hiddenPreset), rowMode: "growable" as const, rowCount: "" };
+    const issues = checkEditorState(state, hiddenPreset, true);
+    expect(issues).toHaveLength(1);
+    expect(issues[0]).toMatchObject({ path: "rowMode", code: "row_mode_change" });
+    expect(issues[0].message).toContain("지정 문항이 있는 표는 가변 행으로 바꿀 수 없습니다");
+    expect(groupIssues(issues, state.columns.length).general).toEqual([issues[0].message]);
+  });
+  it("보이지 않는 열 인덱스의 오류는 표 전체 오류로 떨어진다", () => {
+    const issue = { path: "columns[3].presets", code: "x", message: "숨긴 열 오류" };
+    expect(groupIssues([issue], 1)).toEqual({ byColumn: new Map(), general: ["숨긴 열 오류"] });
+    expect(groupIssues([issue], 4).byColumn.get(3)).toEqual(["숨긴 열 오류"]);
+  });
+  it("보이는 지정 열도 같은 오류로 거부하고 엔트리가 없으면 허용한다", () => {
+    const visible = parsed(doc({ r1: A }));
+    const next = parsed({ ...doc(undefined), rowMode: "growable", rowCount: undefined });
+    const r = mergeTemplateSchema(visible, next, { hasEntries: true });
+    expect(!r.ok && r.issues.map((i) => i.code)).toEqual(["row_mode_change"]);
+    expect(mergeTemplateSchema(visible, next, { hasEntries: false }).ok).toBe(true);
+  });
+  it("행 수가 틀리면 지정 행 범위는 따로 검사하지 않는다", () => {
+    expect(issuesOf(doc({ r9: A }, { rowCount: "x" })).map((i) => i.code)).toEqual(["invalid_row_count"]);
   });
 });

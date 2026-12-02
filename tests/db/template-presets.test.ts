@@ -134,6 +134,19 @@ describe("템플릿 저장: 지정 문항 검증", () => {
     expect(ok.status).toBe(200);
   });
 
+  it("엔트리가 있고 숨긴 열에 지정이 있어도 고정 → 가변 전환은 rowMode 오류로 거부되고 숨긴 열의 지정은 남는다", async () => {
+    const hiddenRef = { key: "old", label: "옛 문항", type: "problem_ref", hidden: true, presets: { r1: openId } };
+    const t = await seedTemplate({ ...schemaWith(undefined), columns: [{ key: "attempt", label: "풀이", type: "text" }, hiddenRef as never] });
+    await db.sheetEntry.create({ data: { templateId: t.id, studentId: world.studentA1.id, status: "draft", dataJson: { rows: [{ id: "r1", cells: { attempt: "풀이" } }] }, lastSavedAt: new Date() } });
+    const grow = { ...schemaWith(undefined, { rowMode: "growable", rowCount: undefined }), columns: [{ key: "attempt", label: "풀이", type: "text" }] };
+    const res = await patchTemplate(t.id, grow as TemplateSchema);
+    expect(res.status).toBe(400);
+    expect((await issuesOf(res))[0]).toMatchObject({ path: "rowMode", code: "row_mode_change" });
+    const kept = (await db.sheetTemplate.findUniqueOrThrow({ where: { id: t.id } })).schemaJson as unknown as TemplateSchema;
+    expect(kept.rowMode).toBe("fixed");
+    expect(kept.columns.find((c) => c.key === "old")).toMatchObject({ presets: { r1: openId } });
+  });
+
   it("엔트리가 없으면 지정을 바꾸고 지울 수 있다. 지정했던 문항이 지워져도 다른 수정은 막히지 않는다", async () => {
     const t = await seedTemplate(schemaWith({ r1: openId }));
     expect((await patchTemplate(t.id, schemaWith({ r1: hiddenId }))).status).toBe(200);

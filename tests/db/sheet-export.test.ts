@@ -520,3 +520,29 @@ describe("사진 없음 문구", () => {
     expect((await zip(sA, t.id, "?check=1&hidden=1")).status).toBe(200);
   });
 });
+
+describe("xlsx: 교사가 지정한 문항(이슈 113, 결정 T)", () => {
+  it("엔트리에 값이 없어도 지정 문항이 요약으로 나가고, 비공개 문항은 '[비공개 문항]' 표시(요약 포함, 교사용)다", async () => {
+    await db.problem.deleteMany();
+    await db.unit.deleteMany();
+    const unit = await db.unit.create({ data: { courseId: cid(), chapter: "1. 수와 식", section: "1-1", title: "다항식", sort: 1 } });
+    const open = await db.problem.create({ data: { unitId: unit.id, difficulty: "low", bodyMd: "공개 지정 문항", sort: 1, published: true } });
+    const hidden = await db.problem.create({ data: { unitId: unit.id, difficulty: "mid", bodyMd: "비공개 지정 문항", sort: 1, published: false } });
+    const schema: TemplateSchema = {
+      version: 1,
+      mode: "assessment",
+      layout: "rows",
+      rowMode: "fixed",
+      rowCount: 2,
+      columns: [{ key: "ref", label: "지정문항", type: "problem_ref", presets: { r1: open.id, r2: hidden.id } }, { key: "memo", label: "소견", type: "long_text" }],
+    };
+    const t = await seedTemplate(cid(), schema, "지정 표");
+    await seedEntry(t.id, world.studentA1.id, { status: "submitted" });
+    const sheet = (await workbookOf(await xlsx(sA, t.id))).worksheets[0];
+    const col = (header(sheet) as string[]).indexOf("지정문항") + 1;
+    const cells: unknown[] = [];
+    sheet.eachRow((r, i) => i > 1 && cells.push(r.getCell(col).value));
+    expect(cells[0]).toBe("1-1 다항식 · 하 · 공개 지정 문항");
+    expect(cells[1]).toBe("1-1 다항식 · 중 · 비공개 지정 문항 [비공개 문항]");
+  });
+});

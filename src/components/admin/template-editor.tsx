@@ -8,7 +8,7 @@ import { deleteRequest, patchJson, postEmpty } from "@/lib/api-client";
 import { courseLabel, formatSeoulDateTime } from "@/lib/format";
 import { useHydrated } from "@/lib/use-hydrated";
 import { useLeaveGuard } from "@/lib/use-leave-guard";
-import { checkEditorState, groupIssues, isDirty, newColumnDraft, presetRowCount, presetsAllowed, schemaKeys, toEditorState, buildSchema, type ColumnDraft, type EditorState } from "@/modules/sheets/draft";
+import { checkEditorState, groupIssues, isDirty, newColumnDraft, presetRowCount, presetsAllowed, presetsLoss, schemaKeys, toEditorState, buildSchema, type ColumnDraft, type EditorState } from "@/modules/sheets/draft";
 import { LIMITS, type RowMode, type SheetMode } from "@/modules/sheets/types";
 import type { TemplateDetail } from "@/modules/sheets/templates";
 import { ConfirmDialog } from "./confirm-dialog";
@@ -47,10 +47,11 @@ export function TemplateEditor({ course, initial, presetSummaries }: Props) {
   useLeaveGuard(dirty ? LEAVE_MESSAGE : null);
 
   const issues = useMemo(() => checkEditorState(state, saved.schema, hasEntries), [state, saved.schema, hasEntries]);
-  const { byColumn, general } = useMemo(() => groupIssues(issues), [issues]);
+  const { byColumn, general } = useMemo(() => groupIssues(issues, state.columns.length), [issues, state.columns.length]);
   const titleOk = state.title.trim() !== "";
   // 학생 열이 하나도 없는 표(관찰기록 표, 결정 H). 판정은 isObservationSheet와 같다(숨긴 열은 편집 상태에 없다).
   // 행별 문항 지정은 행 수가 정해진 수행평가에서만 쓴다(사용자 결정 T).
+  const presetLoss = hasEntries ? null : presetsLoss(state);
   const presetRows = presetsAllowed(state) ? presetRowCount(state.rowCount) : null;
   const observation = state.columns.length > 0 && state.columns.every((c) => c.teacherOnly);
 
@@ -180,6 +181,11 @@ export function TemplateEditor({ course, initial, presetSummaries }: Props) {
         <p className="mt-2 text-head font-normal text-fg-muted">
           고정 행은 1~{LIMITS.rowCount}행을 미리 정하고, 가변 행은 학생이 행을 추가합니다. 포트폴리오는 가변 행만 쓸 수 있습니다.
         </p>
+        {presetLoss && (
+          <p role="status" data-testid="preset-loss" className="mt-2 rounded border border-warning bg-bg-subtle p-3">
+            {presetLoss.message}
+          </p>
+        )}
         {general.length > 0 && (
           <ul role="alert" data-testid="general-errors" className="mt-2 list-disc pl-5 text-danger">
             {general.map((text) => (

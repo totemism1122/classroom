@@ -5,7 +5,7 @@ import { HttpError } from "@/lib/errors";
 import { excerptOf } from "@/modules/problems/excerpt";
 import type { CellChange } from "./entry-changes";
 import { studentColumns } from "./cells";
-import type { EntryData, ProblemRefValue, TemplateSchema } from "./types";
+import { presetEntries, type EntryData, type ProblemRefValue, type TemplateSchema } from "./types";
 
 // problem_ref 셀(이슈 110, ADR 0022 2절 "problem_ref 셀"). entries.ts의 쓰기·읽기 함수가 부른다.
 //  - 쓰기: 셀 값 `{id}`는 이 강좌의 공개 문항이어야 하고(아니면 400 invalid_problem_ref, 본문의 invalid에 문제 문항 id 목록), 저장하는 값의 summary는 서버가 문항에서 채운다.
@@ -78,7 +78,7 @@ export type PresetRef = { /** schema.columns 안의 위치 */ index: number; key
 export function presetRefs(schema: TemplateSchema): PresetRef[] {
   return schema.columns.flatMap((c, index) =>
     c.type === "problem_ref" && c.presets
-      ? Object.entries(c.presets).sort(([a], [b]) => Number(a.slice(1)) - Number(b.slice(1))).map(([rowId, problemId]) => ({ index, key: c.key, label: c.label, rowId, problemId }))
+      ? presetEntries(c.presets).map(([rowId, problemId]) => ({ index, key: c.key, label: c.label, rowId, problemId }))
       : [],
   );
 }

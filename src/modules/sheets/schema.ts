@@ -11,6 +11,7 @@ import {
   LIMITS,
   PROBLEM_ID_PATTERN,
   ROW_MODES,
+  presetEntries,
   SHEET_MODES,
   type ColumnType,
   type Result,
@@ -314,7 +315,7 @@ function parsePresets(
     bad("presets", "presets_not_allowed", "문항을 미리 지정하는 것은 행 수가 정해진 수행평가에서만 쓸 수 있습니다(가변 행·포트폴리오는 불가).");
     return undefined;
   }
-  const limit = isInt(rowCount) ? rowCount : 0;
+  const limit = isInt(rowCount) ? rowCount : Infinity; // 행 수가 틀렸으면 그 오류가 따로 나오므로 행 범위는 보지 않는다
   const out: Record<string, string> = {};
   let ok = true;
   for (const [rowId, value] of Object.entries(raw)) {
@@ -370,7 +371,7 @@ function parseExport(
 /** 열의 지정 문항을 비교용 글자로(행 번호 순). problem_ref가 아니거나 없으면 빈 문자열. */
 function presetText(column: SheetColumn | undefined): string {
   if (column?.type !== "problem_ref" || !column.presets) return "";
-  return Object.entries(column.presets).sort(([a], [b]) => Number(a.slice(1)) - Number(b.slice(1))).map(([row, id]) => `${row}=${id}`).join(",");
+  return presetEntries(column.presets).map(([row, id]) => `${row}=${id}`).join(",");
 }
 
 export interface MergeOptions {
@@ -420,6 +421,9 @@ export function mergeTemplateSchema(
     }
     if (previous.rowMode === "growable" && next.rowMode === "fixed") {
       issues.push({ path: "rowMode", code: "row_mode_change", message: `학생 기록이 있는 템플릿은 가변 행에서 고정 행으로 바꿀 수 없습니다(학생이 만든 행이 사라집니다). ${clone}` });
+    } else if (previous.rowMode === "fixed" && next.rowMode === "growable" && previous.columns.some((c) => presetText(c) !== "")) {
+      // 지정 문항(숨긴 열의 것 포함)은 고정 행에서만 있을 수 있어 전환하면 지정이 사라지거나 문서가 틀어진다(사용자 결정 T).
+      issues.push({ path: "rowMode", code: "row_mode_change", message: `지정 문항이 있는 표는 가변 행으로 바꿀 수 없습니다. ${clone}` });
     } else if (previous.rowMode === "fixed" && next.rowMode === "fixed" && (next.rowCount ?? 0) < (previous.rowCount ?? 0)) {
       issues.push({ path: "rowCount", code: "row_count_decrease", message: `학생 기록이 있는 템플릿은 행 수를 ${previous.rowCount}행보다 줄일 수 없습니다. ${clone}` });
     }
@@ -447,7 +451,7 @@ export function mergeTemplateSchema(
       restored.push(c.key);
     }
   });
-  if (hasEntries) {
+  if (hasEntries && !issues.some((i) => i.code === "row_mode_change")) {
     // 학생의 풀이가 다른 문항에 붙지 않도록 지정 문항은 바꿀 수 없다(사용자 결정 T). 새 열의 지정도 마찬가지다.
     next.columns.forEach((c, i) => {
       if (presetText(c) !== presetText(prevByKey.get(c.key))) {

@@ -215,7 +215,7 @@ export function LibraryTemplateView({ template, courses }: { template: LibraryTe
         {template.presets.length === 0 && <p className="mt-2 text-fg-muted">행마다 미리 지정한 문항이 없습니다(학생이 문항을 고릅니다).</p>}
         <ol className="mt-2 flex flex-col gap-2" aria-label="지정 문항 목록">
           {template.presets.map((preset) => (
-            <li key={`${preset.row}-${preset.column}`} data-testid="library-preset" className="rounded border border-line bg-bg p-3">
+            <li key={`${preset.key}-${preset.row}`} data-testid="library-preset" className="rounded border border-line bg-bg p-3">
               <span className="text-fg-muted">
                 {preset.row}번째 행 · {preset.column}
               </span>

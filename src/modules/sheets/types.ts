@@ -156,3 +156,7 @@ export interface EntryData {
 export interface TeacherData {
   cells?: Record<string, Record<string, unknown>>;
 }
+
+/** 지정 문항을 행 번호 순의 [행 id, 문항 id] 목록으로(비교·복사·화면이 같은 순서를 쓴다). */
+export const presetEntries = (presets: Record<string, string>): [string, string][] =>
+  Object.entries(presets).sort(([a], [b]) => Number(a.slice(1)) - Number(b.slice(1)));

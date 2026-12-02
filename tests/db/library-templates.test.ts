@@ -136,6 +136,10 @@ describe("목록·미리보기", () => {
     await db.sheetTemplate.create({ data: { courseId: courseA, title: "보관한 표", mode: "assessment", schemaJson: { ...(await schemaOf(template.id)), version: 1 } as never, version: 1, archivedAt: new Date() } });
     const { items } = await body(await list(sB));
     expect(items).toHaveLength(1);
+    // 보관한 템플릿은 미리보기·복사도 목록과 같게 404다
+    const archived = await db.sheetTemplate.findFirstOrThrow({ where: { title: "보관한 표" } });
+    expect((await detail(sB, archived.id)).status).toBe(404);
+    expect((await copy(sB, courseB, { kind: "template", id: archived.id })).status).toBe(404);
     expect(Object.keys(items[0]).sort()).toEqual(["courseLabel", "id", "kind", "ownerEmail", "title", "updatedAt"]);
     expect(items[0]).toMatchObject({ id: template.id, kind: "template", title: "A의 수행평가", ownerEmail: world.teacherA.email });
     expect(JSON.stringify(items)).not.toMatch(/학생|entry|score/);
@@ -148,7 +152,7 @@ describe("목록·미리보기", () => {
     const { template: view } = await body(res);
     expect(view).toMatchObject({ id: template.id, mode: "assessment", rowMode: "fixed", rowCount: 4, kind: "template" });
     expect(view.columns.map((c: Json) => c.key)).toEqual(["ref", "attempt", "score"]); // 숨긴 열 제외
-    expect(view.presets.map((p: Json) => [p.row, p.column])).toEqual([[1, "문항"], [2, "문항"], [3, "문항"], [4, "문항"]]);
+    expect(view.presets.map((p: Json) => [p.row, p.key, p.column])).toEqual([[1, "ref", "문항"], [2, "ref", "문항"], [3, "ref", "문항"], [4, "ref", "문항"]]);
     expect(view.presets[0].summary).toContain("첫째 문항 본문");
     expect(view.presets[2].summary).toContain("둘째 문항(비공개)");
     expect(JSON.stringify(view)).not.toMatch(/학생 풀이 비밀|"score":7/);

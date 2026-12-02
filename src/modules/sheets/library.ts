@@ -17,7 +17,7 @@ import type { ColumnType, RowMode, SheetColumn, SheetMode, TemplateSchema } from
 const notFound = () => new HttpError(404, "템플릿을 찾을 수 없습니다.");
 const schemaOf = (row: { schemaJson: unknown }) => row.schemaJson as unknown as TemplateSchema;
 
-/** 모든 교사의 보관하지 않은 템플릿(보관은 교사가 정리해 둔 것이다). 게시 여부와 상관없이 모두 보인다. */
+/** 모든 교사의 보관하지 않은 템플릿(보관은 교사가 정리해 둔 것이라 미리보기·복사도 404다). 게시 여부와 상관없이 모두 보인다. */
 export async function listLibraryTemplates(): Promise<LibraryItem[]> {
   const rows = await db.sheetTemplate.findMany({
     where: { archivedAt: null },
@@ -29,7 +29,7 @@ export async function listLibraryTemplates(): Promise<LibraryItem[]> {
 
 export type LibraryTemplateColumn = { key: string; label: string; type: ColumnType; required: boolean; teacherOnly: boolean };
 /** 지정된 한 칸: `row`번째 행의 `column` 열에 지정한 문항의 요약(문항이 지워졌으면 null). */
-export type LibraryTemplatePreset = { row: number; column: string; summary: string | null };
+export type LibraryTemplatePreset = { row: number; key: string; column: string; summary: string | null };
 export type LibraryTemplateDetail = LibraryItem & {
   mode: SheetMode;
   rowMode: RowMode;
@@ -40,8 +40,8 @@ export type LibraryTemplateDetail = LibraryItem & {
 
 /** 미리보기: 숨기지 않은 열의 정의와 지정 문항의 요약. 학생 기록은 싣지 않는다. */
 export async function getLibraryTemplate(templateId: string): Promise<LibraryTemplateDetail> {
-  const row = await db.sheetTemplate.findUnique({
-    where: { id: templateId },
+  const row = await db.sheetTemplate.findFirst({
+    where: { id: templateId, archivedAt: null }, // 보관한 템플릿은 목록과 같이 없는 것으로 본다
     select: { id: true, courseId: true, title: true, updatedAt: true, schemaJson: true, course: { select: LIBRARY_COURSE_SELECT } },
   });
   if (!row) throw notFound();
@@ -55,7 +55,7 @@ export async function getLibraryTemplate(templateId: string): Promise<LibraryTem
     rowMode: schema.rowMode,
     rowCount: schema.rowCount ?? null,
     columns: visible.map((c) => ({ key: c.key, label: c.label, type: c.type, required: c.required === true, teacherOnly: c.teacherOnly === true })),
-    presets: refs.map((r) => ({ row: Number(r.rowId.slice(1)), column: r.label, summary: states.get(r.problemId)?.summary ?? null })),
+    presets: refs.map((r) => ({ row: Number(r.rowId.slice(1)), key: r.key, column: r.label, summary: states.get(r.problemId)?.summary ?? null })),
   };
 }
 
@@ -69,7 +69,7 @@ export async function copyTemplate(teacherId: string, courseId: string, sourceId
   return guardConflict(() =>
     db.$transaction(async (tx) => {
       await lockCourse(tx, courseId); // 같은 강좌의 소단원 추가와 줄을 선다(잠금 순서 강좌 → 템플릿 → 문항)
-      const locked = await tx.$queryRaw<{ id: string }[]>`SELECT id FROM sheet_templates WHERE id = ${sourceId}::uuid FOR KEY SHARE`; // 읽는 사이 지워지지 않게
+      const locked = await tx.$queryRaw<{ id: string }[]>`SELECT id FROM sheet_templates WHERE id = ${sourceId}::uuid AND archived_at IS NULL FOR KEY SHARE`; // 읽는 사이 지워지지 않게
       if (locked.length !== 1) throw notFound();
       const source = await tx.sheetTemplate.findUniqueOrThrow({ where: { id: sourceId }, select: { courseId: true, title: true, schemaJson: true } });
       const schema = schemaOf(source);

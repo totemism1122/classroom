@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildSchema, checkEditorState, groupIssues, isDirty, newColumnDraft, schemaKeys, toEditorState } from "@/modules/sheets/draft";
+import { buildSchema, checkEditorState, groupIssues, isDirty, newColumnDraft, presetsLoss, schemaKeys, toEditorState } from "@/modules/sheets/draft";
 import type { TemplateSchema } from "@/modules/sheets/types";
 
 const SAVED: TemplateSchema = {
@@ -134,5 +134,17 @@ describe("행별 지정 문항(사용자 결정 T)", () => {
     state.columns[0].presets = { r1: B, r3: B };
     expect(checkEditorState(state, WITH, true)[0]).toMatchObject({ path: "columns[0].presets", code: "presets_change" });
     expect(checkEditorState(state, WITH, false)).toEqual([]);
+  });
+});
+
+describe("저장하면 사라질 지정 문항 안내", () => {
+  const A = "11111111-1111-4111-8111-111111111111";
+  const WITH: TemplateSchema = { ...SAVED, rowCount: 4, columns: [{ key: "ref", label: "문항", type: "problem_ref", presets: { r1: A, r3: A, r4: A } }, { key: "memo", label: "메모", type: "text" }] };
+  it("행 수를 줄이면 이후 행의 지정 수를, 행 방식을 바꾸면 전체를 알린다. 영향이 없으면 null", () => {
+    const state = toEditorState("표", WITH);
+    expect(presetsLoss(state)).toBeNull();
+    expect(presetsLoss({ ...state, rowCount: "2" })).toMatchObject({ count: 2, message: "2행 이후의 지정 문항 2개는 저장하면 사라집니다." });
+    expect(presetsLoss({ ...state, rowMode: "growable", rowCount: "" })?.count).toBe(3);
+    expect(presetsLoss(toEditorState("표", SAVED))).toBeNull();
   });
 });
