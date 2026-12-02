@@ -112,6 +112,14 @@ export const htmlColumns = (htmls: Htmls) => ({ ...htmls, renderVersion: RENDER_
 export function ensureProblemRendered(row: RenderableRow): Promise<Htmls> {
   if (row.renderVersion === RENDER_VERSION) return Promise.resolve({ bodyHtml: row.bodyHtml, answerHtml: row.answerHtml, solutionHtml: row.solutionHtml });
   return once(`problem:${row.id}`, async () => {
+    // 합치기는 진행 중인 채움에만 걸린다. 채움이 끝난 직후 옛 사본을 들고 온 요청이 같은 행을 다시 렌더하지 않도록(이슈 127) 여기서 다시 읽는다. 마크다운이 사본과 같을 때만 저장된 HTML을 쓴다(그 사이 저장됐으면 사본의 렌더).
+    const current = await db.problem.findUnique({
+      where: { id: row.id },
+      select: { renderVersion: true, bodyMd: true, answerMd: true, solutionMd: true, bodyHtml: true, answerHtml: true, solutionHtml: true },
+    });
+    if (current?.renderVersion === RENDER_VERSION && current.bodyMd === row.bodyMd && current.answerMd === row.answerMd && current.solutionMd === row.solutionMd) {
+      return { bodyHtml: current.bodyHtml, answerHtml: current.answerHtml, solutionHtml: current.solutionHtml };
+    }
     const md = { body: row.bodyMd, answer: row.answerMd, solution: row.solutionMd };
     const rendered: string[] = [];
     for (const field of FIELDS) {
