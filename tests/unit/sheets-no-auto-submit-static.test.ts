@@ -1,5 +1,6 @@
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative, sep } from "node:path";
+import ts from "typescript";
 import { describe, expect, it } from "vitest";
 
 // 3단계 관문(PLAN.md): 자동 제출은 없다. 마감·시간 종료·세션 만료 어느 쪽도 draft를 submitted로 바꾸지 않는다.
@@ -20,26 +21,79 @@ function sources(dir: string): string[] {
   });
 }
 
-/** 주석을 걷어 낸 코드(주석 속 설명이 규칙에 걸리지 않게). 문자열 안의 `//`(https://)는 건드리지 않도록 줄 앞의 `//` 주석과 블록 주석만 지운다. */
-const code = (file: string) =>
-  readFileSync(join(root, file), "utf8")
-    .replace(/\/\*[\s\S]*?\*\//g, "")
-    .split("\n")
-    .filter((line) => !/^\s*\/\//.test(line))
-    .join("\n");
+/** 주석을 공백으로 바꾼다(글자 위치는 그대로). 문자열 안의 `//`(https://)는 건드리지 않도록 줄 앞의 `//` 주석과 블록 주석만 지운다. */
+function stripComments(source: string): string {
+  const blank = (text: string) => text.replace(/[^\n]/g, " ");
+  return source.replace(/\/\*[\s\S]*?\*\//g, blank).replace(/^[ \t]*\/\/.*$/gm, blank);
+}
+const code = (file: string) => stripComments(readFileSync(join(root, file), "utf8"));
+
+/** 'submitted'라는 값이 나오는 자리: 따옴표 문자열("·'·`) 또는 enum 멤버(`.submitted`). */
+const SUBMITTED_VALUE = /["'`]submitted["'`]|\.submitted\b/g;
+/** 읽기·타입 자리는 쓰기가 아니다: `=== "submitted"`·`!== …`·`case "submitted"`·타입의 `| "submitted"`·`"submitted" |`. */
+const READ_OR_TYPE_CONTEXT = /(?:[!=]==?\s*|\bcase\s+|\|\s*)$/;
+const TYPE_UNION_AFTER = /^\s*\|/;
+
+/** 코드에서 엔트리 상태를 submitted로 쓸 수 있는 자리의 위치들(비교·타입 자리는 뺀다). */
+function submittedWrites(source: string): number[] {
+  return [...source.matchAll(SUBMITTED_VALUE)]
+    .filter((m) => !READ_OR_TYPE_CONTEXT.test(source.slice(0, m.index)) && !TYPE_UNION_AFTER.test(source.slice(m.index! + m[0].length)))
+    .map((m) => m.index!);
+}
+/** raw SQL: `SET` 뒤 어디서든 `status = 'submitted'`(공백·따옴표·캐스팅 변형 포함). */
+const SQL_SUBMITTED_SET = /\bSET\b[\s\S]{0,500}?\bstatus\s*=\s*(?:'submitted'|"submitted"|\$\{[^}]*\})/i;
+const sqlSetsSubmitted = (source: string) => SQL_SUBMITTED_SET.test(source) && /submitted/i.test(source);
+/** 엔트리 표를 바꾸는 raw SQL(따옴표 친 표 이름 포함). */
+const SQL_ENTRY_WRITE = /(?:UPDATE|INSERT\s+INTO|DELETE\s+FROM)\s+(?:"?public"?\.)?["`]?sheet_entries["`]?/i;
+
+/** 함수 선언 `name`의 본문 범위[시작, 끝). 주석을 공백으로 바꾼 소스 기준이다. */
+function functionRange(source: string, name: string): [number, number] | null {
+  const sf = ts.createSourceFile("x.ts", source, ts.ScriptTarget.Latest, true);
+  const found = sf.statements.find((st): st is ts.FunctionDeclaration => ts.isFunctionDeclaration(st) && st.name?.text === name && !!st.body);
+  return found ? [found.body!.getStart(sf), found.body!.getEnd()] : null;
+}
 
 const serverFiles = [...sources(join(root, "src")), ...sources(join(root, "worker", "src"))];
 const clientOnly = (file: string) => file.startsWith("src/modules/sheets/client/") || file.startsWith("src/components/");
 
 describe("자동 제출 없음: 엔트리를 submitted로 쓰는 코드 경로", () => {
-  it("status를 submitted로 쓰는 코드는 submitEntry가 있는 entries.ts 한 곳뿐이다", () => {
-    const writers = serverFiles.filter((file) => !clientOnly(file) && /status\s*:\s*["']submitted["']|SET\s+status\s*=\s*'submitted'/i.test(code(file)));
+  it("submitted를 쓰는 자리는 submitEntry 본문 안의 한 곳뿐이다(entries.ts)", () => {
+    const writers = serverFiles.filter((file) => !clientOnly(file) && (submittedWrites(code(file)).length > 0 || sqlSetsSubmitted(code(file))));
     expect(writers).toEqual([ENTRIES_MODULE]);
-    // 그 한 곳도 submitEntry 함수 안이다: 앞 문맥에서 가장 가까운 export 함수가 submitEntry
     const text = code(ENTRIES_MODULE);
-    const at = text.search(/status\s*:\s*["']submitted["']/);
-    const owner = [...text.slice(0, at).matchAll(/export (?:async )?function (\w+)/g)].pop()?.[1];
-    expect(owner).toBe("submitEntry");
+    const range = functionRange(text, "submitEntry");
+    expect(range, "entries.ts에 submitEntry 함수가 없다").not.toBeNull();
+    const places = submittedWrites(text);
+    expect(places).toHaveLength(1);
+    expect(places[0] > range![0] && places[0] < range![1], "submitted 쓰기가 submitEntry 본문 밖에 있다").toBe(true);
+    expect(sqlSetsSubmitted(text)).toBe(false);
+  });
+
+  it("판별력: 두 번째 쓰기·도우미 함수 안 쓰기·enum·백틱·raw SQL 변형은 위반으로 잡히고, 비교·타입 자리는 허용된다", () => {
+    const wrong = (src: string) => submittedWrites(stripComments(src)).length > 0;
+    expect(wrong('data: { status: "submitted" }')).toBe(true);
+    expect(wrong("data: { status: 'submitted' }")).toBe(true);
+    expect(wrong("data: { status: `submitted` }")).toBe(true);
+    expect(wrong("data: { status: SheetEntryStatus.submitted }")).toBe(true);
+    expect(wrong("const done = (s) => ({ status: `submitted` as const });")).toBe(true);
+    expect(wrong('if (row.status === "submitted") throw x;')).toBe(false);
+    expect(wrong('if (row.status !== "submitted") throw x;')).toBe(false);
+    expect(wrong('type S = "empty" | "submitted" | "graded";')).toBe(false);
+    expect(wrong('type S = "submitted" | "graded";')).toBe(false);
+    expect(wrong('// status: "submitted" 설명')).toBe(false);
+    const sql = (src: string) => sqlSetsSubmitted(stripComments(src));
+    expect(sql("UPDATE sheet_entries SET status = 'submitted' WHERE id = 1")).toBe(true);
+    expect(sql("UPDATE sheet_entries SET version = version + 1, status='submitted' WHERE id = 1")).toBe(true);
+    expect(sql('UPDATE "sheet_entries" SET updated_at = now(),\n  status  =  \'submitted\'')).toBe(true);
+    expect(sql("SELECT id FROM students WHERE status = 'active'")).toBe(false);
+    expect(SQL_ENTRY_WRITE.test('UPDATE "sheet_entries" SET x = 1')).toBe(true);
+    expect(SQL_ENTRY_WRITE.test("DELETE FROM sheet_entries")).toBe(true);
+    expect(SQL_ENTRY_WRITE.test("SELECT a.id FROM entry_attachments a JOIN sheet_entries e")).toBe(false);
+    // 두 번째 쓰기·도우미 함수 안 쓰기는 횟수·범위 검사가 잡는다
+    const two = stripComments('export async function submitEntry() { return { status: "submitted" }; }\nexport function helper() { return { status: "submitted" }; }');
+    expect(submittedWrites(two)).toHaveLength(2);
+    const [from, to] = functionRange(two, "submitEntry")!;
+    expect(submittedWrites(two).filter((at) => at > from && at < to)).toHaveLength(1);
   });
 
   it("서버의 submitEntry를 부르는 곳은 학생 제출 라우트(POST)와 시드 스크립트뿐이다(worker·시간 처리·세션 코드에서는 부르지 않는다)", () => {
@@ -55,7 +109,7 @@ describe("자동 제출 없음: 엔트리를 submitted로 쓰는 코드 경로",
     for (const file of sources(join(root, "worker", "src"))) {
       const text = code(file);
       expect(text, file).not.toMatch(/\bsheetEntry\b/);
-      expect(text, file).not.toMatch(/UPDATE\s+sheet_entries|INSERT\s+INTO\s+sheet_entries|DELETE\s+FROM\s+sheet_entries/i);
+      expect(text, file).not.toMatch(SQL_ENTRY_WRITE);
     }
   });
 

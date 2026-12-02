@@ -706,7 +706,7 @@ test("[2] 학생 간 403(열람 기록): 기록은 세션의 학생 것으로만
 
 // =============================================================================================
 // 3단계 관문(이슈 #115): ARCHITECTURE.md 7절 [3] 항목 중 브라우저로 확인할 것. 라우트 핸들러 수준의 세부(db 시험)는 docs/security-checklist.md가 가리키고 여기서 되풀이하지 않는다.
-// 여기에 더한 것: 교사 간 엔트리·첨부·메모·내보내기·템플릿 라우트 전체의 403(주소를 파일에서 모아 새 라우트도 자동으로 걸린다), 템플릿 읽기·복사 허용과 수정·삭제 403, 학생 간 403(엔트리·첨부).
+// 여기에 더한 것: 교사 간 엔트리·첨부·메모·내보내기·템플릿 라우트 전체의 403(주소를 파일에서 모으므로 api/admin/courses/[courseId]/templates·entries 아래에 생기는 새 라우트는 자동으로 걸린다. 그 밖의 경로는 각 db 시험이 맡는다), 템플릿 읽기·복사 허용과 수정·삭제 403, 학생 간 403(엔트리·첨부).
 // 자동 제출 없음은 db 시험(tests/db/no-auto-submit.test.ts)과 정적 시험(tests/unit/sheets-no-auto-submit-static.test.ts), 시나리오 spec(gate-3-scenarios.spec.ts)이 맡는다.
 
 const SHEET_SCHEMA = {
@@ -726,12 +726,12 @@ const SECRET = "학생의 비공개 소감";
 type SheetFixture = { templateId: string; entryId: string; attachmentId: string; noteId: string };
 
 /** 템플릿 하나(게시)·그 학생의 제출한 엔트리·셀에 붙은 사진 한 장·교사 셀 메모 하나를 DB에 넣는다. 사진 파일 자체는 없어도 소유권 검사(403)는 그 앞에서 일어난다. */
-async function seedSheetFixture(courseId: string, teacherId: string, studentNumber: number): Promise<SheetFixture> {
+async function seedSheetFixture(courseId: string, teacherId: string, studentNumber: number, status: "submitted" | "draft" = "submitted"): Promise<SheetFixture> {
   const db = createTestDb();
   try {
     const student = await db.student.findFirstOrThrow({ where: { courseId, number: studentNumber } });
     const template = await db.sheetTemplate.create({ data: { courseId, title: "격리 시험 표", mode: "assessment", schemaJson: SHEET_SCHEMA, published: true } });
-    const entry = await db.sheetEntry.create({ data: { templateId: template.id, studentId: student.id, status: "submitted", dataJson: { rows: [{ id: "r1", cells: { memo: SECRET } }] }, lastSavedAt: new Date(), submittedAt: new Date() } });
+    const entry = await db.sheetEntry.create({ data: { templateId: template.id, studentId: student.id, status, dataJson: { rows: [{ id: "r1", cells: { memo: SECRET } }] }, lastSavedAt: new Date(), submittedAt: status === "submitted" ? new Date() : null } });
     const attachmentId = crypto.randomUUID();
     await db.entryAttachment.create({
       data: { id: attachmentId, entryId: entry.id, studentId: student.id, columnKey: "photo", rowId: "r1", storageKey: `entry/${attachmentId.slice(0, 2)}/${attachmentId}`, originalName: "a.png", mime: "image/png", size: 4, sha256: "b".repeat(64) },
@@ -852,14 +852,16 @@ test("[3] 학생 간 403(엔트리·첨부): 같은 강좌의 다른 학생도 �
   const course = await createCourseFor(teacher.id, await ensureSchoolYear(YEAR));
   const [owner, peer] = await addStudentsTo(course.id, [1, 2]);
   const outsider = await createStudent();
-  const sheet = await seedSheetFixture(course.id, teacher.id, owner.number);
+  // 쓰기 시험은 제출한 엔트리(entry_locked 403으로 통과해 버린다)가 아니라 draft 엔트리로 한다. 소유 학생의 같은 요청이 200임을 마지막에 대조한다.
+  const sheet = await seedSheetFixture(course.id, teacher.id, owner.number, "draft");
   const before = await sheetSnapshot(course.id);
   const base = `/api/courses/${course.id}/entries/${sheet.entryId}`;
 
-  const contexts = await Promise.all([1, 2].map((slot) => newGuestContext(browser, baseURL!, testInfo, workerClientIp(testInfo, slot))));
+  const contexts = await Promise.all([1, 2, 3].map((slot) => newGuestContext(browser, baseURL!, testInfo, workerClientIp(testInfo, slot))));
   try {
-    const [peerPage, outPage] = await Promise.all(contexts.map((context) => context.newPage()));
-    await Promise.all([peerPage.goto("/"), outPage.goto("/")]);
+    const [peerPage, outPage, ownerPage] = await Promise.all(contexts.map((context) => context.newPage()));
+    await Promise.all([peerPage.goto("/"), outPage.goto("/"), ownerPage.goto("/")]);
+    expect((await loginStudent(ownerPage, owner.code)).status).toBe(200);
     expect((await loginStudent(peerPage, peer.code)).status).toBe(200);
     expect((await loginStudent(outPage, outsider.code)).status).toBe(200);
     const peerId = await studentIdOf(course.id, peer.number);
@@ -876,12 +878,13 @@ test("[3] 학생 간 403(엔트리·첨부): 같은 강좌의 다른 학생도 �
       for (const attempt of attempts) {
         const res = await target.evaluate(
           async ({ attempt, studentId }) => {
-            const response = await fetch(attempt.path, { method: attempt.method, headers: { "x-student-id": studentId, "if-match": '"2"' }, body: attempt.body });
+            const response = await fetch(attempt.path, { method: attempt.method, headers: { "x-student-id": studentId, "if-match": '"1"' }, body: attempt.body });
             return { status: response.status, text: await response.text() };
           },
           { attempt, studentId },
         );
         expect(res.status, `${who}: ${attempt.name}`).toBe(403);
+        expect(errorCodeOf(JSON.parse(res.text)), `${who}: ${attempt.name}`).toBe("forbidden"); // 제출 잠금(entry_locked)이 아니라 소유권 거부다
         expect(res.text, `${who}: ${attempt.name}`).not.toContain(SECRET);
       }
     }
@@ -900,6 +903,16 @@ test("[3] 학생 간 403(엔트리·첨부): 같은 강좌의 다른 학생도 �
     await peerPage.goto(`/courses/${course.id}/assessment/${sheet.templateId}`);
     await expect(peerPage.locator("body")).not.toContainText(SECRET);
     expect(await sheetSnapshot(course.id)).toBe(before);
+
+    // 양성 대조: 소유 학생의 같은 쓰기는 200이다(위 403이 요청 모양 오류 때문이 아님을 보인다)
+    const own = await ownerPage.evaluate(
+      async ({ path, studentId }) => {
+        const response = await fetch(path, { method: "PATCH", headers: { "x-student-id": studentId, "if-match": '"1"', "content-type": "application/json" }, body: JSON.stringify({ cells: [{ rowId: "r1", key: "memo", value: "내가 고침" }] }) });
+        return response.status;
+      },
+      { path: base, studentId: await studentIdOf(course.id, owner.number) },
+    );
+    expect(own).toBe(200);
   } finally {
     await Promise.all(contexts.map((context) => context.close()));
   }

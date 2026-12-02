@@ -1,6 +1,6 @@
-import { mkdtempSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import ExcelJS from "exceljs";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { GET as listGet } from "@/app/api/admin/courses/[courseId]/templates/[templateId]/entries/route";
@@ -10,6 +10,7 @@ import { POST as submitPost } from "@/app/api/courses/[courseId]/entries/[entryI
 import { GET as mineGet } from "@/app/api/courses/[courseId]/entries/mine/route";
 import { db } from "@/lib/db";
 import { createSession, findActiveSession } from "@/modules/auth/session";
+import { newEntryStorageKey, pathForKey } from "@/modules/files/storage";
 import type { EntryListItem } from "@/modules/sheets/teacher-entries";
 import type { TemplateSchema } from "@/modules/sheets/types";
 import { runMaintenance } from "../../worker/src/maintenance";
@@ -101,6 +102,16 @@ describe("자동 제출 없음", () => {
 
   it("세션이 만료·폐기돼도 draft는 그대로이고, 먼 미래 시각의 worker 정리도 엔트리 상태를 바꾸지 않는다", async () => {
     const { template, entry } = await seedDraft();
+    // worker 첨부 정리가 실제로 도는 경로: 셀이 가리키는 사진(남는다)과 오래된 고아 사진(지워진다)을 둔다
+    const photo = async (name: string) => {
+      const storageKey = newEntryStorageKey();
+      mkdirSync(dirname(pathForKey(storageKey)), { recursive: true });
+      writeFileSync(pathForKey(storageKey), "png");
+      return db.entryAttachment.create({ data: { entryId: entry.id, studentId: world.studentA1.id, columnKey: "photo", rowId: "r1", storageKey, originalName: name, mime: "image/png", size: 3, sha256: "b".repeat(64), createdAt: new Date("2026-01-01T00:00:00Z") } });
+    };
+    const kept = await photo("붙은 사진.png");
+    const orphan = await photo("고아 사진.png");
+    await db.sheetEntry.update({ where: { id: entry.id }, data: { dataJson: { rows: [{ id: "r1", cells: { memo: "쓰던 중", photo: [kept.id] } }] } } });
     const before = await db.sheetEntry.findUniqueOrThrow({ where: { id: entry.id } });
 
     // 세션 만료: 만료 시각 이후의 요청은 세션을 찾지 못하고(401), 엔트리는 그대로
@@ -114,6 +125,9 @@ describe("자동 제출 없음", () => {
     // worker 정리(고아 파일·변환 대기·학생 첨부)가 먼 미래 시각으로 돌아도
     await runMaintenance({ send: async () => null }, new Date("2031-01-01T00:00:00Z"));
 
+    expect(await db.entryAttachment.findUnique({ where: { id: orphan.id } })).toBeNull(); // 정리가 실제로 돌았다
+    expect(existsSync(pathForKey(orphan.storageKey))).toBe(false);
+    expect(await db.entryAttachment.findUnique({ where: { id: kept.id } })).not.toBeNull();
     expect(await db.sheetEntry.findUniqueOrThrow({ where: { id: entry.id } })).toEqual(before);
     expect(await teacherLabel(template.id)).toBe("미제출(임시저장)");
   });

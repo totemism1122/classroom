@@ -145,6 +145,8 @@ test("시나리오 1 수행평가 고정 행: 교사가 행별 지정 문항이 
   expect(lines[0]).toEqual(["번호", "이름", "상태", "마지막 저장 시각", "제출 시각", "총점", "행", "문항", "풀이", "교사 의견"]);
   expect(lines[1].slice(0, 3)).toEqual([1, "학생1", "채점 완료"]);
   expect(lines[1][5]).toBe(18);
+  expect(String(lines[1][7])).toContain("하 문항 본문"); // 지정 문항은 요약으로 남는다
+  expect(String(lines[2][7])).toContain("중 문항 본문");
   expect(lines[1].slice(8)).toEqual(["첫 번째 풀이", "논리가 분명함"]);
   expect(lines[2][8]).toBe("두 번째 풀이");
   expect(lines.find((line) => line[0] === 2)!.slice(0, 3)).toEqual([2, "학생2", "미작성"]);
@@ -206,6 +208,7 @@ test("시나리오 2 포트폴리오 가변 행: 제출 없이 누적 → 교사
   expect(lines[1].slice(0, 3)).toEqual([1, "학생1", "작성 중"]);
   expect(lines[1][4] ?? null).toBeNull();
   expect(lines[1][7]).toBe("어린 왕자");
+  expect((lines[1][8] as Date).toISOString().slice(0, 10)).toBe("2027-04-01");
   expect(lines[1][9]).toBe("좋은 책이에요");
   expect(lines[2][7]).toBe("데미안");
 });
