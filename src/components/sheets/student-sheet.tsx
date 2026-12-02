@@ -100,7 +100,7 @@ export function StudentSheet({ courseId, studentId, student, template: initialTe
             templateId,
             confirmed: initial,
             pending: record?.changes,
-            transport: createHttpTransport(courseId, studentId),
+            transport: createHttpTransport(courseId, studentId, setNotes),
             store,
             refreshTemplate: async () => {
               if (!(await reloadTemplate())) throw new Error("template gone");

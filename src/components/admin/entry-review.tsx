@@ -55,6 +55,7 @@ export function EntryReview({ course, template, initial, prevHref, nextHref, pos
   const [score, setScore] = useState(scoreText(initial.score));
   const [message, setMessage] = useState<PanelMessageValue>(null);
   const [busy, setBusy] = useState(false);
+  const [rejected, setRejected] = useState<ReadonlySet<string>>(new Set());
   const [reopening, setReopening] = useState(false);
   const [openLong, setOpenLong] = useState<{ rowId: string; key: string } | null>(null);
   const [openImage, setOpenImage] = useState<{ rowId: string; key: string } | null>(null);
@@ -84,7 +85,10 @@ export function EntryReview({ course, template, initial, prevHref, nextHref, pos
     const edit = edits.get(cellId(rowId, key));
     return edit ? edit.value : entry.teacher.cells[rowId]?.[key];
   };
-  const onTeacherChange = (rowId: string, key: string, value: unknown) => setEdits((prev) => new Map(prev).set(cellId(rowId, key), { rowId, key, value }));
+  const onTeacherChange = (rowId: string, key: string, value: unknown) => {
+    setEdits((prev) => new Map(prev).set(cellId(rowId, key), { rowId, key, value }));
+    setRejected((prev) => (prev.has(cellId(rowId, key)) ? new Set([...prev].filter((id) => id !== cellId(rowId, key))) : prev));
+  };
   const notes = useMemo(() => new Map(entry.notes.map((n) => [cellId(n.rowId, n.key), n.body])), [entry.notes]);
 
   /** 저장: 바뀐 teacherOnly 셀·총점을 보낸다. 409(학생이 그사이 저장)면 current 위에 같은 변경을 다시 보낸다. 성공하면 저장된 엔트리, 실패하면 null. */
@@ -101,12 +105,14 @@ export function EntryReview({ course, template, initial, prevHref, nextHref, pos
         setEntry(res.data.entry);
         setScore(scoreText(res.data.entry.score));
         setEdits(new Map());
+        setRejected(new Set());
         setBusy(false);
         ok("저장했습니다.");
         return res.data.entry;
       }
       const current = res.code === "version_conflict" ? (res.extra?.current as TeacherEntry | undefined) : undefined;
       if (!current) {
+        if (res.status === 400) setRejected(new Set(edits.keys())); // 서버가 값을 거부했다: 어느 칸인지 알려 주지 않으므로 보낸 칸을 모두 강조한다
         setBusy(false);
         fail(res.message ?? "저장하지 못했습니다. 다시 시도해 주세요.");
         return null;
@@ -288,6 +294,7 @@ export function EntryReview({ course, template, initial, prevHref, nextHref, pos
           rows={rows}
           teacherValue={teacherValue}
           notes={notes}
+          rejected={rejected}
           disabled={disabled}
           onTeacherChange={onTeacherChange}
           onOpenLong={(rowId, key) => setOpenLong({ rowId, key })}

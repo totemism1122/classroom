@@ -30,7 +30,8 @@ export function EntriesPanel({ course, template, entries }: Props) {
     submitted: entries.filter((e) => e.status === "submitted").length,
     graded: entries.filter((e) => e.status === "graded").length,
     draft: entries.filter((e) => e.status === "draft").length,
-    none: entries.filter((e) => e.entryId === null).length,
+    // 상태가 empty인 학생(엔트리가 없거나 교사가 만든 빈 엔트리): 일반 표는 '미작성', 관찰기록 표는 '기록 없음'
+    none: entries.filter((e) => e.status === "empty").length,
   };
 
   const start = async (e: EntryListItem) => {
@@ -59,7 +60,7 @@ export function EntriesPanel({ course, template, entries }: Props) {
       <h1 className="mt-1 text-2xl font-semibold">{template.title} 학생 기록</h1>
       <p className="mt-1 text-fg-muted" data-testid="entries-summary">
         {template.mode === "assessment" ? "수행평가" : "포트폴리오"}
-        {template.observation ? "(관찰기록 표)" : ""} · {course.year}학년도 · 학생 {entries.length}명 · {template.observation ? `기록 완료 ${counts.graded}명 · 기록 중 ${counts.draft}명` : `제출 ${counts.submitted}명 · 채점 완료 ${counts.graded}명 · 임시저장 ${counts.draft}명`} · 기록 없음 {counts.none}명
+        {template.observation ? "(관찰기록 표)" : ""} · {course.year}학년도 · 학생 {entries.length}명 · {template.observation ? `기록 완료 ${counts.graded}명 · 기록 중 ${counts.draft}명` : `제출 ${counts.submitted}명 · 채점 완료 ${counts.graded}명 · 임시저장 ${counts.draft}명`} · {template.observation ? "기록 없음" : "미작성"} {counts.none}명
       </p>
       {template.readOnly && (
         <p role="status" className="mt-4 rounded border border-warning bg-bg-subtle p-3">

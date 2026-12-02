@@ -2,7 +2,7 @@
 // 모든 요청에 화면이 기대하는 학생 id(X-Student-Id)를 싣는다: 다른 탭에서 학생이 바뀌었으면 서버가 409 session_changed로 거부한다(M1).
 import { getJson, patchJson, postEmpty, postJson, type ApiFailure, type ApiResult } from "@/lib/api-client";
 import type { MissingRequired } from "../cells";
-import type { EntryView, MyEntry } from "../entries";
+import type { EntryView, MyEntry, NoteView } from "../entries";
 import type { ChangeBody } from "./changes";
 import { MESSAGES, type Confirmed, type SaveTransport, type SendResult } from "./autosave";
 
@@ -52,13 +52,21 @@ export function toSendResult(result: ApiResult<{ entry: EntryView }>): SendResul
   return { kind: "rejected", message };
 }
 
-export function createHttpTransport(courseId: string, studentId: string): SaveTransport {
+/**
+ * `onNotes`는 확인된 쓰기 응답과 409의 current가 싣은 셀 메모(서버가 결정 D로 이미 거른 것)를 알린다: 화면이 포트폴리오의 새 메모·채점 직후의 메모를 다시 읽지 않고 보인다.
+ */
+export function createHttpTransport(courseId: string, studentId: string, onNotes?: (notes: NoteView[]) => void): SaveTransport {
   const headers = studentHeader(studentId);
+  const report = (result: ApiResult<{ entry: EntryView }>) => {
+    const view = result.ok ? result.data.entry : (result.extra?.current as Partial<EntryView> | undefined);
+    if (onNotes && Array.isArray(view?.notes)) onNotes(view.notes);
+    return toSendResult(result);
+  };
   return {
     createFirst: async (templateId: string, body: ChangeBody, signal?: AbortSignal) =>
-      toSendResult(await postJson<{ entry: EntryView }>(`/api/courses/${courseId}/templates/${templateId}/entry`, body, { headers, signal })),
+      report(await postJson<{ entry: EntryView }>(`/api/courses/${courseId}/templates/${templateId}/entry`, body, { headers, signal })),
     patch: async (entryId: string, version: number, body: ChangeBody, signal?: AbortSignal) =>
-      toSendResult(await patchJson<{ entry: EntryView }>(`/api/courses/${courseId}/entries/${entryId}`, body, { headers: { ...headers, "If-Match": `"${version}"` }, signal })),
+      report(await patchJson<{ entry: EntryView }>(`/api/courses/${courseId}/entries/${entryId}`, body, { headers: { ...headers, "If-Match": `"${version}"` }, signal })),
   };
 }
 

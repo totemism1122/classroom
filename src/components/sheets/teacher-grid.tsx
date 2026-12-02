@@ -23,6 +23,8 @@ type Props = {
   teacherValue: (rowId: string, key: string) => unknown;
   /** 메모가 있는 칸(cellId → 본문) */
   notes: ReadonlyMap<string, string>;
+  /** 서버가 값을 거부한 칸(cellId). 고치면 강조가 풀린다 */
+  rejected: ReadonlySet<string>;
   /** teacherOnly 열을 쓸 수 없다(읽기 전용 학년도·저장 중) */
   disabled: boolean;
   onTeacherChange: (rowId: string, key: string, value: unknown) => void;
@@ -92,7 +94,7 @@ function StudentValue({ column, value, label, onOpenLong, onOpenImage }: { colum
   }
 }
 
-export function TeacherGrid({ columns, rows, teacherValue, notes, disabled, onTeacherChange, onOpenLong, onOpenImage, onOpenNote }: Props) {
+export function TeacherGrid({ columns, rows, teacherValue, notes, rejected, disabled, onTeacherChange, onOpenLong, onOpenImage, onOpenNote }: Props) {
   const widthOf = (c: SheetColumn) => (c.width ?? DEFAULT_WIDTH) + (c.teacherOnly ? 0 : NOTE_WIDTH);
   const total = INDEX_WIDTH + columns.reduce((sum, c) => sum + widthOf(c), 0);
   return (
@@ -133,7 +135,7 @@ export function TeacherGrid({ columns, rows, teacherValue, notes, disabled, onTe
                         rowId={row.id}
                         value={teacherValue(row.id, c.key)}
                         disabled={disabled}
-                        invalid={false}
+                        invalid={rejected.has(cellId(row.id, c.key))}
                         label={label}
                         onCellChange={onTeacherChange}
                         onOpenLong={onOpenLong}
