@@ -176,6 +176,15 @@ describe("읽기: 저장된 문항이 비공개·삭제가 된 뒤", () => {
     expect((await stored(saved.id!)).rows[1].cells.ref).toMatchObject({ id: openId });
   });
 
+  it("공개 상태에서 문항 본문이 고쳐지면 응답의 summary는 현재 문항으로 다시 계산되고 저장된 summary는 그대로다", async () => {
+    const t = await seedTemplate();
+    const saved = await entryOf(await first(t.id, { cells: [cell("r1", "ref", { id: openId })] }));
+    await db.problem.update({ where: { id: openId }, data: { bodyMd: "고친 본문" } });
+    const rows = (await json<{ entries: MyEntry[] }>(await mine())).entries[0].entry.data.rows;
+    expect(rows[0].cells.ref).toMatchObject({ state: "open", summary: "1-1 다항식 · 중 · 고친 본문" });
+    expect((await stored(saved.id!)).rows[0].cells.ref).toEqual({ id: openId, summary: expect.stringContaining("인수분해") });
+  });
+
   it("다른 강좌의 문항 id가 저장돼 있어도(옛 데이터) deleted로만 보이고 그 문항의 내용·위치는 새지 않는다", async () => {
     const t = await seedTemplate();
     await seedEntry(t.id, { rows: [{ id: "r1", cells: { ref: { id: otherCourseId, summary: "남의 강좌 요약" } } }] });

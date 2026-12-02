@@ -64,7 +64,7 @@ export type ProblemRefState = "open" | "hidden" | "deleted";
 /** 학생 응답의 problem_ref 셀 값. open일 때만 summary·unitId·difficulty가 있다(unitId·difficulty는 화면이 기존 학생 문항 API로 문항을 찾는 데 쓴다). */
 export type ProblemRefView = { id: string; state: ProblemRefState; summary?: string; unitId?: string; difficulty?: ProblemDifficulty };
 
-type Placement = { published: boolean; unitId: string; difficulty: ProblemDifficulty };
+type Placement = { published: boolean; unitId: string; difficulty: ProblemDifficulty; /** 지금 문항으로 만든 요약(저장된 summary는 본문이 고쳐지면 낡는다) */ summary: string };
 export type ProblemStates = Map<string, Placement>;
 
 /** data_json 행들의 problem_ref 열이 가리키는 문항 id(중복 없음). */
@@ -84,8 +84,8 @@ export function problemRefIds(schema: TemplateSchema, datas: EntryData[]): strin
 /** 이 강좌에 있는 문항의 현재 상태. 없는 id(지워졌거나 남의 강좌 id)는 맵에 없다. */
 export async function loadProblemStates(client: Client, courseId: string, ids: string[]): Promise<ProblemStates> {
   if (ids.length === 0) return new Map();
-  const rows = await client.problem.findMany({ where: { id: { in: ids }, unit: { courseId } }, select: { id: true, published: true, unitId: true, difficulty: true } });
-  return new Map(rows.map((r) => [r.id, { published: r.published, unitId: r.unitId, difficulty: r.difficulty }]));
+  const rows = await client.problem.findMany({ where: { id: { in: ids }, unit: { courseId } }, select: { id: true, published: true, unitId: true, difficulty: true, bodyMd: true, unit: { select: { section: true, title: true } } } });
+  return new Map(rows.map((r) => [r.id, { published: r.published, unitId: r.unitId, difficulty: r.difficulty, summary: problemSummary(r) }]));
 }
 
 /** 저장된 problem_ref 값 한 개를 학생 응답 값으로. 형식이 깨진 값은 null(셀을 비운 것으로 본다). */
@@ -95,8 +95,7 @@ export function presentProblemRef(value: unknown, states: ProblemStates): Proble
   const placement = states.get(id);
   if (!placement) return { id, state: "deleted" };
   if (!placement.published) return { id, state: "hidden" };
-  const summary = (value as ProblemRefValue).summary;
-  return { id, state: "open", ...(typeof summary === "string" ? { summary } : {}), unitId: placement.unitId, difficulty: placement.difficulty };
+  return { id, state: "open", summary: placement.summary, unitId: placement.unitId, difficulty: placement.difficulty };
 }
 
 /** 학생에게 보일 셀 값들 중 problem_ref 열의 값만 풀어 쓴다. */

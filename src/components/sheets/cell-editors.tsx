@@ -206,7 +206,7 @@ function ImageButton({ value, invalid, label, onOpen }: Pick<EditorProps, "value
   return (
     <button
       type="button"
-      aria-label={`${label} (사진 창 열기)`}
+      aria-label={`${label} (사진 창 열기), ${count > 0 ? `사진 ${count}장` : "사진 없음"}`}
       data-invalid={invalid || undefined}
       onClick={onOpen}
       className={`flex h-row w-full min-w-0 items-center gap-2 px-3 text-left text-cell hover:bg-accent-soft ${invalid ? INVALID : ""}`}
@@ -237,7 +237,7 @@ function ProblemRefCell({ value, disabled, invalid, label, onPick, onExpand }: P
     <div className={`flex h-row w-full min-w-0 items-center ${invalid ? INVALID : ""}`}>
       <button
         type="button"
-        aria-label={`${label} (문항 고르기 창 열기)`}
+        aria-label={`${label} (문항 고르기 창 열기), ${text}`}
         data-invalid={invalid || undefined}
         disabled={disabled}
         onClick={onPick}

@@ -8,7 +8,7 @@ test.describe.configure({ timeout: 120_000 });
 
 const fixture = (name: string) => readFileSync(join(import.meta.dirname, "..", "fixtures", "files", name));
 const cell = (page: Page, row: number, label: string) => page.getByLabel(`${row}번째 행 ${label}`, { exact: true });
-const photoButton = (page: Page, row: number) => page.getByRole("button", { name: `${row}번째 행 사진 (사진 창 열기)` });
+const photoButton = (page: Page, row: number) => page.getByRole("button", { name: new RegExp(`^${row}번째 행 사진 \\(사진 창 열기\\)`) });
 const dialog = (page: Page) => page.getByTestId("photo-dialog");
 
 function acceptDialogs(page: Page): string[] {
