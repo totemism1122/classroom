@@ -3,7 +3,7 @@
 // 숨긴(hidden) 열은 편집 대상이 아니라 보내지 않는다: 서버가 병합 때 되살려 남긴다(ADR 0022 열 key 규칙).
 
 import { mergeTemplateSchema, parseTemplateSchema } from "./schema";
-import type { ColumnType, RowMode, SchemaIssue, SheetColumn, SheetMode, TemplateSchema } from "./types";
+import { presetEntries, type ColumnType, type RowMode, type SchemaIssue, type SheetColumn, type SheetMode, type TemplateSchema } from "./types";
 
 export interface ColumnDraft {
   key: string;
@@ -17,6 +17,8 @@ export interface ColumnDraft {
   min: string;
   max: string;
   maxCount: string;
+  /** problem_ref 열의 행별 지정 문항(행 id → 문항 id, 사용자 결정 T) */
+  presets: Record<string, string>;
   /** 저장된 문서에 있던 열(key·유형·교사 전용 여부를 학생 기록과 맞춰야 한다) */
   saved: boolean;
 }
@@ -43,6 +45,7 @@ function toColumnDraft(c: SheetColumn): ColumnDraft {
     min: c.type === "number" ? text(c.min) : "",
     max: c.type === "number" ? text(c.max) : "",
     maxCount: c.type === "image" ? text(c.maxCount) : "",
+    presets: c.type === "problem_ref" ? { ...c.presets } : {},
     saved: true,
   };
 }
@@ -67,7 +70,7 @@ export function newColumnDraft(usedKeys: Iterable<string>, random: () => number 
   let key: string;
   do key = `c${Math.floor(random() * 36 ** 6).toString(36).padStart(6, "0")}`;
   while (used.has(key));
-  return { key, label: "", type: "text", width: "", required: false, teacherOnly: false, options: "", min: "", max: "", maxCount: "", saved: false };
+  return { key, label: "", type: "text", width: "", required: false, teacherOnly: false, options: "", min: "", max: "", maxCount: "", presets: {}, saved: false };
 }
 
 /** 문서에 있는 모든 열의 key(숨긴 열 포함). */
@@ -75,7 +78,17 @@ export const schemaKeys = (schema: TemplateSchema): string[] => schema.columns.m
 
 const number = (s: string): number | undefined => (s.trim() === "" ? undefined : Number(s));
 
-function toColumn(d: ColumnDraft, mode: SheetMode): Record<string, unknown> {
+/** 행별 지정 문항을 쓸 수 있는 표인가: 행 수가 정해진 수행평가(사용자 결정 T). */
+export const presetsAllowed = (state: Pick<EditorState, "mode" | "rowMode">): boolean => state.mode === "assessment" && state.rowMode === "fixed";
+
+/** 행 수 문자열이 가리키는 정수(1 이상), 아니면 null. */
+export function presetRowCount(rowCount: string): number | null {
+  const n = Number(rowCount);
+  return rowCount.trim() !== "" && Number.isInteger(n) && n >= 1 ? n : null;
+}
+
+function toColumn(d: ColumnDraft, state: Pick<EditorState, "mode" | "rowMode" | "rowCount">): Record<string, unknown> {
+  const mode = state.mode;
   const out: Record<string, unknown> = { key: d.key, label: d.label, type: d.type };
   const width = number(d.width);
   if (width !== undefined) out.width = width;
@@ -92,6 +105,12 @@ function toColumn(d: ColumnDraft, mode: SheetMode): Record<string, unknown> {
     const maxCount = number(d.maxCount);
     if (maxCount !== undefined) out.maxCount = maxCount;
   }
+  if (d.type === "problem_ref" && presetsAllowed(state)) {
+    // 행 수를 줄이면 없어진 행의 지정은 문서에서 뺀다(편집기는 있는 행만 보인다).
+    const rows = presetRowCount(state.rowCount);
+    const kept = Object.entries(d.presets).filter(([rowId]) => rows !== null && Number(rowId.slice(1)) <= rows);
+    if (kept.length > 0) out.presets = Object.fromEntries(kept);
+  }
   return out;
 }
 
@@ -103,7 +122,7 @@ export function buildSchema(state: EditorState, saved: TemplateSchema): Record<s
     layout: "rows",
     rowMode: state.rowMode,
     ...(state.rowMode === "fixed" ? { rowCount: number(state.rowCount) ?? null } : {}),
-    columns: state.columns.map((d) => toColumn(d, state.mode)),
+    columns: state.columns.map((d) => toColumn(d, state)),
     ...(saved.export ? { export: saved.export } : {}),
   };
 }
@@ -118,13 +137,16 @@ export function checkEditorState(state: EditorState, saved: TemplateSchema, hasE
 
 const COLUMN_PATH = /^columns\[(\d+)\](?:\.(.+))?$/;
 
-/** 오류를 열별(인덱스 → 메시지들)과 열 밖(표 전체) 오류로 가른다. */
-export function groupIssues(issues: SchemaIssue[]): { byColumn: Map<number, string[]>; general: string[] } {
+/**
+ * 오류를 열별(인덱스 → 메시지들)과 열 밖(표 전체) 오류로 가른다. 화면에 열 카드가 없는 인덱스(`columnCount` 이상: 서버가 병합 때 뒤에 붙이는 숨긴 열)의 오류는
+ * 보이지 않게 묻히지 않도록 표 전체 오류로 돌린다.
+ */
+export function groupIssues(issues: SchemaIssue[], columnCount = Infinity): { byColumn: Map<number, string[]>; general: string[] } {
   const byColumn = new Map<number, string[]>();
   const general: string[] = [];
   for (const issue of issues) {
     const m = COLUMN_PATH.exec(issue.path);
-    if (!m) {
+    if (!m || Number(m[1]) >= columnCount) {
       general.push(issue.message);
       continue;
     }
@@ -132,6 +154,19 @@ export function groupIssues(issues: SchemaIssue[]): { byColumn: Map<number, stri
     byColumn.set(index, [...(byColumn.get(index) ?? []), issue.message]);
   }
   return { byColumn, general };
+}
+
+/**
+ * 저장하면 문서에서 빠질 지정 문항 수와 이유(행 수를 줄였거나 종류·행 방식을 바꿔 지정을 쓸 수 없게 된 경우). 엔트리가 없을 때만 의미가 있다(있으면 오류로 막힌다).
+ * 없으면 null.
+ */
+export function presetsLoss(state: EditorState): { count: number; message: string } | null {
+  const refs = state.columns.filter((c) => c.type === "problem_ref").flatMap((c) => presetEntries(c.presets).map(([rowId]) => Number(rowId.slice(1))));
+  if (refs.length === 0) return null;
+  if (!presetsAllowed(state)) return { count: refs.length, message: `행 방식·종류를 바꾸면 지정 문항 ${refs.length}개는 저장할 때 사라집니다.` };
+  const rows = presetRowCount(state.rowCount);
+  const lost = refs.filter((n) => rows === null || n > rows);
+  return lost.length > 0 && rows !== null ? { count: lost.length, message: `${rows}행 이후의 지정 문항 ${lost.length}개는 저장하면 사라집니다.` } : null;
 }
 
 /** 저장할 것이 있는가(저장된 문서·제목과 편집 상태가 같은지). 새 열 여부(saved)는 내용이 아니라 비교에서 뺀다. */

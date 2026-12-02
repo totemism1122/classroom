@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildSchema, checkEditorState, groupIssues, isDirty, newColumnDraft, schemaKeys, toEditorState } from "@/modules/sheets/draft";
+import { buildSchema, checkEditorState, groupIssues, isDirty, newColumnDraft, presetsLoss, schemaKeys, toEditorState } from "@/modules/sheets/draft";
 import type { TemplateSchema } from "@/modules/sheets/types";
 
 const SAVED: TemplateSchema = {
@@ -99,5 +99,52 @@ describe("저장 전 검사", () => {
     const nan = toEditorState("표", SAVED);
     nan.columns[2] = { ...nan.columns[2], min: "abc" };
     expect(checkEditorState(nan, SAVED, false).map((i) => i.path)).toContain("columns[2].min");
+  });
+});
+
+describe("행별 지정 문항(사용자 결정 T)", () => {
+  const A = "11111111-1111-4111-8111-111111111111";
+  const B = "22222222-2222-4222-8222-222222222222";
+  const WITH: TemplateSchema = { ...SAVED, rowCount: 3, columns: [{ key: "ref", label: "문항", type: "problem_ref", presets: { r1: A, r3: B } }, { key: "memo", label: "메모", type: "text" }] };
+  const columnsOf = (built: Record<string, unknown>) => built.columns as { key: string; presets?: Record<string, string> }[];
+
+  it("저장된 지정을 편집 상태로 옮기고 그대로 되돌리면 같은 문서가 된다(수정 없음 = dirty 아님)", () => {
+    const state = toEditorState("표", WITH);
+    expect(state.columns[0].presets).toEqual({ r1: A, r3: B });
+    expect(columnsOf(buildSchema(state, WITH))[0].presets).toEqual({ r1: A, r3: B });
+    expect(isDirty(state, "표", WITH)).toBe(false);
+    state.columns[0].presets = { r1: A };
+    expect(isDirty(state, "표", WITH)).toBe(true);
+  });
+
+  it("가변 행·포트폴리오로 바꾸면 지정은 문서에서 빠진다(오류 없이)", () => {
+    const state = { ...toEditorState("표", WITH), rowMode: "growable" as const, rowCount: "" };
+    expect(columnsOf(buildSchema(state, WITH))[0]).not.toHaveProperty("presets");
+    expect(checkEditorState(state, WITH, false)).toEqual([]);
+  });
+
+  it("행 수를 줄이면 없어진 행의 지정은 문서에서 빠진다", () => {
+    const state = { ...toEditorState("표", WITH), rowCount: "2" };
+    expect(columnsOf(buildSchema(state, WITH))[0].presets).toEqual({ r1: A });
+    expect(checkEditorState(state, WITH, false)).toEqual([]);
+  });
+
+  it("학생 기록이 있으면 지정 변경은 그 열 옆에 오류로 나온다", () => {
+    const state = toEditorState("표", WITH);
+    state.columns[0].presets = { r1: B, r3: B };
+    expect(checkEditorState(state, WITH, true)[0]).toMatchObject({ path: "columns[0].presets", code: "presets_change" });
+    expect(checkEditorState(state, WITH, false)).toEqual([]);
+  });
+});
+
+describe("저장하면 사라질 지정 문항 안내", () => {
+  const A = "11111111-1111-4111-8111-111111111111";
+  const WITH: TemplateSchema = { ...SAVED, rowCount: 4, columns: [{ key: "ref", label: "문항", type: "problem_ref", presets: { r1: A, r3: A, r4: A } }, { key: "memo", label: "메모", type: "text" }] };
+  it("행 수를 줄이면 이후 행의 지정 수를, 행 방식을 바꾸면 전체를 알린다. 영향이 없으면 null", () => {
+    const state = toEditorState("표", WITH);
+    expect(presetsLoss(state)).toBeNull();
+    expect(presetsLoss({ ...state, rowCount: "2" })).toMatchObject({ count: 2, message: "2행 이후의 지정 문항 2개는 저장하면 사라집니다." });
+    expect(presetsLoss({ ...state, rowMode: "growable", rowCount: "" })?.count).toBe(3);
+    expect(presetsLoss(toEditorState("표", SAVED))).toBeNull();
   });
 });

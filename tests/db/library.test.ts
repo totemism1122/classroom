@@ -227,7 +227,7 @@ describe("목록·상세 읽기", () => {
 
   it("kind가 없거나 모르는 값이면 400", async () => {
     expect((await list(sB, "")).status).toBe(400);
-    expect((await list(sB, "?kind=templates")).status).toBe(400);
+    expect((await list(sB, "?kind=bogus")).status).toBe(400);
   });
 
   it("자료 상세: 렌더한 본문과 첨부(파일·링크)", async () => {
@@ -532,7 +532,7 @@ describe("복사 요청 검사", () => {
     const material = await makeSourceMaterial();
     const source = await makeSourceUnit();
     const before = await dbSnapshot();
-    for (const data of [{}, { kind: "template", id: material.id }, { kind: "material" }, { kind: "material", id: "nope" }, { kind: "material", id: material.id, extra: 1 }]) {
+    for (const data of [{}, { kind: "folder", id: material.id }, { kind: "material" }, { kind: "material", id: "nope" }, { kind: "material", id: material.id, extra: 1 }]) {
       expect((await copy(sB, courseB, data)).status, JSON.stringify(data)).toBe(400);
     }
     for (const kind of ["material", "unit"]) expect((await copy(sB, courseB, { kind, id: crypto.randomUUID() })).status).toBe(404);

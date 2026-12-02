@@ -1,7 +1,7 @@
 // 템플릿이 바뀐 뒤 아직 서버가 확인하지 않은 변경 중 맞지 않게 된 셀을 가려 낸다(ADR 0022 사용자 결정 P).
 // 서버와 같은 규칙(resolveWritableColumn·validateCellValue·isValidRowId)으로 다시 검사한다. 순수 함수.
 
-import { isValidRowId, resolveWritableColumn, validateCellValue } from "../cells";
+import { isValidRowId, presetProblemId, resolveWritableColumn, validateCellValue } from "../cells";
 import type { StudentTemplate } from "../templates";
 import type { TemplateSchema } from "../types";
 import type { DroppedValue, Revalidated } from "./autosave";
@@ -35,6 +35,7 @@ export function dropInvalidChanges(template: StudentTemplate, changes: PendingCh
       let reason: string | null = null;
       if (!rowOk) reason = "행이 없어졌습니다.";
       else if (!column.ok) reason = "열이 없어졌거나 학생이 쓸 수 없는 열입니다.";
+      else if (presetProblemId(column.column, rowId) !== undefined) reason = "선생님이 정한 문항이라 바꿀 수 없습니다.";
       else {
         const checked = validateCellValue(column.column, value);
         if (!checked.ok) reason = checked.message;

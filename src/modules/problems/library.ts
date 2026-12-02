@@ -101,8 +101,9 @@ const imageData = (rows: { id: string; row: CopyRow }[]): Prisma.ProblemImageCre
     .sort((a, b) => compareBlobIds(a.blobId, b.blobId));
 
 /** 원본 문항 행을 공유로 잠근다(소단원·문항 쓰기가 같은 행을 FOR UPDATE로 잠그므로 본문과 그림 참조가 어긋난 채 읽히지 않는다). 소단원 → 문항 → blob 잠금 순서를 지킨다. */
-async function shareLockProblems(tx: Prisma.TransactionClient, where: { unitId: string } | { problemId: string }): Promise<void> {
+async function shareLockProblems(tx: Prisma.TransactionClient, where: { unitId: string } | { problemId: string } | { problemIds: string[] }): Promise<void> {
   if ("unitId" in where) await tx.$queryRaw`SELECT id FROM problems WHERE unit_id = ${where.unitId}::uuid ORDER BY id FOR SHARE`;
+  else if ("problemIds" in where) await tx.$queryRaw`SELECT id FROM problems WHERE id = ANY(${where.problemIds}::uuid[]) ORDER BY id FOR SHARE`;
   else await tx.$queryRaw`SELECT id FROM problems WHERE id = ${where.problemId}::uuid FOR SHARE`;
 }
 
@@ -152,4 +153,44 @@ export async function copyProblem(teacherId: string, courseId: string, sourceId:
       return { id, unitId: targetUnitId };
     }),
   );
+}
+
+/**
+ * 템플릿 복사에 딸린 지정 문항(사용자 결정 T, ADR 0022)을 내 강좌로 복사한다. `sourceCourseId` 강좌의 문항만 복사하고(그 밖의 id·지워진 id는 건너뛴다),
+ * 원본 문항이 속한 소단원마다 내 강좌에 새 소단원 하나(chapter·section·title 같게, `copied_from_id`, 해설 공개 꺼짐, 강좌의 맨 끝 순서)를 만들어 그 문항만 담는다.
+ * 문항은 비공개로 시작하고 같은 id는 한 번만 복사한다. 원문·렌더 결과·그림 참조는 문항 복사와 같다. 호출자가 한 트랜잭션 안에서 lockCourse(내 강좌)를 건 뒤 부른다.
+ * 돌려주는 값은 원본 문항 id → 사본 문항 id.
+ */
+export async function copyProblemsToNewUnits(tx: Prisma.TransactionClient, courseId: string, sourceCourseId: string, problemIds: string[]): Promise<Map<string, string>> {
+  const ids = [...new Set(problemIds)];
+  if (ids.length === 0) return new Map();
+  await shareLockProblems(tx, { problemIds: ids });
+  const rows = await tx.problem.findMany({
+    where: { id: { in: ids }, unit: { courseId: sourceCourseId } },
+    select: { ...COPY_SELECT, unit: { select: { id: true, chapter: true, section: true, title: true, sort: true } } },
+    orderBy: [{ unit: { sort: "asc" } }, { unitId: "asc" }, { difficulty: "asc" }, { sort: "asc" }, { id: "asc" }],
+  });
+  const last = await tx.unit.aggregate({ where: { courseId }, _max: { sort: true } });
+  let unitSort = last._max.sort ?? 0;
+  const unitOf = new Map<string, string>(); // 원본 소단원 id → 사본 소단원 id
+  const counters = new Map<string, number>(); // `${사본 소단원}:${난이도}` → 마지막 순서
+  const copies: { id: string; row: CopyRow }[] = [];
+  const data: Prisma.ProblemCreateManyInput[] = [];
+  for (const row of rows) {
+    let unitId = unitOf.get(row.unit.id);
+    if (!unitId) {
+      const { chapter, section, title } = row.unit;
+      unitId = (await tx.unit.create({ data: { courseId, copiedFromId: row.unit.id, chapter, section, title, sort: ++unitSort }, select: { id: true } })).id;
+      unitOf.set(row.unit.id, unitId);
+    }
+    const counter = `${unitId}:${row.difficulty}`;
+    const sort = (counters.get(counter) ?? 0) + 1;
+    counters.set(counter, sort);
+    const id = crypto.randomUUID();
+    copies.push({ id, row });
+    data.push(problemData(row, id, unitId, sort));
+  }
+  await tx.problem.createMany({ data });
+  await tx.problemImage.createMany({ data: imageData(copies) });
+  return new Map(copies.map(({ id, row }) => [row.id, id]));
 }

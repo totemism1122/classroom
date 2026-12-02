@@ -8,7 +8,7 @@ import { assertCellAttachments, deleteDroppedAttachments } from "./attachment-ce
 import { canonical } from "./canonical";
 import { findMissingRequired, isObservationSheet, studentColumns } from "./cells";
 import { applyEntryChanges, checkEntryChanges, type EntryChanges } from "./entry-changes";
-import { fillProblemRefs, presentProblemCells, problemRefIds, loadProblemStates, type ProblemStates } from "./problem-cells";
+import { applyPresets, fillProblemRefs, presentProblemCells, problemRefIds, loadProblemStates, type ProblemStates } from "./problem-cells";
 import { jsonbTextBytes } from "./schema";
 import { toStudentTemplate, type StudentTemplate } from "./templates";
 import type { EntryData, SheetMode, TemplateSchema } from "./types";
@@ -127,10 +127,10 @@ function visibleNotes(row: ViewRow, notes: RawNote[]): NoteView[] {
     .map((n) => ({ rowId: n.rowId, key: n.columnKey, body: n.body, updatedAt: n.updatedAt.toISOString() }));
 }
 
-/** 학생에게 보이는 셀만(숨긴 열·teacherOnly 열의 값은 data_json에 남아 있어도 주지 않는다). problem_ref 셀은 현재 문항 상태를 곁들여 풀어 쓴다(이슈 110). */
+/** 학생에게 보이는 셀만(숨긴 열·teacherOnly 열의 값은 data_json에 남아 있어도 주지 않는다). problem_ref 셀은 현재 문항 상태를 곁들여 풀어 쓰고(이슈 110), 교사가 지정한 문항을 얹는다(사용자 결정 T). */
 function visibleRows(schema: TemplateSchema, data: EntryData, states: ProblemStates): EntryRowView[] {
   const keys = new Set(studentColumns(schema).map((c) => c.key));
-  return (data.rows ?? []).map((r) => ({ id: r.id, cells: presentProblemCells(schema, Object.fromEntries(Object.entries(r.cells).filter(([k]) => keys.has(k))), states) }));
+  return (applyPresets(schema, data).rows ?? []).map((r) => ({ id: r.id, cells: presentProblemCells(schema, Object.fromEntries(Object.entries(r.cells).filter(([k]) => keys.has(k))), states) }));
 }
 
 function buildView(row: ViewRow, notes: RawNote[], states: ProblemStates): EntryView {
@@ -154,12 +154,13 @@ export async function toView(client: Pick<Client, "cellNote" | "problem">, stude
   return buildView(row, wantsNotes(row) ? await readNotes(client, studentId, [row.id]) : [], states);
 }
 
-const virtualEmpty = (templateId: string): EntryView => ({
+/** 저장한 적 없는 엔트리의 가상 응답. 교사가 지정한 문항이 있으면 그 행들만 담긴다(사용자 결정 T). */
+const virtualEmpty = (templateId: string, rows: EntryRowView[]): EntryView => ({
   id: null,
   templateId,
   version: 0,
   status: "empty",
-  data: { rows: [] },
+  data: { rows },
   teacher: {},
   notes: [],
   submittedAt: null,
@@ -185,7 +186,7 @@ export async function listMyEntries(studentId: string, courseId: string): Promis
   const states = await loadProblemStates(db, courseId, [...new Set(shown.flatMap((t) => problemRefIds(schemaOf(t), t.entries.map(dataOf))))]);
   return shown.map((template) => {
     const mine = template.entries[0];
-    return { template: toStudentTemplate(template), entry: mine ? buildView({ ...mine, template }, notes, states) : virtualEmpty(template.id) };
+    return { template: toStudentTemplate(template), entry: mine ? buildView({ ...mine, template }, notes, states) : virtualEmpty(template.id, visibleRows(schemaOf(template), {}, states)) };
   });
 }
 
@@ -337,7 +338,7 @@ export async function createFirstEntry(scope: Scope, templateId: string, mode: S
         // 내용이 없으면 행을 만들지 않는다(교사 화면에서 '미작성' 유지). 이미 엔트리가 있으면 계약대로 409다.
         const existing = await tx.sheetEntry.findFirst({ where: { templateId, studentId: scope.studentId, template: { courseId: scope.courseId } }, select: ENTRY_SELECT });
         if (existing) throw versionConflict(await toView(tx, scope.studentId, existing));
-        return virtualEmpty(templateId);
+        return virtualEmpty(templateId, visibleRows(schema, {}, await loadProblemStates(tx, scope.courseId, problemRefIds(schema, []))));
       }
 
       const created = await tx.sheetEntry.create({

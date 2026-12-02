@@ -128,6 +128,11 @@ export function resolveWritableColumn(schema: TemplateSchema, key: string, actor
   return { ok: true, column };
 }
 
+/** 이 칸에 교사가 미리 지정한 문항 id(사용자 결정 T). problem_ref 열이 아니거나 지정이 없으면 undefined. 지정은 고정 행의 칸에만 있다. */
+export function presetProblemId(column: SheetColumn, rowId: string): string | undefined {
+  return column.type === "problem_ref" && column.presets && Object.hasOwn(column.presets, rowId) ? column.presets[rowId] : undefined;
+}
+
 /** 고정 행의 행 id(`r1`…`r<rowCount>`). 가변 행이면 null(클라이언트가 uuid로 만든다). */
 export function fixedRowIds(schema: TemplateSchema): string[] | null {
   if (schema.rowMode !== "fixed") return null;
@@ -183,7 +188,8 @@ export function findMissingRequired(schema: TemplateSchema, data: EntryData): Mi
     for (const c of required) {
       // 상속 속성(toString 등)을 값으로 읽지 않는다.
       const value = Object.hasOwn(cells, c.key) ? cells[c.key] : undefined;
-      if (isEmpty(c, value)) {
+      // 교사가 문항을 지정한 칸은 학생이 채울 수 없어 채워진 것으로 본다(사용자 결정 T).
+      if (isEmpty(c, value) && presetProblemId(c, rowId) === undefined) {
         out.push({ rowId, key: c.key, label: c.label, message: `${i + 1}번째 행의 "${c.label}"을(를) 입력해 주세요.` });
       }
     }

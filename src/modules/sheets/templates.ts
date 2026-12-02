@@ -5,6 +5,7 @@ import { record } from "@/modules/audit";
 import { assertWritable, loadOwnCourse } from "@/modules/courses/scope";
 import { isObservationSheet } from "./cells";
 import { canonical } from "./canonical";
+import { loadProblemStates, presetRefs } from "./problem-cells";
 import { mergeTemplateSchema, parseTemplateSchema } from "./schema";
 import type { SchemaIssue, SheetColumn, TemplateSchema } from "./types";
 
@@ -109,9 +110,26 @@ export function parseNewSchema(raw: unknown): TemplateSchema {
   return parsed.value;
 }
 
+/**
+ * 새로 지정한 문항(이전 문서에 없던 id)이 이 강좌의 문항인지 본다(사용자 결정 T). 비공개 문항도 허용한다: 미리 지정해 두고 나중에 공개하는 흐름이다.
+ * 이전에 지정했던 문항은 다시 보지 않는다(그 뒤 지워졌어도 다른 수정을 막지 않는다).
+ */
+async function assertPresetProblems(tx: Pick<Prisma.TransactionClient, "problem">, courseId: string, schema: TemplateSchema, previous?: TemplateSchema): Promise<void> {
+  const known = new Set((previous ? presetRefs(previous) : []).map((p) => p.problemId));
+  const wanted = presetRefs(schema).filter((p) => !known.has(p.problemId));
+  if (wanted.length === 0) return;
+  const found = await tx.problem.findMany({ where: { id: { in: [...new Set(wanted.map((p) => p.problemId))] }, unit: { courseId } }, select: { id: true } });
+  const own = new Set(found.map((p) => p.id));
+  const issues = wanted
+    .filter((p) => !own.has(p.problemId))
+    .map((p): SchemaIssue => ({ path: `columns[${p.index}].presets.${p.rowId}`, code: "preset_problem", message: `열 "${p.label}"(${p.key}): ${p.rowId.slice(1)}번째 행에 지정한 문항이 이 강좌의 문항이 아닙니다.` }));
+  if (issues.length > 0) throw invalidSchema(issues);
+}
+
 export async function createTemplate(teacherId: string, courseId: string, input: { title: string; schema: TemplateSchema }): Promise<TemplateDetail> {
   assertWritable(await loadOwnCourse(teacherId, courseId));
   return db.$transaction(async (tx) => {
+    await assertPresetProblems(tx, courseId, input.schema);
     const row = await tx.sheetTemplate.create({
       data: { courseId, title: input.title, mode: input.schema.mode, schemaJson: input.schema as unknown as Prisma.InputJsonObject, version: 1 },
       select: SUMMARY_SELECT,
@@ -176,6 +194,7 @@ export async function updateTemplate(teacherId: string, courseId: string, templa
       const merged = mergeTemplateSchema(previous, parsed.value, { hasEntries: await hasEntries(tx, teacherId, courseId, templateId) });
       if (!merged.ok) throw invalidSchema(merged.issues);
       const next = merged.value.schema;
+      await assertPresetProblems(tx, courseId, next, previous);
       if (canonical(withoutOrderOfHidden({ ...next, version: previous.version })) !== canonical(withoutOrderOfHidden(previous))) {
         data.schemaJson = next as unknown as Prisma.InputJsonObject;
         data.mode = next.mode;
@@ -206,6 +225,13 @@ export async function deleteTemplate(teacherId: string, courseId: string, templa
     if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2003") throw hasEntriesError();
     throw error;
   }
+}
+
+/** 편집기가 지정 문항을 보이는 데 쓰는 정보: 문항 id → 요약·공개 여부(이 강좌에 없는 문항은 null). */
+export async function presetSummaries(courseId: string, schema: TemplateSchema): Promise<Record<string, { summary: string; published: boolean } | null>> {
+  const ids = [...new Set(presetRefs(schema).map((p) => p.problemId))];
+  const states = await loadProblemStates(db, courseId, ids);
+  return Object.fromEntries(ids.map((id) => [id, states.has(id) ? { summary: states.get(id)!.summary, published: states.get(id)!.published } : null]));
 }
 
 const COPY_SUFFIX = " (복사)";

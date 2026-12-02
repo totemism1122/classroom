@@ -6,7 +6,7 @@ import { assertWritable, loadOwnCourse } from "@/modules/courses/scope";
 import { preservedAttachmentIds, referencedAttachmentIds } from "./attachment-cells";
 import { isObservationSheet, studentColumns, teacherColumns } from "./cells";
 import { dataOf, forbidden, schemaOf } from "./entries";
-import { loadProblemStates, presentTeacherProblemCells, problemRefIds } from "./problem-cells";
+import { applyPresets, loadProblemStates, presentTeacherProblemCells, problemRefIds } from "./problem-cells";
 import type { SheetMode, TeacherData, TemplateSchema } from "./types";
 
 // 교사 열람 서비스(이슈 111, ADR 0022 2절 '이슈 111' 판단). 모든 조회는 소유자 조건 `template: { courseId, course: { teacherId } }`를 건다(절대 규칙 2, owner도 마찬가지).
@@ -139,7 +139,7 @@ export async function toTeacherEntry(client: Client, teacherId: string, row: Tea
     attachments = rows.map((a) => ({ id: a.id, rowId: a.rowId, key: a.columnKey, name: a.originalName, size: a.size, preserved: !inCell.has(a.id) }));
   }
 
-  const dataRows = (data.rows ?? []).map((r) => ({ id: r.id, cells: presentTeacherProblemCells(schema, Object.fromEntries(Object.entries(r.cells).filter(([k]) => visible.has(k))), states) }));
+  const dataRows = (applyPresets(schema, data).rows ?? []).map((r) => ({ id: r.id, cells: presentTeacherProblemCells(schema, Object.fromEntries(Object.entries(r.cells).filter(([k]) => visible.has(k))), states) }));
   const teacherCells: Record<string, Record<string, unknown>> = {};
   for (const [rowId, cells] of Object.entries(teacher.cells ?? {})) {
     const kept = Object.fromEntries(Object.entries(cells).filter(([k]) => teacherKeys.has(k)));

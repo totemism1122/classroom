@@ -7,8 +7,11 @@ import { UNSAFE_CHAR_MESSAGE, hasUnsafeChar } from "./text";
 import {
   COLUMN_KEY_PATTERN,
   COLUMN_TYPES,
+  FIXED_ROW_ID_PATTERN,
   LIMITS,
+  PROBLEM_ID_PATTERN,
   ROW_MODES,
+  presetEntries,
   SHEET_MODES,
   type ColumnType,
   type Result,
@@ -27,7 +30,7 @@ const TYPE_KEYS: Record<ColumnType, string[]> = {
   select: ["options"],
   checkbox: [],
   image: ["maxCount"],
-  problem_ref: [],
+  problem_ref: ["presets"],
 };
 const EXPORT_KEYS = ["sheetName", "includeTeacherColumns"];
 // 엑셀 시트 이름에 못 쓰는 문자와 예약어.
@@ -131,7 +134,7 @@ export function parseTemplateSchema(input: unknown): Result<TemplateSchema> {
   } else {
     const seen = new Map<string, string>();
     rawColumns.forEach((raw, i) => {
-      const col = parseColumn(raw, i, mode, seen, add);
+      const col = parseColumn(raw, i, { mode, rowMode, rowCount: input.rowCount }, seen, add);
       if (col) columns.push(col);
     });
     if (columns.length === rawColumns.length && !columns.some((c) => !c.hidden)) {
@@ -170,10 +173,13 @@ export function parseTemplateSchema(input: unknown): Result<TemplateSchema> {
   return { ok: true, value: schema };
 }
 
+/** 열 검사가 알아야 하는 표 전체의 값(검증 전의 원본 그대로). */
+type TableContext = { mode: unknown; rowMode: unknown; rowCount: unknown };
+
 function parseColumn(
   raw: unknown,
   index: number,
-  mode: unknown,
+  { mode, rowMode, rowCount }: TableContext,
   seen: Map<string, string>,
   add: (path: string, code: string, message: string) => void,
 ): SheetColumn | null {
@@ -282,12 +288,47 @@ function parseColumn(
     else extra.maxCount = m;
   }
 
+  if (typed === "problem_ref" && raw.presets !== undefined) {
+    const presets = parsePresets(raw.presets, { mode, rowMode, rowCount }, bad);
+    if (presets && Object.keys(presets).length > 0) extra.presets = presets;
+  }
+
   if (!ok || !typed) return null;
   const out: Raw = { key, label, type: typed };
   if (width !== undefined) out.width = width;
   Object.assign(out, extra);
   for (const f of ["required", "teacherOnly", "hidden"] as const) if (raw[f] !== undefined) out[f] = raw[f];
   return out as unknown as SheetColumn;
+}
+
+/** problem_ref 열의 행별 지정 문항(사용자 결정 T). 고정 행·수행평가에서만, 행 id는 r1…rowCount, 값은 문항 uuid(소문자로 정규화). 문항이 이 강좌의 것인지는 서비스가 본다. */
+function parsePresets(
+  raw: unknown,
+  { mode, rowMode, rowCount }: TableContext,
+  bad: (field: string, code: string, message: string) => void,
+): Record<string, string> | undefined {
+  if (!isObject(raw)) {
+    bad("presets", "invalid_presets", "지정 문항(presets)은 행 번호별 객체여야 합니다.");
+    return undefined;
+  }
+  if (rowMode !== "fixed" || mode !== "assessment") {
+    bad("presets", "presets_not_allowed", "문항을 미리 지정하는 것은 행 수가 정해진 수행평가에서만 쓸 수 있습니다(가변 행·포트폴리오는 불가).");
+    return undefined;
+  }
+  const limit = isInt(rowCount) ? rowCount : Infinity; // 행 수가 틀렸으면 그 오류가 따로 나오므로 행 범위는 보지 않는다
+  const out: Record<string, string> = {};
+  let ok = true;
+  for (const [rowId, value] of Object.entries(raw)) {
+    const number = FIXED_ROW_ID_PATTERN.test(rowId) ? Number(rowId.slice(1)) : 0;
+    if (number < 1 || number > limit) {
+      ok = false;
+      bad(`presets.${rowId}`, "invalid_preset_row", `지정 문항의 행 "${rowId}"이(가) 없습니다(r1~r${limit}).`);
+    } else if (typeof value !== "string" || !PROBLEM_ID_PATTERN.test(value)) {
+      ok = false;
+      bad(`presets.${rowId}`, "invalid_preset_problem", `${number}번째 행의 지정 문항 id가 올바르지 않습니다.`);
+    } else out[rowId] = value.toLowerCase();
+  }
+  return ok ? out : undefined;
 }
 
 function parseExport(
@@ -325,6 +366,12 @@ function parseExport(
     else out.includeTeacherColumns = raw.includeTeacherColumns;
   }
   return ok ? out : undefined;
+}
+
+/** 열의 지정 문항을 비교용 글자로(행 번호 순). problem_ref가 아니거나 없으면 빈 문자열. */
+function presetText(column: SheetColumn | undefined): string {
+  if (column?.type !== "problem_ref" || !column.presets) return "";
+  return presetEntries(column.presets).map(([row, id]) => `${row}=${id}`).join(",");
 }
 
 export interface MergeOptions {
@@ -374,6 +421,9 @@ export function mergeTemplateSchema(
     }
     if (previous.rowMode === "growable" && next.rowMode === "fixed") {
       issues.push({ path: "rowMode", code: "row_mode_change", message: `학생 기록이 있는 템플릿은 가변 행에서 고정 행으로 바꿀 수 없습니다(학생이 만든 행이 사라집니다). ${clone}` });
+    } else if (previous.rowMode === "fixed" && next.rowMode === "growable" && previous.columns.some((c) => presetText(c) !== "")) {
+      // 지정 문항(숨긴 열의 것 포함)은 고정 행에서만 있을 수 있어 전환하면 지정이 사라지거나 문서가 틀어진다(사용자 결정 T).
+      issues.push({ path: "rowMode", code: "row_mode_change", message: `지정 문항이 있는 표는 가변 행으로 바꿀 수 없습니다. ${clone}` });
     } else if (previous.rowMode === "fixed" && next.rowMode === "fixed" && (next.rowCount ?? 0) < (previous.rowCount ?? 0)) {
       issues.push({ path: "rowCount", code: "row_count_decrease", message: `학생 기록이 있는 템플릿은 행 수를 ${previous.rowCount}행보다 줄일 수 없습니다. ${clone}` });
     }
@@ -401,6 +451,14 @@ export function mergeTemplateSchema(
       restored.push(c.key);
     }
   });
+  if (hasEntries && !issues.some((i) => i.code === "row_mode_change")) {
+    // 학생의 풀이가 다른 문항에 붙지 않도록 지정 문항은 바꿀 수 없다(사용자 결정 T). 새 열의 지정도 마찬가지다.
+    next.columns.forEach((c, i) => {
+      if (presetText(c) !== presetText(prevByKey.get(c.key))) {
+        issues.push({ path: `columns[${i}].presets`, code: "presets_change", message: `열 "${c.label}"(${c.key}): 학생 기록이 있는 템플릿은 행별 지정 문항을 바꿀 수 없습니다(학생의 풀이가 다른 문항에 붙습니다). ${clone}` });
+      }
+    });
+  }
   if (issues.length > 0) return { ok: false, issues };
 
   const nextKeys = new Set(next.columns.map((c) => c.key));

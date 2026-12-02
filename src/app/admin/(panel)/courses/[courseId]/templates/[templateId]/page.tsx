@@ -4,7 +4,7 @@ import { orNotFound } from "@/lib/page-errors";
 import { requireCoursePage } from "@/modules/auth/page-guards";
 import { getCourse } from "@/modules/courses/courses";
 import { pathId } from "@/modules/courses/input";
-import { getTemplate } from "@/modules/sheets/templates";
+import { getTemplate, presetSummaries } from "@/modules/sheets/templates";
 
 export const metadata: Metadata = { title: "템플릿 편집" };
 
@@ -13,11 +13,13 @@ export default async function TemplateEditorPage({ params }: { params: Promise<{
   const { courseId, templateId } = await params;
   const { teacherId } = await requireCoursePage(courseId);
   const [course, template] = await Promise.all([getCourse(teacherId, courseId), orNotFound(() => getTemplate(teacherId, courseId, pathId(templateId, "템플릿")))]);
+  const summaries = await presetSummaries(courseId, template.schema);
   return (
     <TemplateEditor
       key={template.id}
       course={{ id: course.id, subject: course.subject, grade: course.grade, classNo: course.classNo, year: course.schoolYear.year, readOnly: course.schoolYear.readOnly }}
       initial={template}
+      presetSummaries={summaries}
     />
   );
 }

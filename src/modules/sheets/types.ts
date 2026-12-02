@@ -20,6 +20,10 @@ export type RowMode = (typeof ROW_MODES)[number];
 
 /** 열 key 규칙(ADR 0022 1절). DB의 column_key CHECK와 같은 식이다. */
 export const COLUMN_KEY_PATTERN = /^[A-Za-z][A-Za-z0-9_]{0,39}$/;
+/** 고정 행의 행 id(`r1`…). 가변 행의 id(uuid)와 달리 서버가 만든다. */
+export const FIXED_ROW_ID_PATTERN = /^r[1-9][0-9]{0,2}$/;
+/** 문항 id(uuid). 지정은 소문자로 정규화해 저장한다. */
+export const PROBLEM_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 /** 행 id 규칙(ADR 0022 1절). DB의 row_id CHECK와 같은 식이다. */
 export const ROW_ID_PATTERN = /^[A-Za-z0-9_-]{1,40}$/;
 
@@ -103,6 +107,8 @@ export interface ImageColumn extends ColumnBase {
 }
 export interface ProblemRefColumn extends ColumnBase {
   type: "problem_ref";
+  /** 고정 행 수행평가에서 행마다 미리 지정한 문항(행 id r1… → 문항 uuid 소문자, 사용자 결정 T). 학생은 지정 칸을 바꿀 수 없다. */
+  presets?: Record<string, string>;
 }
 
 export type SheetColumn =
@@ -150,3 +156,7 @@ export interface EntryData {
 export interface TeacherData {
   cells?: Record<string, Record<string, unknown>>;
 }
+
+/** 지정 문항을 행 번호 순의 [행 id, 문항 id] 목록으로(비교·복사·화면이 같은 순서를 쓴다). */
+export const presetEntries = (presets: Record<string, string>): [string, string][] =>
+  Object.entries(presets).sort(([a], [b]) => Number(a.slice(1)) - Number(b.slice(1)));

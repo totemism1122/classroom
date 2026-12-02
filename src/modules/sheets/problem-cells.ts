@@ -4,7 +4,8 @@ import { DIFFICULTY_LABEL } from "@/lib/difficulty";
 import { HttpError } from "@/lib/errors";
 import { excerptOf } from "@/modules/problems/excerpt";
 import type { CellChange } from "./entry-changes";
-import type { EntryData, ProblemRefValue, TemplateSchema } from "./types";
+import { studentColumns } from "./cells";
+import { presetEntries, type EntryData, type ProblemRefValue, type TemplateSchema } from "./types";
 
 // problem_ref 셀(이슈 110, ADR 0022 2절 "problem_ref 셀"). entries.ts의 쓰기·읽기 함수가 부른다.
 //  - 쓰기: 셀 값 `{id}`는 이 강좌의 공개 문항이어야 하고(아니면 400 invalid_problem_ref, 본문의 invalid에 문제 문항 id 목록), 저장하는 값의 summary는 서버가 문항에서 채운다.
@@ -67,11 +68,44 @@ export type ProblemRefView = { id: string; state: ProblemRefState; summary?: str
 type Placement = { published: boolean; unitId: string; difficulty: ProblemDifficulty; /** 지금 문항으로 만든 요약(저장된 summary는 본문이 고쳐지면 낡는다) */ summary: string };
 export type ProblemStates = Map<string, Placement>;
 
-/** data_json 행들의 problem_ref 열이 가리키는 문항 id(중복 없음). */
+/** 학생에게 보이는 problem_ref 열 중 지정 문항(사용자 결정 T)이 있는 열. */
+const presetColumns = (schema: TemplateSchema) =>
+  studentColumns(schema).flatMap((c) => (c.type === "problem_ref" && c.presets && Object.keys(c.presets).length > 0 ? [{ key: c.key, presets: c.presets }] : []));
+
+export type PresetRef = { /** schema.columns 안의 위치 */ index: number; key: string; label: string; rowId: string; problemId: string };
+
+/** 문서의 모든 지정 문항(숨긴 열 포함, 열·행 순서). 저장·복사가 쓴다. */
+export function presetRefs(schema: TemplateSchema): PresetRef[] {
+  return schema.columns.flatMap((c, index) =>
+    c.type === "problem_ref" && c.presets
+      ? presetEntries(c.presets).map(([rowId, problemId]) => ({ index, key: c.key, label: c.label, rowId, problemId }))
+      : [],
+  );
+}
+
+/**
+ * data_json 위에 교사가 지정한 문항 `{id}`를 얹은 데이터(고정 행만). 지정은 data_json에 저장하지 않고 읽을 때 덧씌운다(사용자 결정 T).
+ * 지정 칸은 저장된 값이 있어도 지정이 이기고, 값이 쓰인 적 없는 행도 나타난다. 이 결과를 풀이 함수(presentProblemCells 등)에 넘긴다.
+ */
+export function applyPresets(schema: TemplateSchema, data: EntryData): EntryData {
+  const columns = presetColumns(schema);
+  if (columns.length === 0) return data;
+  const rows = new Map((data.rows ?? []).map((r) => [r.id, { id: r.id, cells: { ...r.cells } }]));
+  for (const { key, presets } of columns) {
+    for (const [rowId, id] of Object.entries(presets)) {
+      const row = rows.get(rowId) ?? { id: rowId, cells: {} };
+      row.cells[key] = { id };
+      rows.set(rowId, row);
+    }
+  }
+  return { ...data, rows: [...rows.values()].sort((a, b) => Number(a.id.slice(1)) - Number(b.id.slice(1))) };
+}
+
+/** data_json 행들의 problem_ref 열이 가리키는 문항 id와 지정 문항 id(중복 없음). */
 export function problemRefIds(schema: TemplateSchema, datas: EntryData[]): string[] {
   const keys = refKeys(schema);
   if (keys.size === 0) return [];
-  const ids = new Set<string>();
+  const ids = new Set<string>(presetColumns(schema).flatMap((c) => Object.values(c.presets)));
   for (const data of datas) {
     for (const row of data.rows ?? []) for (const [key, value] of Object.entries(row.cells)) if (keys.has(key)) {
       const id = refId(value);
