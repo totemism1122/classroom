@@ -275,10 +275,10 @@ export async function createTeacherEntry(teacherId: string, courseId: string, te
         SELECT t.id FROM sheet_templates t JOIN courses c ON c.id = t.course_id
         WHERE t.id = ${templateId}::uuid AND t.course_id = ${courseId}::uuid AND c.teacher_id = ${teacherId}::uuid FOR KEY SHARE OF t`;
       if (locked.length !== 1) throw templateNotFound();
+      const already = await existing(tx); // 이동·비활성 학생이어도 이미 기록이 있으면 409(그 기록을 열 수 있게)
+      if (already) throw entryExists(already);
       const student = await tx.student.findFirst({ where: { id: studentId, courseId, status: "active", course: { teacherId } }, select: { id: true } });
       if (!student) throw studentNotFound();
-      const already = await existing(tx);
-      if (already) throw entryExists(already);
       const created = await tx.sheetEntry.create({ data: { templateId, studentId, status: "empty", version: 1, createdAt: at, updatedAt: at }, select: { id: true } });
       return toTeacherEntry(tx, teacherId, await loadTeacherEntry(tx, teacherId, courseId, created.id));
     });

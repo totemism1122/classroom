@@ -5,7 +5,7 @@ import { record } from "@/modules/audit";
 import { invalid } from "@/modules/courses/input";
 import { canonical } from "./canonical";
 import { isObservationSheet, isValidRowId, resolveWritableColumn, validateCellValue } from "./cells";
-import { assertEntryWritable, dataOf, schemaOf } from "./entries";
+import { assertEntryWritable, dataOf, schemaOf, snapshot } from "./entries";
 import type { CellChange } from "./entry-changes";
 import { jsonbTextBytes } from "./schema";
 import { loadTeacherEntry, lockTeacherEntry, ownedEntry, scoreOf, teacherOf, toTeacherEntry, type TeacherEntry, type TeacherEntryRow } from "./teacher-entries";
@@ -27,11 +27,11 @@ export function isKnownRow(schema: TemplateSchema, data: { rows?: { id: string }
 }
 
 /** 3절 ④⑤: 형식(행 id·열·값)을 모두 보고(400) 그다음 학생 열이면 403을 던진다. 값은 유형별로 정규화해서 돌려준다. */
-function checkTeacherCells(row: TeacherEntryRow, cells: CellChange[]): CellChange[] {
+function checkTeacherCells(row: TeacherEntryRow, noteRows: ReadonlySet<string>, cells: CellChange[]): CellChange[] {
   const schema = schemaOf(row.template);
   let studentColumn: string | undefined;
   const checked = cells.map((cell): CellChange => {
-    if (!isKnownRow(schema, dataOf(row), teacherOf(row), cell.rowId)) throw invalid(`행을 찾을 수 없습니다: ${cell.rowId}`);
+    if (!isKnownRow(schema, dataOf(row), teacherOf(row), cell.rowId, noteRows)) throw invalid(`행을 찾을 수 없습니다: ${cell.rowId}`);
     const column = resolveWritableColumn(schema, cell.key, "teacher");
     if (!column.ok) {
       if (column.status === 403) {
@@ -63,7 +63,7 @@ function applyTeacherCells(teacher: TeacherData, cells: CellChange[]): { cells: 
 }
 
 /**
- * 교사 쓰기(PATCH): teacherOnly 셀과 엔트리 총점. 내용이 바뀌면 version을 1 올린다(같은 값 재전송은 올리지 않는다). 스냅숏은 남기지 않는다.
+ * 교사 쓰기(PATCH): teacherOnly 셀과 엔트리 총점. 내용이 바뀌면 version을 1 올린다(같은 값 재전송은 올리지 않는다). 채점 뒤(graded)의 쓰기는 regrade 스냅숏을 남긴다(결정 S).
  * 상태는 그대로다(결정 A·I). 관찰기록 표의 empty만 draft가 되고 last_saved_at을 채운다(결정 H).
  */
 export async function saveTeacherChanges(teacherId: string, courseId: string, entryId: string, expected: number, changes: TeacherChanges, at: Date = new Date()): Promise<TeacherEntry> {
@@ -72,7 +72,8 @@ export async function saveTeacherChanges(teacherId: string, courseId: string, en
     const row = await loadTeacherEntry(tx, teacherId, courseId, entryId);
     const schema = schemaOf(row.template);
 
-    const cells = checkTeacherCells(row, changes.cells); // ④ 400, ⑤ 403
+    const noteRows = new Set((await tx.cellNote.findMany({ where: { entryId, studentId: row.studentId }, select: { rowId: true } })).map((n) => n.rowId)); // 메모만 남은 지운 행도 쓸 수 있다
+    const cells = checkTeacherCells(row, noteRows, changes.cells); // ④ 400, ⑤ 403
     assertEntryWritable(row); // ⑦
     if (row.version !== expected) throw versionConflict(await toTeacherEntry(tx, teacherId, row)); // ⑧
 
@@ -95,7 +96,9 @@ export async function saveTeacherChanges(teacherId: string, courseId: string, en
       },
     });
     if (done.count !== 1) throw versionConflict(await toTeacherEntry(tx, teacherId, row));
-    return toTeacherEntry(tx, teacherId, await loadTeacherEntry(tx, teacherId, courseId, entryId));
+    const saved = await loadTeacherEntry(tx, teacherId, courseId, entryId);
+    if (row.status === "graded") await snapshot(tx, saved.studentId, saved, "regrade", at); // 결정 S: 채점 뒤 고칠 때마다
+    return toTeacherEntry(tx, teacherId, saved);
   });
 }
 
@@ -103,7 +106,7 @@ const notGradable = (message: string) => new HttpError(409, message, "not_gradab
 
 /**
  * 채점 완료: submitted → graded만(결정 I). 관찰기록 표는 empty·draft에서도 바로 graded이고 last_saved_at·submitted_at·graded_at을 같은 시각으로 채운다(결정 H).
- * `expected`가 있으면 그 버전과 같을 때만 한다(없으면 서버의 현재 내용을 확정한다). 스냅숏은 남기지 않고(grade 사유 없음) audit `sheet.grade`가 증거다.
+ * `expected`가 있으면 그 버전과 같을 때만 한다(없으면 서버의 현재 내용을 확정한다). `grade` 스냅숏(결정 S)과 audit `sheet.grade`를 남긴다.
  */
 export async function gradeEntry(teacherId: string, courseId: string, entryId: string, expected: number | null, at: Date = new Date()): Promise<TeacherEntry> {
   return db.$transaction(async (tx) => {
@@ -122,7 +125,9 @@ export async function gradeEntry(teacherId: string, courseId: string, entryId: s
       data: { status: "graded", gradedAt: at, ...(observation ? { lastSavedAt: at, submittedAt: at } : {}), version: { increment: 1 }, updatedAt: at },
     });
     if (done.count !== 1) throw versionConflict(await toTeacherEntry(tx, teacherId, row));
+    const saved = await loadTeacherEntry(tx, teacherId, courseId, entryId);
+    await snapshot(tx, saved.studentId, saved, "grade", at); // 결정 S
     await record({ actorType: "teacher", actorId: teacherId, courseId, action: "sheet.grade", target: entryId, meta: { templateId: row.templateId, studentNumber: row.student.number } }, tx);
-    return toTeacherEntry(tx, teacherId, await loadTeacherEntry(tx, teacherId, courseId, entryId));
+    return toTeacherEntry(tx, teacherId, saved);
   });
 }

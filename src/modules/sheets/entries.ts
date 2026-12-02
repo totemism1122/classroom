@@ -216,10 +216,10 @@ export function assertEntryWritable(row: { template: { course: { schoolYear: { r
 
 // ---- 스냅숏 ----
 
-type SnapshotSource = { id: string; version: number; dataJson: unknown; teacherJson: unknown; status: SheetEntryStatus; score: Prisma.Decimal | null; submittedAt: Date | null; gradedAt: Date | null };
+export type SnapshotSource = { id: string; version: number; dataJson: unknown; teacherJson: unknown; status: SheetEntryStatus; score: Prisma.Decimal | null; submittedAt: Date | null; gradedAt: Date | null };
 
 /** 쓰기 직후 상태를 그대로 복사한다(ADR 0022 1절). 엔트리를 쓴 같은 트랜잭션에서 부른다. */
-async function snapshot(tx: Client, studentId: string, row: SnapshotSource, reason: "submit" | "reopen" | "periodic", at: Date): Promise<void> {
+export async function snapshot(tx: Pick<Client, "sheetEntryVersion">, studentId: string, row: SnapshotSource, reason: "submit" | "reopen" | "periodic" | "grade" | "regrade", at: Date): Promise<void> {
   await tx.sheetEntryVersion.create({
     data: {
       entryId: row.id,

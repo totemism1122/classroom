@@ -92,6 +92,8 @@ enum EntryVersionReason {
   submit
   reopen
   periodic
+  grade
+  regrade
 
   @@map("entry_version_reason")
 }

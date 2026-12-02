@@ -46,6 +46,7 @@ async function loadOwnNote(tx: Prisma.TransactionClient, teacherId: string, cour
   const row = await loadTeacherEntry(tx, teacherId, courseId, entryId);
   const note = await tx.cellNote.findFirst({ where: { id: noteId, entryId, studentId: row.studentId, entry: ownedEntry(teacherId, courseId, entryId) }, select: NOTE_SELECT });
   if (!note) throw forbidden();
+  if (!resolveWritableColumn(schemaOf(row.template), note.columnKey, "student").ok) throw invalid("삭제되었거나 교사 전용인 열의 메모는 고칠 수 없습니다.");
   assertEntryWritable(row);
   return { row, note };
 }
