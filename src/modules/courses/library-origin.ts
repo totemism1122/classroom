@@ -12,7 +12,7 @@ export const LIBRARY_COURSE_SELECT = {
   teacher: { select: { email: true } },
 } satisfies Prisma.CourseSelect;
 
-export type LibraryKind = "material" | "unit";
+export type LibraryKind = "material" | "unit" | "template";
 export type LibraryItem = { kind: LibraryKind; id: string; title: string; ownerEmail: string; courseLabel: string; updatedAt: string | null };
 
 export function toLibraryItem(

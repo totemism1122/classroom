@@ -72,6 +72,17 @@ export type ProblemStates = Map<string, Placement>;
 const presetColumns = (schema: TemplateSchema) =>
   studentColumns(schema).flatMap((c) => (c.type === "problem_ref" && c.presets && Object.keys(c.presets).length > 0 ? [{ key: c.key, presets: c.presets }] : []));
 
+export type PresetRef = { /** schema.columns 안의 위치 */ index: number; key: string; label: string; rowId: string; problemId: string };
+
+/** 문서의 모든 지정 문항(숨긴 열 포함, 열·행 순서). 저장·복사가 쓴다. */
+export function presetRefs(schema: TemplateSchema): PresetRef[] {
+  return schema.columns.flatMap((c, index) =>
+    c.type === "problem_ref" && c.presets
+      ? Object.entries(c.presets).sort(([a], [b]) => Number(a.slice(1)) - Number(b.slice(1))).map(([rowId, problemId]) => ({ index, key: c.key, label: c.label, rowId, problemId }))
+      : [],
+  );
+}
+
 /**
  * data_json 위에 교사가 지정한 문항 `{id}`를 얹은 데이터(고정 행만). 지정은 data_json에 저장하지 않고 읽을 때 덧씌운다(사용자 결정 T).
  * 지정 칸은 저장된 값이 있어도 지정이 이기고, 값이 쓰인 적 없는 행도 나타난다. 이 결과를 풀이 함수(presentProblemCells 등)에 넘긴다.
