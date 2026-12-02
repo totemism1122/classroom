@@ -14,7 +14,7 @@ import { GET as mineGet } from "@/app/api/courses/[courseId]/entries/mine/route"
 import { db } from "@/lib/db";
 import { createSession } from "@/modules/auth/session";
 import { pathForKey, newEntryStorageKey } from "@/modules/files/storage";
-import type { MyEntry } from "@/modules/sheets/entries";
+import { PERIODIC_SNAPSHOT_KEEP, saveEntryChanges, type MyEntry } from "@/modules/sheets/entries";
 import type { EntryListItem, TeacherEntry } from "@/modules/sheets/teacher-entries";
 import type { TemplateSchema } from "@/modules/sheets/types";
 import { errorCode, json, routeCaller } from "./support/auth-http";
@@ -507,7 +507,10 @@ describe("채점 완료 (POST entries/:entryId/grade)", () => {
     const saved = await row(e.id);
     expect(saved.gradedAt).not.toBeNull();
     expect(saved.submittedAt).not.toBeNull();
-    expect(await db.sheetEntryVersion.count({ where: { entryId: e.id } })).toBe(0);
+    const snaps = await db.sheetEntryVersion.findMany({ where: { entryId: e.id } }); // 결정 S: 채점 완료 직후 상태의 스냅숏
+    expect(snaps).toHaveLength(1);
+    expect(snaps[0]).toMatchObject({ reason: "grade", version: 2, status: "graded", studentId: world.studentA1.id });
+    expect(snaps[0].gradedAt).not.toBeNull();
     const audit = await db.auditLog.findMany({ where: { action: "sheet.grade" } });
     expect(audit).toHaveLength(1);
     expect(audit[0]).toMatchObject({ actorType: "teacher", actorId: world.teacherA.id, courseId: cid(), target: e.id });
@@ -517,6 +520,12 @@ describe("채점 완료 (POST entries/:entryId/grade)", () => {
 
     expect((await write(sA, e.id, { cells: [cell("r1", "opinion", "채점 뒤 의견")], score: 20 }, '"2"')).status).toBe(200);
     expect(await row(e.id)).toMatchObject({ status: "graded", version: 3 });
+    // 결정 S: 채점 뒤 고칠 때마다 regrade 스냅숏(직후 상태). 같은 값 재전송은 쓰지 않으므로 남지 않는다
+    expect((await write(sA, e.id, { score: 20 }, '"3"')).status).toBe(200);
+    expect((await write(sA, e.id, { score: 21 }, '"3"')).status).toBe(200);
+    const regrades = await db.sheetEntryVersion.findMany({ where: { entryId: e.id, reason: "regrade" }, orderBy: { version: "asc" } });
+    expect(regrades.map((v) => [v.version, Number(v.score)])).toEqual([[3, 20], [4, 21]]);
+    expect(regrades[0].teacherJson).toEqual({ cells: { r1: { opinion: "채점 뒤 의견" } } });
   });
 
   it("draft·empty·이미 graded·portfolio는 409 not_gradable이고 아무것도 쓰지 않는다(결정 I)", async () => {
@@ -713,5 +722,95 @@ describe("교사 간 격리·권한", () => {
     expect((await view(sA, "not-a-uuid")).status).toBe(403);
     expect((await view(sA, crypto.randomUUID())).status).toBe(403);
     expect((await grade(sA, crypto.randomUUID())).status).toBe(403);
+  });
+});
+
+describe("채점 기록 보존 (사용자 결정 S)", () => {
+  it("관찰기록 표의 기록 완료도 grade 스냅숏이고, 채점 전(submitted·draft)의 교사 쓰기는 스냅숏이 없다", async () => {
+    const o = await seedTemplate(cid(), OBSERVATION);
+    const oe = await entryOf(await create(sA, o.id, world.studentA1.id));
+    await write(sA, oe.id, { cells: [cell("r1", "obs", "관찰")] }, '"1"');
+    expect(await db.sheetEntryVersion.count({ where: { entryId: oe.id } })).toBe(0);
+    expect((await grade(sA, oe.id)).status).toBe(200);
+    expect((await db.sheetEntryVersion.findMany({ where: { entryId: oe.id } })).map((v) => [v.reason, v.status])).toEqual([["grade", "graded"]]);
+    await write(sA, oe.id, { cells: [cell("r1", "obs", "관찰 고침")] }, '"3"');
+    expect(await db.sheetEntryVersion.count({ where: { entryId: oe.id, reason: "regrade" } })).toBe(1);
+  });
+
+  it("grade·regrade는 periodic 50개 정리에서 제외된다(submit·reopen과 같다)", async () => {
+    const t = await seedTemplate(cid());
+    const e = await seedEntry(t.id, world.studentA1.id, { status: "draft" });
+    const base = { entryId: e.id, studentId: world.studentA1.id, dataJson: {}, teacherJson: {}, status: "draft" as const };
+    await db.sheetEntryVersion.createMany({
+      data: [
+        { ...base, version: 1000, reason: "grade", status: "graded", submittedAt: new Date(), gradedAt: new Date() },
+        { ...base, version: 1001, reason: "regrade", status: "graded", submittedAt: new Date(), gradedAt: new Date() },
+        ...Array.from({ length: PERIODIC_SNAPSHOT_KEEP + 2 }, (_, i) => ({ ...base, version: i + 10, reason: "periodic" as const })),
+      ],
+    });
+    await saveEntryChanges({ studentId: world.studentA1.id, courseId: cid() }, e.id, 1, { cells: [cell("r1", "memo", "새 내용")], rows: { add: [], remove: [], order: [] } }, new Date(Date.now() + 365 * 86_400_000));
+    expect(await db.sheetEntryVersion.count({ where: { entryId: e.id, reason: "periodic" } })).toBe(PERIODIC_SNAPSHOT_KEEP);
+    expect(await db.sheetEntryVersion.count({ where: { entryId: e.id, reason: { in: ["grade", "regrade"] } } })).toBe(2);
+  });
+});
+
+describe("리뷰 반영", () => {
+  it("학생이 지워 메모만 남은 가변 행에도 교사가 teacherOnly 값을 쓸 수 있다", async () => {
+    const g = await seedTemplate(cid(), GROW);
+    const e = await seedEntry(g.id, world.studentA1.id, { data: { rows: [{ id: "g1", cells: { memo: "x" } }] } });
+    await db.cellNote.create({ data: { entryId: e.id, studentId: world.studentA1.id, teacherId: world.teacherA.id, rowId: "gone", columnKey: "memo", body: "지운 행 메모" } });
+    expect((await write(sA, e.id, { cells: [cell("gone", "opinion", "남은 메모 행의 의견")] }, '"1"')).status).toBe(200);
+    expect((await write(sA, e.id, { cells: [cell("never", "opinion", "x")] }, '"2"')).status).toBe(400);
+    expect((await entryOf(await view(sA, e.id))).removedRows).toEqual(["gone"]);
+  });
+
+  it("owner A도 교사 B의 강좌 경로로는 403이고, 같은 교사가 다른 강좌 경로에 이 엔트리 id를 넣어도 403이다", async () => {
+    const t = await seedTemplate(cid());
+    const e = await seedEntry(t.id, world.studentA1.id, { status: "submitted" });
+    const n = await db.cellNote.create({ data: { entryId: e.id, studentId: world.studentA1.id, teacherId: world.teacherA.id, rowId: "r1", columnKey: "memo", body: "메모" } });
+    const before = await dbSnapshot();
+    for (const c of [world.courseB.id, courseMoved.id]) {
+      for (const res of [
+        await view(sA, e.id, c),
+        await write(sA, e.id, { score: 1 }, '"1"', c),
+        await grade(sA, e.id, null, c),
+        await reopen(sA, e.id, c),
+        await note(sA, e.id, { rowId: "r1", key: "memo", body: "x" }, c),
+        await editNote(sA, e.id, n.id, { body: "x" }, c),
+        await dropNote(sA, e.id, n.id, c),
+      ]) {
+        expect(res.status, c).toBe(403);
+      }
+    }
+    // 다른 강좌 경로에 이 템플릿 id를 넣은 목록·만들기는 404
+    expect((await list(sA, t.id, courseMoved.id)).status).toBe(404);
+    expect((await create(sA, t.id, studentMoved.id, courseMoved.id)).status).toBe(404);
+    expect(await dbSnapshot()).toBe(before);
+  });
+
+  it("이동한 학생에게 이미 엔트리가 있으면 엔트리 만들기는 404가 아니라 409 entry_exists다", async () => {
+    const t = await seedTemplate(cid());
+    const mover = await makeStudent({ course: world.courseA, number: 21, name: "이동생2" });
+    const e = await seedEntry(t.id, mover.id);
+    await db.student.update({ where: { id: mover.id }, data: { courseId: courseMoved.id, number: 78 } });
+    const res = await create(sA, t.id, mover.id);
+    expect(res.status).toBe(409);
+    expect((await json<{ error: { code: string }; current: TeacherEntry }>(res)).current.id).toBe(e.id);
+  });
+
+  it("숨긴 열에 남은 메모는 고칠 수 없다(400)", async () => {
+    const t = await seedTemplate(cid());
+    const e = await seedEntry(t.id, world.studentA1.id);
+    const n = await db.cellNote.create({ data: { entryId: e.id, studentId: world.studentA1.id, teacherId: world.teacherA.id, rowId: "r1", columnKey: "old", body: "옛 메모" } });
+    expect((await editNote(sA, e.id, n.id, { body: "고침" })).status).toBe(400);
+    expect((await dropNote(sA, e.id, n.id)).status).toBe(400);
+  });
+
+  it("학생 쓰기 응답에도 결정 D로 거른 notes가 실린다(portfolio는 바로, assessment는 graded 뒤)", async () => {
+    const p = await seedTemplate(cid(), PORTFOLIO);
+    const pe = await seedEntry(p.id, world.studentA1.id, { data: { rows: [{ id: "g1", cells: { memo: "x" } }] } });
+    await note(sA, pe.id, { rowId: "g1", key: "memo", body: "바로 보이는 메모" });
+    const res = await studentWrite(st1, pe.id, { cells: [cell("g1", "memo", "y")] }, '"1"');
+    expect((await json<{ entry: { notes: { body: string }[] } }>(res)).entry.notes.map((x) => x.body)).toEqual(["바로 보이는 메모"]);
   });
 });

@@ -104,10 +104,10 @@ describe("열 목록과 열거형", () => {
     );
   });
 
-  it("열거형: 모드 둘, 상태 넷(empty → draft → submitted → graded 순), 스냅숏 이유 셋", async () => {
+  it("열거형: 모드 둘, 상태 넷(empty → draft → submitted → graded 순), 스냅숏 이유 다섯", async () => {
     expect(await enumLabels("sheet_mode")).toEqual(["assessment", "portfolio"]);
     expect(await enumLabels("sheet_entry_status")).toEqual(["empty", "draft", "submitted", "graded"]);
-    expect(await enumLabels("entry_version_reason")).toEqual(["submit", "reopen", "periodic"]);
+    expect(await enumLabels("entry_version_reason")).toEqual(["submit", "reopen", "periodic", "grade", "regrade"]);
   });
 });
 
@@ -249,14 +249,16 @@ describe("sheet_entry_versions", () => {
   const snapshot = (entryId: string, studentId: string, version: number, over: Partial<Prisma.SheetEntryVersionUncheckedCreateInput> = {}) =>
     db.sheetEntryVersion.create({ data: { entryId, studentId, version, dataJson: { rows: [] }, teacherJson: {}, status: "draft", reason: "periodic", ...over } });
 
-  it("엔트리당 버전 번호는 유일하다. 이유는 submit·reopen·periodic이다", async () => {
+  it("엔트리당 버전 번호는 유일하다. 이유는 submit·reopen·periodic·grade·regrade다", async () => {
     const entry = await makeDraft();
     await snapshot(entry.id, entry.studentId, 1, { reason: "submit", status: "submitted" });
     await expect(snapshot(entry.id, entry.studentId, 1)).rejects.toMatchObject({ code: "P2002" });
     await snapshot(entry.id, entry.studentId, 2, { reason: "reopen" });
     await snapshot(entry.id, entry.studentId, 3, { reason: "periodic" });
-    expect((await db.sheetEntryVersion.findMany({ where: { entryId: entry.id }, orderBy: { version: "asc" } })).map((v) => v.reason)).toEqual(["submit", "reopen", "periodic"]);
-    await expect(snapshot(entry.id, entry.studentId, 4, { reason: "auto" as never })).rejects.toThrow();
+    await snapshot(entry.id, entry.studentId, 4, { reason: "grade" });
+    await snapshot(entry.id, entry.studentId, 5, { reason: "regrade" });
+    expect((await db.sheetEntryVersion.findMany({ where: { entryId: entry.id }, orderBy: { version: "asc" } })).map((v) => v.reason)).toEqual(["submit", "reopen", "periodic", "grade", "regrade"]);
+    await expect(snapshot(entry.id, entry.studentId, 6, { reason: "auto" as never })).rejects.toThrow();
   });
 
   it("증거 열: 쓰기 직후의 점수·제출·채점 시각을 담고 점수는 0 이상", async () => {
