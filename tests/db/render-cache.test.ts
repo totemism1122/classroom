@@ -376,6 +376,15 @@ describe("기존 데이터(render_version 0)는 읽을 때 한 번 채워진다"
     expect(await db.material.findUniqueOrThrow({ where: { id: material.id } })).toMatchObject({ bodyMd: "새 본문", bodyHtml: "<p>새 본문</p>" }); // 행은 새 글 그대로
   });
 
+  it("옛 사본을 든 요청은 그 사이 교사가 저장했어도 읽은 마크다운의 렌더를 돌려주고 저장된 행은 건드리지 않는다(다시 읽은 행은 마크다운이 같을 때만 쓴다)", async () => {
+    const unit = await makeUnit();
+    const problem = await db.problem.create({ data: { unitId: unit.id, difficulty: "low", bodyMd: "옛 본문", answerMd: "옛 정답", published: true } });
+    const stale = await db.problem.findUniqueOrThrow({ where: { id: problem.id }, select: RENDERABLE_SELECT });
+    await db.problem.update({ where: { id: problem.id }, data: { bodyMd: "새 본문", bodyHtml: "<p>새 본문</p>", renderVersion: RENDER_VERSION } }); // 교사 저장을 흉내 낸다
+    expect(await ensureProblemRendered(stale)).toMatchObject({ bodyHtml: "<p>옛 본문</p>", answerHtml: "<p>옛 정답</p>" });
+    expect(await db.problem.findUniqueOrThrow({ where: { id: problem.id } })).toMatchObject({ bodyMd: "새 본문", bodyHtml: "<p>새 본문</p>", renderVersion: RENDER_VERSION });
+  });
+
   it("문항의 지연 채움도 같다(ensureProblemRendered)", async () => {
     const unit = await makeUnit();
     const problem = await db.problem.create({ data: { unitId: unit.id, difficulty: "low", bodyMd: "옛 본문", answerMd: "옛 정답", published: true } });
