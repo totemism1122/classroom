@@ -69,8 +69,8 @@ test("옵션을 고르면 링크가 바뀌고, 내려받은 xlsx를 열면 학�
 
   // 실제 내려받기: 사전 확인을 통과한 뒤 브라우저가 파일을 받는다(download 이벤트, 파일 이름, 열 수 있는 xlsx)
   const [download] = await Promise.all([page.waitForEvent("download"), xlsxLink.click()]);
-  // WebKit은 한글 이름을 분해형으로 줄 수 있어 정규화해 비교한다
-  expect(download.suggestedFilename().normalize("NFC")).toMatch(/^.*_내보내기 시험_\d{4}-\d{2}-\d{2}\.xlsx$/);
+  // WebKit은 한글을 분해형으로 주거나(맥) 공백을 _로 바꿔(리눅스) 줄 수 있어 정규화·두 경우 모두 허용한다
+  expect(download.suggestedFilename().normalize("NFC")).toMatch(/^.*_내보내기[ _]시험_\d{4}-\d{2}-\d{2}\.xlsx$/);
   const saved = await download.path();
   const opened = new ExcelJS.Workbook();
   await opened.xlsx.readFile(saved);
