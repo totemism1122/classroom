@@ -4,6 +4,7 @@
 // 다시 실행할 때 지우는 쪽은 clearSheetSeed다: 외래 키가 RESTRICT라 첨부(행) → 엔트리(버전·메모는 CASCADE) → 템플릿 순서다(ADR 0022 1절).
 import type { Prisma } from "@/generated/prisma/client";
 import { db } from "@/lib/db";
+import { limitKey } from "@/modules/auth/rate-limit";
 import { addAttachment, addFirstAttachment, deleteAttachment } from "@/modules/sheets/attachments";
 import { saveNote } from "@/modules/sheets/cell-notes";
 import { loadOwnEntry, createFirstEntry, reopenEntry, saveEntryChanges, submitEntry, type Scope } from "@/modules/sheets/entries";
@@ -44,12 +45,17 @@ export type SheetSeedReport = {
  * 결정 Q로 제출본에만 남은 사진도 첨부 행이라 함께 지워진다. 돌려주는 저장 키의 파일은 호출자가 트랜잭션을 커밋한 뒤에 지운다.
  * 학생·강좌를 지우기 전에 불러야 한다(엔트리·첨부·메모가 학생에게 RESTRICT).
  */
-export async function clearSheetSeed(tx: Prisma.TransactionClient, courseIds: string[]): Promise<string[]> {
-  const inCourses = { template: { courseId: { in: courseIds } } };
+export async function clearSheetSeed(tx: Prisma.TransactionClient, courseIds: string[], scope: { year: number; emails: string[] }): Promise<string[]> {
+  // 넘겨받은 id가 시드 범위(시드 학년도·시드 교사)의 강좌일 때만 지운다: 잘못된 id가 와도 다른 강좌의 데이터는 건드리지 않는다.
+  const seedCourse = { id: { in: courseIds }, schoolYear: { year: scope.year }, teacher: { email: { in: scope.emails } } };
+  const inCourses = { template: { course: seedCourse } };
+  // 사진 올리기의 분당 한도 기록(login_attempts)도 학생과 함께 지운다.
+  const students = await tx.student.findMany({ where: { course: seedCourse }, select: { id: true } });
+  await tx.loginAttempt.deleteMany({ where: { key: { in: students.map((s) => limitKey("student:attachment-upload", s.id)) } } });
   const attachments = await tx.entryAttachment.findMany({ where: { entry: inCourses }, select: { storageKey: true } });
   await tx.entryAttachment.deleteMany({ where: { entry: inCourses } });
   await tx.sheetEntry.deleteMany({ where: inCourses });
-  await tx.sheetTemplate.deleteMany({ where: { courseId: { in: courseIds } } });
+  await tx.sheetTemplate.deleteMany({ where: { course: seedCourse } });
   return attachments.map((a) => a.storageKey);
 }
 
@@ -63,9 +69,6 @@ const teacherChanges = (cells: Cell[], score?: number): TeacherChanges => ({ cel
 
 const rowIds = (count: number) => Array.from({ length: count }, (_, i) => `r${i + 1}`);
 
-let photoCount = 0;
-let attachmentTotal = 0;
-
 async function createSeedTemplate(owner: Owner, key: SeedTemplateKey, schema: TemplateSchema, observation = false): Promise<SeedTemplate> {
   const created = await createTemplate(owner.teacherId, owner.courseId, { title: TEMPLATE_TITLES[key], schema });
   await updateTemplate(owner.teacherId, owner.courseId, created.id, { published: true });
@@ -74,11 +77,11 @@ async function createSeedTemplate(owner: Owner, key: SeedTemplateKey, schema: Te
 
 /** 학생이 사진 한 장을 올린다(엔트리가 없으면 첫 사진이 엔트리를 만든다). 올린 첨부 id를 돌려준다. */
 async function uploadPhoto(scope: Scope, template: SeedTemplate, rowId: string, columnKey: string): Promise<string> {
-  const png = makePhoto(++photoCount);
+  const number = (await db.entryAttachment.count()) + 1; // 사진마다 색과 이름이 다르면 된다
+  const png = makePhoto(number);
   const req = new Request("http://seed.invalid/", { method: "POST", body: new Uint8Array(png), headers: { "content-length": String(png.length) } });
-  const slot = { column: columnKey, row: rowId, name: `photo-${photoCount}.png` };
+  const slot = { column: columnKey, row: rowId, name: `photo-${number}.png` };
   const existing = await db.sheetEntry.findFirst({ where: { templateId: template.id, studentId: scope.studentId, template: { courseId: scope.courseId } }, select: { id: true } });
-  attachmentTotal++;
   if (!existing) return (await addFirstAttachment(scope, { id: template.id, mode: template.mode, schemaJson: template.schema }, slot, req)).attachment.id;
   return (await addAttachment(scope, await loadOwnEntry(scope.studentId, scope.courseId, existing.id), slot, req)).id;
 }
@@ -260,8 +263,6 @@ async function seedObservation(owner: Owner, scopeOf: (n: number) => Scope, t: S
  * 이미 시트 데이터가 있으면 안 된다(다시 실행은 clearSheetSeed가 먼저 비운다).
  */
 export async function seedSheets(owner: Owner): Promise<SheetSeedReport> {
-  photoCount = 0;
-  attachmentTotal = 0;
   const problems = await db.problem.findMany({
     where: { published: true, unit: { courseId: owner.courseId, course: { teacherId: owner.teacherId } } },
     orderBy: [{ unit: { sort: "asc" } }, { difficulty: "asc" }, { sort: "asc" }],
@@ -292,6 +293,6 @@ export async function seedSheets(owner: Owner): Promise<SheetSeedReport> {
     templates: all.map((t) => ({ key: t.key, id: t.id, title: TEMPLATE_TITLES[t.key], mode: t.mode, studentVisible: !t.observation })),
     states,
     entries: await db.sheetEntry.count({ where: { template: { courseId: owner.courseId, course: { teacherId: owner.teacherId } } } }),
-    attachments: attachmentTotal,
+    attachments: await db.entryAttachment.count({ where: { entry: { template: { courseId: owner.courseId } } } }),
   };
 }

@@ -6,12 +6,14 @@ import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { PrismaClient } from "@/generated/prisma/client";
 import { hashCode, isWellFormedCode } from "@/modules/auth/code";
+import { limitKey } from "@/modules/auth/rate-limit";
 import { listMyEntries } from "@/modules/sheets/entries";
 import { parseTemplateSchema } from "@/modules/sheets/schema";
 import { listTemplateEntries } from "@/modules/sheets/teacher-entries";
 import { listPublishedMaterials } from "@/modules/materials/service";
 import { getStudentAnswer, listStudentProblems } from "@/modules/problems/problems";
 import { listStudentUnits } from "@/modules/problems/units";
+import { clearSheetSeed } from "../../scripts/seed-sheets";
 import { SEED_NODE_ARGS } from "../support/seed-command";
 import { TEST_SESSION_SECRET } from "../support/test-secrets";
 import { createTestDb } from "./helpers";
@@ -395,11 +397,14 @@ describe("시드", () => {
     );
   });
 
-  it("다시 실행해도 시드 학년도 밖의 시트 데이터(시드 교사가 직접 만든 것)는 엔트리·첨부 행·파일까지 그대로 남는다", async () => {
+  /** 시드 학년도(2027) 밖에 시드 교사가 직접 만든 시트 데이터(엔트리 1·첨부 행 1·파일 1). studentOf를 주면 그 시드 학생의 엔트리로 만든다. */
+  async function makeOutsideSheet(studentOf?: string) {
     const teacher = await db.teacher.findUniqueOrThrow({ where: { email: "teacher@example.test" } });
     const year = await db.schoolYear.create({ data: { year: 2028, startsOn: new Date("2028-03-02"), endsOn: new Date("2029-02-28") } });
     const course = await db.course.create({ data: { schoolYearId: year.id, teacherId: teacher.id, subject: "수학", grade: 2, classNo: 1 } });
-    const student = await db.student.create({ data: { courseId: course.id, number: 1, name: "학생01", codeHash: `keep-${randomUUID()}`, codeIssuedAt: new Date() } });
+    const student = studentOf
+      ? { id: studentOf }
+      : await db.student.create({ data: { courseId: course.id, number: 1, name: "학생01", codeHash: `keep-${randomUUID()}`, codeIssuedAt: new Date() } });
     const schema = { version: 1, mode: "portfolio", layout: "rows", rowMode: "growable", columns: [{ key: "memo", label: "메모", type: "text" }] };
     const template = await db.sheetTemplate.create({ data: { courseId: course.id, title: "직접 만든 표", mode: "portfolio", schemaJson: schema, version: 1 } });
     const entry = await db.sheetEntry.create({
@@ -411,24 +416,73 @@ describe("시드", () => {
     await db.entryAttachment.create({
       data: { entryId: entry.id, studentId: student.id, columnKey: "memo", rowId: "a", storageKey: key, originalName: "keep.png", mime: "image/png", size: 4, sha256: "0".repeat(64) },
     });
+    return {
+      course, entry, key,
+      cleanup: async () => {
+        await db.entryAttachment.deleteMany({ where: { entryId: entry.id } });
+        await db.sheetEntry.delete({ where: { id: entry.id } });
+        await db.sheetTemplate.delete({ where: { id: template.id } });
+        if (!studentOf) await db.student.delete({ where: { id: student.id } });
+        await db.course.delete({ where: { id: course.id } });
+        await db.schoolYear.delete({ where: { id: year.id } });
+        rmSync(join(filesDir, key), { force: true });
+      },
+    };
+  }
+
+  it("다시 실행해도 시드 학년도 밖의 시트 데이터(시드 교사가 직접 만든 것)는 엔트리·첨부 행·파일까지 그대로 남는다", async () => {
+    const outside = await makeOutsideSheet();
     try {
       const before = await counts();
       const result = runSeed({ NODE_ENV: "development" }, join(workDir, "keep.json"));
       expect(result.status).toBe(0);
-      const after = await counts();
-      expect(after).toEqual(before); // 시드 쪽 행 수는 같고 직접 만든 것은 그대로
-      expect(await db.sheetEntry.findUnique({ where: { id: entry.id } })).not.toBeNull();
-      expect(await db.entryAttachment.count({ where: { entryId: entry.id } })).toBe(1);
-      expect(readFileSync(join(filesDir, key), "utf8")).toBe("keep");
+      expect(await counts()).toEqual(before); // 시드 쪽 행 수는 같고 직접 만든 것은 그대로
+      expect(await db.sheetEntry.findUnique({ where: { id: outside.entry.id } })).not.toBeNull();
+      expect(await db.entryAttachment.count({ where: { entryId: outside.entry.id } })).toBe(1);
+      expect(readFileSync(join(filesDir, outside.key), "utf8")).toBe("keep");
     } finally {
-      await db.entryAttachment.deleteMany({ where: { entryId: entry.id } });
-      await db.sheetEntry.delete({ where: { id: entry.id } });
-      await db.sheetTemplate.delete({ where: { id: template.id } });
-      await db.student.delete({ where: { id: student.id } });
-      await db.course.delete({ where: { id: course.id } });
-      await db.schoolYear.delete({ where: { id: year.id } });
-      rmSync(join(filesDir, key), { force: true });
+      await outside.cleanup();
     }
+  });
+
+  it("clearSheetSeed는 시드 범위 밖 강좌 id를 받아도 지우지 않는다", async () => {
+    const outside = await makeOutsideSheet();
+    try {
+      const keys = await db.$transaction((tx) => clearSheetSeed(tx as never, [outside.course.id], { year: 2027, emails: ["teacher@example.test", "teacher2@example.test"] }));
+      expect(keys).toEqual([]);
+      expect(await db.sheetEntry.count({ where: { id: outside.entry.id } })).toBe(1);
+      expect(await db.entryAttachment.count({ where: { entryId: outside.entry.id } })).toBe(1);
+      expect(await db.sheetTemplate.count({ where: { courseId: outside.course.id } })).toBe(1);
+    } finally {
+      await outside.cleanup();
+    }
+  });
+
+  it("지우는 도중 실패하면(시드 학생을 가리키는 시드 밖 엔트리가 RESTRICT) 종료 코드가 0이 아니고 시드 사진 행·파일은 그대로다", async () => {
+    const seedStudent = await db.student.findFirstOrThrow({ where: { course: { schoolYear: { year: 2027 }, teacher: { email: "teacher@example.test" }, classNo: 1 }, number: 20 } });
+    const outside = await makeOutsideSheet(seedStudent.id);
+    try {
+      const before = await counts();
+      const filesBefore = storedFiles();
+      const photoIds = (await db.entryAttachment.findMany({ select: { id: true }, orderBy: { id: "asc" } })).map((a) => a.id);
+      const result = runSeed({ NODE_ENV: "development" }, join(workDir, "fail.json"));
+      expect(result.status).not.toBe(0);
+      expect(await counts()).toEqual(before);
+      expect(storedFiles()).toEqual(filesBefore); // 롤백된 행이 가리키는 파일은 지워지지 않는다
+      expect((await db.entryAttachment.findMany({ select: { id: true }, orderBy: { id: "asc" } })).map((a) => a.id)).toEqual(photoIds);
+    } finally {
+      await outside.cleanup();
+    }
+  });
+
+  it("사진 올리기 한도 기록(login_attempts)은 학생과 함께 지워져 다시 실행해도 쌓이지 않는다", async () => {
+    vi.stubEnv("SESSION_SECRET", TEST_SESSION_SECRET); // 한도 키는 이 비밀로 만든다(시드 프로세스와 같은 값)
+    const uploadKeys = async () => db.loginAttempt.count({ where: { key: { in: (await db.student.findMany({ select: { id: true } })).map((st) => limitKey("student:attachment-upload", st.id)) } } });
+    expect(await uploadKeys()).toBeGreaterThan(0); // 시드가 사진을 올리며 남긴 기록
+    const total = await db.loginAttempt.count();
+    expect(runSeed({ NODE_ENV: "development" }, join(workDir, "limits.json")).status).toBe(0);
+    expect(await db.loginAttempt.count()).toBe(total); // 이전 학생의 기록이 지워지고 새 학생의 기록이 같은 수만큼 생긴다
+    vi.unstubAllEnvs();
   });
 
   it("SEED_TEACHER_PASSWORD가 없으면 비밀번호를 생성해 stdout에 한 번 출력한다", () => {
