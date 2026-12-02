@@ -67,6 +67,15 @@ test("옵션을 고르면 링크가 바뀌고, 내려받은 xlsx를 열면 학�
   await page.getByLabel("교사 열·총점 포함").check();
   await page.getByLabel("삭제한 열 포함").uncheck();
 
+  // 실제 내려받기: 사전 확인을 통과한 뒤 브라우저가 파일을 받는다(download 이벤트, 파일 이름, 열 수 있는 xlsx)
+  const [download] = await Promise.all([page.waitForEvent("download"), xlsxLink.click()]);
+  // WebKit은 한글 이름을 분해형으로 줄 수 있어 정규화해 비교한다
+  expect(download.suggestedFilename().normalize("NFC")).toMatch(/^.*_내보내기 시험_\d{4}-\d{2}-\d{2}\.xlsx$/);
+  const saved = await download.path();
+  const opened = new ExcelJS.Workbook();
+  await opened.xlsx.readFile(saved);
+  expect(opened.worksheets[0].name).toBe(TITLE);
+
   // 링크의 주소에서 같은 쿠키로 받는다(WebKit 하네스는 다운로드 이벤트를 안정적으로 주지 않아 파일 저장 대신 바이트를 읽는다).
   const href = (await xlsxLink.getAttribute("href"))!;
   const received = await page.evaluate(async (url) => {
@@ -90,7 +99,7 @@ test("옵션을 고르면 링크가 바뀌고, 내려받은 xlsx를 열면 학�
 
   // 내보낼 사진이 없으면 사전 확인이 문구로 알리고 내려받지 않는다
   await zipLink.click();
-  await expect(page.getByTestId("panel-message")).toHaveText("올린 사진이 없습니다.");
+  await expect(page.getByTestId("panel-message")).toHaveText("표에 붙은 사진이 없습니다.");
 
   // 올린 사진이 하나도 없는 템플릿은 zip 버튼이 잠겨 있다
   await page.goto(`/admin/courses/${course.id}/templates/${emptyTemplateId}/entries`);

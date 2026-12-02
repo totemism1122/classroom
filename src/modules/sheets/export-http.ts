@@ -97,13 +97,20 @@ export async function xlsxResponse(teacherId: string, courseId: string, template
   }
 }
 
-const noImages = () => new HttpError(404, "올린 사진이 없습니다.", "no_images");
+const noImages = (onlyHidden = false) =>
+  new HttpError(404, onlyHidden ? "삭제한 열에만 사진이 있습니다. '삭제한 열 포함'을 켜 주세요." : "표에 붙은 사진이 없습니다.", "no_images");
+
+/** 내보낼 사진이 없을 때의 오류: 숨긴 열에만 사진이 있으면 그렇게 알린다. */
+async function noImagesFor(teacherId: string, courseId: string, templateId: string, options: ReturnType<typeof parseZipOptions>): Promise<HttpError> {
+  if (options.hidden) return noImages();
+  return noImages(exportImages(await loadExport(teacherId, courseId, templateId, { ...options, hidden: true })).length > 0);
+}
 
 export async function imagesZipResponse(teacherId: string, courseId: string, templateId: string, url: URL): Promise<Response> {
   const options = parseZipOptions(url);
   if (isCheck(url)) {
     assertFree(teacherId, "zip");
-    if (exportImages(await loadExport(teacherId, courseId, templateId, options)).length === 0) throw noImages();
+    if (exportImages(await loadExport(teacherId, courseId, templateId, options)).length === 0) throw await noImagesFor(teacherId, courseId, templateId, options);
     return jsonNoStore({ ok: true });
   }
   const release = takeSlot(teacherId, "zip");
@@ -111,7 +118,7 @@ export async function imagesZipResponse(teacherId: string, courseId: string, tem
   try {
     const data = await loadExport(teacherId, courseId, templateId, options);
     zip = await openImageZip(data);
-    if (!zip) throw noImages();
+    if (!zip) throw await noImagesFor(teacherId, courseId, templateId, options);
     await audit(teacherId, courseId, templateId, "sheet.export_images", { hidden: data.options.hidden });
     finished(zip, release); // 다 보냈거나 연결이 끊기면 해제
     return new Response(Readable.toWeb(zip) as ReadableStream<Uint8Array>, { headers: downloadHeaders("application/zip", fileName(data, "_사진", "zip")) });

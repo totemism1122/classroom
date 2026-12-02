@@ -506,3 +506,17 @@ describe("확인(check=1)과 옵션", () => {
     expect(log.meta).toEqual({ hidden: false });
   });
 });
+
+describe("사진 없음 문구", () => {
+  it("셀에 붙은 사진이 없으면 '표에 붙은 사진이 없습니다.', 삭제한 열에만 있으면 hidden 옵션을 안내한다", async () => {
+    const t = await seedTemplate(cid(), { ...SCHEMA, columns: [{ key: "photo", label: "사진", type: "image" }, { key: "hp", label: "숨긴 사진", type: "image", hidden: true }] });
+    const e = await seedEntry(t.id, world.studentA1.id, { data: { rows: [{ id: "r1", cells: {} }] } });
+    const message = async (query: string) => ((await (await zip(sA, t.id, query)).json()) as { error: { message: string } }).error.message;
+    expect(await message("?check=1")).toBe("표에 붙은 사진이 없습니다.");
+    const hidden = await attach(e.id, world.studentA1.id, "hp", "r1", "숨김.png");
+    await db.sheetEntry.update({ where: { id: e.id }, data: { dataJson: { rows: [{ id: "r1", cells: { hp: [hidden.id] } }] } } });
+    expect(await message("?check=1")).toBe("삭제한 열에만 사진이 있습니다. '삭제한 열 포함'을 켜 주세요.");
+    expect(await message("")).toBe("삭제한 열에만 사진이 있습니다. '삭제한 열 포함'을 켜 주세요.");
+    expect((await zip(sA, t.id, "?check=1&hidden=1")).status).toBe(200);
+  });
+});
