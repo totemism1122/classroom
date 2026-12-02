@@ -80,7 +80,7 @@ test("옵션을 고르면 링크가 바뀌고, 내려받은 xlsx를 열면 학�
   sheet.eachRow((row) => lines.push((row.values as unknown[]).slice(1)));
   expect(lines[0]).toEqual(["번호", "이름", "상태", "마지막 저장 시각", "제출 시각", "총점", "행", "소감", "교사 의견"]);
   expect(lines[1].slice(0, 3)).toEqual([1, "학생1", "제출"]);
-  expect(lines[1].slice(7)).toEqual(["'=1+1", "잘함"]);
+  expect(lines[1].slice(7)).toEqual(["=1+1", "잘함"]);
   expect(lines[2].slice(0, 3)).toEqual([2, "학생2", "미작성"]);
 
   const zip = await page.evaluate(async (url) => {

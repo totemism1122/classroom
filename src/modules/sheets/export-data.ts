@@ -2,7 +2,7 @@ import { db } from "@/lib/db";
 import { courseLabel, formatSeoulDateTime } from "@/lib/format";
 import { loadOwnCourse } from "@/modules/courses/scope";
 import { idsOf } from "./attachment-cells";
-import { fixedRowIds, isObservationSheet } from "./cells";
+import { fixedRowIds } from "./cells";
 import { dataOf, schemaOf } from "./entries";
 import { loadProblemStates, presentTeacherProblemCells, problemRefIds } from "./problem-cells";
 import { listTemplateEntries, teacherOf, templateNotFound } from "./teacher-entries";
@@ -54,8 +54,8 @@ export type ExportData = {
 const EXT: Record<string, string> = { "image/jpeg": "jpg", "image/png": "png", "image/webp": "webp" };
 const pad = (n: number) => String(n).padStart(2, "0");
 
-/** 교사 열 포함 기본값: 스키마의 export 설정, 없으면 관찰기록 표(모든 열이 교사 열)만 포함. */
-export const defaultTeacherColumns = (schema: TemplateSchema): boolean => schema.export?.includeTeacherColumns ?? isObservationSheet(schema);
+/** 교사 열 포함 기본값: 스키마의 export 설정, 없으면 포함(교사 본인 강좌의 내보내기). */
+export const defaultTeacherColumns = (schema: TemplateSchema): boolean => schema.export?.includeTeacherColumns ?? true;
 
 export function exportColumns(schema: TemplateSchema, options: Pick<ExportOptions, "teacherColumns" | "hidden">): SheetColumn[] {
   return schema.columns.filter((c) => (options.hidden || !c.hidden) && (!c.teacherOnly || options.teacherColumns));

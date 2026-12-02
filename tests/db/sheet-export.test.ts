@@ -203,11 +203,12 @@ describe("xlsx: 목록 구성과 상태", () => {
 });
 
 describe("xlsx: 옵션", () => {
-  it("교사 열 포함/제외·숨긴 열 포함/제외(총점 열 포함). 옵션이 없으면 스키마의 export.includeTeacherColumns, 없으면 제외", async () => {
+  it("교사 열 포함/제외·숨긴 열 포함/제외(총점 열 포함). 옵션이 없으면 스키마의 export.includeTeacherColumns, 없으면 포함", async () => {
     const t = await seedTemplate(cid());
     await seedEntry(t.id, world.studentA1.id, { data: { rows: [{ id: "r1", cells: { memo: "x", old: "옛 값" } }] }, teacher: { cells: { r1: { opinion: "의견" } } }, score: 3 });
     const headerOf = async (query: string) => header((await workbookOf(await xlsx(sA, t.id, query))).worksheets[0]);
-    expect(await headerOf("")).toEqual(["번호", "이름", "상태", "마지막 저장 시각", "제출 시각", "행", "소견", "사진"]);
+    expect(await headerOf("")).toEqual(["번호", "이름", "상태", "마지막 저장 시각", "제출 시각", "총점", "행", "소견", "사진", "교사 의견"]);
+    expect(await headerOf("?teacherColumns=0")).toEqual(["번호", "이름", "상태", "마지막 저장 시각", "제출 시각", "행", "소견", "사진"]);
     expect(await headerOf("?teacherColumns=1")).toEqual(["번호", "이름", "상태", "마지막 저장 시각", "제출 시각", "총점", "행", "소견", "사진", "교사 의견"]);
     expect(await headerOf("?teacherColumns=0&hidden=1")).toEqual(["번호", "이름", "상태", "마지막 저장 시각", "제출 시각", "행", "소견", "사진", "옛 열 (삭제된 열)"]);
     const sheet = (await workbookOf(await xlsx(sA, t.id, "?teacherColumns=1&hidden=1"))).worksheets[0];
@@ -237,20 +238,20 @@ describe("xlsx: 옵션", () => {
 });
 
 describe("xlsx: 셀 메모와 수식 주입", () => {
-  it("교사 메모는 그 셀의 주석(숨긴 열 메모는 hidden=1일 때만), 수식으로 시작하는 학생 입력은 '로 막는다", async () => {
+  it("교사 메모는 그 셀의 주석(숨긴 열 메모는 hidden=1일 때만), 수식으로 시작하는 학생 입력은 문자열 그대로 텍스트 서식", async () => {
     const t = await seedTemplate(cid());
     const e = await seedEntry(t.id, world.studentA1.id, { data: { rows: [{ id: "r1", cells: { memo: "=HYPERLINK(\"http://x\")", old: "-옛" } }] } });
     for (const [key, body] of [["memo", "메모 하나"], ["old", "숨긴 열 메모"]]) {
       await db.cellNote.create({ data: { entryId: e.id, studentId: world.studentA1.id, teacherId: world.teacherA.id, rowId: "r1", columnKey: key, body } });
     }
-    const sheet = (await workbookOf(await xlsx(sA, t.id))).worksheets[0];
+    const sheet = (await workbookOf(await xlsx(sA, t.id, "?teacherColumns=0"))).worksheets[0];
     expect(sheet.getRow(2).getCell("F").value).toBe(1);
-    expect(sheet.getRow(2).getCell("G").value).toBe("'=HYPERLINK(\"http://x\")");
+    expect(sheet.getRow(2).getCell("G").value).toBe("=HYPERLINK(\"http://x\")");
     expect(noteOf(sheet.getRow(2).getCell("G"))).toBe("메모 하나");
     expect(sheet.getRow(2).getCell("I").value).toBeNull(); // 숨긴 열은 기본 제외(주석도 없다)
-    const all = (await workbookOf(await xlsx(sA, t.id, "?hidden=1"))).worksheets[0];
+    const all = (await workbookOf(await xlsx(sA, t.id, "?teacherColumns=0&hidden=1"))).worksheets[0];
     expect(noteOf(all.getRow(2).getCell("I"))).toBe("숨긴 열 메모");
-    expect(all.getRow(2).getCell("I").value).toBe("'-옛");
+    expect(all.getRow(2).getCell("I").value).toBe("-옛");
   });
 });
 
@@ -350,12 +351,12 @@ describe("사진 zip", () => {
     expect(Buffer.from(await z.file("01_1_photo_2.png")!.async("nodebuffer"))).toEqual(PNG);
 
     // xlsx 사진 셀의 문구와 zip 안 이름이 일치한다
-    const sheet = (await workbookOf(await xlsx(sA, t.id))).worksheets[0];
+    const sheet = (await workbookOf(await xlsx(sA, t.id, "?teacherColumns=0"))).worksheets[0];
     const cells: string[] = [];
     sheet.eachRow((r, i) => i > 1 && cells.push(String(r.getCell("H").value ?? "")));
     const text = cells.join("\n");
     for (const name of names) expect(text).toContain(`→ ${name}`);
-    expect(text).toContain("'=셋.png → 01_2_photo_1.png");
+    expect(text).toContain("=셋.png → 01_2_photo_1.png");
     expect(text).not.toContain("제출본.png");
     expect(text).not.toContain("고아.png");
 

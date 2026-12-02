@@ -1,7 +1,7 @@
 import ExcelJS from "exceljs";
 import { describe, expect, it } from "vitest";
 import { defaultTeacherColumns, exportColumns, type ExportData, type ExportRow, type ExportStudent } from "@/modules/sheets/export-data";
-import { buildExportXlsx, guardFormula, sheetNameFor } from "@/modules/sheets/export-xlsx";
+import { buildExportXlsx, sheetNameFor, startsLikeFormula } from "@/modules/sheets/export-xlsx";
 import type { SheetColumn, TemplateSchema } from "@/modules/sheets/types";
 
 // xlsx 만들기(이슈 112, ADR 0022 2절 '이슈 112' 판단): 만든 파일을 ExcelJS로 다시 읽어 값·주석·상태 문구를 확인한다.
@@ -186,16 +186,16 @@ describe("열 선택", () => {
     expect(headerOf(hiddenHead.getWorksheet("수행평가")!)).toEqual(["번호", "이름", "상태", "마지막 저장 시각", "제출 시각", "행", "가", "옛 (삭제된 열)"]);
   });
 
-  it("교사 열 기본값: 스키마 설정, 없으면 관찰기록 표만 포함", () => {
+  it("교사 열 기본값: 스키마 설정, 없으면 포함", () => {
     expect(defaultTeacherColumns({ ...schema, export: { includeTeacherColumns: true } })).toBe(true);
     expect(defaultTeacherColumns({ ...schema, export: { includeTeacherColumns: false } })).toBe(false);
-    expect(defaultTeacherColumns(schema)).toBe(false);
+    expect(defaultTeacherColumns(schema)).toBe(true);
     expect(defaultTeacherColumns({ ...schema, columns: [{ key: "o", label: "관찰", type: "text", teacherOnly: true }] })).toBe(true);
   });
 });
 
 describe("수식 주입 방지", () => {
-  it("=+-@ 탭 CR로 시작하는 문자열은 '를 앞에 붙이고 텍스트 서식으로 둔다(모든 문자열 셀)", async () => {
+  it("=+-@ 탭 CR로 시작하는 문자열은 값은 그대로 두고 텍스트 서식으로 둔다(문자열 셀, 수식 셀 없음)", async () => {
     const cases = ["=SUM(A1)", "+1", "-1+1", "@x", "\t탭", "\r개행"];
     const wb = await read(
       await buildExportXlsx(
@@ -209,12 +209,13 @@ describe("수식 주입 방지", () => {
     cases.forEach((text, i) => {
       for (const col of ["H", "I", "J"]) {
         const cell = sheet.getRow(i + 2).getCell(col);
-        expect(cell.value).toBe(`'${text.replace("\r", "\n")}`); // xml을 지나며 CR이 LF로 정규화된다
+        expect(cell.value).toBe(text.replace("\r", "\n")); // xml을 지나며 CR이 LF로 정규화된다
+        expect(cell.type).toBe(ExcelJS.ValueType.String);
         expect(cell.numFmt).toBe("@");
       }
     });
-    expect(sheet.getRow(2).getCell("B").value).toBe("'=이름");
-    expect(sheet.getRow(1).getCell("J").value).toBe("'=악성 머리글");
+    expect(sheet.getRow(2).getCell("B").value).toBe("=이름");
+    expect(sheet.getRow(1).getCell("J").value).toBe("=악성 머리글");
     // 수식 셀이 하나도 없다
     sheet.eachRow((r) => r.eachCell((c) => expect(c.type).not.toBe(ExcelJS.ValueType.Formula)));
   });
@@ -230,14 +231,13 @@ describe("수식 주입 방지", () => {
     );
     const r = wb.getWorksheet("수행평가")!.getRow(2);
     expect(r.getCell("H").value).toBe(-5);
-    expect(r.getCell("I").value).toBe("'=evil.jpg → 01_1_p_1.jpg");
-    expect(r.getCell("J").value).toBe("'=1+1");
+    expect(r.getCell("I").value).toBe("=evil.jpg → 01_1_p_1.jpg");
+    expect(r.getCell("J").value).toBe("=1+1");
   });
 
-  it("guardFormula는 그 밖의 글자로 시작하면 그대로 둔다", () => {
-    expect(guardFormula("가나")).toEqual({ text: "가나", guarded: false });
-    expect(guardFormula("1+1")).toEqual({ text: "1+1", guarded: false });
-    expect(guardFormula("")).toEqual({ text: "", guarded: false });
+  it("startsLikeFormula는 그 밖의 글자로 시작하면 거짓", () => {
+    expect(["=a", "+1", "-1", "@x", "\tx", "\rx"].every(startsLikeFormula)).toBe(true);
+    expect(["가나", "1+1", ""].some(startsLikeFormula)).toBe(false);
   });
 
   it("엑셀이 못 받는 제어 문자가 들어 있어도 파일이 열린다", async () => {

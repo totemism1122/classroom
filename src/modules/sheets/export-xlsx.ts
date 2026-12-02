@@ -9,10 +9,8 @@ const SHEET_NAME_FORBIDDEN = /[:\\/?*[\]]/g;
 const SHEET_NAME_MAX = 31;
 const ISO_DATE = /^(\d{4})-(\d{2})-(\d{2})$/;
 
-/** 엑셀이 수식으로 읽을 수 있는 시작 문자(`=` `+` `-` `@` 탭 CR)면 앞에 `'`를 붙인다(CSV·xlsx 수식 주입 방지). 바뀌었는지도 알려 준다. */
-export function guardFormula(text: string): { text: string; guarded: boolean } {
-  return FORMULA_START.test(text) ? { text: `'${text}`, guarded: true } : { text, guarded: false };
-}
+/** 엑셀이 수식으로 읽을 수 있는 시작 문자(`=` `+` `-` `@` 탭 CR)인가. 이런 셀은 값을 그대로 두고 서식만 텍스트(`@`)로 둔다(공유 문자열 셀은 엑셀이 수식으로 평가하지 않는다). ExcelJS 4.4는 quotePrefix 스타일을 지원하지 않는다. */
+export const startsLikeFormula = (text: string): boolean => FORMULA_START.test(text);
 
 /** 코드 포인트를 가르지 않고 UTF-16 길이 max까지만 남긴다. */
 function clipUtf16(text: string, max: number): string {
@@ -53,9 +51,8 @@ const leadingHeaders = (data: ExportData): Header[] => [
 const columnHeader = (c: SheetColumn): Header => ({ text: c.hidden ? `${c.label} (삭제된 열)` : c.label, width: Math.min(60, Math.max(10, Math.round((c.width ?? 120) / 7))) });
 
 function setText(cell: ExcelJS.Cell, raw: string): void {
-  const { text, guarded } = guardFormula(raw);
-  cell.value = text;
-  if (guarded) cell.numFmt = "@";
+  cell.value = raw;
+  if (startsLikeFormula(raw)) cell.numFmt = "@";
   cell.alignment = { vertical: "top", wrapText: true };
 }
 
