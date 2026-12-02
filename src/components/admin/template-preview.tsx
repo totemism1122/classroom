@@ -57,7 +57,7 @@ export function TemplatePreview({ state }: { state: EditorState }) {
                   <td className={`${TD} text-center text-fg-muted`}>{r + 1}</td>
                   {studentColumns.map((c) => (
                     <td key={c.key} className={`${TD} text-fg-muted`}>
-                      {TYPE_HINT[c.type]}
+                      {c.type === "problem_ref" && c.presets[`r${r + 1}`] !== undefined ? "지정한 문항" : TYPE_HINT[c.type]}
                     </td>
                   ))}
                 </tr>

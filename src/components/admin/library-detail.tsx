@@ -8,13 +8,14 @@ import { formatSeoulDateTime } from "@/lib/format";
 import { KIND_LABELS } from "@/lib/material-kinds";
 import type { LibraryMaterialDetail } from "@/modules/materials/library";
 import type { LibraryUnitDetail } from "@/modules/problems/library";
+import type { LibraryTemplateDetail } from "@/modules/sheets/library";
 import { LibraryCopyForm, type CopyTarget } from "./library-copy";
-import { BTN, CARD } from "./ui";
+import { BTN, CARD, TD, TH } from "./ui";
 
 // 공유 라이브러리 미리보기(이슈 #55, ADR 0014): 다른 교사의 자료·소단원을 읽기만 하고 "내 강좌로 복사"한다. 수정·삭제 버튼은 없다(원본은 소유 교사만).
 // 서버가 렌더·정화한 HTML만 RenderedHtml로 보여 준다. 학생 관련 값(열람 기록·응답 수)은 이 화면에 없다.
 
-function Back({ kind }: { kind: "materials" | "units" }) {
+function Back({ kind }: { kind: "materials" | "units" | "templates" }) {
   return (
     <p className="text-fg-muted">
       <Link href={`/admin/library?kind=${kind}`} className="inline-flex min-h-touch items-center text-accent underline">
@@ -141,6 +142,86 @@ export function LibraryUnitView({ unit, courses }: { unit: LibraryUnitDetail; co
               </li>
             );
           })}
+        </ol>
+      </section>
+    </>
+  );
+}
+
+const TYPE_LABEL: Record<LibraryTemplateDetail["columns"][number]["type"], string> = {
+  text: "한 줄 글",
+  long_text: "긴 글",
+  number: "숫자",
+  date: "날짜",
+  select: "선택",
+  checkbox: "체크",
+  image: "사진",
+  problem_ref: "연습문제",
+};
+
+export function LibraryTemplateView({ template, courses }: { template: LibraryTemplateDetail; courses: CopyTarget[] }) {
+  return (
+    <>
+      <Back kind="templates" />
+      <h1 className="mt-1 text-2xl font-semibold">{template.title}</h1>
+      <Origin detail={template} />
+      <p className="mt-1 text-fg-muted">
+        {template.mode === "assessment" ? "수행평가" : "포트폴리오"} · {template.rowMode === "fixed" ? `고정 ${template.rowCount}행` : "가변 행(학생이 늘림)"}
+      </p>
+
+      <section aria-labelledby="copy-heading" className={`${CARD} mt-6`}>
+        <h2 id="copy-heading" className="text-xl font-semibold">
+          내 강좌로 복사
+        </h2>
+        <p className="mt-1 text-fg-muted">
+          열 구성만 복사합니다(학생 기록·메모·첨부는 복사하지 않습니다). 미리 지정한 문항은 내 강좌의 소단원에 비공개 사본으로 함께 복사되고, 그림 파일은 새로 올리지 않고 같은 파일을 함께 씁니다. 템플릿은 비공개로 시작하고 복사하면 편집기가 열립니다.
+        </p>
+        <div className="mt-3">
+          <LibraryCopyForm kind="template" id={template.id} courses={courses} name="템플릿" />
+        </div>
+      </section>
+
+      <section aria-labelledby="columns-heading" className="mt-6">
+        <h2 id="columns-heading" className="text-xl font-semibold">
+          열
+        </h2>
+        <div className="mt-2 overflow-x-auto">
+          <table className="w-full border-collapse text-cell">
+            <caption className="sr-only">템플릿의 열</caption>
+            <thead>
+              <tr>
+                <th scope="col" className={TH}>이름</th>
+                <th scope="col" className={TH}>유형</th>
+                <th scope="col" className={TH}>비고</th>
+              </tr>
+            </thead>
+            <tbody>
+              {template.columns.map((column) => (
+                <tr key={column.key} data-testid="library-column">
+                  <td className={`${TD} font-semibold`}>{column.label}</td>
+                  <td className={TD}>{TYPE_LABEL[column.type]}</td>
+                  <td className={TD}>{[column.teacherOnly ? "교사 전용" : null, column.required ? "필수" : null].filter(Boolean).join(" · ")}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section aria-labelledby="presets-heading" className="mt-6">
+        <h2 id="presets-heading" className="text-xl font-semibold">
+          미리 지정한 문항
+        </h2>
+        {template.presets.length === 0 && <p className="mt-2 text-fg-muted">행마다 미리 지정한 문항이 없습니다(학생이 문항을 고릅니다).</p>}
+        <ol className="mt-2 flex flex-col gap-2" aria-label="지정 문항 목록">
+          {template.presets.map((preset) => (
+            <li key={`${preset.row}-${preset.column}`} data-testid="library-preset" className="rounded border border-line bg-bg p-3">
+              <span className="text-fg-muted">
+                {preset.row}번째 행 · {preset.column}
+              </span>
+              <span className="block">{preset.summary ?? "삭제된 문항"}</span>
+            </li>
+          ))}
         </ol>
       </section>
     </>

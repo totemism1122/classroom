@@ -2,7 +2,7 @@
 
 import { Camera, Eye } from "lucide-react";
 import { memo, useCallback, useState } from "react";
-import { validateCellValue } from "@/modules/sheets/cells";
+import { presetProblemId, validateCellValue } from "@/modules/sheets/cells";
 import type { ProblemRefView } from "@/modules/sheets/problem-cells";
 import { LIMITS, type SheetColumn } from "@/modules/sheets/types";
 
@@ -230,21 +230,31 @@ function problemRefText(value: unknown): { text: string; muted: boolean; expanda
   return { text: "문항 선택함 (저장되면 요약이 보입니다)", muted: true, expandable: false };
 }
 
-/** 연습문제 칸: 누르면 문항 고르기 창(제출·채점 뒤·읽기 전용에서는 못 고른다), 공개 문항이면 옆의 버튼으로 본문을 펼쳐 본다(잠긴 뒤에도 된다). */
-function ProblemRefCell({ value, disabled, invalid, label, onPick, onExpand }: Pick<EditorProps, "value" | "disabled" | "invalid" | "label"> & { onPick: () => void; onExpand: () => void }) {
+/**
+ * 연습문제 칸: 누르면 문항 고르기 창(제출·채점 뒤·읽기 전용에서는 못 고른다), 공개 문항이면 옆의 버튼으로 본문을 펼쳐 본다(잠긴 뒤에도 된다).
+ * 교사가 문항을 지정한 칸(`preset`, 사용자 결정 T)은 학생이 바꿀 수 없어 고르기 버튼 없이 글자만 보이고 펼쳐 보기만 된다.
+ */
+function ProblemRefCell({ value, disabled, invalid, label, preset, onPick, onExpand }: Pick<EditorProps, "value" | "disabled" | "invalid" | "label"> & { preset: boolean; onPick: () => void; onExpand: () => void }) {
   const { text, muted, expandable } = problemRefText(value);
   return (
     <div className={`flex h-row w-full min-w-0 items-center ${invalid ? INVALID : ""}`}>
-      <button
-        type="button"
-        aria-label={`${label} (문항 고르기 창 열기), ${text}`}
-        data-invalid={invalid || undefined}
-        disabled={disabled}
-        onClick={onPick}
-        className="flex h-row min-w-0 flex-1 items-center px-3 text-left text-cell hover:bg-accent-soft disabled:hover:bg-transparent"
-      >
-        <span className={`block min-w-0 truncate ${muted ? "text-fg-muted" : ""}`}>{text}</span>
-      </button>
+      {preset ? (
+        <span data-preset="true" className="flex h-row min-w-0 flex-1 items-center px-3 text-left text-cell">
+          <span className="sr-only">{label} 선생님이 정한 문항: </span>
+          <span className={`block min-w-0 truncate ${muted ? "text-fg-muted" : ""}`}>{text}</span>
+        </span>
+      ) : (
+        <button
+          type="button"
+          aria-label={`${label} (문항 고르기 창 열기), ${text}`}
+          data-invalid={invalid || undefined}
+          disabled={disabled}
+          onClick={onPick}
+          className="flex h-row min-w-0 flex-1 items-center px-3 text-left text-cell hover:bg-accent-soft disabled:hover:bg-transparent"
+        >
+          <span className={`block min-w-0 truncate ${muted ? "text-fg-muted" : ""}`}>{text}</span>
+        </button>
+      )}
       {expandable && (
         <button type="button" aria-label={`${label} 펼쳐 보기`} onClick={onExpand} className="inline-flex min-h-touch min-w-touch items-center justify-center text-fg-muted hover:bg-accent-soft">
           <Eye aria-hidden className="size-4" />
@@ -283,6 +293,6 @@ export const CellEditor = memo(function CellEditor(props: CellEditorProps) {
     case "image":
       return <ImageButton value={props.value} invalid={props.invalid} label={props.label} onOpen={() => onOpenImage(rowId, column.key)} />;
     case "problem_ref":
-      return <ProblemRefCell value={props.value} disabled={props.disabled} invalid={props.invalid} label={props.label} onPick={() => onOpenProblem(rowId, column.key, "pick")} onExpand={() => onOpenProblem(rowId, column.key, "view")} />;
+      return <ProblemRefCell value={props.value} disabled={props.disabled} invalid={props.invalid} label={props.label} preset={presetProblemId(column, rowId) !== undefined} onPick={() => onOpenProblem(rowId, column.key, "pick")} onExpand={() => onOpenProblem(rowId, column.key, "view")} />;
   }
 });

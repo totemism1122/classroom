@@ -5,7 +5,7 @@ import { record } from "@/modules/audit";
 import { assertWritable, loadOwnCourse } from "@/modules/courses/scope";
 import { isObservationSheet } from "./cells";
 import { canonical } from "./canonical";
-import { presetRefs } from "./problem-cells";
+import { loadProblemStates, presetRefs } from "./problem-cells";
 import { mergeTemplateSchema, parseTemplateSchema } from "./schema";
 import type { SchemaIssue, SheetColumn, TemplateSchema } from "./types";
 
@@ -225,6 +225,13 @@ export async function deleteTemplate(teacherId: string, courseId: string, templa
     if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2003") throw hasEntriesError();
     throw error;
   }
+}
+
+/** 편집기가 지정 문항을 보이는 데 쓰는 정보: 문항 id → 요약·공개 여부(이 강좌에 없는 문항은 null). */
+export async function presetSummaries(courseId: string, schema: TemplateSchema): Promise<Record<string, { summary: string; published: boolean } | null>> {
+  const ids = [...new Set(presetRefs(schema).map((p) => p.problemId))];
+  const states = await loadProblemStates(db, courseId, ids);
+  return Object.fromEntries(ids.map((id) => [id, states.has(id) ? { summary: states.get(id)!.summary, published: states.get(id)!.published } : null]));
 }
 
 const COPY_SUFFIX = " (복사)";

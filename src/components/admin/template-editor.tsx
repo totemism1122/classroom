@@ -8,13 +8,14 @@ import { deleteRequest, patchJson, postEmpty } from "@/lib/api-client";
 import { courseLabel, formatSeoulDateTime } from "@/lib/format";
 import { useHydrated } from "@/lib/use-hydrated";
 import { useLeaveGuard } from "@/lib/use-leave-guard";
-import { checkEditorState, groupIssues, isDirty, newColumnDraft, schemaKeys, toEditorState, buildSchema, type ColumnDraft, type EditorState } from "@/modules/sheets/draft";
+import { checkEditorState, groupIssues, isDirty, newColumnDraft, presetRowCount, presetsAllowed, schemaKeys, toEditorState, buildSchema, type ColumnDraft, type EditorState } from "@/modules/sheets/draft";
 import { LIMITS, type RowMode, type SheetMode } from "@/modules/sheets/types";
 import type { TemplateDetail } from "@/modules/sheets/templates";
 import { ConfirmDialog } from "./confirm-dialog";
 import { PanelMessage, type PanelMessageValue } from "./panel-message";
 import type { CourseHeader } from "./students-panel";
-import { TemplateColumnCard } from "./template-column-card";
+import { PresetProblemDialog } from "./preset-problem-dialog";
+import { TemplateColumnCard, type PresetSummary } from "./template-column-card";
 import { TemplatePreview } from "./template-preview";
 import { BTN, BTN_PRIMARY, CARD, INPUT, LABEL, SELECT } from "./ui";
 
@@ -24,9 +25,9 @@ import { BTN, BTN_PRIMARY, CARD, INPUT, LABEL, SELECT } from "./ui";
 
 const LEAVE_MESSAGE = "저장하지 않은 템플릿 변경이 사라집니다. 떠날까요?";
 
-type Props = { course: CourseHeader; initial: TemplateDetail };
+type Props = { course: CourseHeader; initial: TemplateDetail; /** 저장된 지정 문항의 요약(문항 id → 요약, 지워진 문항은 null) */ presetSummaries: Record<string, PresetSummary> };
 
-export function TemplateEditor({ course, initial }: Props) {
+export function TemplateEditor({ course, initial, presetSummaries }: Props) {
   const router = useRouter();
   const hydrated = useHydrated();
   const [saved, setSaved] = useState(initial);
@@ -34,6 +35,8 @@ export function TemplateEditor({ course, initial }: Props) {
   const [message, setMessage] = useState<PanelMessageValue>(null);
   const [busy, setBusy] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const [summaries, setSummaries] = useState(presetSummaries);
+  const [picking, setPicking] = useState<{ index: number; rowId: string } | null>(null);
 
   const base = `/api/admin/courses/${course.id}/templates/${saved.id}`;
   const listHref = `/admin/courses/${course.id}/templates`;
@@ -47,6 +50,8 @@ export function TemplateEditor({ course, initial }: Props) {
   const { byColumn, general } = useMemo(() => groupIssues(issues), [issues]);
   const titleOk = state.title.trim() !== "";
   // 학생 열이 하나도 없는 표(관찰기록 표, 결정 H). 판정은 isObservationSheet와 같다(숨긴 열은 편집 상태에 없다).
+  // 행별 문항 지정은 행 수가 정해진 수행평가에서만 쓴다(사용자 결정 T).
+  const presetRows = presetsAllowed(state) ? presetRowCount(state.rowCount) : null;
   const observation = state.columns.length > 0 && state.columns.every((c) => c.teacherOnly);
 
   const ok = (text: string) => setMessage({ kind: "ok", text });
@@ -204,6 +209,9 @@ export function TemplateEditor({ course, initial }: Props) {
               locked={hasEntries}
               disabled={disabled}
               errors={byColumn.get(index) ?? []}
+              presetRows={presetRows}
+              summaries={summaries}
+              onPickPreset={(rowId) => setPicking({ index, rowId })}
               onChange={(patch) => patchColumn(index, patch)}
               onMove={(delta) => move(index, delta)}
               onRemove={() => removeColumn(index)}
@@ -211,6 +219,19 @@ export function TemplateEditor({ course, initial }: Props) {
           ))}
         </ul>
       </section>
+
+      {picking && state.columns[picking.index] && (
+        <PresetProblemDialog
+          courseId={course.id}
+          title={`${picking.rowId.slice(1)}번째 행에 지정할 문항`}
+          onClose={() => setPicking(null)}
+          onPick={(problem) => {
+            setSummaries((current) => ({ ...current, [problem.id]: { summary: problem.summary, published: problem.published } }));
+            patchColumn(picking.index, { presets: { ...state.columns[picking.index].presets, [picking.rowId]: problem.id } });
+            setPicking(null);
+          }}
+        />
+      )}
 
       <TemplatePreview state={state} />
 
