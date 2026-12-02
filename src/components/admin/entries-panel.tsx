@@ -1,9 +1,9 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useState } from "react";
+import { useRef, useState, type MouseEvent } from "react";
 import { GuardedLink } from "@/components/shell/guarded-link";
-import { postJson } from "@/lib/api-client";
+import { getJson, postJson } from "@/lib/api-client";
 import { courseLabel, formatSeoulDateTime } from "@/lib/format";
 import { useHydrated } from "@/lib/use-hydrated";
 import type { EntryListItem, TeacherEntry } from "@/modules/sheets/teacher-entries";
@@ -19,9 +19,11 @@ type Props = {
   course: CourseHeader;
   template: { id: string; title: string; mode: "assessment" | "portfolio"; observation: boolean; published: boolean; archivedAt: string | null; readOnly: boolean };
   entries: EntryListItem[];
+  /** 학생이 올린 사진 수(0이면 zip 버튼을 잠근다) */
+  photoCount: number;
 };
 
-export function EntriesPanel({ course, template, entries }: Props) {
+export function EntriesPanel({ course, template, entries, photoCount }: Props) {
   const router = useRouter();
   const hydrated = useHydrated();
   const [message, setMessage] = useState<PanelMessageValue>(null);
@@ -31,6 +33,16 @@ export function EntriesPanel({ course, template, entries }: Props) {
   const [hidden, setHidden] = useState(false);
   const base = `/admin/courses/${course.id}/templates/${template.id}/entries`;
   const exportBase = `/api/admin/courses/${course.id}/templates/${template.id}`;
+  const pass = useRef(false);
+  const checkAndDownload = async (event: MouseEvent<HTMLAnchorElement>, href: string) => {
+    event.preventDefault();
+    const link = event.currentTarget;
+    setMessage(null);
+    const res = await getJson(`${href}${href.includes("?") ? "&" : "?"}check=1`);
+    if (!res.ok) return setMessage({ kind: "error", text: res.message ?? (res.status === 401 ? "로그인이 풀렸습니다. 다시 로그인해 주세요." : "내보내지 못했습니다. 잠시 뒤 다시 시도해 주세요.") });
+    pass.current = true;
+    link.click(); // 확인을 통과했으니 이 링크의 원래 동작(내려받기)을 한 번 더 한다
+  };
   const xlsxHref = `${exportBase}/export.xlsx?layout=${layout}&teacherColumns=${teacherColumns ? 1 : 0}&hidden=${hidden ? 1 : 0}`;
   const imagesHref = `${exportBase}/export-images.zip?hidden=${hidden ? 1 : 0}`;
   const counts = {
@@ -103,15 +115,21 @@ export function EntriesPanel({ course, template, entries }: Props) {
           </label>
         </div>
         <div className="mt-3 flex flex-wrap gap-3">
-          <a href={xlsxHref} download className={BTN_PRIMARY} data-testid="export-xlsx">
+          <a href={xlsxHref} download className={BTN_PRIMARY} data-testid="export-xlsx" onClick={(e) => (pass.current ? (pass.current = false) : void checkAndDownload(e, xlsxHref))}>
             엑셀로 내보내기
           </a>
-          <a href={imagesHref} download className={BTN} data-testid="export-images">
-            사진 원본 zip
-          </a>
+          {photoCount > 0 ? (
+            <a href={imagesHref} download className={BTN} data-testid="export-images" onClick={(e) => (pass.current ? (pass.current = false) : void checkAndDownload(e, imagesHref))}>
+              사진 원본 zip
+            </a>
+          ) : (
+            <button type="button" disabled className={BTN} data-testid="export-images">
+              사진 원본 zip
+            </button>
+          )}
         </div>
         <p className="mt-2 text-head font-normal text-fg-muted">
-          학생 이름과 입력 내용이 담긴 파일입니다. 보관에 주의해 주세요. 사진 zip은 학생이 셀에 붙인 사진만 담고(엑셀의 사진 칸에 적힌 이름과 같습니다), 붙인 사진이 없으면 내려받을 수 없습니다.
+          학생 이름과 입력 내용이 담긴 파일입니다. 보관에 주의해 주세요. 사진 zip은 학생이 셀에 붙인 사진만 담고(엑셀의 사진 칸에 적힌 이름과 같습니다), 올린 사진이 없으면 zip 버튼이 잠깁니다.
         </p>
       </section>
 

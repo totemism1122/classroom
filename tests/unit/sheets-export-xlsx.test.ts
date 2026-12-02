@@ -1,7 +1,7 @@
 import ExcelJS from "exceljs";
 import { describe, expect, it } from "vitest";
 import { defaultTeacherColumns, exportColumns, type ExportData, type ExportRow, type ExportStudent } from "@/modules/sheets/export-data";
-import { buildExportXlsx, sheetNameFor, startsLikeFormula } from "@/modules/sheets/export-xlsx";
+import { assertExportSize, buildExportXlsx, sheetNameFor, startsLikeFormula } from "@/modules/sheets/export-xlsx";
 import type { SheetColumn, TemplateSchema } from "@/modules/sheets/types";
 
 // xlsx 만들기(이슈 112, ADR 0022 2절 '이슈 112' 판단): 만든 파일을 ExcelJS로 다시 읽어 값·주석·상태 문구를 확인한다.
@@ -266,6 +266,17 @@ describe("시트 이름", () => {
     expect(wb.worksheets[2].getRow(2).getCell("C").value).toBe("제출 (다른 강좌로 이동)");
   });
 
+  it("31자로 자른 끝이 따옴표나 공백이어도 시트가 만들어진다(제목 = 가×30 + ' + 나나)", async () => {
+    const title = `${"가".repeat(30)}'나나`;
+    const wb = await read(await buildExportXlsx(data({ templateTitle: title })));
+    expect(wb.worksheets.map((s) => s.name)).toEqual(["가".repeat(30)]);
+    const used = new Set<string>();
+    expect(sheetNameFor("''", used)).toBe("시트");
+    expect(sheetNameFor(`${"가".repeat(29)} '나`, used)).toBe("가".repeat(29));
+    expect(sheetNameFor(`${"가".repeat(29)} '나`, used)).toBe(`${"가".repeat(27)} (2)`); // 접미사도 31자 안에서
+    expect(sheetNameFor("a￾b", used)).toBe("ab");
+  });
+
   it("학생이 없으면 perStudent도 빈 시트 한 장", async () => {
     const wb = await read(await buildExportXlsx(data({ options: { layout: "perStudent", teacherColumns: true, hidden: false }, students: [] })));
     expect(wb.worksheets.map((s) => s.name)).toEqual(["수행평가"]);
@@ -285,5 +296,20 @@ describe("시트 이름", () => {
     expect(sheetNameFor("ABC", used)).toBe("ABC");
     expect(sheetNameFor("abc", used)).toBe("abc (2)");
     expect(sheetNameFor("😀".repeat(20), new Set())).toHaveLength(30); // 서로게이트 쌍을 가르지 않는다(UTF-16 31 이하)
+  });
+});
+
+describe("크기 상한", () => {
+  const big = (students: number, over: Partial<ExportData["options"]> = {}) =>
+    data({ options: { layout: "single", teacherColumns: true, hidden: false, ...over }, students: Array.from({ length: students }, (_, i) => student({ number: i + 1 })) });
+
+  it("출력 셀(줄 × 열)이 상한을 넘으면 만들기 전에 413 export_too_large, 안내는 줄일 수 있는 옵션만", () => {
+    const cells = 7 + COLUMNS.length; // 앞 열 7(총점 포함) + 열
+    expect(() => assertExportSize(big(Math.floor(200_000 / cells)))).not.toThrow();
+    const over = big(Math.floor(200_000 / cells) + 1);
+    const failure = (() => { try { assertExportSize(over); } catch (e) { return e as { status: number; code: string; message: string }; } })();
+    expect(failure).toMatchObject({ status: 413, code: "export_too_large", message: "내용이 많아 한 번에 내보낼 수 없습니다. 교사 열을 빼고 다시 시도해 주세요." });
+    expect(() => assertExportSize({ ...over, options: { layout: "perStudent", teacherColumns: true, hidden: true } })).toThrowError(/삭제한 열이나 교사 열을 빼고/);
+    expect(() => assertExportSize(big(20_000, { teacherColumns: false }))).toThrowError("내용이 많아 한 번에 내보낼 수 없습니다.");
   });
 });

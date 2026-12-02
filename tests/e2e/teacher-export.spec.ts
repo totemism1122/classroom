@@ -30,14 +30,19 @@ test("옵션을 고르면 링크가 바뀌고, 내려받은 xlsx를 열면 학�
   await addStudentsTo(course.id, [1, 2]);
   const db = createTestDb();
   let templateId: string;
+  let emptyTemplateId: string;
   try {
     const template = await db.sheetTemplate.create({ data: { courseId: course.id, title: TITLE, mode: "assessment", schemaJson: schema, published: true } });
     templateId = template.id;
     const first = await db.student.findFirstOrThrow({ where: { courseId: course.id, number: 1 }, select: { id: true } });
     const now = new Date();
-    await db.sheetEntry.create({
+    const entry = await db.sheetEntry.create({
       data: { templateId, studentId: first.id, status: "submitted", dataJson: { rows: [{ id: "r1", cells: { memo: "=1+1" } }] }, teacherJson: { cells: { r1: { opinion: "잘함" } } }, lastSavedAt: now, submittedAt: now },
     });
+    // 셀에 붙지 않은 업로드 한 장(사진 수는 1이라 zip 버튼은 켜지지만, 내보낼 사진은 없다)
+    const id = crypto.randomUUID();
+    await db.entryAttachment.create({ data: { entryId: entry.id, studentId: first.id, columnKey: "memo", rowId: "r1", storageKey: `entry/${id.slice(0, 2)}/${id}`, originalName: "a.png", mime: "image/png", size: 4, sha256: "b".repeat(64) } });
+    emptyTemplateId = (await db.sheetTemplate.create({ data: { courseId: course.id, title: "사진 없는 표", mode: "assessment", schemaJson: schema, published: true } })).id;
   } finally {
     await db.$disconnect();
   }
@@ -83,9 +88,12 @@ test("옵션을 고르면 링크가 바뀌고, 내려받은 xlsx를 열면 학�
   expect(lines[1].slice(7)).toEqual(["=1+1", "잘함"]);
   expect(lines[2].slice(0, 3)).toEqual([2, "학생2", "미작성"]);
 
-  const zip = await page.evaluate(async (url) => {
-    const res = await fetch(url);
-    return { status: res.status, code: ((await res.json()) as { error: { code: string } }).error.code };
-  }, (await zipLink.getAttribute("href"))!);
-  expect(zip).toEqual({ status: 404, code: "no_images" });
+  // 내보낼 사진이 없으면 사전 확인이 문구로 알리고 내려받지 않는다
+  await zipLink.click();
+  await expect(page.getByTestId("panel-message")).toHaveText("올린 사진이 없습니다.");
+
+  // 올린 사진이 하나도 없는 템플릿은 zip 버튼이 잠겨 있다
+  await page.goto(`/admin/courses/${course.id}/templates/${emptyTemplateId}/entries`);
+  await hydrated(page);
+  await expect(page.getByTestId("export-images")).toBeDisabled();
 });

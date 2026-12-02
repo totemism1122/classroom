@@ -29,6 +29,19 @@ vi.mock("@/modules/access", () => ({
   },
 }));
 
+const opened = vi.hoisted(() => ({ streams: [] as { destroyed: boolean }[] }));
+vi.mock("@/modules/files/storage", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/modules/files/storage")>();
+  return {
+    ...actual,
+    openStored: (...args: Parameters<typeof actual.openStored>) => {
+      const stream = actual.openStored(...args);
+      opened.streams.push(stream);
+      return stream;
+    },
+  };
+});
+
 const rawCall = routeCaller((token) => (cookie.token = token));
 const studentOf = new Map<string, string>();
 const call: typeof rawCall = (handler, method, path, opts = {}) => {
@@ -399,5 +412,97 @@ describe("사진 zip", () => {
     const log = await db.auditLog.findMany({ where: { action: "sheet.export_images" } });
     expect(log).toHaveLength(1);
     expect(log[0]).toMatchObject({ actorType: "teacher", actorId: world.teacherA.id, target: t.id, meta: { hidden: false } });
+  });
+});
+
+describe("사진 zip: 보강", () => {
+  const seedPhotos = async (count: number, size = 1024 * 1024) => {
+    const t = await seedTemplate(cid(), { ...SCHEMA, columns: [{ key: "photo", label: "사진", type: "image", maxCount: 10 }] });
+    const e = await seedEntry(t.id, world.studentA1.id, { data: { rows: [{ id: "r1", cells: {} }] } });
+    const ids: string[] = [];
+    for (let i = 0; i < count; i++) {
+      const a = await attach(e.id, world.studentA1.id, "photo", "r1", `${i}.png`);
+      writeFileSync(pathForKey(a.storageKey), Buffer.alloc(size, i));
+      ids.push(a.id);
+    }
+    await db.sheetEntry.update({ where: { id: e.id }, data: { dataJson: { rows: [{ id: "r1", cells: { photo: ids } }] } } });
+    return { t, e, ids };
+  };
+
+  it("다른 엔트리·다른 학생의 첨부 id를 내 셀에 넣어도 zip·xlsx에 들어가지 않는다", async () => {
+    const mine = await seedPhotos(1);
+    const other = await seedTemplate(world.courseB.id);
+    const e2 = await seedEntry(other.id, world.studentB1.id);
+    const foreign = await attach(e2.id, world.studentB1.id, "photo", "r1", "남의.png"); // 다른 교사의 학생
+    const sibling = await seedEntry((await seedTemplate(cid())).id, world.studentA2.id); // 같은 교사의 다른 엔트리
+    const sib = await attach(sibling.id, world.studentA2.id, "photo", "r1", "옆.png");
+    await db.sheetEntry.update({ where: { id: mine.e.id }, data: { dataJson: { rows: [{ id: "r1", cells: { photo: [...mine.ids, foreign.id, sib.id] } }] } } });
+    const z = await JSZip.loadAsync(Buffer.from(await (await zip(sA, mine.t.id)).arrayBuffer()));
+    expect(Object.keys(z.files)).toEqual(["01_1_photo_1.png"]);
+    const sheet = (await workbookOf(await xlsx(sA, mine.t.id, "?teacherColumns=0"))).worksheets[0];
+    const text = String(sheet.getRow(2).getCell("G").value);
+    expect(text).toContain("0.png");
+    expect(text).not.toMatch(/남의|옆/);
+  });
+
+  it("내려받기가 중간에 끊기면 열어 둔 사진 파일이 모두 닫히고 잠금이 풀린다", async () => {
+    const { t } = await seedPhotos(3, 4 * 1024 * 1024);
+    opened.streams.length = 0;
+    const res = await zip(sA, t.id);
+    expect(res.status).toBe(200);
+    const reader = res.body!.getReader();
+    let got = 0;
+    while (got < 1024 * 1024) got += (await reader.read()).value!.length;
+    expect(opened.streams.length).toBeGreaterThan(0);
+    await reader.cancel();
+    await vi.waitFor(() => expect(opened.streams.every((s) => s.destroyed)).toBe(true));
+    await vi.waitFor(async () => expect((await zip(sA, t.id, "?check=1")).status).toBe(200)); // 잠금 해제
+  });
+
+  it("교사당 zip 동시 생성 한 건(429 export_busy), 스트림을 끝까지 보내면 풀린다", async () => {
+    const { t } = await seedPhotos(1);
+    const first = await zip(sA, t.id);
+    expect(first.status).toBe(200);
+    const second = await zip(sA, t.id);
+    expect([second.status, await errorCode(second), second.headers.get("retry-after")]).toEqual([429, "export_busy", "5"]);
+    expect((await zip(sA, t.id, "?check=1")).status).toBe(429);
+    await first.arrayBuffer();
+    await vi.waitFor(async () => expect((await zip(sA, t.id, "?check=1")).status).toBe(200));
+    const again = await zip(sA, t.id);
+    expect(again.status).toBe(200);
+    await again.arrayBuffer();
+  });
+});
+
+describe("확인(check=1)과 옵션", () => {
+  it("check=1은 파일을 만들지 않고 JSON으로 답하며 감사도 남기지 않는다. 사진이 없으면 404 no_images, 권한은 같다", async () => {
+    const t = await seedTemplate(cid());
+    await seedEntry(t.id, world.studentA1.id);
+    const ok = await xlsx(sA, t.id, "?check=1");
+    expect([ok.status, await ok.json()]).toEqual([200, { ok: true }]);
+    const none = await zip(sA, t.id, "?check=1");
+    expect([none.status, await errorCode(none)]).toEqual([404, "no_images"]);
+    expect((await xlsx(sB, t.id, "?check=1")).status).toBe(403);
+    expect((await xlsx(undefined, t.id, "?check=1")).status).toBe(401);
+    expect(await db.auditLog.count({ where: { action: { startsWith: "sheet.export" } } })).toBe(0);
+  });
+
+  it("같은 옵션을 두 번 쓰면 400, zip 감사에는 hidden만 남고 긴 제목이어도 파일 이름에 날짜와 확장자가 남는다", async () => {
+    const dup = await xlsx(sA, (await seedTemplate(cid())).id, "?hidden=0&hidden=1");
+    expect(dup.status).toBe(400);
+    const long = await seedTemplate(cid(), SCHEMA, "긴".repeat(150));
+    await seedEntry(long.id, world.studentA1.id);
+    const res = await xlsx(sA, long.id);
+    const name = decodeURIComponent(res.headers.get("content-disposition")!.split("filename*=UTF-8''")[1]);
+    expect(name).toMatch(/_\d{4}-\d{2}-\d{2}\.xlsx$/);
+    const photos = await seedTemplate(cid(), { ...SCHEMA });
+    const e = await seedEntry(photos.id, world.studentA1.id);
+    const a = await attach(e.id, world.studentA1.id, "photo", "r1", "a.png");
+    await db.sheetEntry.update({ where: { id: e.id }, data: { dataJson: { rows: [{ id: "r1", cells: { photo: [a.id] } }] } } });
+    const sent = await zip(sA, photos.id);
+    expect(sent.status).toBe(200);
+    await sent.arrayBuffer();
+    const log = await db.auditLog.findFirstOrThrow({ where: { action: "sheet.export_images" } });
+    expect(log.meta).toEqual({ hidden: false });
   });
 });

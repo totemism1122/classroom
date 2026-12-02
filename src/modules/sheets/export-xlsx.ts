@@ -1,12 +1,15 @@
 import ExcelJS from "exceljs";
+import { HttpError } from "@/lib/errors";
 import type { ExportData, ExportRow, ExportStudent } from "./export-data";
-import type { SheetColumn } from "./types";
+import { LIMITS, type SheetColumn } from "./types";
 
 // 시트 xlsx 만들기(이슈 112, ADR 0022 2절 '이슈 112' 판단). 순수 함수: DB·HTTP 없음. 값 규칙은 ADR의 '유형별 셀'·'수식 주입 방지'·'시트 이름'이다.
 
 const FORMULA_START = /^[=+\-@\t\r]/;
 const SHEET_NAME_FORBIDDEN = /[:\\/?*[\]]/g;
-const SHEET_NAME_MAX = 31;
+const SHEET_NAME_MAX = LIMITS.sheetNameLength;
+// XML 1.0이 허용하지 않는 비문자(U+FFFE·FFFF)
+const NONCHARS = /[\uFFFE\uFFFF]/g;
 const ISO_DATE = /^(\d{4})-(\d{2})-(\d{2})$/;
 
 /** 엑셀이 수식으로 읽을 수 있는 시작 문자(`=` `+` `-` `@` 탭 CR)인가. 이런 셀은 값을 그대로 두고 서식만 텍스트(`@`)로 둔다(공유 문자열 셀은 엑셀이 수식으로 평가하지 않는다). ExcelJS 4.4는 quotePrefix 스타일을 지원하지 않는다. */
@@ -22,15 +25,25 @@ function clipUtf16(text: string, max: number): string {
   return out;
 }
 
+/** 앞뒤 공백·`'`(엑셀이 시트 이름 가장자리의 `'`를 거부한다)을 바뀌지 않을 때까지 지운다. */
+function trimEdges(text: string): string {
+  let out = text;
+  for (let prev = ""; prev !== out; ) {
+    prev = out;
+    out = out.trim().replace(/^'+|'+$/g, "");
+  }
+  return out;
+}
+
 /** 엑셀 시트 이름 규칙: 금지문자 `_`, 앞뒤 `'`·공백 제거, 31자, 빈 이름·`History` 피함, 대소문자 무시 중복은 ` (2)`처럼 31자 안에서. `used`에 소문자로 기록한다. */
 export function sheetNameFor(raw: string, used: Set<string>): string {
-  let base = clipUtf16(raw.replace(SHEET_NAME_FORBIDDEN, "_").replace(/[\u0000-\u001f]/g, "").trim().replace(/^'+|'+$/g, "").trim(), SHEET_NAME_MAX);
+  let base = trimEdges(clipUtf16(trimEdges(raw.replace(SHEET_NAME_FORBIDDEN, "_").replace(/[\u0000-\u001f]/g, "").replace(NONCHARS, "")), SHEET_NAME_MAX)); // 자른 뒤 끝이 '가 될 수 있어 다시 다듬는다
   if (base === "") base = "시트";
   if (base.toLowerCase() === "history") base = "History_";
   let name = base;
   for (let n = 2; used.has(name.toLowerCase()); n++) {
     const suffix = ` (${n})`;
-    name = `${clipUtf16(base, SHEET_NAME_MAX - suffix.length).trimEnd()}${suffix}`;
+    name = `${trimEdges(clipUtf16(base, SHEET_NAME_MAX - suffix.length))}${suffix}`;
   }
   used.add(name.toLowerCase());
   return name;
@@ -51,7 +64,7 @@ const leadingHeaders = (data: ExportData): Header[] => [
 const columnHeader = (c: SheetColumn): Header => ({ text: c.hidden ? `${c.label} (삭제된 열)` : c.label, width: Math.min(60, Math.max(10, Math.round((c.width ?? 120) / 7))) });
 
 function setText(cell: ExcelJS.Cell, raw: string): void {
-  cell.value = raw;
+  cell.value = raw.replace(NONCHARS, "");
   if (startsLikeFormula(raw)) cell.numFmt = "@";
   cell.alignment = { vertical: "top", wrapText: true };
 }
@@ -113,7 +126,7 @@ function writeStudent(sheet: ExcelJS.Worksheet, data: ExportData, student: Expor
       const cell = out.getCell(lead + i + 1);
       setValue(cell, column, column.teacherOnly ? row.teacher[column.key] : row.cells[column.key], row);
       const note = row.notes[column.key];
-      if (note !== undefined) cell.note = { texts: [{ text: note }] };
+      if (note !== undefined) cell.note = { texts: [{ text: note.replace(NONCHARS, "") }] };
     });
   });
 }
@@ -129,6 +142,16 @@ function addSheet(workbook: ExcelJS.Workbook, name: string, data: ExportData, st
     cell.font = { bold: true };
   });
   for (const student of students) writeStudent(sheet, data, student);
+}
+
+/** 출력 셀 수(머리글 제외): 학생 줄 × (앞 열 + 내보내는 열). */
+export const exportCellCount = (data: ExportData): number => data.students.reduce((n, s) => n + s.rows.length, 0) * (leadingHeaders(data).length + data.columns.length);
+
+/** 상한을 넘으면 만들기 전에 413. 학생별 시트도 전체 셀 수가 같아 나누기로는 줄지 않으므로 줄일 수 있는 옵션만 안내한다. */
+export function assertExportSize(data: ExportData): void {
+  if (exportCellCount(data) <= LIMITS.exportCells) return;
+  const hints = [data.options.hidden ? "삭제한 열" : null, data.options.teacherColumns ? "교사 열" : null].filter((h) => h !== null);
+  throw new HttpError(413, `내용이 많아 한 번에 내보낼 수 없습니다.${hints.length > 0 ? ` ${hints.join("이나 ")}을 빼고 다시 시도해 주세요.` : ""}`, "export_too_large");
 }
 
 /** xlsx 바이트. single은 시트 1장, perStudent는 학생마다 1장(학생이 없으면 빈 시트 1장). */

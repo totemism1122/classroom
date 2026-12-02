@@ -32,6 +32,7 @@ function lazyStored(key: string): Readable {
 /** 디스크에 있는 사진만 zip 스트림으로 만든다. 디스크에 없는 파일은 건너뛰고 서버 로그에만 남긴다. 하나도 없으면 null. */
 export async function openImageZip(data: ExportData): Promise<Readable | null> {
   const zip = new JSZip();
+  const opened: Readable[] = [];
   let count = 0;
   for (const image of exportImages(data)) {
     try {
@@ -41,9 +42,16 @@ export async function openImageZip(data: ExportData): Promise<Readable | null> {
       console.error("DB에는 있으나 디스크에 없는 저장 파일", image.storageKey);
       continue;
     }
-    zip.file(image.path, lazyStored(image.storageKey), { binary: true });
+    const source = lazyStored(image.storageKey);
+    opened.push(source);
+    zip.file(image.path, source, { binary: true });
     count++;
   }
   if (count === 0) return null;
-  return zip.generateNodeStream({ streamFiles: true, compression: "STORE" }) as unknown as Readable; // 실제 객체는 Node Readable이다
+  const out = zip.generateNodeStream({ streamFiles: true, compression: "STORE" }) as unknown as Readable; // 실제 객체는 Node Readable이다
+  // 내려받기가 끊기거나 실패하면 아직 열려 있는 사진 파일을 모두 닫는다(파일 기술자 누수 방지)
+  const closeAll = () => opened.forEach((s) => s.destroy());
+  out.once("close", closeAll);
+  out.once("error", closeAll);
+  return out;
 }

@@ -63,6 +63,10 @@ export function exportColumns(schema: TemplateSchema, options: Pick<ExportOption
 
 const imageName = (prefix: string, rowNo: number, key: string, n: number, mime: string) => `${prefix}_${rowNo}_${key}_${n}.${EXT[mime] ?? "bin"}`;
 
+/** 이 템플릿에 학생이 올린 사진 수(화면이 zip 버튼을 켤지 정한다. 셀에 안 붙은 업로드도 세므로 대략의 값이고, 확정은 `?check=1`이 한다). */
+export const countTemplatePhotos = (teacherId: string, courseId: string, templateId: string): Promise<number> =>
+  db.entryAttachment.count({ where: { entry: { templateId, template: { courseId, course: { teacherId } } } } });
+
 export async function loadExport(teacherId: string, courseId: string, templateId: string, requested: Omit<ExportOptions, "teacherColumns"> & { teacherColumns: boolean | null }): Promise<ExportData> {
   const course = await loadOwnCourse(teacherId, courseId);
   const template = await db.sheetTemplate.findFirst({ where: { id: templateId, courseId, course: { teacherId } }, select: { title: true, schemaJson: true } });

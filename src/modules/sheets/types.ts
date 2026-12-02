@@ -43,6 +43,8 @@ export const LIMITS = {
   imageMaxCount: { min: 1, max: 10 },
   imageDefaultMaxCount: 1,
   sheetNameLength: 31,
+  /** xlsx 내보내기의 출력 셀(행×열) 상한(이슈 112). 넘으면 만들기 전에 413. */
+  exportCells: 200_000,
   textLength: 500,
   longTextLength: 10_000,
   /** number min/max와 number 셀 값의 절대값 상한. 지수 표기·정밀도 문제와 jsonb 크기 폭주를 막는다. */
