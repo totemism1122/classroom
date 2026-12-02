@@ -112,3 +112,27 @@ export function presentProblemCells(schema: TemplateSchema, cells: Record<string
   }
   return out;
 }
+
+/** 교사 응답의 problem_ref 셀 값(이슈 111). 학생과 달리 비공개 문항의 요약도 싣는다(자기 강좌의 문항). 삭제된 문항은 저장된 요약을 싣는다. */
+export type TeacherProblemRefView = { id: string; state: ProblemRefState; summary?: string };
+
+/** 교사에게 보일 셀 값들 중 problem_ref 열의 값만 풀어 쓴다(open·hidden은 지금 문항의 요약, deleted는 저장된 요약). */
+export function presentTeacherProblemCells(schema: TemplateSchema, cells: Record<string, unknown>, states: ProblemStates): Record<string, unknown> {
+  const keys = refKeys(schema);
+  if (keys.size === 0) return cells;
+  const out: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(cells)) {
+    if (!keys.has(key)) {
+      out[key] = value;
+      continue;
+    }
+    const id = refId(value);
+    if (id === null) continue;
+    const placement = states.get(id);
+    const stored = (value as { summary?: unknown }).summary;
+    const summary = placement?.summary ?? (typeof stored === "string" ? stored : undefined);
+    const view: TeacherProblemRefView = { id, state: !placement ? "deleted" : placement.published ? "open" : "hidden", ...(summary !== undefined ? { summary } : {}) };
+    out[key] = view;
+  }
+  return out;
+}

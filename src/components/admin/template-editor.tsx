@@ -1,6 +1,6 @@
 "use client";
 
-import { Archive, ArchiveRestore, Copy, Eye, EyeOff, Plus, Save, Trash2 } from "lucide-react";
+import { Archive, ArchiveRestore, ClipboardList, Copy, Eye, EyeOff, Plus, Save, Trash2 } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useMemo, useState } from "react";
 import { GuardedLink } from "@/components/shell/guarded-link";
@@ -116,6 +116,12 @@ export function TemplateEditor({ course, initial }: Props) {
         </GuardedLink>
       </p>
       <h1 className="mt-1 text-2xl font-semibold">{saved.title}</h1>
+      <p className="mt-1">
+        <GuardedLink href={`${listHref}/${saved.id}/entries`} className="inline-flex min-h-touch items-center gap-2 text-accent underline">
+          <ClipboardList aria-hidden className="size-5" />
+          학생 기록 보기·채점 ({saved.entryCount}건)
+        </GuardedLink>
+      </p>
       <p className="mt-1 text-fg-muted" data-testid="template-status">
         {saved.mode === "assessment" ? "수행평가" : "포트폴리오"} · 저장된 버전 {saved.version} · {archived ? "보관됨" : saved.published ? "학생에게 게시 중" : "비공개"} · 학생 기록 {saved.entryCount}건 · {formatSeoulDateTime(saved.updatedAt)}
       </p>

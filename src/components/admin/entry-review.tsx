@@ -1,0 +1,359 @@
+"use client";
+
+import { ChevronLeft, ChevronRight, CircleCheck, RotateCcw, Save } from "lucide-react";
+import { useMemo, useState } from "react";
+import { GuardedLink } from "@/components/shell/guarded-link";
+import { LongTextDialog } from "@/components/sheets/long-text-dialog";
+import { NoteDialog } from "@/components/sheets/note-dialog";
+import { cellId } from "@/components/sheets/sheet-grid";
+import { TeacherGrid, type TeacherGridRow } from "@/components/sheets/teacher-grid";
+import { TeacherImageDialog } from "@/components/sheets/teacher-image-dialog";
+import { deleteRequest, getJson, patchJson, postEmpty, postJson } from "@/lib/api-client";
+import { courseLabel, formatSeoulDateTime, studentLabel } from "@/lib/format";
+import { useHydrated } from "@/lib/use-hydrated";
+import { useLeaveGuard } from "@/lib/use-leave-guard";
+import { fixedRowIds } from "@/modules/sheets/cells";
+import { LIMITS } from "@/modules/sheets/types";
+import type { TeacherEntry, TeacherNoteView, TeacherTemplateInfo } from "@/modules/sheets/teacher-entries";
+import { ConfirmDialog } from "./confirm-dialog";
+import { PanelMessage, type PanelMessageValue } from "./panel-message";
+import type { CourseHeader } from "./students-panel";
+import { BTN, BTN_PRIMARY, CARD, INPUT, LABEL } from "./ui";
+
+// 학생 엔트리 보기·채점(이슈 111, ADR 0022 2절 '이슈 111' 판단). 학생 셀은 읽기 전용이고(절대 규칙 4) 교사는 teacherOnly 열·총점·셀 메모만 쓴다.
+// teacherOnly 값과 총점은 '저장' 버튼으로 한 번에 보낸다(If-Match). 학생이 그 사이 저장해 409가 오면 current의 version으로 같은 변경을 다시 보낸다.
+// 채점 완료는 저장을 먼저 하고, 재작성 허용은 확인을 거친다. 메모는 칸마다 따로 저장한다(엔트리 version과 무관).
+
+const LEAVE_MESSAGE = "저장하지 않은 점수·의견이 사라집니다. 떠날까요?";
+const MAX_TRIES = 3;
+
+type Props = {
+  course: CourseHeader;
+  template: TeacherTemplateInfo;
+  initial: TeacherEntry;
+  /** 같은 템플릿에서 엔트리가 있는 이전·다음 학생(없으면 null) */
+  prevHref: string | null;
+  nextHref: string | null;
+  position: { index: number; total: number };
+};
+
+type Edit = { rowId: string; key: string; value: unknown };
+const scoreText = (score: number | null) => (score === null ? "" : String(score));
+
+/** 총점 입력의 값: ""는 지움(null), 잘못된 값은 undefined. */
+function parseScoreText(text: string): number | null | undefined {
+  if (text.trim() === "") return null;
+  const n = Number(text);
+  if (!Number.isFinite(n) || n < 0 || n > LIMITS.scoreMax || Math.abs(n * 100 - Math.round(n * 100)) > 1e-6) return undefined;
+  return n;
+}
+
+export function EntryReview({ course, template, initial, prevHref, nextHref, position }: Props) {
+  const hydrated = useHydrated();
+  const [entry, setEntry] = useState(initial);
+  const [edits, setEdits] = useState<Map<string, Edit>>(new Map());
+  const [score, setScore] = useState(scoreText(initial.score));
+  const [message, setMessage] = useState<PanelMessageValue>(null);
+  const [busy, setBusy] = useState(false);
+  const [rejected, setRejected] = useState<ReadonlySet<string>>(new Set());
+  const [reopening, setReopening] = useState(false);
+  const [openLong, setOpenLong] = useState<{ rowId: string; key: string } | null>(null);
+  const [openImage, setOpenImage] = useState<{ rowId: string; key: string } | null>(null);
+  const [openNote, setOpenNote] = useState<{ rowId: string; key: string } | null>(null);
+
+  const entryUrl = `/api/admin/courses/${course.id}/entries/${entry.id}`;
+  const listHref = `/admin/courses/${course.id}/templates/${template.id}/entries`;
+  const schema = template.schema;
+  const columns = useMemo(() => schema.columns.filter((c) => !c.hidden), [schema]);
+  const scoreValue = parseScoreText(score);
+  const scoreChanged = scoreValue !== undefined && scoreValue !== entry.score;
+  const dirty = edits.size > 0 || scoreChanged;
+  const disabled = template.readOnly || busy || !hydrated;
+  useLeaveGuard(dirty ? LEAVE_MESSAGE : null);
+
+  const ok = (text: string) => setMessage({ kind: "ok", text });
+  const fail = (text: string) => setMessage({ kind: "error", text });
+
+  const rows = useMemo<TeacherGridRow[]>(() => {
+    const byId = new Map(entry.data.rows.map((r) => [r.id, r.cells]));
+    const fixed = fixedRowIds(schema);
+    const live = (fixed ?? entry.data.rows.map((r) => r.id)).map((id, i) => ({ id, number: String(i + 1), removed: false, cells: byId.get(id) ?? {} }));
+    return [...live, ...entry.removedRows.map((id) => ({ id, number: "삭제된 행", removed: true, cells: {} }))];
+  }, [entry.data.rows, entry.removedRows, schema]);
+
+  const teacherValue = (rowId: string, key: string): unknown => {
+    const edit = edits.get(cellId(rowId, key));
+    return edit ? edit.value : entry.teacher.cells[rowId]?.[key];
+  };
+  const onTeacherChange = (rowId: string, key: string, value: unknown) => {
+    setEdits((prev) => new Map(prev).set(cellId(rowId, key), { rowId, key, value }));
+    setRejected((prev) => (prev.has(cellId(rowId, key)) ? new Set([...prev].filter((id) => id !== cellId(rowId, key))) : prev));
+  };
+  const notes = useMemo(() => new Map(entry.notes.map((n) => [cellId(n.rowId, n.key), n.body])), [entry.notes]);
+
+  /** 저장: 바뀐 teacherOnly 셀·총점을 보낸다. 409(학생이 그사이 저장)면 current 위에 같은 변경을 다시 보낸다. 성공하면 저장된 엔트리, 실패하면 null. */
+  const save = async (): Promise<TeacherEntry | null> => {
+    setBusy(true);
+    setMessage(null);
+    const body: { cells?: Edit[]; score?: number | null } = {};
+    if (edits.size > 0) body.cells = [...edits.values()];
+    if (scoreChanged) body.score = scoreValue;
+    let version = entry.version;
+    for (let attempt = 0; attempt < MAX_TRIES; attempt++) {
+      const res = await patchJson<{ entry: TeacherEntry }>(entryUrl, body, { headers: { "If-Match": `"${version}"` } });
+      if (res.ok) {
+        setEntry(res.data.entry);
+        setScore(scoreText(res.data.entry.score));
+        setEdits(new Map());
+        setRejected(new Set());
+        setBusy(false);
+        ok("저장했습니다.");
+        return res.data.entry;
+      }
+      const current = res.code === "version_conflict" ? (res.extra?.current as TeacherEntry | undefined) : undefined;
+      if (!current) {
+        if (res.status === 400) setRejected(new Set(edits.keys())); // 서버가 값을 거부했다: 어느 칸인지 알려 주지 않으므로 보낸 칸을 모두 강조한다
+        setBusy(false);
+        fail(res.message ?? "저장하지 못했습니다. 다시 시도해 주세요.");
+        return null;
+      }
+      setEntry(current); // 학생이 그사이 저장했다: 최신 학생 내용을 보이고 같은 변경을 다시 보낸다
+      version = current.version;
+    }
+    setBusy(false);
+    fail("다른 곳에서 계속 바뀌어 저장하지 못했습니다. 잠시 뒤에 다시 저장해 주세요.");
+    return null;
+  };
+
+  const grade = async () => {
+    let version = entry.version;
+    if (dirty) {
+      const saved = await save();
+      if (!saved) return;
+      version = saved.version;
+    }
+    setBusy(true);
+    const res = await postEmpty<{ entry: TeacherEntry }>(`${entryUrl}/grade`, { headers: { "If-Match": `"${version}"` } });
+    setBusy(false);
+    if (!res.ok) {
+      const current = res.code === "version_conflict" ? (res.extra?.current as TeacherEntry | undefined) : undefined;
+      if (current) setEntry(current);
+      return fail(res.code === "version_conflict" ? "다른 곳에서 바뀌었습니다. 내용을 확인한 뒤 다시 눌러 주세요." : (res.message ?? "채점 완료로 바꾸지 못했습니다. 다시 시도해 주세요."));
+    }
+    setEntry(res.data.entry);
+    ok(template.observation ? "기록 완료로 바꿨습니다." : "채점 완료로 바꿨습니다. 학생 화면에서 메모를 볼 수 있습니다.");
+  };
+
+  const reopen = async () => {
+    setBusy(true);
+    const res = await postEmpty(`${entryUrl}/reopen`);
+    if (!res.ok) {
+      setBusy(false);
+      setReopening(false);
+      return fail(res.message ?? "재작성을 허용하지 못했습니다. 다시 시도해 주세요.");
+    }
+    const fresh = await getJson<{ entry: TeacherEntry }>(entryUrl);
+    setBusy(false);
+    setReopening(false);
+    if (fresh.ok) setEntry(fresh.data.entry);
+    ok("재작성을 허용했습니다. 학생이 다시 고칠 수 있습니다.");
+  };
+
+  const saveNote = (target: { rowId: string; key: string }) => async (body: string): Promise<string | null> => {
+    const res = await postJson<{ note: TeacherNoteView }>(`${entryUrl}/notes`, { rowId: target.rowId, key: target.key, body });
+    if (!res.ok) return res.message ?? "메모를 저장하지 못했습니다. 다시 시도해 주세요.";
+    setEntry((e) => ({ ...e, notes: [...e.notes.filter((n) => n.id !== res.data.note.id), res.data.note] }));
+    return null;
+  };
+  const deleteNote = (noteId: string) => async (): Promise<string | null> => {
+    const res = await deleteRequest(`${entryUrl}/notes/${noteId}`);
+    if (!res.ok) return res.message ?? "메모를 지우지 못했습니다. 다시 시도해 주세요.";
+    setEntry((e) => ({ ...e, notes: e.notes.filter((n) => n.id !== noteId) }));
+    return null;
+  };
+
+  const canGrade = entry.status === "submitted" || (template.observation && entry.status !== "graded");
+  const canReopen = entry.status === "submitted" || entry.status === "graded";
+  const gradeLabel = template.observation ? "기록 완료" : "채점 완료";
+  const moved = entry.student.movedAway;
+
+  const longTarget = openLong ? columns.find((c) => c.key === openLong.key) : undefined;
+  const longRow = openLong ? rows.find((r) => r.id === openLong.rowId) : undefined;
+  const longTitle = longTarget && longRow ? `${longRow.number}${longRow.removed ? "" : "번째 행"} ${longTarget.label}` : "";
+  const noteTarget = openNote ? columns.find((c) => c.key === openNote.key) : undefined;
+  const noteRow = openNote ? rows.find((r) => r.id === openNote.rowId) : undefined;
+  const noteOf: TeacherNoteView | undefined = openNote ? entry.notes.find((n) => n.rowId === openNote.rowId && n.key === openNote.key) : undefined;
+  const imageRow = openImage ? rows.find((r) => r.id === openImage.rowId) : undefined;
+  const imageColumn = openImage ? columns.find((c) => c.key === openImage.key) : undefined;
+
+  return (
+    <>
+      <p className="flex flex-wrap items-center gap-x-2">
+        <GuardedLink href="/admin/courses" className="inline-flex min-h-touch items-center text-accent underline">
+          강좌 목록
+        </GuardedLink>
+        <span aria-hidden>/</span>
+        <GuardedLink href={listHref} className="inline-flex min-h-touch items-center text-accent underline">
+          {courseLabel(course)} {template.title} 학생 목록
+        </GuardedLink>
+      </p>
+
+      <div className="mt-1 flex flex-wrap items-start justify-between gap-3">
+        <div className="min-w-0">
+          <h1 className="break-words text-2xl font-semibold" data-testid="entry-title">
+            {studentLabel(entry.student)} · {template.title}
+          </h1>
+          <p className="mt-1 text-fg-muted" data-testid="entry-status">
+            <span data-testid="status-label" className="font-semibold text-fg">{entry.label}</span>
+            {" · "}버전 {entry.version} · 마지막 저장 {formatSeoulDateTime(entry.lastSavedAt)}
+            {entry.submittedAt && !template.observation && ` · 제출 ${formatSeoulDateTime(entry.submittedAt)}`}
+            {entry.gradedAt && ` · ${template.observation ? "기록 완료" : "채점"} ${formatSeoulDateTime(entry.gradedAt)}`}
+          </p>
+        </div>
+        <nav aria-label="학생 이동" className="flex flex-wrap items-center gap-2">
+          {prevHref ? (
+            <GuardedLink href={prevHref} className={BTN} aria-label="이전 학생">
+              <ChevronLeft aria-hidden className="size-5" />
+              이전
+            </GuardedLink>
+          ) : (
+            <span aria-hidden className={`${BTN} opacity-50`}>
+              <ChevronLeft aria-hidden className="size-5" />
+              이전
+            </span>
+          )}
+          <span className="text-fg-muted" data-testid="entry-position">
+            {position.index} / {position.total}
+          </span>
+          {nextHref ? (
+            <GuardedLink href={nextHref} className={BTN} aria-label="다음 학생">
+              다음
+              <ChevronRight aria-hidden className="size-5" />
+            </GuardedLink>
+          ) : (
+            <span aria-hidden className={`${BTN} opacity-50`}>
+              다음
+              <ChevronRight aria-hidden className="size-5" />
+            </span>
+          )}
+        </nav>
+      </div>
+
+      {template.readOnly && (
+        <p role="status" className="mt-4 rounded border border-warning bg-bg-subtle p-3">
+          읽기 전용 학년도입니다. 기록을 볼 수만 있고 점수·의견·메모를 쓰거나 채점할 수 없습니다.
+        </p>
+      )}
+      {moved && (
+        <p role="status" data-testid="moved-note" className="mt-4 rounded border border-line bg-bg-subtle p-3">
+          이 학생은 다른 강좌로 이동했습니다. 이 기록은 이 강좌의 템플릿에 그대로 남아 있습니다.
+        </p>
+      )}
+      {entry.student.inactive && !moved && (
+        <p role="status" className="mt-4 rounded border border-line bg-bg-subtle p-3">
+          비활성 학생입니다. 기록은 그대로 남아 있습니다.
+        </p>
+      )}
+      {entry.status === "draft" && !template.observation && template.mode === "assessment" && (
+        <p role="status" className="mt-4 rounded border border-line bg-bg-subtle p-3">
+          학생이 아직 제출하지 않은 기록입니다(임시저장). 점수·의견·메모는 미리 적어 둘 수 있지만 학생이 제출하기 전에는 채점 완료로 바꿀 수 없고, 학생에게는 보이지 않습니다.
+        </p>
+      )}
+      {template.mode === "portfolio" && (
+        <p role="status" className="mt-4 rounded border border-line bg-bg-subtle p-3">
+          포트폴리오는 제출 없이 쌓아 가므로 채점 완료가 없습니다. 메모는 쓰자마자 학생에게 보입니다.
+        </p>
+      )}
+
+      <PanelMessage message={message} />
+
+      <section className={`${CARD} mt-4 flex flex-wrap items-end gap-4`} aria-label="총점 입력">
+        <label className="flex w-40 flex-col gap-1">
+          <span className={LABEL}>총점</span>
+          <input
+            aria-label="총점"
+            inputMode="decimal"
+            value={score}
+            disabled={disabled}
+            aria-invalid={scoreValue === undefined || undefined}
+            onChange={(e) => setScore(e.target.value)}
+            className={INPUT}
+          />
+        </label>
+        <p className="min-w-0 flex-1 text-head font-normal text-fg-muted">총점과 teacherOnly 열(교사 전용)은 학생에게 보이지 않습니다. 0~{LIMITS.scoreMax}, 소수 둘째 자리까지.</p>
+        {scoreValue === undefined && (
+          <p role="alert" className="w-full text-danger">
+            총점은 0 이상 {LIMITS.scoreMax} 이하, 소수 둘째 자리까지의 숫자여야 합니다.
+          </p>
+        )}
+      </section>
+
+      <div className="mt-4">
+        <TeacherGrid
+          columns={columns}
+          rows={rows}
+          teacherValue={teacherValue}
+          notes={notes}
+          rejected={rejected}
+          disabled={disabled}
+          onTeacherChange={onTeacherChange}
+          onOpenLong={(rowId, key) => setOpenLong({ rowId, key })}
+          onOpenImage={(rowId, key) => setOpenImage({ rowId, key })}
+          onOpenNote={(rowId, key) => setOpenNote({ rowId, key })}
+        />
+        {rows.length === 0 && <p className="mt-2 rounded border border-line bg-bg-subtle p-3 text-fg-muted">학생이 아직 행을 쓰지 않았습니다.</p>}
+      </div>
+
+      <div className="mt-6 flex flex-wrap items-center gap-2 border-t border-line pt-4">
+        <button type="button" disabled={disabled || !dirty || scoreValue === undefined} onClick={() => void save()} className={BTN_PRIMARY}>
+          <Save aria-hidden className="size-5" />
+          저장
+        </button>
+        <button type="button" disabled={disabled || !canGrade || scoreValue === undefined} onClick={() => void grade()} className={BTN}>
+          <CircleCheck aria-hidden className="size-5" />
+          {gradeLabel}
+        </button>
+        <button type="button" disabled={disabled || !canReopen} onClick={() => setReopening(true)} className={BTN}>
+          <RotateCcw aria-hidden className="size-5" />
+          재작성 허용
+        </button>
+        {dirty && <span className="text-fg-muted">저장하지 않은 변경이 있습니다.</span>}
+      </div>
+
+      <ConfirmDialog open={reopening} title="재작성을 허용할까요?" confirmLabel="재작성 허용" pending={busy} onConfirm={() => void reopen()} onCancel={() => setReopening(false)}>
+        <p>학생이 다시 고치고 제출할 수 있게 됩니다. 학생이 쓴 내용·총점·교사 의견은 그대로 남고, 다시 {gradeLabel}이 되기 전까지 학생에게 메모가 보이지 않습니다.</p>
+        {dirty && <p className="text-danger">저장하지 않은 변경은 재작성을 허용해도 그대로 남아 있으니 저장해 주세요.</p>}
+      </ConfirmDialog>
+
+      {openLong && longTarget && longRow && (
+        <LongTextDialog
+          title={longTitle}
+          value={String((longTarget.teacherOnly ? teacherValue(openLong.rowId, openLong.key) : longRow.cells[openLong.key]) ?? "")}
+          readOnly={!longTarget.teacherOnly || disabled}
+          onChange={(value) => onTeacherChange(openLong.rowId, openLong.key, value)}
+          onClose={() => setOpenLong(null)}
+        />
+      )}
+      {openImage && imageRow && imageColumn && (
+        <TeacherImageDialog
+          title={`${imageRow.number}${imageRow.removed ? "" : "번째 행"} ${imageColumn.label}`}
+          courseId={course.id}
+          entryId={entry.id}
+          photos={entry.attachments.filter((a) => a.rowId === openImage.rowId && a.key === openImage.key)}
+          onClose={() => setOpenImage(null)}
+        />
+      )}
+      {openNote && noteTarget && noteRow && (
+        <NoteDialog
+          mode="edit"
+          title={`${noteRow.number}${noteRow.removed ? "" : "번째 행"} ${noteTarget.label}: 메모`}
+          note={noteOf ? { body: noteOf.body, updatedAt: noteOf.updatedAt } : null}
+          disabled={template.readOnly}
+          onSave={saveNote(openNote)}
+          onDelete={noteOf ? deleteNote(noteOf.id) : async () => null}
+          onClose={() => setOpenNote(null)}
+        />
+      )}
+    </>
+  );
+}

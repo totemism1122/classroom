@@ -1,6 +1,6 @@
 "use client";
 
-import { Archive, ArchiveRestore, Copy, Eye, EyeOff, Pencil, Plus, Trash2 } from "lucide-react";
+import { Archive, ArchiveRestore, ClipboardList, Copy, Eye, EyeOff, Pencil, Plus, Trash2 } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useCallback, useState } from "react";
 import { GuardedLink } from "@/components/shell/guarded-link";
@@ -202,6 +202,10 @@ export function TemplatesPanel({ course, initialTemplates }: Props) {
                     <GuardedLink href={`/admin/courses/${course.id}/templates/${t.id}`} className={BTN} aria-label={`${t.title} ${readOnly ? "보기" : "편집"}`}>
                       <Pencil aria-hidden className="size-5" />
                       {readOnly ? "보기" : "편집"}
+                    </GuardedLink>
+                    <GuardedLink href={`/admin/courses/${course.id}/templates/${t.id}/entries`} className={BTN} aria-label={`${t.title} 학생 기록`}>
+                      <ClipboardList aria-hidden className="size-5" />
+                      학생 기록
                     </GuardedLink>
                     {!t.archivedAt && (
                       <button type="button" disabled={disabled} onClick={() => void change(t, { published: !t.published }, t.published ? `「${t.title}」의 게시를 취소했습니다. 기록은 그대로입니다.` : `「${t.title}」을 게시했습니다.`)} className={BTN} aria-label={`${t.title} ${t.published ? "게시 취소" : "게시"}`}>

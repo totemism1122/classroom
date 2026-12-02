@@ -1,0 +1,132 @@
+"use client";
+
+import { useRouter } from "next/navigation";
+import { useState } from "react";
+import { GuardedLink } from "@/components/shell/guarded-link";
+import { postJson } from "@/lib/api-client";
+import { courseLabel, formatSeoulDateTime } from "@/lib/format";
+import { useHydrated } from "@/lib/use-hydrated";
+import type { EntryListItem, TeacherEntry } from "@/modules/sheets/teacher-entries";
+import { PanelMessage, type PanelMessageValue } from "./panel-message";
+import type { CourseHeader } from "./students-panel";
+import { BTN, BTN_PRIMARY, TD, TH } from "./ui";
+
+// 템플릿별 학생 기록 목록(이슈 111, ADR 0022 2절 '이슈 111' 판단): 현재 명단 + 엔트리 기준으로 다른 강좌로 이동한·비활성 학생의 기록.
+// 엔트리가 없는 학생은 '기록하기'로 빈 기록을 만들어 점수·의견·메모를 적어 둘 수 있다. 목록은 서버가 읽은 그대로이고 열고 닫을 때 새로 읽는다.
+
+type Props = {
+  course: CourseHeader;
+  template: { id: string; title: string; mode: "assessment" | "portfolio"; observation: boolean; published: boolean; archivedAt: string | null; readOnly: boolean };
+  entries: EntryListItem[];
+};
+
+export function EntriesPanel({ course, template, entries }: Props) {
+  const router = useRouter();
+  const hydrated = useHydrated();
+  const [message, setMessage] = useState<PanelMessageValue>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+  const base = `/admin/courses/${course.id}/templates/${template.id}/entries`;
+  const counts = {
+    submitted: entries.filter((e) => e.status === "submitted").length,
+    graded: entries.filter((e) => e.status === "graded").length,
+    draft: entries.filter((e) => e.status === "draft").length,
+    // 상태가 empty인 학생(엔트리가 없거나 교사가 만든 빈 엔트리): 일반 표는 '미작성', 관찰기록 표는 '기록 없음'
+    none: entries.filter((e) => e.status === "empty").length,
+  };
+
+  const start = async (e: EntryListItem) => {
+    setBusy(e.studentId);
+    const res = await postJson<{ entry: TeacherEntry }>(`/api/admin/courses/${course.id}/templates/${template.id}/entries`, { studentId: e.studentId });
+    // 이미 만들어져 있었다면(다른 탭) 그 기록을 연다
+    const id = res.ok ? res.data.entry.id : res.code === "entry_exists" ? (res.extra?.current as TeacherEntry | undefined)?.id : undefined;
+    if (!id) {
+      setBusy(null);
+      return setMessage({ kind: "error", text: res.ok ? "기록을 열지 못했습니다." : (res.message ?? "기록을 만들지 못했습니다. 다시 시도해 주세요.") });
+    }
+    router.push(`${base}/${id}`);
+  };
+
+  return (
+    <>
+      <p className="flex flex-wrap items-center gap-x-2">
+        <GuardedLink href="/admin/courses" className="inline-flex min-h-touch items-center text-accent underline">
+          강좌 목록
+        </GuardedLink>
+        <span aria-hidden>/</span>
+        <GuardedLink href={`/admin/courses/${course.id}/templates`} className="inline-flex min-h-touch items-center text-accent underline">
+          {courseLabel(course)} 템플릿
+        </GuardedLink>
+      </p>
+      <h1 className="mt-1 text-2xl font-semibold">{template.title} 학생 기록</h1>
+      <p className="mt-1 text-fg-muted" data-testid="entries-summary">
+        {template.mode === "assessment" ? "수행평가" : "포트폴리오"}
+        {template.observation ? "(관찰기록 표)" : ""} · {course.year}학년도 · 학생 {entries.length}명 · {template.observation ? `기록 완료 ${counts.graded}명 · 기록 중 ${counts.draft}명` : `제출 ${counts.submitted}명 · 채점 완료 ${counts.graded}명 · 임시저장 ${counts.draft}명`} · {template.observation ? "기록 없음" : "미작성"} {counts.none}명
+      </p>
+      {template.readOnly && (
+        <p role="status" className="mt-4 rounded border border-warning bg-bg-subtle p-3">
+          읽기 전용 학년도입니다. 기록을 볼 수만 있고 새로 만들거나 채점할 수 없습니다.
+        </p>
+      )}
+      {template.archivedAt && (
+        <p role="status" className="mt-4 rounded border border-line bg-bg-subtle p-3">
+          보관한 템플릿입니다. 학생 화면에서만 숨겨져 있고 기록·채점은 그대로 됩니다.
+        </p>
+      )}
+      <PanelMessage message={message} />
+
+      <div className="mt-6 overflow-x-auto">
+        <table className="w-full border-collapse text-cell">
+          <caption className="sr-only">{template.title} 학생별 기록</caption>
+          <thead>
+            <tr>
+              <th scope="col" className={TH}>번호</th>
+              <th scope="col" className={TH}>이름</th>
+              <th scope="col" className={TH}>상태</th>
+              <th scope="col" className={TH}>마지막 저장</th>
+              <th scope="col" className={TH}>총점</th>
+              <th scope="col" className={TH}>작업</th>
+            </tr>
+          </thead>
+          <tbody>
+            {entries.length === 0 && (
+              <tr>
+                <td colSpan={6} className={`${TD} text-fg-muted`}>
+                  학생이 없습니다. 명단을 먼저 만들어 주세요.
+                </td>
+              </tr>
+            )}
+            {entries.map((e) => (
+              <tr key={e.studentId} data-testid="entry-row" data-status={e.entryId === null ? "none" : e.status}>
+                <td className={TD}>{e.number}</td>
+                <td className={TD}>
+                  {e.name ?? "-"}
+                  {e.movedAway && <span className="ml-2 rounded border border-line px-2 text-head font-normal text-fg-muted">다른 강좌로 이동</span>}
+                  {e.inactive && <span className="ml-2 rounded border border-line px-2 text-head font-normal text-fg-muted">비활성</span>}
+                </td>
+                <td className={TD} data-testid="entry-label">
+                  {e.label}
+                </td>
+                <td className={TD}>{formatSeoulDateTime(e.lastSavedAt)}</td>
+                <td className={TD}>{e.score === null ? "-" : e.score}</td>
+                <td className={TD}>
+                  {e.entryId !== null ? (
+                    <GuardedLink href={`${base}/${e.entryId}`} className={BTN} aria-label={`${e.number}번 ${e.name ?? ""} 기록 열기`}>
+                      열기
+                    </GuardedLink>
+                  ) : (
+                    <button type="button" disabled={template.readOnly || !hydrated || busy !== null} onClick={() => void start(e)} className={BTN_PRIMARY} aria-label={`${e.number}번 ${e.name ?? ""} 기록하기`}>
+                      기록하기
+                    </button>
+                  )}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <p className="mt-2 text-head font-normal text-fg-muted">
+        마감 뒤 제출하지 않은 임시저장본도 {template.observation ? "기록 중" : "'미제출(임시저장)'"}으로 함께 보입니다. 학생이 다른 강좌로 이동해도 이 템플릿에 남은 기록은 여기서 그대로 볼 수 있습니다.
+      </p>
+    </>
+  );
+}
