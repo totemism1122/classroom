@@ -1,9 +1,10 @@
 "use client";
 
 import { Camera, ImagePlus, Trash2 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import { attachmentUrl, deleteAttachment, OFFLINE_MESSAGE, preparePhoto, uploadAttachment, uploadPath } from "@/modules/sheets/client/attachments";
 import type { EntryView } from "@/modules/sheets/entries";
+import { useDialogFocus } from "./use-dialog-focus";
 
 // 사진 칸 창(ADR 0022 이슈 109): 올린 사진 미리보기·삭제, 촬영·고르기, 진행률·실패 이유.
 // 올리기는 온라인일 때만이다(사진 바이트는 기기에 보관하지 않는다). 올린 사진은 일반 셀 변경(첨부 id)으로 보내 자동 저장이 맡고, 지우기도 셀 변경이다.
@@ -58,33 +59,8 @@ function Thumb({ src, label, onRemove, removable }: { src: string; label: string
   );
 }
 
-const FOCUSABLE = 'button:not([disabled]), a[href], input:not([disabled]):not([tabindex="-1"]), [tabindex]:not([tabindex="-1"])';
-
 export function ImageDialog({ title, courseId, studentId, entryId, templateId, column, rowId, maxCount, ids, editable, lockedNote, prepare, onEntryCreated, onAdd, onRemove, onClose }: Props) {
-  const sectionRef = useRef<HTMLElement>(null);
-  // 열릴 때 창으로 초점을 옮기고 닫히면 연 버튼으로 돌려준다(긴 글 창과 같은 수준 이상: 초점은 창 안에 갇힌다).
-  useEffect(() => {
-    const opener = document.activeElement;
-    sectionRef.current?.focus();
-    return () => {
-      if (opener instanceof HTMLElement && opener.isConnected) opener.focus();
-    };
-  }, []);
-  const onKeyDown = (event: React.KeyboardEvent) => {
-    if (event.key === "Escape") return onClose();
-    if (event.key !== "Tab" || !sectionRef.current) return;
-    const items = Array.from(sectionRef.current.querySelectorAll<HTMLElement>(FOCUSABLE));
-    if (items.length === 0) return;
-    const [first, last] = [items[0], items[items.length - 1]];
-    const active = document.activeElement;
-    if (event.shiftKey && (active === first || active === sectionRef.current)) {
-      event.preventDefault();
-      last.focus();
-    } else if (!event.shiftKey && active === last) {
-      event.preventDefault();
-      first.focus();
-    }
-  };
+  const { sectionRef, onKeyDown } = useDialogFocus(onClose);
   const cameraRef = useRef<HTMLInputElement>(null);
   const pickRef = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState<{ name: string; fraction: number } | null>(null);

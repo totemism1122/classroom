@@ -44,6 +44,10 @@ export function toSendResult(result: ApiResult<{ entry: EntryView }>): SendResul
     const ids = Array.isArray(result.extra?.invalid) ? result.extra.invalid.filter((v): v is string => typeof v === "string") : [];
     return ids.length > 0 ? { kind: "invalid_attachments", ids, message } : { kind: "rejected", message };
   }
+  if (result.status === 400 && result.code === "invalid_problem_ref") {
+    const ids = Array.isArray(result.extra?.invalid) ? result.extra.invalid.filter((v): v is string => typeof v === "string") : [];
+    return ids.length > 0 ? { kind: "invalid_problems", ids, message } : { kind: "rejected", message };
+  }
   if (result.status === 400 && result.code === "invalid_request") return { kind: "invalid_cells", message };
   return { kind: "rejected", message };
 }

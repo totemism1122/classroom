@@ -8,6 +8,7 @@ import { assertCellAttachments, deleteDroppedAttachments } from "./attachment-ce
 import { canonical } from "./canonical";
 import { findMissingRequired, isObservationSheet, studentColumns } from "./cells";
 import { applyEntryChanges, checkEntryChanges, type EntryChanges } from "./entry-changes";
+import { fillProblemRefs, presentProblemCells, problemRefIds, loadProblemStates, type ProblemStates } from "./problem-cells";
 import { jsonbTextBytes } from "./schema";
 import { toStudentTemplate, type StudentTemplate } from "./templates";
 import type { EntryData, SheetMode, TemplateSchema } from "./types";
@@ -34,7 +35,7 @@ export const PERIODIC_SNAPSHOT_MS = 10 * 60 * 1000;
 export const PERIODIC_SNAPSHOT_KEEP = 50;
 const DATA_MAX_BYTES = 1024 * 1024;
 
-type Client = Pick<Prisma.TransactionClient, "sheetEntry" | "sheetTemplate" | "cellNote" | "course" | "student" | "sheetEntryVersion" | "auditLog" | "entryAttachment">;
+type Client = Pick<Prisma.TransactionClient, "sheetEntry" | "sheetTemplate" | "cellNote" | "course" | "student" | "sheetEntryVersion" | "auditLog" | "entryAttachment" | "problem">;
 
 // ---- 응답 모양 ----
 
@@ -79,6 +80,7 @@ const ENTRY_SELECT = {
       id: true,
       title: true,
       mode: true,
+      courseId: true,
       schemaJson: true,
       published: true,
       archivedAt: true,
@@ -125,19 +127,19 @@ function visibleNotes(row: ViewRow, notes: RawNote[]): NoteView[] {
     .map((n) => ({ rowId: n.rowId, key: n.columnKey, body: n.body, updatedAt: n.updatedAt.toISOString() }));
 }
 
-/** 학생에게 보이는 셀만(숨긴 열·teacherOnly 열의 값은 data_json에 남아 있어도 주지 않는다). */
-function visibleRows(schema: TemplateSchema, data: EntryData): EntryRowView[] {
+/** 학생에게 보이는 셀만(숨긴 열·teacherOnly 열의 값은 data_json에 남아 있어도 주지 않는다). problem_ref 셀은 현재 문항 상태를 곁들여 풀어 쓴다(이슈 110). */
+function visibleRows(schema: TemplateSchema, data: EntryData, states: ProblemStates): EntryRowView[] {
   const keys = new Set(studentColumns(schema).map((c) => c.key));
-  return (data.rows ?? []).map((r) => ({ id: r.id, cells: Object.fromEntries(Object.entries(r.cells).filter(([k]) => keys.has(k))) }));
+  return (data.rows ?? []).map((r) => ({ id: r.id, cells: presentProblemCells(schema, Object.fromEntries(Object.entries(r.cells).filter(([k]) => keys.has(k))), states) }));
 }
 
-function buildView(row: ViewRow, notes: RawNote[]): EntryView {
+function buildView(row: ViewRow, notes: RawNote[], states: ProblemStates): EntryView {
   return {
     id: row.id,
     templateId: row.templateId,
     version: row.version,
     status: row.status,
-    data: { rows: visibleRows(schemaOf(row.template), dataOf(row)) },
+    data: { rows: visibleRows(schemaOf(row.template), dataOf(row), states) },
     teacher: {},
     notes: visibleNotes(row, notes),
     submittedAt: iso(row.submittedAt),
@@ -147,8 +149,9 @@ function buildView(row: ViewRow, notes: RawNote[]): EntryView {
   };
 }
 
-export async function toView(client: Pick<Client, "cellNote">, studentId: string, row: ViewRow): Promise<EntryView> {
-  return buildView(row, wantsNotes(row) ? await readNotes(client, studentId, [row.id]) : []);
+export async function toView(client: Pick<Client, "cellNote" | "problem">, studentId: string, row: ViewRow & { template: { courseId: string } }): Promise<EntryView> {
+  const states = await loadProblemStates(client, row.template.courseId, problemRefIds(schemaOf(row.template), [dataOf(row)]));
+  return buildView(row, wantsNotes(row) ? await readNotes(client, studentId, [row.id]) : [], states);
 }
 
 const virtualEmpty = (templateId: string): EntryView => ({
@@ -179,9 +182,10 @@ export async function listMyEntries(studentId: string, courseId: string): Promis
   const shown = templates.filter((t) => !isObservationSheet(schemaOf(t)));
   const wanted = shown.flatMap((t) => t.entries.map((e) => ({ ...e, template: t }))).filter(wantsNotes).map((e) => e.id);
   const notes = await readNotes(db, studentId, wanted);
+  const states = await loadProblemStates(db, courseId, [...new Set(shown.flatMap((t) => problemRefIds(schemaOf(t), t.entries.map(dataOf))))]);
   return shown.map((template) => {
     const mine = template.entries[0];
-    return { template: toStudentTemplate(template), entry: mine ? buildView({ ...mine, template }, notes) : virtualEmpty(template.id) };
+    return { template: toStudentTemplate(template), entry: mine ? buildView({ ...mine, template }, notes, states) : virtualEmpty(template.id) };
   });
 }
 
@@ -291,6 +295,7 @@ export async function saveEntryChanges(scope: Scope, entryId: string, expected: 
     const checked = checkEntryChanges(schema, changes); // ④ 400, ⑤ 403
     if (row.status === "submitted" || row.status === "graded") throw locked(); // ⑥
     await assertCellAttachments(tx, scope.studentId, entryId, schema, checked.cells);
+    checked.cells = await fillProblemRefs(tx, scope.courseId, schema, checked.cells);
     const before = { rows: dataOf(row).rows ?? [] };
     const next = applyEntryChanges(schema, dataOf(row), checked);
     assertDataSize(next);
@@ -323,6 +328,7 @@ export async function createFirstEntry(scope: Scope, templateId: string, mode: S
 
       const checked = checkEntryChanges(schema, changes);
       await assertCellAttachments(tx, scope.studentId, null, schema, checked.cells); // 엔트리가 없으니 올린 사진도 없다
+      checked.cells = await fillProblemRefs(tx, scope.courseId, schema, checked.cells);
       const data = applyEntryChanges(schema, {}, checked);
       assertDataSize(data);
       const course = await tx.course.findFirstOrThrow({ where: { id: scope.courseId }, select: { schoolYear: { select: { readOnly: true } } } });

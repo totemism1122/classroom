@@ -3,6 +3,7 @@ import { notFound } from "next/navigation";
 import { StudentSheet } from "@/components/sheets/student-sheet";
 import { requireStudentPage } from "@/modules/auth/page-guards";
 import { listMyEntries } from "@/modules/sheets/entries";
+import { getStudentContext } from "../../student-context";
 import { SHEET_MODES } from "@/modules/sheets/types";
 
 export const metadata: Metadata = { title: "표 작성" };
@@ -13,7 +14,8 @@ export default async function SheetPage({ params }: { params: Promise<{ courseId
   const { courseId, mode, templateId } = await params;
   const { studentId } = await requireStudentPage(courseId);
   if (!SHEET_MODES.some((m) => m === mode)) notFound();
+  const me = await getStudentContext(courseId);
   const found = (await listMyEntries(studentId, courseId)).find((e) => e.template.id === templateId && e.template.mode === mode);
   if (!found) notFound();
-  return <StudentSheet key={templateId} courseId={courseId} studentId={studentId} template={found.template} entry={found.entry} />;
+  return <StudentSheet key={templateId} courseId={courseId} studentId={studentId} student={{ number: me.number, name: me.name }} template={found.template} entry={found.entry} />;
 }

@@ -1,9 +1,10 @@
 "use client";
 
-import { Camera } from "lucide-react";
+import { Camera, Eye } from "lucide-react";
 import { memo, useCallback, useState } from "react";
 import { validateCellValue } from "@/modules/sheets/cells";
-import { LIMITS, type ProblemRefValue, type SheetColumn } from "@/modules/sheets/types";
+import type { ProblemRefView } from "@/modules/sheets/problem-cells";
+import { LIMITS, type SheetColumn } from "@/modules/sheets/types";
 
 // 학생 그리드의 유형별 입력기(ADR 0022 결정 L: teacherOnly 열은 학생 화면에 없다).
 // 입력창 글자는 전역 규칙(globals.css)의 16px이다: 16px 미만이면 iPad Safari가 초점이 갈 때 화면을 확대한다. 읽기 전용 글은 셀 글자(15px)다.
@@ -24,7 +25,6 @@ export type EditorProps = {
 
 const FIELD = "h-row w-full min-w-0 bg-transparent px-3 disabled:text-fg-muted";
 const INVALID = "outline outline-2 -outline-offset-2 outline-danger";
-const PLAIN = "flex h-row items-center px-3 text-cell text-fg-muted";
 
 const asText = (value: unknown): string => (typeof value === "string" ? value : "");
 
@@ -206,7 +206,7 @@ function ImageButton({ value, invalid, label, onOpen }: Pick<EditorProps, "value
   return (
     <button
       type="button"
-      aria-label={`${label} (사진 창 열기)`}
+      aria-label={`${label} (사진 창 열기), ${count > 0 ? `사진 ${count}장` : "사진 없음"}`}
       data-invalid={invalid || undefined}
       onClick={onOpen}
       className={`flex h-row w-full min-w-0 items-center gap-2 px-3 text-left text-cell hover:bg-accent-soft ${invalid ? INVALID : ""}`}
@@ -217,10 +217,41 @@ function ImageButton({ value, invalid, label, onOpen }: Pick<EditorProps, "value
   );
 }
 
-/** 연습문제 선택은 다음 이슈의 몫이라 지금은 읽기 전용이다. 값이 있으면 문항을 보여 준다. */
-function ProblemRefCell({ value }: { value: unknown }) {
-  const ref = typeof value === "object" && value !== null ? (value as Partial<ProblemRefValue>) : null;
-  return <span className={PLAIN}>{ref?.id ? `문항 ${ref.summary ?? ref.id}` : "문항 고르기는 곧 지원됩니다"}</span>;
+/**
+ * 칸에 보일 글(이슈 110, ADR 0022 2절): 공개 문항은 서버가 채운 요약, 비공개·삭제된 문항은 요약을 숨기고 그렇게 알린다.
+ * 상태가 없는 값은 방금 고르고 아직 서버가 확인하지 않은 것이다(요약은 저장되면 보인다).
+ */
+function problemRefText(value: unknown): { text: string; muted: boolean; expandable: boolean } {
+  const ref = typeof value === "object" && value !== null ? (value as Partial<ProblemRefView>) : null;
+  if (!ref?.id) return { text: "문항 고르기", muted: true, expandable: false };
+  if (ref.state === "hidden") return { text: "비공개 문항", muted: true, expandable: false };
+  if (ref.state === "deleted") return { text: "삭제된 문항", muted: true, expandable: false };
+  if (ref.state === "open") return { text: ref.summary ?? "연습문제", muted: false, expandable: ref.unitId !== undefined && ref.difficulty !== undefined };
+  return { text: "문항 선택함 (저장되면 요약이 보입니다)", muted: true, expandable: false };
+}
+
+/** 연습문제 칸: 누르면 문항 고르기 창(제출·채점 뒤·읽기 전용에서는 못 고른다), 공개 문항이면 옆의 버튼으로 본문을 펼쳐 본다(잠긴 뒤에도 된다). */
+function ProblemRefCell({ value, disabled, invalid, label, onPick, onExpand }: Pick<EditorProps, "value" | "disabled" | "invalid" | "label"> & { onPick: () => void; onExpand: () => void }) {
+  const { text, muted, expandable } = problemRefText(value);
+  return (
+    <div className={`flex h-row w-full min-w-0 items-center ${invalid ? INVALID : ""}`}>
+      <button
+        type="button"
+        aria-label={`${label} (문항 고르기 창 열기), ${text}`}
+        data-invalid={invalid || undefined}
+        disabled={disabled}
+        onClick={onPick}
+        className="flex h-row min-w-0 flex-1 items-center px-3 text-left text-cell hover:bg-accent-soft disabled:hover:bg-transparent"
+      >
+        <span className={`block min-w-0 truncate ${muted ? "text-fg-muted" : ""}`}>{text}</span>
+      </button>
+      {expandable && (
+        <button type="button" aria-label={`${label} 펼쳐 보기`} onClick={onExpand} className="inline-flex min-h-touch min-w-touch items-center justify-center text-fg-muted hover:bg-accent-soft">
+          <Eye aria-hidden className="size-4" />
+        </button>
+      )}
+    </div>
+  );
 }
 
 type CellEditorProps = Omit<EditorProps, "onChange"> & {
@@ -229,10 +260,11 @@ type CellEditorProps = Omit<EditorProps, "onChange"> & {
   onCellChange: (rowId: string, key: string, value: unknown) => void;
   onOpenLong: (rowId: string, key: string) => void;
   onOpenImage: (rowId: string, key: string) => void;
+  onOpenProblem: (rowId: string, key: string, kind: "pick" | "view") => void;
 };
 
 export const CellEditor = memo(function CellEditor(props: CellEditorProps) {
-  const { column, rowId, onCellChange, onOpenLong, onOpenImage } = props;
+  const { column, rowId, onCellChange, onOpenLong, onOpenImage, onOpenProblem } = props;
   const onChange = useCallback((value: unknown) => onCellChange(rowId, column.key, value), [onCellChange, rowId, column.key]);
   const editor: EditorProps = { column, value: props.value, disabled: props.disabled, invalid: props.invalid, label: props.label, onChange, onLeave: props.onLeave };
   switch (column.type) {
@@ -251,6 +283,6 @@ export const CellEditor = memo(function CellEditor(props: CellEditorProps) {
     case "image":
       return <ImageButton value={props.value} invalid={props.invalid} label={props.label} onOpen={() => onOpenImage(rowId, column.key)} />;
     case "problem_ref":
-      return <ProblemRefCell value={props.value} />;
+      return <ProblemRefCell value={props.value} disabled={props.disabled} invalid={props.invalid} label={props.label} onPick={() => onOpenProblem(rowId, column.key, "pick")} onExpand={() => onOpenProblem(rowId, column.key, "view")} />;
   }
 });
