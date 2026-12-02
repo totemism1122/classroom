@@ -6,7 +6,7 @@
 
 import { HttpError } from "@/lib/errors";
 import { invalid } from "@/modules/courses/input";
-import { isValidRowId, resolveWritableColumn, validateCellValue } from "./cells";
+import { isValidRowId, presetProblemId, resolveWritableColumn, validateCellValue } from "./cells";
 import { LIMITS, type EntryData, type TemplateSchema } from "./types";
 
 export type CellChange = { rowId: string; key: string; value: unknown };
@@ -82,6 +82,7 @@ export function checkEntryChanges(schema: TemplateSchema, changes: EntryChanges)
       }
       throw invalid(column.message);
     }
+    if (presetProblemId(column.column, cell.rowId) !== undefined) throw invalid(`"${column.column.label}" 열의 ${cell.rowId.slice(1)}번째 행은 선생님이 정한 문항이라 바꿀 수 없습니다.`);
     const checked = validateCellValue(column.column, cell.value);
     if (!checked.ok) throw invalid(checked.message);
     return { ...cell, value: checked.value };

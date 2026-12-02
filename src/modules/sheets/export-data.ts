@@ -4,7 +4,7 @@ import { loadOwnCourse } from "@/modules/courses/scope";
 import { idsOf } from "./attachment-cells";
 import { fixedRowIds } from "./cells";
 import { dataOf, schemaOf } from "./entries";
-import { loadProblemStates, presentTeacherProblemCells, problemRefIds } from "./problem-cells";
+import { applyPresets, loadProblemStates, presentTeacherProblemCells, problemRefIds } from "./problem-cells";
 import { listTemplateEntries, teacherOf, templateNotFound } from "./teacher-entries";
 import type { SheetColumn, TemplateSchema } from "./types";
 
@@ -119,7 +119,7 @@ export async function loadExport(teacherId: string, courseId: string, templateId
       return student;
     }
 
-    const data = dataOf(entry);
+    const data = applyPresets(schema, dataOf(entry)); // 교사가 지정한 문항도 학생이 고른 것처럼 요약으로 나간다(사용자 결정 T)
     const teacherCells = teacherOf(entry).cells ?? {};
     const dataRows = new Map((data.rows ?? []).map((r) => [r.id, r.cells]));
     const present = fixedRowIds(schema) ?? (data.rows ?? []).map((r) => r.id);
