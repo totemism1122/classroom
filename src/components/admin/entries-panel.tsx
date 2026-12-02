@@ -1,31 +1,50 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useState } from "react";
+import { useRef, useState, type MouseEvent } from "react";
 import { GuardedLink } from "@/components/shell/guarded-link";
-import { postJson } from "@/lib/api-client";
+import { getJson, postJson } from "@/lib/api-client";
 import { courseLabel, formatSeoulDateTime } from "@/lib/format";
 import { useHydrated } from "@/lib/use-hydrated";
 import type { EntryListItem, TeacherEntry } from "@/modules/sheets/teacher-entries";
 import { PanelMessage, type PanelMessageValue } from "./panel-message";
 import type { CourseHeader } from "./students-panel";
-import { BTN, BTN_PRIMARY, TD, TH } from "./ui";
+import { BTN, BTN_PRIMARY, CARD, SELECT, TD, TH } from "./ui";
 
 // 템플릿별 학생 기록 목록(이슈 111, ADR 0022 2절 '이슈 111' 판단): 현재 명단 + 엔트리 기준으로 다른 강좌로 이동한·비활성 학생의 기록.
 // 엔트리가 없는 학생은 '기록하기'로 빈 기록을 만들어 점수·의견·메모를 적어 둘 수 있다. 목록은 서버가 읽은 그대로이고 열고 닫을 때 새로 읽는다.
+// 내보내기(이슈 112): 옵션을 고르면 내려받기 링크의 쿼리가 바뀐다. 링크는 서버가 파일로 답하는 GET이고 읽기 전용 학년도에서도 쓸 수 있다.
 
 type Props = {
   course: CourseHeader;
   template: { id: string; title: string; mode: "assessment" | "portfolio"; observation: boolean; published: boolean; archivedAt: string | null; readOnly: boolean };
   entries: EntryListItem[];
+  /** 학생이 올린 사진 수(0이면 zip 버튼을 잠근다) */
+  photoCount: number;
 };
 
-export function EntriesPanel({ course, template, entries }: Props) {
+export function EntriesPanel({ course, template, entries, photoCount }: Props) {
   const router = useRouter();
   const hydrated = useHydrated();
   const [message, setMessage] = useState<PanelMessageValue>(null);
   const [busy, setBusy] = useState<string | null>(null);
+  const [layout, setLayout] = useState<"single" | "perStudent">("single");
+  const [teacherColumns, setTeacherColumns] = useState(true);
+  const [hidden, setHidden] = useState(false);
   const base = `/admin/courses/${course.id}/templates/${template.id}/entries`;
+  const exportBase = `/api/admin/courses/${course.id}/templates/${template.id}`;
+  const pass = useRef(false);
+  const checkAndDownload = async (event: MouseEvent<HTMLAnchorElement>, href: string) => {
+    event.preventDefault();
+    const link = event.currentTarget;
+    setMessage(null);
+    const res = await getJson(`${href}${href.includes("?") ? "&" : "?"}check=1`);
+    if (!res.ok) return setMessage({ kind: "error", text: res.message ?? (res.status === 401 ? "로그인이 풀렸습니다. 다시 로그인해 주세요." : "내보내지 못했습니다. 잠시 뒤 다시 시도해 주세요.") });
+    pass.current = true;
+    link.click(); // 확인을 통과했으니 이 링크의 원래 동작(내려받기)을 한 번 더 한다
+  };
+  const xlsxHref = `${exportBase}/export.xlsx?layout=${layout}&teacherColumns=${teacherColumns ? 1 : 0}&hidden=${hidden ? 1 : 0}`;
+  const imagesHref = `${exportBase}/export-images.zip?hidden=${hidden ? 1 : 0}`;
   const counts = {
     submitted: entries.filter((e) => e.status === "submitted").length,
     graded: entries.filter((e) => e.status === "graded").length,
@@ -73,6 +92,46 @@ export function EntriesPanel({ course, template, entries }: Props) {
         </p>
       )}
       <PanelMessage message={message} />
+
+      <section aria-labelledby="export-heading" className={`${CARD} mt-6`} data-testid="export-section">
+        <h2 id="export-heading" className="text-lg font-semibold">
+          내보내기
+        </h2>
+        <div className="mt-3 flex flex-wrap items-center gap-x-6 gap-y-3">
+          <label className="flex items-center gap-2">
+            배치
+            <select value={layout} onChange={(e) => setLayout(e.target.value as "single" | "perStudent")} className={SELECT} data-testid="export-layout">
+              <option value="single">한 시트에 모두</option>
+              <option value="perStudent">학생별 시트</option>
+            </select>
+          </label>
+          <label className="flex min-h-touch items-center gap-2">
+            <input type="checkbox" checked={teacherColumns} onChange={(e) => setTeacherColumns(e.target.checked)} className="size-5" />
+            교사 열·총점 포함
+          </label>
+          <label className="flex min-h-touch items-center gap-2">
+            <input type="checkbox" checked={hidden} onChange={(e) => setHidden(e.target.checked)} className="size-5" />
+            삭제한 열 포함
+          </label>
+        </div>
+        <div className="mt-3 flex flex-wrap gap-3">
+          <a href={xlsxHref} download className={BTN_PRIMARY} data-testid="export-xlsx" onClick={(e) => (pass.current ? (pass.current = false) : void checkAndDownload(e, xlsxHref))}>
+            엑셀로 내보내기
+          </a>
+          {photoCount > 0 ? (
+            <a href={imagesHref} download className={BTN} data-testid="export-images" onClick={(e) => (pass.current ? (pass.current = false) : void checkAndDownload(e, imagesHref))}>
+              사진 원본 zip
+            </a>
+          ) : (
+            <button type="button" disabled className={BTN} data-testid="export-images">
+              사진 원본 zip
+            </button>
+          )}
+        </div>
+        <p className="mt-2 text-head font-normal text-fg-muted">
+          학생 이름과 입력 내용이 담긴 파일입니다. 보관에 주의해 주세요. 사진 zip은 학생이 셀에 붙인 사진만 담고(엑셀의 사진 칸에 적힌 이름과 같습니다), 올린 사진이 없으면 zip 버튼이 잠깁니다.
+        </p>
+      </section>
 
       <div className="mt-6 overflow-x-auto">
         <table className="w-full border-collapse text-cell">

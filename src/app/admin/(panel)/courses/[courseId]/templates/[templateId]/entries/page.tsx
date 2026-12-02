@@ -4,6 +4,7 @@ import { orNotFound } from "@/lib/page-errors";
 import { requireCoursePage } from "@/modules/auth/page-guards";
 import { getCourse } from "@/modules/courses/courses";
 import { pathId } from "@/modules/courses/input";
+import { countTemplatePhotos } from "@/modules/sheets/export-data";
 import { listTemplateEntries } from "@/modules/sheets/teacher-entries";
 
 export const metadata: Metadata = { title: "학생 기록" };
@@ -12,12 +13,17 @@ export const metadata: Metadata = { title: "학생 기록" };
 export default async function TemplateEntriesPage({ params }: { params: Promise<{ courseId: string; templateId: string }> }) {
   const { courseId, templateId } = await params;
   const { teacherId } = await requireCoursePage(courseId);
-  const [course, list] = await Promise.all([getCourse(teacherId, courseId), orNotFound(() => listTemplateEntries(teacherId, courseId, pathId(templateId, "템플릿")))]);
+  const [course, list, photoCount] = await Promise.all([
+    getCourse(teacherId, courseId),
+    orNotFound(() => listTemplateEntries(teacherId, courseId, pathId(templateId, "템플릿"))),
+    countTemplatePhotos(teacherId, courseId, pathId(templateId, "템플릿")),
+  ]);
   return (
     <EntriesPanel
       course={{ id: course.id, subject: course.subject, grade: course.grade, classNo: course.classNo, year: course.schoolYear.year, readOnly: course.schoolYear.readOnly }}
       template={list.template}
       entries={list.entries}
+      photoCount={photoCount}
     />
   );
 }
