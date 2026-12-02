@@ -45,5 +45,5 @@ export async function openImageZip(data: ExportData): Promise<Readable | null> {
     count++;
   }
   if (count === 0) return null;
-  return zip.generateNodeStream({ streamFiles: true, compression: "STORE" });
+  return zip.generateNodeStream({ streamFiles: true, compression: "STORE" }) as unknown as Readable; // 실제 객체는 Node Readable이다
 }
