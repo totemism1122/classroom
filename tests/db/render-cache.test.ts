@@ -17,7 +17,7 @@ import { createSession } from "@/modules/auth/session";
 import { RENDER_VERSION, TEST_BLOCK_SOURCE } from "@/modules/problems/render";
 import { backfillRenders } from "@/modules/problems/render-backfill";
 import { createProblem } from "@/modules/problems/problems";
-import { renderStaleMaterial, renderStaleProblem } from "@/modules/problems/render-cache";
+import { ensureProblemRendered, RENDERABLE_SELECT, renderStaleMaterial, renderStaleProblem } from "@/modules/problems/render-cache";
 import { renderPoolStats } from "@/modules/problems/render-pool";
 import { errorCode, json, routeCaller } from "./support/auth-http";
 import { makeWorld, type World } from "./support/builders";
@@ -404,6 +404,19 @@ describe("기존 데이터(render_version 0)는 읽을 때 한 번 채워진다"
     ]);
     expect(responses.map((res) => res.status)).toEqual(Array(60).fill(200));
     expect(runs() - before, "문항 세 필드 + 자료 한 필드").toBe(4);
+  });
+
+  it("채움이 끝난 직후 옛 사본(render_version 0)으로 다시 부르면 다시 렌더하지 않고 저장된 HTML을 돌려준다", async () => {
+    const unit = await makeUnit();
+    const problem = await db.problem.create({ data: { unitId: unit.id, difficulty: "low", bodyMd: "본문", answerMd: "정답", solutionMd: "해설", published: true } });
+    // 채움 전에 읽어 둔 사본을 채움이 끝난 뒤 다시 쓴다: 늦게 온 요청이 겪는 창을 부하·타이머 없이 결정적으로 재현한다.
+    const stale = await db.problem.findUniqueOrThrow({ where: { id: problem.id }, select: RENDERABLE_SELECT });
+    const before = runs();
+    const first = await ensureProblemRendered(stale);
+    expect(runs() - before, "문항 세 필드").toBe(3);
+    const second = await ensureProblemRendered(stale);
+    expect(runs() - before, "다시 렌더하지 않는다").toBe(3);
+    expect(second).toEqual(first);
   });
 
   it("캐시가 없는 문항이 많아도(대기열 8보다 많은 행을 여러 요청이 동시에 읽어도) 503이 나지 않는다(동시에 채우는 행 수를 제한한다)", async () => {
