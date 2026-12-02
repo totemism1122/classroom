@@ -110,6 +110,16 @@ try {
   console.log(`교사: teacher@example.test (owner), teacher2@example.test, 비밀번호(이번 실행에서만 유효): ${teacherPassword}`);
   console.log("이메일과 비밀번호만으로 로그인됩니다(시드 교사는 비밀번호 교체 화면이 나오지 않습니다).");
   console.log("학생 코드: 위 시드 출력의 표(강좌별 번호·코드). 끝나면 코드 파일도 지워지므로 필요하면 표를 따로 적어 두세요.");
+  // 시트 시나리오(교사 1의 1반): 시드가 낸 경로 줄로 바로 열 수 있는 주소를 만든다. 학생 화면은 학생 코드로 로그인한 뒤에, 교사 화면은 교사 로그인 뒤에 열린다.
+  // 학생 번호별 상태는 위 시드 출력의 "[시트 상태]" 줄에 있다(예: 수행평가 01번 채점 완료, 04번 제출, 08번 임시저장).
+  const origin = `https://${lanAddresses[0]}:${httpsPort}`;
+  const sheetLinks = [...seed.output().matchAll(/^\[시트 경로\] (.+) \| 학생 (\S+) \| 교사 (\S+)$/gm)];
+  if (sheetLinks.length > 0) console.log("\n시트 시나리오 주소(교사 1의 1반):");
+  for (const [, title, student, teacher] of sheetLinks) {
+    console.log(`- ${title}`);
+    console.log(`    학생: ${student === "-" ? "(학생에게 보이지 않는 관찰기록 표)" : `${origin}${student}`}`);
+    console.log(`    교사: ${origin}${teacher}`);
+  }
   console.log("CSP 위반이 생기면 이 터미널에 \"CSP 위반 ...\" 줄이 나옵니다(아무 줄도 없으면 위반 0).");
   console.log("끝내려면 Ctrl+C. 끝나면 DB와 업로드 파일이 모두 사라집니다.");
 
