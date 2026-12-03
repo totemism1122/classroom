@@ -4,7 +4,7 @@
 
 ## 1. 구성
 VPS 1대(국내 리전, 2vCPU·4GB·80GB) · Docker Compose 4컨테이너: caddy(HTTPS, 업로드 2GB 제한) · app(Next.js 화면+API) · db(PostgreSQL 16) · worker(Node + LibreOffice headless; ffmpeg 예비). 외부 호출은 Claude API(서버 전용)와 구글 문서 공개 검사(HEAD, 호스트 docs.google.com 고정, ADR 0018)뿐. 영상은 외부 링크 임베드. 보안 헤더 중 HSTS·nosniff·Referrer-Policy·Permissions-Policy는 Caddy가, CSP는 Next `src/proxy.ts`가 요청마다 nonce로 정한다(정책 문자열 `src/lib/csp.ts`, Caddy는 CSP를 내보내지 않는다, ADR 0019).
-파일 변환은 pg-boss 큐(`file-convert`, app이 업로드 직후 등록) → worker(LibreOffice, 동시 1건·120초 제한·작업별 프로필) → 파일 볼륨 + DB 상태(ADR 0018 3절). worker는 10분마다 고아 blob·고아 파일 정리와 queued 재등록도 한다.
+파일 변환은 pg-boss 큐(`file-convert`, app이 업로드 직후 등록) → worker(LibreOffice, 동시 1건·120초 제한·작업별 프로필) → 파일 볼륨 + DB 상태(ADR 0018 3절). worker는 10분마다 고아 blob·고아 파일 정리와 queued 재등록도 하고, 하루 1회(03:30 KST) 감사 기록 1년·읽은 알림 90일 보존 정리를 한다(ADR 0023).
 
 ## 2. 역할
 학생: 개별코드 로그인, 소속 강좌 자료·문항 열람, 본인 포트폴리오·수행평가 작성(오픈 시간 내), AI 질문.
