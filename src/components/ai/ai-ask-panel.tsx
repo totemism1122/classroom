@@ -8,7 +8,8 @@ import { createSseParser, threadIdOf } from "./sse";
 // 학교·강좌의 AI가 꺼져 있으면(GET threads/mine의 available=false) 아무것도 그리지 않는다. 시간 밖·한도 초과는 질문을 보낼 때 서버 메시지로 알린다.
 // 답은 SSE로 한 조각씩 받아 화면에 붙인다. 화면을 닫아도 서버는 끝까지 받아 기록한다.
 // 연결이 끊기면 서버가 기록했을 수 있으므로(이슈 150) "다시 보내기"를 내기 전에 내 기록(threads/mine)을 다시 읽어 확인한다. 저장됐으면 그대로 보여 주고 다시 보내기는 없다.
-// 답을 한 조각이라도 받은 뒤 끊기면(이슈 151) 서버가 아직 받는 중일 수 있어 "다시 보내기"를 내지 않고(중복 질문·비용), 몇 초 간격으로 기록을 몇 번 다시 읽어 저장되면 반영한다.
+// 끊긴 시점이 첫 글자 전이든 뒤든(이슈 151) 서버가 아직 받는 중일 수 있어, 몇 초 간격으로 기록을 몇 번 다시 읽어 저장되면 반영한다(그동안 보내기 버튼은 막혀 있다). 다시 확인해도 기록이 없을 때만
+// 첫 글자 전이면 "다시 보내기"를 내고(서버에 닿지 못한 것), 글자를 받은 뒤면 중복 질문·비용을 피하려고 다시 보내기 없이 "기록에서 확인"만 안내한다.
 
 type Message = { id: string; role: "user" | "assistant"; content: string; failed?: boolean };
 type Mine = { available: boolean; threads: { id: string; messages: Message[] }[] };
@@ -115,10 +116,9 @@ export function AiAskPanel({ courseId, problemId }: { courseId: string; problemI
     if (recorded) savedUsers.current += 1;
     if (disconnected) {
       // 끊긴 연결: 서버는 끝까지 받아 기록한다. 저장됐으면 그 기록을 보여 주고 다시 보내기를 내지 않는다.
-      // 답을 받던 중이었으면 서버가 아직 받는 중일 수 있으므로 몇 번 더 확인한다.
-      const tries = gotText ? RECHECK_TRIES : 1;
+      // 서버가 아직 받는 중일 수 있으므로 간격을 두고 몇 번 더 확인한다(첫 확인은 바로).
       let check: ApiResult<Mine> | null = null;
-      for (let attempt = 0; attempt < tries; attempt++) {
+      for (let attempt = 0; attempt < RECHECK_TRIES; attempt++) {
         if (attempt > 0) await sleep(RECHECK_MS);
         if (!alive.current) return;
         check = await getJson<Mine>(`/api/courses/${courseId}/ai/threads/mine?problemId=${problemId}`);

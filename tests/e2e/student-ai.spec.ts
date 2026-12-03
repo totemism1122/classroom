@@ -106,15 +106,34 @@ test("연결이 끊겨도 서버가 기록했으면 저장된 대화를 보이�
   await expect(panel.getByRole("button", { name: "다시 보내기" })).toHaveCount(0);
 });
 
-test("연결이 끊겨 서버에 닿지 못했으면 다시 보내기가 남는다", async ({ page }) => {
+test("연결이 끊겨 서버에 닿지 못했으면 몇 번 다시 확인한 뒤에야 다시 보내기가 남는다", async ({ page }) => {
   const s = await seed(true);
   await openProblems(page, s);
   await page.route("**/ai/ask", (route) => route.abort("connectionreset"));
   const panel = page.getByTestId("ai-panel");
   await panel.getByLabel("질문", { exact: true }).fill("어디서 시작해요?");
   await panel.getByRole("button", { name: "질문하기" }).click();
-  await expect(panel.getByRole("button", { name: "다시 보내기" })).toBeVisible();
+  // 다시 확인하는 동안(약 12초)은 보내기 버튼이 막혀 있고 다시 보내기는 나오지 않는다.
+  await expect(panel.getByRole("button", { name: "답하는 중…" })).toBeDisabled();
+  await expect(panel.getByRole("button", { name: "다시 보내기" })).toHaveCount(0);
+  await expect(panel.getByRole("button", { name: "다시 보내기" })).toBeVisible({ timeout: 30_000 });
   await expect(panel.getByRole("alert")).toContainText("보내지 못");
+});
+
+test("첫 글자 전에 끊겼어도 조금 뒤에 서버가 기록하면 다시 확인해 저장된 대화를 보인다", async ({ page }) => {
+  const s = await seed(true);
+  await openProblems(page, s);
+  // 브라우저는 곧바로 끊기지만 서버는 요청을 받아 답을 쓰는 중이다(기록은 1.5초 넘게 걸린다): 처음 확인에는 없고 다시 확인하면 있다.
+  await page.route("**/ai/ask", async (route) => {
+    void route.fetch().catch(() => undefined);
+    await route.abort("connectionreset");
+  });
+  const panel = page.getByTestId("ai-panel");
+  await panel.getByLabel("질문", { exact: true }).fill("어디서 시작해요?");
+  await panel.getByRole("button", { name: "질문하기" }).click();
+  await expect(panel.getByRole("alert")).toContainText("저장되었습니다", { timeout: 30_000 });
+  await expect(panel.locator('[data-role="assistant"]')).toContainText(SECOND);
+  await expect(panel.getByRole("button", { name: "다시 보내기" })).toHaveCount(0);
 });
 
 // 이슈 #151: 답을 한 조각이라도 받은 뒤 끊기면 "보내지 못했습니다·다시 보내기"를 내지 않는다(서버가 아직 받는 중이거나 이미 기록했을 수 있어 다시 보내면 중복 질문·비용이 된다).

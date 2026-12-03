@@ -3,7 +3,7 @@ import { addDays, today, weekdayOfDate } from "@/lib/time";
 import { monthStartOf } from "@/modules/ai/state";
 import { createTestDb } from "../db/helpers";
 import { loginAsTeacher, tryStudentLogin } from "./support/admin";
-import { currentSchoolYear, exclusiveAiGlobal, fakeAnthropicRequests } from "./support/ai-e2e";
+import { currentSchoolYear, exclusiveAiGlobal, fakeAnthropicRequests, TEST_CLOSURE_PREFIX } from "./support/ai-e2e";
 import { addStudentsTo, createCourseFor, createTeacherAccount, createUnitFor, ensureSchoolYear } from "./support/fixtures";
 
 // 이슈 #151: 교사 AI 설정·질문 기록, owner 학교 전체 AI, 휴업일. iPad(1024×768)·크롬북(1366×768) 모두에서 돈다.
@@ -199,7 +199,6 @@ test("owner가 학교 전체 AI를 끄면 학생 질문이 403 안내로 막히�
     await expect(page.getByTestId("status-budget")).toContainText("다시 열립니다");
     await expect(page.getByTestId("status-active")).toContainText("불가");
   } finally {
-    await db.aiGlobal.upsert({ where: { id: 1 }, create: { id: 1, enabled: true }, update: { enabled: true, budgetStoppedMonth: null } });
     await db.$disconnect();
     await student.close();
   }
@@ -230,32 +229,26 @@ test("휴업일을 더하면 이번 달 남은 수업일이 줄고, 지우면 �
   const before = await remaining();
   test.skip(before === 0, "오늘은 이번 달 남은 수업일이 0이다");
 
-  const title = `시험휴업${crypto.randomUUID().slice(0, 6)}`;
-  const db = createTestDb();
-  try {
-    await page.goto("/admin/courses");
-    const section = page.getByTestId(`closures-${currentSchoolYear()}`);
-    const manage = section.getByRole("button", { name: "휴업일 관리" });
-    expect((await manage.boundingBox())!.height).toBeGreaterThanOrEqual(44);
-    await manage.click();
-    const form = section.getByRole("form", { name: `${currentSchoolYear()}학년도 휴업일 더하기` });
-    await form.getByLabel("이름").fill(title);
-    await form.getByLabel("시작일").fill(day);
-    await form.getByLabel("종료일").fill(day);
-    await form.getByRole("button", { name: "휴업일 더하기" }).click();
-    await expect(section.getByTestId("closures-message")).toHaveText("휴업일을 더했습니다.");
-    await expect(section.getByTestId("closure-row").filter({ hasText: title })).toContainText(day);
-    expect(await remaining()).toBe(before - 1);
+  const title = `${TEST_CLOSURE_PREFIX}${crypto.randomUUID().slice(0, 6)}`;
+  await page.goto("/admin/courses");
+  const section = page.getByTestId(`closures-${currentSchoolYear()}`);
+  const manage = section.getByRole("button", { name: "휴업일 관리" });
+  expect((await manage.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+  await manage.click();
+  const form = section.getByRole("form", { name: `${currentSchoolYear()}학년도 휴업일 더하기` });
+  await form.getByLabel("이름").fill(title);
+  await form.getByLabel("시작일").fill(day);
+  await form.getByLabel("종료일").fill(day);
+  await form.getByRole("button", { name: "휴업일 더하기" }).click();
+  await expect(section.getByTestId("closures-message")).toHaveText("휴업일을 더했습니다.");
+  await expect(section.getByTestId("closure-row").filter({ hasText: title })).toContainText(day);
+  expect(await remaining()).toBe(before - 1);
 
-    // 지운다
-    await page.goto("/admin/courses");
-    await section.getByRole("button", { name: "휴업일 관리" }).click();
-    await section.getByRole("button", { name: `휴업일 ${title} 지우기` }).click();
-    await page.getByRole("dialog").getByRole("button", { name: "지우기" }).click();
-    await expect(section.getByTestId("closure-row").filter({ hasText: title })).toHaveCount(0);
-    expect(await remaining()).toBe(before);
-  } finally {
-    await db.schoolClosure.deleteMany({ where: { title } });
-    await db.$disconnect();
-  }
+  // 지운다
+  await page.goto("/admin/courses");
+  await section.getByRole("button", { name: "휴업일 관리" }).click();
+  await section.getByRole("button", { name: `휴업일 ${title} 지우기` }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "지우기" }).click();
+  await expect(section.getByTestId("closure-row").filter({ hasText: title })).toHaveCount(0);
+  expect(await remaining()).toBe(before);
 });
