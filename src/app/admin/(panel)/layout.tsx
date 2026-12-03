@@ -1,3 +1,4 @@
+import { NotificationBell } from "@/components/admin/notification-bell";
 import { AppShell, type NavItem } from "@/components/shell/app-shell";
 import { getTeacherContext } from "./teacher-context";
 
@@ -12,7 +13,7 @@ export default async function AdminPanelLayout({ children }: { children: React.R
     { key: "audit", label: "감사 기록", icon: "audit", href: "/admin/audit" },
   ];
   return (
-    <AppShell title="교사 관리자" nav={nav} account={{ primary: me.email, secondary: me.role === "owner" ? "관리 교사" : "교사" }} logoutTo="/admin/login">
+    <AppShell title="교사 관리자" nav={nav} account={{ primary: me.email, secondary: me.role === "owner" ? "관리 교사" : "교사" }} logoutTo="/admin/login" headerEnd={<NotificationBell />}>
       {children}
     </AppShell>
   );
