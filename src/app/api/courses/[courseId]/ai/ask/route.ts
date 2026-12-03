@@ -11,11 +11,10 @@ type Context = { params: Promise<{ courseId: string }> };
 // 검사에서 막히면 SSE 없이 일반 오류 응답({error:{code,message}})이다. 스트림이 시작된 뒤의 오류는 `error` 이벤트로 알린다.
 // 클라이언트가 끊어도 서버는 끝까지 받아 기록한다: API가 청구한 사용량을 예산(ai_usage_daily)에 넣어야 하기 때문이다.
 export const POST = apiRoute(async (req: Request, { params }: Context) => {
-  const student = await requireStudent((await params).courseId);
-  const { courseId } = student;
+  const { courseId, studentId } = await requireStudent((await params).courseId);
   if (!(await isOpen(courseId, "ai", new Date()))) throw new HttpError(423, "지금은 AI에게 질문할 수 있는 시간이 아닙니다.", "closed");
   const input = parseAskInput(await readAuthJson(req, { maxBytes: AI_BODY_MAX_BYTES }));
-  const prepared = await prepareAsk(student, input);
+  const prepared = await prepareAsk({ studentId, courseId }, input);
 
   const encoder = new TextEncoder();
   let disconnected = false;

@@ -77,7 +77,7 @@ const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]"]);
  * loopback은 E2E 하네스의 가짜 서버(tests/e2e/support/fake-anthropic.ts)가 쓴다. 운영 Anthropic은 외부 호스트라 영향이 없다. 경고에 값은 싣지 않는다.
  * 운영이 아니면 SDK가 환경변수를 그대로 읽는다(undefined).
  */
-export function resolveBaseUrl(env: NodeJS.ProcessEnv = process.env): string | undefined {
+export function resolveBaseUrl(env: Record<string, string | undefined> = process.env): string | undefined {
   const configured = env.ANTHROPIC_BASE_URL;
   if (!configured || env.NODE_ENV !== "production") return undefined;
   let host: string | null = null;
