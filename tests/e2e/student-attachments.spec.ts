@@ -234,3 +234,18 @@ test("긴 글 창: 열면 글 상자에 초점이 가고 Tab이 창 안에서만
   await expect(page.getByRole("dialog")).toHaveCount(0);
   await expect(opener).toBeFocused();
 });
+
+// 이슈 135: 가로 iPad에서 화상 키보드가 올라오면 보이는 높이가 크게 줄어든다. 창이 그 높이 안에 들어와 완료와 글자 수가 보여야 한다.
+// Playwright는 화상 키보드를 흉내 낼 수 없어 뷰포트 높이를 키보드만큼 줄여 대신한다.
+test("긴 글 창: 키보드로 보이는 높이가 줄어도 글자 수와 완료가 화면 안에 있다", async ({ page }) => {
+  const seed = await seedSheetCourse();
+  await loginStudent(page, seed.students[0].code, seed.courseId);
+  await openGrid(page, seed.courseId, "assessment", seed.assessmentId);
+  await page.getByRole("button", { name: "1번째 행 소감 (긴 글 편집창 열기)" }).click();
+  const section = page.getByRole("dialog");
+  await expect(section).toBeVisible();
+  await page.setViewportSize({ width: 1180, height: 300 });
+  await expect(section.getByRole("button", { name: "완료" })).toBeInViewport({ ratio: 1 });
+  await expect(section.getByText(/\/ \d+자/)).toBeInViewport({ ratio: 1 });
+  await expect(section.getByRole("textbox")).toBeInViewport();
+});
