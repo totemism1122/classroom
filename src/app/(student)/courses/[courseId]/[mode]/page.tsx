@@ -34,7 +34,7 @@ export default async function SheetListPage({ params }: { params: Promise<{ cour
     <>
       <h1 className="text-2xl font-semibold">{TITLE[sheetMode]}</h1>
       {closed ? (
-        <ClosedTabNotice title={TITLE[sheetMode]} />
+        <ClosedTabNotice courseId={courseId} tab={sheetMode} title={TITLE[sheetMode]} />
       ) : items.length === 0 ? (
         <p className="mt-6 rounded border border-line bg-bg-subtle p-4 text-fg-muted">아직 열린 {TITLE[sheetMode]}이(가) 없습니다.</p>
       ) : (
