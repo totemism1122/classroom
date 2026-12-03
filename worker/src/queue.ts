@@ -2,6 +2,7 @@ import type { PgBoss } from "pg-boss";
 import { CONVERT_QUEUE, CONVERT_QUEUE_OPTIONS, type ConvertJobData } from "@/modules/files/convert-queue";
 import { convertBlob } from "./convert-job";
 import { runMaintenance } from "./maintenance";
+import { startRetention } from "./retention";
 import type { Converter } from "./soffice";
 
 // 큐 연결: 변환 작업 받기, 주기 정리 예약.
@@ -41,4 +42,5 @@ export async function startWorker(boss: PgBoss, { converter, concurrency = CONVE
     await runMaintenance(boss);
   });
   await boss.schedule(MAINTENANCE_QUEUE, MAINTENANCE_CRON);
+  await startRetention(boss); // 하루 1회 보존 정리는 따로 둔 큐(ADR 0023 4절)
 }

@@ -1,0 +1,76 @@
+import type { PgBoss } from "pg-boss";
+import { Prisma } from "@/generated/prisma/client";
+import { db } from "@/lib/db";
+import { record } from "@/modules/audit";
+
+// 보존 정리(ADR 0023 4절, 이슈 148). 10분 주기의 기존 정리(maintenance.ts)와 따로 하루 한 번 돈다:
+// created_at·read_at만으로 거르는 색인이 없어 매번 표 전체를 훑기 때문이다.
+
+export const RETENTION_QUEUE = "retention-prune";
+/** 03:30 KST. tz를 빠뜨리면 pg-boss는 UTC로 읽어 수업 시간인 12:30 KST에 돈다. */
+export const RETENTION_CRON = "30 3 * * *";
+export const RETENTION_TZ = "Asia/Seoul";
+
+/** 한 문장에 지우는 행 수(긴 잠금과 WAL 급증을 막는다). */
+export const RETENTION_BATCH_SIZE = 5_000;
+/** 한 실행에 정리 대상마다 문장을 보내는 최대 횟수(= 10만 행). 남으면 다음 날 이어서 지운다. */
+export const RETENTION_MAX_BATCHES = 20;
+
+const DAY_MS = 86_400_000;
+
+export type RetentionTarget = {
+  /** audit.prune meta의 키. */
+  name: string;
+  table: string;
+  /** 이 시각이 기간보다 오래된 행을 지운다. NULL이면 지우지 않는다(읽지 않은 알림). */
+  column: string;
+  days: number;
+  /** 기간 조건에 더하는 조건(없으면 생략). */
+  where?: Prisma.Sql;
+};
+
+// 표·열 이름은 아래 상수에서만 오므로 Prisma.raw로 넣어도 외부 입력이 닿지 않는다. 정리 대상을 더할 때는 이 목록에 항목 하나만 더한다.
+export const RETENTION_TARGETS: readonly RetentionTarget[] = [
+  { name: "audit", table: "audit_log", column: "created_at", days: 365 },
+  { name: "notifications", table: "notifications", column: "read_at", days: 90 },
+];
+
+export type RetentionOptions = { batchSize?: number; maxBatches?: number };
+
+async function pruneTarget(target: RetentionTarget, now: Date, batchSize: number, maxBatches: number): Promise<number> {
+  const cutoff = new Date(now.getTime() - target.days * DAY_MS);
+  const table = Prisma.raw(`"${target.table}"`);
+  const column = Prisma.raw(`"${target.column}"`);
+  const extra = target.where ? Prisma.sql` AND ${target.where}` : Prisma.empty;
+  let total = 0;
+  for (let i = 0; i < maxBatches; i++) {
+    const deleted = await db.$executeRaw`
+      DELETE FROM ${table} WHERE id IN (
+        SELECT id FROM ${table} WHERE ${column} < ${cutoff}${extra} ORDER BY ${column} LIMIT ${batchSize})`;
+    total += deleted;
+    if (deleted < batchSize) break;
+  }
+  return total;
+}
+
+/** 보존 기간이 지난 행을 지우고 대상 이름별 삭제 수를 돌려준다. 지운 행이 있으면 audit.prune을 하나 남긴다. */
+export async function pruneRetention(
+  now: Date = new Date(),
+  { batchSize = RETENTION_BATCH_SIZE, maxBatches = RETENTION_MAX_BATCHES }: RetentionOptions = {},
+): Promise<Record<string, number>> {
+  const counts: Record<string, number> = {};
+  for (const target of RETENTION_TARGETS) counts[target.name] = await pruneTarget(target, now, batchSize, maxBatches);
+  if (Object.values(counts).some((n) => n > 0)) {
+    await record({ actorType: "system", actorId: null, action: "audit.prune", meta: counts });
+  }
+  return counts;
+}
+
+export async function startRetention(boss: PgBoss, { pollingIntervalSeconds = 60 }: { pollingIntervalSeconds?: number } = {}): Promise<void> {
+  await boss.createQueue(RETENTION_QUEUE, { policy: "exclusive", retryLimit: 0, expireInSeconds: 1800 });
+  await boss.work(RETENTION_QUEUE, { pollingIntervalSeconds }, async () => {
+    const counts = await pruneRetention();
+    if (Object.values(counts).some((n) => n > 0)) console.log("[worker] 보존 정리:", counts);
+  });
+  await boss.schedule(RETENTION_QUEUE, RETENTION_CRON, null, { tz: RETENTION_TZ });
+}
