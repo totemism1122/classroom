@@ -59,8 +59,8 @@ const main = tableRows(checklist, "## 1. 7절 점검표");
 const isolation = tableRows(checklist, "## 2. 교사 간 격리 대응표");
 const later = tableRows(checklist, "## 3. 뒤 단계에서 검증하는 교사 간 격리 항목");
 
-/** 관문 판정을 마친 마지막 단계. 이 단계 이하의 [n] 표시는 판정에서 `통과`로 넘어가고, 더 큰 n만 `[n]단계에서 검증`으로 남는다. 단계 관문을 판정하는 PR이 올린다(2단계: 이슈 #57). */
-const PASSED_STAGE = 2;
+/** 관문 판정을 마친 마지막 단계. 이 단계 이하의 [n] 표시는 판정에서 `통과`로 넘어가고, 더 큰 n만 `[n]단계에서 검증`으로 남는다. 단계 관문을 판정하는 PR이 올린다(2단계: 이슈 #57, 3단계: 이슈 #115). */
+const PASSED_STAGE = 3;
 
 const STATUS = /^(통과|\[\d\](·\[\d\])*단계에서 검증|통과 \/ \[\d\](·\[\d\])*단계에서 검증)$/;
 const stagesOf = (text: string) => [...new Set([...text.matchAll(/\[(\d)\]/g)].map((m) => m[1]))].sort();
@@ -162,7 +162,7 @@ describe("보안 점검표 대응표 (docs/security-checklist.md)", () => {
   });
 
   it("뒤 단계에서 검증하는 교사 간 격리 항목은 3절에 [n]단계 표시로 있다", () => {
-    expect(later.length).toBeGreaterThanOrEqual(4);
+    expect(later.length).toBeGreaterThanOrEqual(2);
     for (const row of later) expect(row[1], row[0]).toMatch(/^\[\d\]단계에서 검증$/);
   });
 
@@ -184,7 +184,7 @@ describe("보안 점검표 대응표 (docs/security-checklist.md)", () => {
       ...later.map((row) => ({ label: row[0], status: row[1], where: row[2] })),
     ];
     const deferred = all.filter((row) => row.status.includes("단계에서 검증"));
-    expect(deferred.length).toBeGreaterThan(8);
+    expect(deferred.length).toBeGreaterThanOrEqual(5);
     for (const { label, status, where } of deferred) {
       const stages = stagesOf(status);
       const names = [...where.matchAll(/`docs\/PLAN\.md::([^`]+)`/g)].map((m) => m[1]);

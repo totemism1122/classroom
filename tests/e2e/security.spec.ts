@@ -703,3 +703,217 @@ test("[2] 학생 간 403(열람 기록): 기록은 세션의 학생 것으로만
     await Promise.all([contextOne.close(), contextOut.close()]);
   }
 });
+
+// =============================================================================================
+// 3단계 관문(이슈 #115): ARCHITECTURE.md 7절 [3] 항목 중 브라우저로 확인할 것. 라우트 핸들러 수준의 세부(db 시험)는 docs/security-checklist.md가 가리키고 여기서 되풀이하지 않는다.
+// 여기에 더한 것: 교사 간 엔트리·첨부·메모·내보내기·템플릿 라우트 전체의 403(주소를 파일에서 모으므로 api/admin/courses/[courseId]/templates·entries 아래에 생기는 새 라우트는 자동으로 걸린다. 그 밖의 경로는 각 db 시험이 맡는다), 템플릿 읽기·복사 허용과 수정·삭제 403, 학생 간 403(엔트리·첨부).
+// 자동 제출 없음은 db 시험(tests/db/no-auto-submit.test.ts)과 정적 시험(tests/unit/sheets-no-auto-submit-static.test.ts), 시나리오 spec(gate-3-scenarios.spec.ts)이 맡는다.
+
+const SHEET_SCHEMA = {
+  version: 1,
+  mode: "assessment",
+  layout: "rows",
+  rowMode: "fixed",
+  rowCount: 1,
+  columns: [
+    { key: "memo", label: "소감", type: "long_text" },
+    { key: "photo", label: "사진", type: "image" },
+    { key: "opinion", label: "교사 의견", type: "text", teacherOnly: true },
+  ],
+};
+const SECRET = "학생의 비공개 소감";
+
+type SheetFixture = { templateId: string; entryId: string; attachmentId: string; noteId: string };
+
+/** 템플릿 하나(게시)·그 학생의 제출한 엔트리·셀에 붙은 사진 한 장·교사 셀 메모 하나를 DB에 넣는다. 사진 파일 자체는 없어도 소유권 검사(403)는 그 앞에서 일어난다. */
+async function seedSheetFixture(courseId: string, teacherId: string, studentNumber: number, status: "submitted" | "draft" = "submitted"): Promise<SheetFixture> {
+  const db = createTestDb();
+  try {
+    const student = await db.student.findFirstOrThrow({ where: { courseId, number: studentNumber } });
+    const template = await db.sheetTemplate.create({ data: { courseId, title: "격리 시험 표", mode: "assessment", schemaJson: SHEET_SCHEMA, published: true } });
+    const entry = await db.sheetEntry.create({ data: { templateId: template.id, studentId: student.id, status, dataJson: { rows: [{ id: "r1", cells: { memo: SECRET } }] }, lastSavedAt: new Date(), submittedAt: status === "submitted" ? new Date() : null } });
+    const attachmentId = crypto.randomUUID();
+    await db.entryAttachment.create({
+      data: { id: attachmentId, entryId: entry.id, studentId: student.id, columnKey: "photo", rowId: "r1", storageKey: `entry/${attachmentId.slice(0, 2)}/${attachmentId}`, originalName: "a.png", mime: "image/png", size: 4, sha256: "b".repeat(64) },
+    });
+    const note = await db.cellNote.create({ data: { entryId: entry.id, studentId: student.id, teacherId, rowId: "r1", columnKey: "memo", body: "교사 메모" } });
+    return { templateId: template.id, entryId: entry.id, attachmentId, noteId: note.id };
+  } finally {
+    await db.$disconnect();
+  }
+}
+
+/** 한 강좌의 시트 데이터 전체(템플릿·엔트리·첨부·메모·스냅숏). 요청이 아무것도 바꾸지 않았음을 본다. */
+async function sheetSnapshot(courseId: string): Promise<string> {
+  const db = createTestDb();
+  try {
+    const students = { student: { courseId } };
+    return JSON.stringify({
+      templates: await db.sheetTemplate.findMany({ where: { courseId }, orderBy: { id: "asc" } }),
+      entries: await db.sheetEntry.findMany({ where: { template: { courseId } }, orderBy: { id: "asc" } }),
+      attachments: await db.entryAttachment.findMany({ where: students, orderBy: { id: "asc" } }),
+      notes: await db.cellNote.findMany({ where: students, orderBy: { id: "asc" } }),
+      versions: await db.sheetEntryVersion.findMany({ where: students, orderBy: { id: "asc" } }),
+    });
+  } finally {
+    await db.$disconnect();
+  }
+}
+
+test("[3] 교사 간 엔트리: 교사 B는 교사 A의 엔트리·첨부·메모·내보내기·템플릿 라우트 전체에서 403이고 A의 시트 데이터는 그대로다 (소유 교사는 열린다)", async ({ page }) => {
+  const [teacherA, teacherB] = [await createTeacherAccount("active"), await createTeacherAccount("active")];
+  const yearId = await ensureSchoolYear(YEAR);
+  const courseA = await createCourseFor(teacherA.id, yearId, { classNo: 2 });
+  const courseB = await createCourseFor(teacherB.id, yearId, { classNo: 3 });
+  await addStudentsTo(courseA.id, [41]);
+  const sheet = await seedSheetFixture(courseA.id, teacherA.id, 41);
+  const values: Record<string, string> = { courseId: courseA.id, templateId: sheet.templateId, entryId: sheet.entryId, attachmentId: sheet.attachmentId, noteId: sheet.noteId };
+  const routes = routesUnder(["api/admin"], (param) => values[param] ?? crypto.randomUUID()).filter((route) => new RegExp(`^/api/admin/courses/${courseA.id}/(templates|entries)(/|$)`).test(route.path));
+  for (const required of [/\/entries\/[^/]+$/, /\/entries\/[^/]+\/grade$/, /\/entries\/[^/]+\/reopen$/, /\/notes$/, /\/notes\/[^/]+$/, /\/attachments\/[^/]+$/, /\/export\.xlsx$/, /\/export-images\.zip$/, /\/templates\/[^/]+$/]) {
+    expect(routes.some((route) => required.test(route.path)), `${required} 라우트가 목록에 있어야 한다`).toBe(true);
+  }
+  expect(routes.length).toBeGreaterThanOrEqual(16);
+
+  // 양성 대조: 소유 교사는 같은 엔트리와 내보내기를 읽는다(403이 주소를 잘못 만들어서가 아님을 보인다)
+  await loginAsTeacher(page, teacherA);
+  expect((await pageFetch(page, `/api/admin/courses/${courseA.id}/entries/${sheet.entryId}`)).status).toBe(200);
+  expect((await page.request.get(`/api/admin/courses/${courseA.id}/templates/${sheet.templateId}/export.xlsx`)).status()).toBe(200);
+  await page.context().clearCookies();
+
+  const before = await sheetSnapshot(courseA.id);
+  await loginAsTeacher(page, teacherB);
+  for (const route of routes) {
+    const res = await pageFetch(page, route.path, { method: route.method, body: route.method === "GET" || route.method === "DELETE" ? undefined : {} });
+    expect(res.status, `${route.method} ${route.path}`).toBe(403);
+    expect(errorCodeOf(res.body), `${route.method} ${route.path}`).toBe("forbidden");
+    expect(JSON.stringify(res.body), `${route.method} ${route.path}`).not.toContain(SECRET);
+  }
+  // B 자신의 강좌 경로에 A의 엔트리 id를 넣어도 403이고, A의 템플릿 id는 B의 강좌에 없는 템플릿이라 404다(내용은 어느 쪽도 없다)
+  for (const path of [`/api/admin/courses/${courseB.id}/entries/${sheet.entryId}`, `/api/admin/courses/${courseB.id}/entries/${sheet.entryId}/attachments/${sheet.attachmentId}`]) {
+    expect((await pageFetch(page, path)).status, path).toBe(403);
+  }
+  expect((await pageFetch(page, `/api/admin/courses/${courseB.id}/templates/${sheet.templateId}/export.xlsx`)).status).toBe(404);
+  // 화면: 학생 기록 목록과 기록 화면은 403 화면이다
+  const screen = await page.goto(`/admin/courses/${courseA.id}/templates/${sheet.templateId}/entries`);
+  expect(screen!.status()).toBe(403);
+  await expect(page.getByRole("heading", { name: "접근 권한이 없습니다" })).toBeVisible();
+  expect(await page.locator("body").innerText()).not.toContain(SECRET);
+  expect(await sheetSnapshot(courseA.id)).toBe(before);
+});
+
+test("[3] 교사 간 템플릿: 교사 B는 교사 A의 템플릿을 라이브러리에서 읽고 내 강좌로 복사할 수 있지만 수정·삭제·복제는 403이고 원본은 그대로다", async ({ page }) => {
+  const [teacherA, teacherB] = [await createTeacherAccount("active"), await createTeacherAccount("active")];
+  const yearId = await ensureSchoolYear(YEAR);
+  const courseA = await createCourseFor(teacherA.id, yearId, { classNo: 2 });
+  const courseB = await createCourseFor(teacherB.id, yearId, { classNo: 3 });
+  await addStudentsTo(courseA.id, [41]);
+  const sheet = await seedSheetFixture(courseA.id, teacherA.id, 41);
+  const before = await sheetSnapshot(courseA.id);
+  await loginAsTeacher(page, teacherB);
+  const api = teacherApi(page);
+
+  // 읽기: 라이브러리 목록과 미리보기. 학생 기록·학생 이름은 어디에도 없다
+  const list = await pageFetch(page, "/api/admin/library?kind=templates");
+  expect(list.status).toBe(200);
+  expect((list.body as { items: { id: string }[] }).items.map((item) => item.id)).toContain(sheet.templateId);
+  const detail = await pageFetch(page, `/api/admin/library/templates/${sheet.templateId}`);
+  expect(detail.status).toBe(200);
+  expect(JSON.stringify([list.body, detail.body])).not.toContain(SECRET);
+  expect(JSON.stringify([list.body, detail.body])).not.toContain(sheet.entryId);
+
+  // 수정·삭제·복제: 원본의 강좌 경로로는 403
+  const own = `/api/admin/courses/${courseA.id}/templates/${sheet.templateId}`;
+  for (const attempt of [
+    { name: "템플릿 수정", method: "PATCH" as const, path: own, data: { title: "침입" } },
+    { name: "템플릿 게시 취소", method: "PATCH" as const, path: own, data: { published: false } },
+    { name: "템플릿 삭제", method: "DELETE" as const, path: own },
+    { name: "템플릿 복제", method: "POST" as const, path: `${own}/duplicate` },
+  ]) {
+    expect((await api.send(attempt.method, attempt.path, attempt.data)).status(), attempt.name).toBe(403);
+  }
+  // 복사: 내 강좌로는 되고(사본은 내 비공개 템플릿), A의 강좌로는 403
+  expect((await api.send("POST", `/api/admin/courses/${courseB.id}/library-copy`, { kind: "template", id: sheet.templateId })).status()).toBe(201);
+  expect((await api.send("POST", `/api/admin/courses/${courseA.id}/library-copy`, { kind: "template", id: sheet.templateId })).status()).toBe(403);
+
+  expect(await sheetSnapshot(courseA.id)).toBe(before); // A 강좌에는 아무것도 늘거나 바뀌지 않았다
+  const db = createTestDb();
+  try {
+    const copies = await db.sheetTemplate.findMany({ where: { courseId: courseB.id, copiedFromId: sheet.templateId } });
+    expect(copies).toHaveLength(1);
+    expect(copies[0]).toMatchObject({ published: false, title: expect.stringContaining("격리 시험 표") });
+    expect(await db.sheetEntry.count({ where: { templateId: copies[0].id } })).toBe(0); // 학생 기록은 복사되지 않는다
+  } finally {
+    await db.$disconnect();
+  }
+});
+
+test("[3] 학생 간 403(엔트리·첨부): 같은 강좌의 다른 학생도 다른 강좌 학생도 남의 엔트리를 읽거나 쓰거나 제출하거나 사진을 보지 못하고, 내 엔트리 목록에는 내 것만 있다", async ({ browser, baseURL }, testInfo) => {
+  const teacher = await createTeacherAccount("active");
+  const course = await createCourseFor(teacher.id, await ensureSchoolYear(YEAR));
+  const [owner, peer] = await addStudentsTo(course.id, [1, 2]);
+  const outsider = await createStudent();
+  // 쓰기 시험은 제출한 엔트리(entry_locked 403으로 통과해 버린다)가 아니라 draft 엔트리로 한다. 소유 학생의 같은 요청이 200임을 마지막에 대조한다.
+  const sheet = await seedSheetFixture(course.id, teacher.id, owner.number, "draft");
+  const before = await sheetSnapshot(course.id);
+  const base = `/api/courses/${course.id}/entries/${sheet.entryId}`;
+
+  const contexts = await Promise.all([1, 2, 3].map((slot) => newGuestContext(browser, baseURL!, testInfo, workerClientIp(testInfo, slot))));
+  try {
+    const [peerPage, outPage, ownerPage] = await Promise.all(contexts.map((context) => context.newPage()));
+    await Promise.all([peerPage.goto("/"), outPage.goto("/"), ownerPage.goto("/")]);
+    expect((await loginStudent(ownerPage, owner.code)).status).toBe(200);
+    expect((await loginStudent(peerPage, peer.code)).status).toBe(200);
+    expect((await loginStudent(outPage, outsider.code)).status).toBe(200);
+    const peerId = await studentIdOf(course.id, peer.number);
+
+    const attempts = [
+      { name: "엔트리 쓰기", method: "PATCH", path: base, body: JSON.stringify({ cells: [{ rowId: "r1", key: "memo", value: "침입" }] }) },
+      { name: "제출", method: "POST", path: `${base}/submit` },
+      { name: "첨부 읽기", method: "GET", path: `${base}/attachments/${sheet.attachmentId}` },
+      { name: "첨부 삭제", method: "DELETE", path: `${base}/attachments/${sheet.attachmentId}` },
+      { name: "첨부 올리기", method: "POST", path: `${base}/attachments?columnKey=photo&rowId=r1&name=a.png`, body: "x" },
+    ];
+    for (const [who, target, studentId] of [["같은 강좌 다른 학생", peerPage, peerId], ["다른 강좌 학생", outPage, outsider.id]] as const) {
+      // 화면 클라이언트처럼 기대 학생 헤더(X-Student-Id)와 If-Match를 실어도 남의 엔트리는 403이다
+      for (const attempt of attempts) {
+        const res = await target.evaluate(
+          async ({ attempt, studentId }) => {
+            const response = await fetch(attempt.path, { method: attempt.method, headers: { "x-student-id": studentId, "if-match": '"1"' }, body: attempt.body });
+            return { status: response.status, text: await response.text() };
+          },
+          { attempt, studentId },
+        );
+        expect(res.status, `${who}: ${attempt.name}`).toBe(403);
+        expect(errorCodeOf(JSON.parse(res.text)), `${who}: ${attempt.name}`).toBe("forbidden"); // 제출 잠금(entry_locked)이 아니라 소유권 거부다
+        expect(res.text, `${who}: ${attempt.name}`).not.toContain(SECRET);
+      }
+    }
+    // 내 엔트리 목록에는 남의 엔트리·내용이 없다
+    const mine = await peerPage.evaluate(
+      async ({ path, studentId }) => {
+        const response = await fetch(path, { headers: { "x-student-id": studentId } });
+        return { status: response.status, text: await response.text() };
+      },
+      { path: `/api/courses/${course.id}/entries/mine`, studentId: peerId },
+    );
+    expect(mine.status).toBe(200);
+    expect(mine.text).not.toContain(sheet.entryId);
+    expect(mine.text).not.toContain(SECRET);
+    // 남의 엔트리 화면 주소도 내용을 보이지 않는다(자기 템플릿 화면으로 돌아오거나 빈 기록)
+    await peerPage.goto(`/courses/${course.id}/assessment/${sheet.templateId}`);
+    await expect(peerPage.locator("body")).not.toContainText(SECRET);
+    expect(await sheetSnapshot(course.id)).toBe(before);
+
+    // 양성 대조: 소유 학생의 같은 쓰기는 200이다(위 403이 요청 모양 오류 때문이 아님을 보인다)
+    const own = await ownerPage.evaluate(
+      async ({ path, studentId }) => {
+        const response = await fetch(path, { method: "PATCH", headers: { "x-student-id": studentId, "if-match": '"1"', "content-type": "application/json" }, body: JSON.stringify({ cells: [{ rowId: "r1", key: "memo", value: "내가 고침" }] }) });
+        return response.status;
+      },
+      { path: base, studentId: await studentIdOf(course.id, owner.number) },
+    );
+    expect(own).toBe(200);
+  } finally {
+    await Promise.all(contexts.map((context) => context.close()));
+  }
+});
