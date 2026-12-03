@@ -30,3 +30,12 @@ export function placeActiveCell(el: HTMLElement, container: HTMLElement): void {
   const delta = innerScrollDelta(cell, box, header);
   if (Math.abs(delta) > 1) container.scrollTop += delta;
 }
+
+/** 창을 보이는 영역 안에 두는 위치와 최대 높이. visualViewport가 없으면 null(CSS 기본값 사용). */
+export type VisibleBox = { top: number; height: number };
+
+/** 현재 보이는 영역(키보드가 올라오면 줄어들고 아래로 스크롤되면 offsetTop이 커진다). */
+export const readVisibleBox = (): VisibleBox | null => {
+  const vv = window.visualViewport;
+  return vv ? { top: vv.offsetTop, height: vv.height } : null;
+};
