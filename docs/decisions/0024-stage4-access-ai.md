@@ -2,7 +2,7 @@
 결정: 4단계가 쓰는 표 아홉 개를 한 마이그레이션(`20261203090000_stage4_access_ai`)으로 더하고, 시간표 판정 규칙·시간 밖 차단 범위·남은 수업일과 일일 상한 계산·예산 알림과 차단·AI 기록 보존을 정한다. 앱 코드는 이 ADR을 구현하는 뒤 이슈(#143 isOpen, #149 AI 프록시 등)가 쓴다. 사용자 결정 5건(2026-12-03, 이슈 #142)은 1절의 표와 2~5절에 그대로 옮겼고, 나머지는 그 결정과 절대 규칙 2·3·6, ADR 0004·0014·0022·0023에서 따라 나오는 구현 규칙이다. ADR 0004(Haiku 고정, 월 $90, 학생당 30회)는 그대로이고 이 ADR이 계산식·수신자·재개 방식을 구체화한다.
 
 ## 1. 테이블
-모든 id는 DB가 만드는 uuid, 시각은 timestamptz, 소유 기준은 `courses.teacher_id`(ADR 0014). 시간표 표에는 학생 열이 없고(강좌 설정이다), 소유자 조건은 `course: { teacherId }`다(교사 목록 조회도 같다). 학생은 세션의 `courseId`(`requireStudent(courseId)`)로만 읽는다. 열거형: `access_tab`(`materials`·`problems`·`portfolio`·`assessment`·`ai`, `AccessTab` 타입과 같다)·`access_override_mode`(`open`·`closed`)·`ai_message_role`(`user`·`assistant`).
+모든 id는 DB가 만드는 uuid, 시각은 timestamptz(`time(0)`·`date` 열은 Prisma가 UTC 기준 Date로 주고받으므로 8절의 helper 규칙을 따른다), 소유 기준은 `courses.teacher_id`(ADR 0014). 시간표 표에는 학생 열이 없고(강좌 설정이다), 소유자 조건은 `course: { teacherId }`다(교사 목록 조회도 같다). 학생은 세션의 `courseId`(`requireStudent(courseId)`)로만 읽는다. 열거형: `access_tab`(`materials`·`problems`·`portfolio`·`assessment`·`ai`, `AccessTab` 타입과 같다)·`access_override_mode`(`open`·`closed`)·`ai_message_role`(`user`·`assistant`).
 - `access_windows`(course_id, tab, weekday, start_time, end_time): 강좌·탭별 주간 열림 시간. `weekday` 0=일…6=토(`src/lib/time.ts`의 `SeoulParts.weekday`와 같다), `start_time`·`end_time`은 `time(0)`이고 한국 시각 벽시계 값이다(날짜·시간대 없음). 같은 요일에 구간을 여러 개 둘 수 있다(1교시와 3교시). CHECK: weekday 0~6(`access_windows_weekday_range`), `start_time < end_time`(`access_windows_start_before_end`, 자정을 넘는 구간은 없다). 유일 제약 `(course_id, tab, weekday, start_time)`. 겹치는 구간은 DB가 막지 않고(배제 제약은 확장이 필요하다) 판정이 합집합으로 읽으므로 해가 없다.
 - `access_overrides`(course_id, tab, on_date, mode): 특정 날짜 하루 전체를 강제로 `open` 또는 `closed`. 유일 제약 `(course_id, tab, on_date)`. 시간표가 없는 탭에도 `closed`를 걸 수 있다.
 - `manual_opens`(course_id, tab, until_at, created_at): 교사가 "지금부터 N분 열기"를 눌러 만든다. `(course_id, tab)`당 한 행(유일 제약, 다시 누르면 `until_at`을 덮어쓴다). CHECK `until_at > created_at`(`manual_opens_until_after_created`). 지난 행은 판정이 무시한다(지우는 정리 잡은 없다. 강좌·탭당 한 행이라 쌓이지 않는다).
@@ -30,7 +30,7 @@
 
 ## 3. 예산·학생 한도·알림·차단 (사용자 결정 4, 절대 규칙 6)
 - AI 호출 전 검사 순서(#149): 가드 → 소유자 조건 → **학교 전체 켜짐**(`ai_global.enabled` 이고 `budget_stopped_month`가 이번 KST 달이 아님) → 이 강좌 `ai_settings.enabled` → `isOpen(courseId, "ai", now)` 423 → 학생 일일 한도(`ai_messages`에서 `student_id`·오늘 KST 0시 이후·`role = 'user'` 건수가 `AI_DAILY_LIMIT_PER_STUDENT`(기본 30) 이상이면 429) → 일일 전체 상한 → API 호출. 켜짐 판정 실패 응답은 403 `ai_disabled`(학교 전체든 강좌든 같은 코드, 이유를 가르지 않는다). 사용자 메시지 저장·호출·답 저장·`ai_usage_daily` 가산의 순서는 #149가 정한다(1절의 규칙: 메시지와 가산은 한 트랜잭션).
-- **일일 전체 상한 = (B − 오늘 이전 이번 달 사용액) ÷ max(이번 달 남은 수업일, 1)**. B는 `AI_MONTHLY_BUDGET_USD`, 사용액은 `ai_usage_daily.cost_usd`의 이번 KST 달 중 오늘 **이전** 날짜의 합, 남은 수업일은 4절(오늘이 수업일이면 오늘 포함)이다. 오늘 사용액이 이 상한 이상이면 일일 상한 429다. 오늘 쓴 만큼은 분자에서 빼지 않으므로(오늘 이전만 뺀다) 하루 안에서 상한이 요동치지 않는다. 분모가 0이면(오늘이 마지막 수업일 뒤·학년도 밖·휴업일뿐) 1로 본다.
+- **일일 전체 상한 = (B − 오늘 이전 이번 달 사용액) ÷ 이번 달 남은 수업일**(수업일이 0이면 계산 없이 상한 0). B는 `AI_MONTHLY_BUDGET_USD`, 사용액은 `ai_usage_daily.cost_usd`의 이번 KST 달 중 오늘 **이전** 날짜의 합, 남은 수업일은 4절(오늘이 수업일이면 오늘 포함)이다. 오늘 사용액이 이 상한 이상이면 일일 상한 429다. 오늘 쓴 만큼은 분자에서 빼지 않으므로(오늘 이전만 뺀다) 하루 안에서 상한이 요동치지 않는다. 이번 달 남은 수업일이 0이면(방학 달·학년도 밖·월말 주말) 계산 없이 하루 전체 상한을 0으로 두어 AI를 끈다(사용자 결정, #142 댓글 6번). 주말이라도 이번 달 남은 수업일이 1 이상이면 그 몫으로 쓸 수 있다.
 - **80%**: 이번 달 합계 ≥ 0.8·B가 되면 `kind = 'ai_budget'` 알림을 보낸다. 수신자는 **비활성이 아닌 owner 전원 + AI를 켠 강좌(`ai_settings.enabled = true`)의 교사 전원**의 합집합이다(한 교사에게 한 건). 알림은 강좌·학생 없는 교사 개인 알림이다(ADR 0023 3절의 뒤쪽 조건이라 받는 교사 본인에게만 보인다). **달마다 한 번**: `ai_global`에 `UPDATE … SET budget_warned_month = <이번 달 1일> WHERE id = 1 AND budget_warned_month IS DISTINCT FROM <이번 달 1일>`를 하고 **갱신된 행 수가 1일 때만** 같은 트랜잭션에서 알림을 만든다(동시에 두 호출이 넘겨도 한 번만. 행이 없으면 먼저 `INSERT … ON CONFLICT DO NOTHING`으로 만든다).
 - **100%**: 이번 달 합계 ≥ B가 되면 `budget_stopped_month = <이번 달 1일>`로 정하고(같은 조건부 UPDATE로 행 수 1일 때만) **학교 전체 AI를 끈다**. 같은 수신자에게 `ai_budget` 알림을 한 번 더 보낸다(문구는 80%와 달라야 한다). 80%를 건너뛰고 한 번에 100%를 넘으면 `budget_warned_month`도 같이 정해 80% 알림이 뒤따르지 않게 한다. 호출 한 번의 비용은 월 예산에 비해 작아 합계가 B를 조금 넘는 것은 허용한다(동시 호출만큼의 초과, 8절).
 - **자동 재개**: 정리 잡이 없다. 판정이 `budget_stopped_month`가 **이번 KST 달과 같은지**만 비교하므로 다음 달 1일 0시(KST)에 값이 다른 달이 되어 저절로 켜진다. owner의 수동 끄기(`ai_global.enabled = false`)는 이것과 **별개의 열**이라 자동 재개로 되살아나지 않고, 100% 차단 때 owner 스위치를 건드리지 않는다. owner가 달 중간에 `enabled`를 다시 켜도 `budget_stopped_month`가 이번 달이면 여전히 꺼져 있다(예산이 다 찼으므로). 화면은 두 상태를 따로 보인다("예산 소진으로 다음 달 1일에 재개" / "owner가 끔").
@@ -56,7 +56,7 @@
   - 이전 ARCHITECTURE의 `GET access/:courseId`·`POST ai/ask`·`GET ai/threads/mine`은 `[courseId]` 규칙을 지키지 못해 이 경로로 바뀐다(강좌 인자가 가드로 들어가야 한다).
   - `POST courses/:courseId/ai/ask`는 `isOpen`을 직접 부르는 학생 쓰기이므로 ADR 0022 6절의 정적 시험 범위(엔트리 경로)에는 들지 않지만 #149가 같은 모양의 호출과 시험을 둔다.
 - 교사(내 강좌): `GET admin/courses/:courseId/access`(시간표·날짜 예외·수동 열기 전체) · `PUT admin/courses/:courseId/access/windows/:tab`(그 탭의 시간표 전체 교체) · `POST·DELETE admin/courses/:courseId/access/overrides`(날짜 예외) · `POST·DELETE admin/courses/:courseId/access/manual-open`(수동 열기) · `GET·PUT admin/courses/:courseId/ai/settings`(`enabled`·`extraPrompt`) · `GET admin/courses/:courseId/ai/threads`(내 강좌 스레드, 키셋 `cursor`·`limit`)와 `GET …/ai/threads/:threadId`(메시지).
-- owner: `GET·PUT admin/ai/global`(`enabled` 스위치, 응답에 이번 달 사용액·`budgetStoppedMonth`·남은 수업일·오늘 상한) · `GET·POST admin/school-years/:yearId/closures`·`DELETE admin/school-years/:yearId/closures/:closureId`(휴업일 기간). 요청·응답 본문의 세부는 구현 이슈가 정하고, 여기서 정하는 것은 경로·가드·의미다.
+- owner: `GET·PUT admin/ai/global`(`enabled` 스위치, 응답에 이번 달 사용액·`budgetStoppedMonth`·남은 수업일·오늘 상한) · `GET·POST admin/school-years/:id/closures`·`DELETE admin/school-years/:id/closures/:closureId`(휴업일 기간, 읽기 전용 학년도 쓰기는 409 `read_only`, 기존 코드와 같다. 기존 `admin/school-years/[id]` 폴더와 같은 동적 세그먼트 이름 `[id]`를 써야 Next.js 빌드가 깨지지 않는다). 요청·응답 본문의 세부는 구현 이슈가 정하고, 여기서 정하는 것은 경로·가드·의미다.
 - 감사 기록: 강좌 설정 쓰기는 `course_id`를 달아 `access.windows`·`access.override`·`access.manual_open`·`ai.settings`로, 강좌 없는 owner 쓰기는 `ai.global`·`school_closure.*`·`ai.budget.warn`·`ai.budget.stop`(행위자 system)로 남긴다(ADR 0023의 (A)·(C) 범위에 그대로 든다). `meta`에는 학생 이름·질문 내용을 싣지 않는다.
 - 교사의 AI 기록 조회에는 `course: { teacherId }` 조건을 건다(owner도 남의 강좌 기록을 보지 않는다, ADR 0014). 학생 질문·답 본문은 알림·감사 기록에 복사하지 않는다.
 
@@ -69,6 +69,7 @@
 
 ## 8. 남는 위험
 - 동시에 여러 학생이 마지막 예산을 넘기면 합계가 B를 호출 몇 건 값만큼 넘을 수 있다(검사와 가산이 한 트랜잭션이 아니다). 1회 약 $0.0006(ADR 0004)이라 학급 규모에서 무시한다. 엄격히 막으려면 `ai_global` 행 잠금이 필요하고 호출 직렬화 비용이 크다.
+- `time(0)`·`date` 열은 Prisma가 UTC 기준 Date로 주고받는다. #143·#149는 KST 날짜를 `YYYY-MM-DDT00:00:00Z`로 바꾸는 helper를 쓰고 시각은 UTC getter로 비교한다(`new Date()`를 그대로 넣지 않는다).
 - `weekday`·`start_time`은 시간대 없는 벽시계 값이라 서버 시각 기준은 KST로 고정이어야 한다(절대 규칙 3). 서버 TZ 환경변수에 기대지 않고 `src/lib/time.ts`로 바꾼다.
 - 80%·100% 알림 수신자 중 비활성 교사는 제외한다. AI를 켠 강좌가 하나도 없고 owner가 모두 비활성이면 받는 사람이 없다(발생하지 않는 운영 상태).
 - 학생이 다른 교사의 강좌로 옮겨 가는 기능은 없다(ADR 0023 5절). 생기면 `ai_threads.course_id`가 옛 강좌에 남는 것이 의도인지 다시 본다.

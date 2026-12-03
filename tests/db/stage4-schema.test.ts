@@ -233,12 +233,31 @@ describe("ai_threads", () => {
     expect(await makeThread()).toMatchObject({ entryId: null, problemId: null });
   });
 
-  it("학생·강좌 삭제는 RESTRICT: 스레드가 있으면 강좌를 못 지운다", async () => {
+  it("학생 삭제는 RESTRICT: 스레드가 있는 학생은 못 지운다", async () => {
     const course = await makeCourse({ teacher: world.teacherA, year: world.year });
     const student = await makeStudent({ course });
     await makeThread({ courseId: course.id, studentId: student.id });
     await expect(db.student.delete({ where: { id: student.id } })).rejects.toMatchObject({ code: "P2003" });
+  });
+
+  it("강좌 삭제는 RESTRICT: 학생이 이동해 학생이 없어져도 스레드가 남아 있으면 못 지운다", async () => {
+    const course = await makeCourse({ teacher: world.teacherA, year: world.year });
+    const student = await makeStudent({ course });
+    await makeThread({ courseId: course.id, studentId: student.id });
+    await db.student.update({ where: { id: student.id }, data: { courseId: world.courseA.id, number: 90 } }); // 학생 이동
+    expect(await db.student.count({ where: { courseId: course.id } })).toBe(0);
     await expect(db.course.delete({ where: { id: course.id } })).rejects.toMatchObject({ code: "P2003" });
+  });
+
+  it("FK 삭제 정책: ai_threads·ai_messages의 강좌·학생은 RESTRICT, 메시지의 스레드는 CASCADE", async () => {
+    const rows = await db.$queryRaw<{ conname: string; confdeltype: string }[]>`
+      SELECT conname, confdeltype::text AS confdeltype FROM pg_constraint
+      WHERE contype = 'f' AND conrelid IN ('ai_threads'::regclass, 'ai_messages'::regclass)`;
+    const type = Object.fromEntries(rows.map((r) => [r.conname, r.confdeltype]));
+    for (const name of ["ai_threads_course_id_fkey", "ai_threads_student_id_fkey", "ai_messages_course_id_fkey", "ai_messages_student_id_fkey"]) {
+      expect(type[name], name).toBe("r");
+    }
+    expect(type["ai_messages_thread_id_course_id_student_id_fkey"]).toBe("c");
   });
 
   it("entry_id는 그 학생의 엔트리만 가리킨다 (복합 FK, null이면 검사 없음, RESTRICT)", async () => {
