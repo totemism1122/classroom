@@ -85,6 +85,17 @@ test("집계 보기: 정렬·필터, 일괄 점수 저장, 한 학생이 충돌�
   await page.getByLabel("3번 총점").fill("7");
   await expect(page.getByTestId("aggregate-save")).toContainText("3명");
 
+  // 저장하지 않은 입력이 있으면 이동 전에 확인 창이 뜨고, 거절하면 머문다
+  let asked = "";
+  page.once("dialog", (dialog) => {
+    asked = dialog.message();
+    void dialog.dismiss();
+  });
+  await page.getByRole("link", { name: /학생 기록$/ }).click();
+  await expect.poll(() => asked).toContain("저장하지 않은");
+  await expect(page.getByTestId("aggregate-table")).toBeVisible();
+  await expect(page.getByLabel("1번 총점")).toHaveValue("8");
+
   // 2번 학생은 그 사이 학생이 저장해 버전이 올랐다
   const db = createTestDb();
   try {

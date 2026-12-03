@@ -12,12 +12,11 @@ export const metadata: Metadata = { title: "집계 보기" };
 export default async function TemplateAggregatePage({ params }: { params: Promise<{ courseId: string; templateId: string }> }) {
   const { courseId, templateId } = await params;
   const { teacherId } = await requireCoursePage(courseId);
-  const id = pathId(templateId, "템플릿");
-  const [course, aggregate] = await Promise.all([getCourse(teacherId, courseId), orNotFound(() => loadAggregate(teacherId, courseId, id))]);
+  const [course, aggregate] = await Promise.all([getCourse(teacherId, courseId), orNotFound(() => loadAggregate(teacherId, courseId, pathId(templateId, "템플릿")))]);
   return (
     <AggregatePanel
       course={{ id: course.id, subject: course.subject, grade: course.grade, classNo: course.classNo, year: course.schoolYear.year, readOnly: course.schoolYear.readOnly }}
-      templateId={id}
+      templateId={templateId}
       aggregate={aggregate}
     />
   );

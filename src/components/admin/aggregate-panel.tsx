@@ -1,11 +1,12 @@
 "use client";
 
 import { flexRender, getCoreRowModel, getFilteredRowModel, getSortedRowModel, useReactTable, type ColumnDef, type SortingState } from "@tanstack/react-table";
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState, type MouseEvent } from "react";
 import { GuardedLink } from "@/components/shell/guarded-link";
-import { patchJson } from "@/lib/api-client";
+import { getJson, patchJson } from "@/lib/api-client";
 import { courseLabel } from "@/lib/format";
 import { useHydrated } from "@/lib/use-hydrated";
+import { useLeaveGuard } from "@/lib/use-leave-guard";
 import type { Aggregate, AggregateColumn, AggregateRow } from "@/modules/sheets/aggregate";
 import type { TeacherEntry } from "@/modules/sheets/teacher-entries";
 import { PanelMessage, type PanelMessageValue } from "./panel-message";
@@ -18,6 +19,7 @@ import { BTN, BTN_PRIMARY, CARD, INPUT, SELECT, TD, TH } from "./ui";
 
 type Props = { course: CourseHeader; templateId: string; aggregate: Aggregate };
 type Result = { kind: "saved" | "conflict" | "error"; text: string };
+const LEAVE_MESSAGE = "저장하지 않은 점수·교사 열 입력이 사라집니다. 떠날까요?";
 type CellKey = `${string}|${string}`;
 
 const cellKey = (rowKey: string, column: string): CellKey => `${rowKey}|${column}`;
@@ -47,6 +49,19 @@ export function AggregatePanel({ course, templateId, aggregate }: Props) {
     for (const row of rows) if (row.entryId !== null && teacherCols.some((c) => cellKey(row.key, c.key) in cellDraft)) ids.add(row.entryId);
     return ids;
   }, [rows, cellDraft, scoreDraft, teacherCols]);
+
+  useLeaveGuard(dirtyEntries.size > 0 ? LEAVE_MESSAGE : null);
+  const pass = useRef(false);
+  // 내보내기: 서버 사전 검사(?check=1)를 통과해야 내려받는다(entries-panel과 같다)
+  const checkAndDownload = async (event: MouseEvent<HTMLAnchorElement>) => {
+    event.preventDefault();
+    const link = event.currentTarget;
+    setMessage(null);
+    const res = await getJson(`${exportHref}&check=1`);
+    if (!res.ok) return setMessage({ kind: "error", text: res.message ?? (res.status === 401 ? "로그인이 풀렸습니다. 다시 로그인해 주세요." : "내보내지 못했습니다. 잠시 뒤 다시 시도해 주세요.") });
+    pass.current = true;
+    link.click();
+  };
 
   // 정렬·필터는 저장된 값 기준이다(입력 중인 값은 저장하면 반영된다)
   const columns = useMemo<ColumnDef<AggregateRow>[]>(() => {
@@ -157,7 +172,11 @@ export function AggregatePanel({ course, templateId, aggregate }: Props) {
           </select>
         );
       case "checkbox":
-        return <input type="checkbox" aria-label={label} disabled={disabled} className="size-5" checked={value === true} onChange={(e) => setCell(row, c, e.target.checked ? true : null)} />;
+        return (
+          <label className="inline-flex min-h-touch min-w-touch items-center justify-center">
+            <input type="checkbox" aria-label={label} disabled={disabled} className="size-5" checked={value === true} onChange={(e) => setCell(row, c, e.target.checked ? true : null)} />
+          </label>
+        );
       case "date":
         return <input type="date" aria-label={label} disabled={disabled} className={INPUT} value={typeof value === "string" ? value : ""} onChange={(e) => setCell(row, c, e.target.value === "" ? null : e.target.value)} />;
       case "text":
@@ -214,7 +233,7 @@ export function AggregatePanel({ course, templateId, aggregate }: Props) {
         <button type="button" className={BTN_PRIMARY} disabled={!editable || !hydrated || busy || dirtyEntries.size === 0} onClick={() => void saveAll()} data-testid="aggregate-save">
           일괄 저장{dirtyEntries.size > 0 ? ` (${dirtyEntries.size}명)` : ""}
         </button>
-        <a href={exportHref} download className={BTN} data-testid="aggregate-export">엑셀로 내보내기</a>
+        <a href={exportHref} download className={BTN} data-testid="aggregate-export" onClick={(e) => (pass.current ? (pass.current = false) : void checkAndDownload(e))}>엑셀로 내보내기</a>
       </section>
 
       <div className="mt-6 overflow-x-auto">
