@@ -11,7 +11,7 @@
 - **바꾸는 곳**: `src/app/api`·`src/app/(student|admin)`(서버 page)·`src/modules`·`src/lib`(time.ts 제외)의 `new Date()`(인자 없음)·`Date.now()` 중 서버 시각의 의미로 쓰이는 것 전부. 판정에 쓰는 것(isOpen·closedSheetTabs 인자, AI 한도·예산, 세션·remember·임시 비밀번호 만료)과 판정과 나중에 비교되는 저장 시각(엔트리 제출·저장 시각 `at` 기본값, AI 메시지 `created_at`)을 포함한다.
 - **바꾸지 않는 곳(기준: 서버 now와 비교되지 않는 실제 시각)**: AI 예약 TTL(`limits.ts`의 `Date.now()`, 프로세스 안 경과 시간), 감사 기록·로그의 기록 시각, 파일 mtime 청소, 프로세스 상태(워커 포함 `worker/src`). 이들은 시계를 옮겨도 의미가 변하지 않아야 한다.
 - **DB 기본값 주의**: `@default(now())`·`@updatedAt`·raw SQL `now()`는 DB 시계(실제 시각)다. 서버 `now()`와 비교되는 열은 DB 기본값에 맡기지 않고 앱이 `now()`에서 온 값을 명시해서 쓴다(예: `entry_attachments.created_at`은 보류 첨부 정리 비교 때문에 `createdAt: at`을 더했다). 스키마 변경은 없다. `tests/unit/db-time-fields-static.test.ts`가 schema.prisma의 `@default(now())`·`@updatedAt` 필드 23개를 전부 "explicit(앱이 명시해서 씀)"·"real(실제 시각, 사유)"로 분류하고, 분류 안 된 새 필드가 생기면 실패한다. src·worker의 raw SQL `now()`·`CURRENT_*`·`clock_timestamp()` 등은 허용 목록(`ai/budget.ts`의 `updated_at` 4곳, worker의 고아 파일 청소 1곳) 밖이면 금지한다. 감사·알림·로그인 제한(login_attempts는 시각 열을 앱이 명시)을 now()와 비교하는 코드는 없음을 확인했다.
-- 정적 시험: `tests/unit/server-now-static.test.ts`가 TS 검사기로 전역 `Date` 생성자 값(별칭·`globalThis`·구조분해 포함)의 `new Date(인자 없음)`·`Date.now`·`Date()`·`Reflect.construct`·`new Date(undefined)`·`new Date(Date.now())`·`performance.timeOrigin`·`Temporal.Now`·인자 없는 `Intl.DateTimeFormat().format()`을 잡는다. 허용 목록(바꾸지 않는 곳)은 파일과 개수, 사유를 시험 안에 적는다.
+- 정적 시험: `tests/unit/server-now-static.test.ts`가 TS 검사기로 전역 `Date` 생성자 값(별칭·`globalThis`·구조분해 포함)의 `new Date(인자 없음)`·`Date.now`·`Date()`·`Reflect.construct`·`new Date(undefined)`·`new Date(Date.now())`·`performance.timeOrigin`·`Temporal.Now`·인자 없는(또는 `undefined`를 넘긴) `Intl.DateTimeFormat().format()`, `(globalThis as any).Date`를 잡는다. 범위는 `src/app`·`src/modules`·`src/lib`·`src/components`(`'use client'`가 없는 서버 컴포넌트)와 `src/proxy.ts`·`src/instrumentation.ts`다. 허용 목록(바꾸지 않는 곳)은 파일과 개수, 사유를 시험 안에 적는다.
 
 ## 3. 시계의 형태와 통로
 - **형태**: 시계 파일은 JSON 한 개 `{ "at": "<ISO 시각>", "running": true|false, "setAtMs": <쓴 순간의 실제 epoch ms> }`. `running:true`면 `now = at + (실제 지금 - setAtMs)`(실제 속도로 흐름), `false`면 `at` 고정. 시험 중에 바꿀 수 있다: 시험 helper(`tests/e2e/support/clock.ts`)가 임시 파일에 쓰고 rename한다(앱이 쓰는 도중의 파일을 읽지 않게).
@@ -35,7 +35,7 @@
 - 남는 위험: 개발자가 loopback에서 시험 DB(표지 행 포함)를 직접 만들어 시계를 켜는 경우. 개발 PC 장악과 같아 수용한다.
 
 ## 5. 시계 앱 인스턴스와 클라이언트 시계
-- 하네스는 같은 standalone 빌드로 **프로젝트마다 앱 하나와 TLS 프록시 하나**를 같은 DB에 더 띄우고, Playwright 프로젝트 `ipad-clock`·`chromebook-clock`이 각자의 앱만 본다(`*.clock.spec.ts`만 시계 프로젝트에서 돌고 기본 프로젝트는 무시한다). 전역 workers가 2라 두 시계 프로젝트가 동시에 돌 수 있으므로 **시계 파일도 프로젝트마다 하나**(`<실행 폴더>/clock/<프로젝트>/clock.json`)다. 한 프로젝트 안의 여러 spec 파일은 프로젝트별 파일 잠금(`exclusiveClock`)으로 번갈아 쓴다. 기본 앱은 시계를 켜지 않아 기존 spec의 실제 시각 가정(워터마크 날짜 등)이 그대로다. 시계 앱은 `--project`로 기본 프로젝트만 고르거나 `E2E_NO_CLOCK=1`이면, 그리고 win32에서는 띄우지 않는다.
+- 하네스는 같은 standalone 빌드로 **프로젝트마다 앱 하나와 TLS 프록시 하나**를 같은 DB에 더 띄우고, Playwright 프로젝트 `ipad-clock`·`chromebook-clock`이 각자의 앱만 본다(`*.clock.spec.ts`만 시계 프로젝트에서 돌고 기본 프로젝트는 무시한다). 전역 workers가 2라 두 시계 프로젝트가 동시에 돌 수 있으므로 **시계 파일도 프로젝트마다 하나**(`<실행 폴더>/clock/<프로젝트>/clock.json`)다. 한 프로젝트 안의 여러 spec 파일은 프로젝트별 파일 잠금(`exclusiveClock`)으로 번갈아 쓴다. 기본 앱은 시계를 켜지 않아 기존 spec의 실제 시각 가정(워터마크 날짜 등)이 그대로다. 시계 앱은 `--project`로 기본 프로젝트만 고르거나 `E2E_NO_CLOCK=1`이면, 그리고 win32에서는 띄우지 않는다. `CI=true`이면 시계 앱을 띄우지 않는 구성(`E2E_NO_CLOCK=1`·시계 프로젝트가 빠진 `--project`·win32)은 시계 spec이 조용히 빠지지 않도록 실패시킨다.
 - 시계 앱이 공유 DB에 남기는 다른 날짜의 `ai_usage_daily` 행은 AI 전역 잠금 안에서(`ai-e2e.ts`의 `resetSharedState`) 시험 전후로 지운다(실제 오늘 행은 둔다).
 - 학교 전체 상태(`ai_global`·휴업일)는 DB를 나누므로 기존 `exclusiveAiGlobal` 잠금을 그대로 쓴다.
 - **브라우저 시계는 조작하지 않는다**(Playwright `page.clock`을 쓰지 않는다). 학생 시간표 화면은 응답 본문의 서버 `now`(access GET의 `now`)에 `performance.now` 경과를 더해 계산한다(access-clock.ts). 서버 시계를 옮기면 화면도 따라간다. HTTP `Date` 헤더에 기대는 표시(워터마크·문항 열람 오프셋)는 실제 시각을 그대로 보이며 이 ADR의 대상이 아니다(검증 spec은 기본 앱에서 돈다). `page.clock`을 쓰면 서버 시계와 어긋난 두 번째 시계가 생기고 폴링·`setTimeout` 타이머까지 가짜가 돼 시험이 실제 앱과 달라진다.
@@ -45,8 +45,8 @@
 대상이 아니다. 하네스는 worker를 띄우지 않고(pg-boss 일정은 실제 시간·cron), `worker/src`는 `now` 인자의 기본값 `new Date()`를 유지한다. worker가 `src/modules` 코드를 공유해 부르면 훅이 없으므로 실제 시각이다. 시계 훅은 앱 프로세스 안에만 있다.
 
 ## 7. 기존 정적 시험
-- `access-time-static`: 로컬 getter·서식 검사는 그대로 두고, 위 범위의 인자 없는 `new Date()`·`Date.now()` 금지 규칙을 더한다(허용 목록은 사유 명시).
-- `student-tab-open-static`: `isOpen`·`closedSheetTabs`의 시각 인자 검사를 "`new Date()` 문자열"에서 "`now()` 호출"로 바꾼다. **강도**: 지금은 인자가 정확히 `new Date()`인 호출만 통과한다. 바꾼 뒤에는 `now()`(time.ts에서 가져온 것)만 통과시키고, `new Date(고정값)`·변수·`at`·고정 시각 리터럴은 실패한다. `now`라는 이름의 지역 변수·인자가 time.ts의 `now`가 아닐 수 있으므로, 인자가 호출식 `now()`이면서 파일이 `@/lib/time`에서 `now`를 가져오는지(AST)까지 본다. 예제 위반(`new Date()` 직접 사용, 고정 날짜, 지역 `now` 변수, 다른 모듈의 `now`)을 시험에 넣어 약해지지 않았음을 증명한다. 같은 이슈에서 정리할 #144 선택 사항(최상위 `return` 우회 예제)도 이때 추가한다.
+- `access-time-static`: 로컬 getter·서식 검사는 그대로 둔다. 인자 없는 `new Date()`·`Date.now()` 등 직접 호출 금지 규칙은 이 시험이 아니라 2절의 `server-now-static`에 있다(허용 목록은 사유 명시).
+- `student-tab-open-static`: `isOpen`·`closedSheetTabs`의 시각 인자 검사를 "`new Date()` 문자열"에서 "`now()` 호출"로 바꾼다. **강도**: 지금은 인자가 정확히 `new Date()`인 호출만 통과한다. 바꾼 뒤에는 `now()`(time.ts에서 가져온 것)만 통과시키고, `new Date(고정값)`·변수·`at`·고정 시각 리터럴은 실패한다. `now`라는 이름의 지역 변수·인자가 time.ts의 `now`가 아닐 수 있으므로, 인자가 호출식 `now()`이면서 파일이 `@/lib/time`에서 `now`를 가져오는지(AST)까지 본다. 예제 위반(`new Date()` 직접 사용, 고정 날짜, 지역 `now` 변수, 다른 모듈의 `now`)을 시험에 넣어 약해지지 않았음을 증명한다. #144 선택 사항인 최상위 `return` 우회(판정 앞에서 `return`으로 빠져나가는 핸들러)는 검사가 실패로 보며 예제 시험이 있다.
 
 ## 8. 날짜에 기대는 E2E와 전환(skip 제거)
 | 시험 | 지금 | 전환 |

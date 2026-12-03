@@ -92,6 +92,34 @@ function rawClockUses(source: string): number {
   return count;
 }
 
+const WRITE_METHODS = new Set(["create", "createMany", "createManyAndReturn", "update", "updateMany", "upsert"]);
+const WRITE_ARGS = new Set(["data", "create", "update"]);
+
+/** `<아무거나>.<model>.<쓰기 메서드>({ data|create|update: ... })` 안에서 field를 undefined가 아닌 값으로 명시해 쓰는가. select·orderBy·where의 같은 이름은 세지 않는다. */
+function writesExplicit(source: string, model: string, field: string): boolean {
+  const sf = ts.createSourceFile("x.ts", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  const delegate = model[0].toLowerCase() + model.slice(1);
+  const isFieldWrite = (node: ts.Node): boolean =>
+    (ts.isPropertyAssignment(node) && (ts.isIdentifier(node.name) || ts.isStringLiteral(node.name)) && node.name.text === field && !(ts.isIdentifier(node.initializer) && node.initializer.text === "undefined")) ||
+    (ts.isShorthandPropertyAssignment(node) && node.name.text === field);
+  const contains = (node: ts.Node): boolean => isFieldWrite(node) || ts.forEachChild(node, (child) => (contains(child) ? true : undefined)) === true;
+  let found = false;
+  const visit = (node: ts.Node) => {
+    if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) && WRITE_METHODS.has(node.expression.name.text)) {
+      const receiver = node.expression.expression;
+      const arg = node.arguments[0];
+      if (ts.isPropertyAccessExpression(receiver) && receiver.name.text === delegate && arg && ts.isObjectLiteralExpression(arg)) {
+        for (const prop of arg.properties) {
+          if (ts.isPropertyAssignment(prop) && ts.isIdentifier(prop.name) && WRITE_ARGS.has(prop.name.text) && contains(prop.initializer)) found = true;
+        }
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sf);
+  return found;
+}
+
 describe("DB가 실제 시각으로 채우는 시각 열은 전부 분류돼 있다 (ADR 0025 2절)", () => {
   const fields = dbClockFields(SCHEMA);
 
@@ -100,13 +128,38 @@ describe("DB가 실제 시각으로 채우는 시각 열은 전부 분류돼 있
     expect([...fields].sort()).toEqual(Object.keys(FIELDS).sort());
   });
 
-  it("explicit로 분류한 열은 src/modules·src/app 어딘가에서 `필드: 값`으로 명시해 쓴다", () => {
-    const text = [...sourceFiles(join(root, "src", "modules")), ...sourceFiles(join(root, "src", "app"))].map((p) => readFileSync(p, "utf8")).join("\n");
+  it("explicit로 분류한 열은 create·update·upsert·createMany의 data 안에서 명시해 쓴다", () => {
+    const texts = [...sourceFiles(join(root, "src", "modules")), ...sourceFiles(join(root, "src", "app"))].map((p) => readFileSync(p, "utf8"));
     const missing = Object.entries(FIELDS)
       .filter(([, kind]) => kind.kind === "explicit")
       .map(([key]) => key)
-      .filter((key) => !new RegExp(`\\b${key.split(".")[1]}\\s*:\\s*(?!undefined)`).test(text));
+      .filter((key) => {
+        const [model, field] = key.split(".");
+        return !texts.some((text) => writesExplicit(text, model, field));
+      });
     expect(missing).toEqual([]);
+  });
+
+  it("검사는 쓰기 data 안의 명시만 인정한다(select·orderBy·where·다른 모델·undefined는 아니다)", () => {
+    const good = [
+      "await tx.entryAttachment.create({ data: { sheetEntryId, createdAt: at } });",
+      "await db.aiMessage.createMany({ data: [{ threadId, createdAt: startedAt }] });",
+      "await db.cellNote.upsert({ where: { id }, create: { createdAt: at }, update: { updatedAt: at } });",
+      "await db.session.update({ where: { id }, data: { lastSeenAt } });",
+    ];
+    expect(writesExplicit(good[0], "EntryAttachment", "createdAt")).toBe(true);
+    expect(writesExplicit(good[1], "AiMessage", "createdAt")).toBe(true);
+    expect(writesExplicit(good[2], "CellNote", "createdAt")).toBe(true);
+    expect(writesExplicit(good[2], "CellNote", "updatedAt")).toBe(true);
+    expect(writesExplicit(good[3], "Session", "lastSeenAt")).toBe(true);
+    const bad = [
+      ["await tx.entryAttachment.create({ data: { sheetEntryId } });", "EntryAttachment"],
+      ["await tx.entryAttachment.findMany({ select: { createdAt: true }, orderBy: { createdAt: \"desc\" }, where: { createdAt: { lt: at } } });", "EntryAttachment"],
+      ["await tx.entryAttachment.create({ data: { createdAt: undefined } });", "EntryAttachment"],
+      ["await tx.sheetEntry.create({ data: { createdAt: at } });", "EntryAttachment"],
+      ["await tx.entryAttachment.update({ where: { createdAt: at }, data: { name } });", "EntryAttachment"],
+    ] as const;
+    for (const [source, model] of bad) expect(writesExplicit(source, model, "createdAt"), source).toBe(false);
   });
 
   it("모든 분류에 사유가 있다", () => {

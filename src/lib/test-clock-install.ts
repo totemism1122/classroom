@@ -22,6 +22,7 @@ export async function installTestClock(env: Record<string, string | undefined>, 
     if (!verdict.ok) {
       console.error(`${TEST_CLOCK_WARNING} 가드 실패, 기동을 거부한다: ${name}: ${verdict.reason}`);
       exit(1);
+      throw new Error(`${TEST_CLOCK_WARNING} 가드 실패: ${name}`); // exit가 돌아와도(주입·모의) 다음 가드나 설치로 넘어가지 않는다
     }
   }
   installServerClock(createClockReader(file!));

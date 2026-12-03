@@ -8,7 +8,9 @@ import { check, findNowBypasses } from "./support/time-checker";
 // 시험 시계 아래에서 서버 코드 한 곳이라도 실제 시각을 쓰면 시계 앱의 판정이 어긋나기 때문이다.
 
 const root = process.cwd();
-const SCOPE = ["src/app", "src/modules", "src/lib"];
+// src/components는 'use client'가 없는 서버 컴포넌트만 검사한다(아래 isClientFile). src/proxy.ts는 모든 요청 앞의 서버 코드다.
+const SCOPE = ["src/app", "src/modules", "src/lib", "src/components"];
+const SCOPE_FILES = ["src/proxy.ts", "src/instrumentation.ts"];
 
 // 실제 시각이어도 되는 곳. 이유와 개수가 정확히 맞아야 한다.
 const EXEMPT_FILES: Record<string, string> = {
@@ -42,7 +44,7 @@ const bypasses = (source: string) => {
 };
 
 describe("서버 코드는 now()로만 지금을 얻는다 (실제 파일)", () => {
-  const targets = SCOPE.flatMap((dir) => sourceFiles(join(root, dir)))
+  const targets = [...SCOPE.flatMap((dir) => sourceFiles(join(root, dir))), ...SCOPE_FILES.map((f) => join(root, f))]
     .map((p) => ({ abs: p, path: relative(root, p).split(sep).join("/"), text: readFileSync(p, "utf8") }))
     .filter((f) => !isExempt(f.path) && !isClientFile(f.text));
 
@@ -55,7 +57,7 @@ describe("서버 코드는 now()로만 지금을 얻는다 (실제 파일)", () 
     expect(unexpected).toEqual([]);
     expect(Object.fromEntries(Object.keys(EXEMPT_COUNTS).map((p) => [p, counts[p] ?? 0]))).toEqual(Object.fromEntries(Object.entries(EXEMPT_COUNTS).map(([p, e]) => [p, e.count])));
     expect(targets.length).toBeGreaterThan(150);
-  }, 60_000); // 파일 150여 개의 타입 검사라 부하가 있으면 5초 기본값을 넘는다
+  }, 30_000); // 단독 실행은 약 2초지만 전체 pnpm test(병렬 파일)에서는 6초를 넘어 5초 기본값에 걸렸다(2회 측정: 5975ms, 6353ms)
 });
 
 describe("우회 형태를 실제로 잡는다", () => {
@@ -78,6 +80,8 @@ describe("우회 형태를 실제로 잡는다", () => {
     ["Temporal.Now", "declare const Temporal: any; const a = Temporal.Now.instant();"],
     ["인자 없는 Intl.DateTimeFormat().format()", "const a = new Intl.DateTimeFormat('ko-KR').format();"],
     ["Intl.DateTimeFormat() 호출형", "const a = Intl.DateTimeFormat('ko-KR', { timeZone: 'Asia/Seoul' }).format();"],
+    ["format(undefined)", "const a = new Intl.DateTimeFormat('en-US').format(undefined);"],
+    ["(globalThis as any).Date", "const a = new (globalThis as any).Date(); const b = (globalThis as any).Date.now();"],
     ["formatToParts()", "const a = new Intl.DateTimeFormat('en-US').formatToParts();"],
   ])("위반: %s", (_name, source) => {
     expect(bypasses(source), source).not.toEqual([]);

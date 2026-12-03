@@ -68,6 +68,9 @@ export function isTimeNowCall(expr: ts.Expression, checker: ts.TypeChecker): boo
 
 const SAFE_DATE_MEMBERS = new Set(["UTC", "parse", "prototype", "name", "length"]);
 const isDateConstructor = (node: ts.Node, checker: ts.TypeChecker) => {
+  // (globalThis as any).Date처럼 타입이 any로 가려진 전역 Date도 잡는다.
+  if (ts.isPropertyAccessExpression(node) && node.name.text === "Date" && unwrap(node.expression).getText() === "globalThis") return true;
+  if (ts.isElementAccessExpression(node) && ts.isStringLiteralLike(node.argumentExpression) && node.argumentExpression.text === "Date" && unwrap(node.expression).getText() === "globalThis") return true;
   const type = checker.getTypeAtLocation(node);
   return type.symbol?.name === "DateConstructor" || checker.typeToString(type) === "DateConstructor";
 };
@@ -100,7 +103,7 @@ export function findNowBypasses(sf: ts.SourceFile, checker: ts.TypeChecker): Tim
     }
     if (ts.isPropertyAccessExpression(node) && node.name.text === "timeOrigin") add(node, "performance.timeOrigin");
     if (ts.isPropertyAccessExpression(node) && node.name.text === "Now" && /\bTemporal\b/.test(node.expression.getText(sf))) add(node, "Temporal.Now");
-    if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) && /^(format|formatToParts)$/.test(node.expression.name.text) && node.arguments.length === 0) {
+    if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) && /^(format|formatToParts)$/.test(node.expression.name.text) && (node.arguments.length === 0 || isEmptyArg(node.arguments[0]))) {
       const receiver = node.expression.expression;
       const type = checker.getTypeAtLocation(receiver);
       if (type.symbol?.name === "DateTimeFormat" || /DateTimeFormat/.test(receiver.getText(sf))) add(node, "인자 없는 Intl.DateTimeFormat.format()은 실제 지금을 쓴다");

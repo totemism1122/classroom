@@ -60,6 +60,12 @@ export function wantsClockApps(playwrightArgs: string[], platform: string = proc
   return projects.length === 0 || projects.some((name) => name.endsWith("-clock"));
 }
 
+/** CI에서는 시계 spec이 조용히 빠지면 안 된다: 시계 앱을 띄우지 않는 구성(E2E_NO_CLOCK=1, 시계 프로젝트가 빠진 --project, win32)이면 실패시킨다. */
+export function assertClockAppsInCi(playwrightArgs: string[], platform: string = process.platform, env: Record<string, string | undefined> = process.env): void {
+  if (env.CI !== "true" || wantsClockApps(playwrightArgs, platform, env)) return;
+  throw new Error("CI에서는 시계 프로젝트(ipad-clock·chromebook-clock)를 건너뛸 수 없다: E2E_NO_CLOCK=1을 빼거나 --project에 시계 프로젝트를 포함하고, win32가 아닌 환경에서 돌려라(ADR 0025 4절).");
+}
+
 // 시험이 실패했을 때 서버 쪽 로그(앱 오류, 프록시의 느린 응답·upstream 오류)를 함께 보여 준다.
 function printTails(services: { name: string; output: () => string }[]): void {
   for (const service of services) {
@@ -70,6 +76,7 @@ function printTails(services: { name: string; output: () => string }[]): void {
 
 // pnpm e2e의 본체. DB, 빌드, 앱, TLS 프록시를 기동해 준비를 확인한 뒤 Playwright를 돌리고, 끝나면(어떻게 끝나든) 전부 정리한다.
 export async function runE2e(playwrightArgs: string[]): Promise<number> {
+  assertClockAppsInCi(playwrightArgs);
   const clockApps = wantsClockApps(playwrightArgs);
   // 포트: 지정하지 않으면 실행마다 빈 포트를 고른다(같은 PC의 다른 worktree·실행과 겹치지 않는다). 지정했는데 점유돼 있으면 서버를 띄우기 전에 실패한다.
   const requested: Record<string, number> = {};

@@ -118,6 +118,7 @@ function unconditionalCalls(node: ts.Node, name: string, out: { call: ts.CallExp
 }
 
 const endsWithThrow = (s: ts.Statement): boolean => ts.isThrowStatement(s) || (ts.isBlock(s) && s.statements.length > 0 && ts.isThrowStatement(s.statements[s.statements.length - 1]));
+const endsWithReturn = (s: ts.Statement): boolean => ts.isReturnStatement(s) || (ts.isBlock(s) && s.statements.length > 0 && ts.isReturnStatement(s.statements[s.statements.length - 1]));
 const importsFrom = (sf: ts.SourceFile, module: string, name: string) =>
   sf.statements.some(
     (s) =>
@@ -158,6 +159,8 @@ function checkBody(body: ts.Block, sf: ts.SourceFile, rule: Rule, guard: RegExp,
       ? call.arguments.length === 3 && g.courseTexts.has(call.arguments[0].getText()) && ts.isStringLiteral(call.arguments[1]) && call.arguments[1].text === "ai" && isNowArg(call.arguments[2], sf)
       : call.arguments.length === 2 && g.courseTexts.has(call.arguments[0].getText()) && isNowArg(call.arguments[1], sf);
   for (const stmt of after) {
+    // 판정 앞에서 최상위 return(조건 분기 속 return 포함)으로 빠져나가면 시간 밖 검사를 건너뛸 수 있다: 거기서 멈춘다(#144).
+    if (ts.isReturnStatement(stmt) || (ts.isIfStatement(stmt) && endsWithReturn(stmt.thenStatement) && unconditionalCalls(stmt.expression, fn).length === 0)) break;
     const hits = unconditionalCalls(stmt, fn).filter((h) => okArgs(h.call));
     if (hits.length === 0) continue;
     if (need === "throw") {
@@ -292,6 +295,13 @@ describe("학생 API 라우트 검사 (고정 예제)", () => {
     const noNow = LIST_OK.replace("closedSheetTabs(courseId, now())", "closedSheetTabs(courseId)");
     const branch = `const { courseId, studentId } = await requireStudent((await params).courseId);\n  const closedTabs = studentId ? await closedSheetTabs(courseId, now()) : [];\n  return Response.json({ entries: await listMyEntries(studentId, courseId, closedTabs) });`;
     for (const body of [before, otherCourse, noNow, branch]) expect(checkOne(route("GET", body), LIST), body).not.toEqual([]);
+  });
+
+  it("판정 앞의 최상위 return(조건 분기 속 포함)은 우회로 보고 실패한다 (#144)", () => {
+    const early = `const { courseId } = await requireStudent((await params).courseId);\n  return Response.json({});\n  if (!(await isOpen(courseId, "ai", now()))) throw new HttpError(423, "x", "closed");`;
+    const earlyIf = `const { courseId } = await requireStudent((await params).courseId);\n  if (courseId === "x") { return Response.json({}); }\n  if (!(await isOpen(courseId, "ai", now()))) throw new HttpError(423, "x", "closed");\n  return Response.json({});`;
+    for (const body of [early, earlyIf]) expect(checkOne(route("POST", body), AI), body).not.toEqual([]);
+    expect(checkOne(route("POST", AI_OK), AI)).toEqual([]);
   });
 
   it("시각 인자는 time.ts의 now()만 인정한다: new Date()·고정 시각·변수·지역 now·다른 모듈의 now는 실패, 별칭 import는 통과 (ADR 0025 7절)", () => {
