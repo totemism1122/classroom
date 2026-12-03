@@ -69,6 +69,28 @@ export function createAnthropicClient(sdk: Anthropic): AiClient {
 const REQUEST_TIMEOUT_MS = 60_000;
 const MAX_RETRIES = 1;
 
+const DEFAULT_BASE_URL = "https://api.anthropic.com";
+const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]"]);
+
+/**
+ * 운영(NODE_ENV=production)에서 ANTHROPIC_BASE_URL이 loopback이 아닌 곳을 가리키면 무시하고 공식 주소를 쓴다(키가 엉뚱한 서버로 가는 것을 막는다).
+ * loopback은 E2E 하네스의 가짜 서버(tests/e2e/support/fake-anthropic.ts)가 쓴다. 운영 Anthropic은 외부 호스트라 영향이 없다. 경고에 값은 싣지 않는다.
+ * 운영이 아니면 SDK가 환경변수를 그대로 읽는다(undefined).
+ */
+export function resolveBaseUrl(env: NodeJS.ProcessEnv = process.env): string | undefined {
+  const configured = env.ANTHROPIC_BASE_URL;
+  if (!configured || env.NODE_ENV !== "production") return undefined;
+  let host: string | null = null;
+  try {
+    host = new URL(configured).hostname;
+  } catch {
+    host = null;
+  }
+  if (host !== null && LOOPBACK_HOSTS.has(host)) return undefined;
+  console.warn("운영에서 ANTHROPIC_BASE_URL이 loopback이 아니라 무시합니다.");
+  return DEFAULT_BASE_URL;
+}
+
 let cached: AiClient | undefined;
 
 /**
@@ -83,6 +105,6 @@ export function getAiClient(): AiClient {
   }
   const apiKey = process.env.ANTHROPIC_API_KEY;
   if (!apiKey) throw unavailable();
-  cached ??= createAnthropicClient(new Anthropic({ apiKey, timeout: REQUEST_TIMEOUT_MS, maxRetries: MAX_RETRIES }));
+  cached ??= createAnthropicClient(new Anthropic({ apiKey, baseURL: resolveBaseUrl(), timeout: REQUEST_TIMEOUT_MS, maxRetries: MAX_RETRIES }));
   return cached;
 }
