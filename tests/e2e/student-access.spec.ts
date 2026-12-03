@@ -97,3 +97,28 @@ test("수행평가가 시간 밖이면 안내에 다음 열림이 보이고, 열
   await expect(page.getByTestId("closed-banner")).toBeVisible({ timeout: 30_000 });
   await expect(page.getByRole("button", { name: "행 추가" })).toBeDisabled();
 });
+
+test("긴 글 창을 연 채로 종료되면 더 써지지 않고, 다시 열려도 종료 뒤에 쓰려던 글은 서버로 가지 않는다", async ({ page }) => {
+  const seed = await seedSheetCourse(1, YEAR);
+  const student = seed.students[0];
+  await giveClosedTimetable(seed.courseId, "assessment");
+  await openTabForSeconds(seed.courseId, "assessment", 75);
+  await loginStudent(page, student.code, seed.courseId);
+  await openGrid(page, seed.courseId, "assessment", seed.assessmentId);
+
+  await page.getByRole("button", { name: /1번째 행 소감/ }).click();
+  const area = page.getByRole("dialog").getByRole("textbox");
+  await area.fill("종료 전 글");
+  await expect(page.getByTestId("closed-banner")).toBeVisible({ timeout: 90_000 });
+  await expect(area).toHaveAttribute("readonly", "");
+  await area.pressSequentially("종료 뒤 글", { delay: 20 });
+  await expect(area).toHaveValue("종료 전 글");
+
+  await openTabForSeconds(seed.courseId, "assessment", 300); // 다시 열림
+  await expect(page.getByTestId("closed-banner")).toHaveCount(0, { timeout: 60_000 });
+  await expect(area).not.toHaveAttribute("readonly", "");
+  await page.getByRole("dialog").getByRole("button", { name: "완료" }).click();
+  await expect(saveState(page)).toHaveAttribute("data-state", "saved", { timeout: 30_000 });
+  await expect.poll(async () => JSON.stringify((await readEntry(seed.assessmentId, student.id))?.dataJson ?? ""), { timeout: 20_000 }).toContain("종료 전 글");
+  expect(JSON.stringify((await readEntry(seed.assessmentId, student.id))?.dataJson)).not.toContain("종료 뒤");
+});

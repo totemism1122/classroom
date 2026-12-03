@@ -1,7 +1,8 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { nextCheckDelayMs, nextPhaseDelayMs, toSample, viewAt, type TabSample, type TabView } from "@/lib/access-clock";
+import { AccessPoller } from "@/lib/access-poller";
 import { getJson } from "@/lib/api-client";
 import type { AccessTab } from "@/modules/access";
 import type { StudentAccess } from "@/modules/access/settings";
@@ -11,45 +12,52 @@ import type { StudentAccess } from "@/modules/access/settings";
 // 열려 있을 때는 느리게, 닫혀 있을 때는 빠르게 묻는다(교사가 "지금 열기"를 누르면 곧 이어서 쓸 수 있게). 탭이 다시 보이거나 온라인으로 돌아오면 바로 묻는다.
 
 const POLL_OPEN_MS = 30_000;
-const POLL_CLOSED_MS = 10_000;
+// 닫혀 있을 때: 다음 열림 시각을 알면 그 근처까지 30초 간격(경계 직전에는 nextCheckDelayMs가 당긴다), 모르면(8일 안에 열리지 않음) 교사의 "지금 열기"를 기다리므로 15초.
+// 학생 30명×기기 수 기준 닫힌 탭 대기 요청은 초당 2~4건 이하다. 실패하면 AccessPoller가 2~60초 지수 백오프로 늦춘다.
+const POLL_CLOSED_KNOWN_MS = 30_000;
+const POLL_CLOSED_UNKNOWN_MS = 15_000;
 
 export type AccessPoll = { data: StudentAccess | null; receivedAtMs: number };
+
+/** 다음에 서버에 묻기까지의 시간: 보는 탭 중 가장 가까운 것 기준 */
+function delayFor(data: StudentAccess, tabs: readonly AccessTab[], receivedAtMs: number): number {
+  return Math.min(
+    ...tabs.map((tab) => {
+      const sample = toSample(data.now, data.tabs[tab], receivedAtMs);
+      if (!sample) return POLL_CLOSED_UNKNOWN_MS;
+      const poll = sample.open ? POLL_OPEN_MS : sample.opensAtMs !== null ? POLL_CLOSED_KNOWN_MS : POLL_CLOSED_UNKNOWN_MS;
+      return nextCheckDelayMs(sample, receivedAtMs, poll);
+    }),
+  );
+}
 
 /** 이 강좌의 access 응답을 따라간다. `tabs`는 경계 직후 다시 묻는 시점을 정할 탭들이다. */
 export function useAccessPoll(courseId: string, tabs: readonly AccessTab[]): AccessPoll {
   const [poll, setPoll] = useState<AccessPoll>({ data: null, receivedAtMs: 0 });
-  const [attempt, setAttempt] = useState(0);
-
-  const load = useCallback(async () => {
-    const result = await getJson<StudentAccess>(`/api/courses/${courseId}/access`);
-    if (result.ok) setPoll({ data: result.data, receivedAtMs: performance.now() });
-    else setAttempt((n) => n + 1); // 실패하면 같은 간격으로 다시 시도한다
-  }, [courseId]);
+  const tabKey = tabs.join(",");
 
   useEffect(() => {
-    const onVisible = () => document.visibilityState === "visible" && void load();
+    const watched = tabKey.split(",") as AccessTab[];
+    const poller = new AccessPoller<AccessPoll>({
+      load: async () => {
+        const result = await getJson<StudentAccess>(`/api/courses/${courseId}/access`);
+        if (result.ok) return { kind: "ok", data: { data: result.data, receivedAtMs: performance.now() } };
+        return result.status === 401 ? { kind: "unauthorized" } : { kind: "error" };
+      },
+      onData: setPoll,
+      onUnauthorized: () => window.location.reload(), // 세션이 끝났다: 화면 가드가 로그인으로 보낸다
+      nextDelay: (next) => delayFor(next.data!, watched, next.receivedAtMs),
+    });
+    poller.start();
+    const onVisible = () => document.visibilityState === "visible" && poller.refresh();
     window.addEventListener("online", onVisible);
     document.addEventListener("visibilitychange", onVisible);
     return () => {
+      poller.stop();
       window.removeEventListener("online", onVisible);
       document.removeEventListener("visibilitychange", onVisible);
     };
-  }, [load]);
-
-  const tabKey = tabs.join(",");
-  useEffect(() => {
-    const { data, receivedAtMs } = poll;
-    let delay = POLL_CLOSED_MS;
-    if (data) {
-      const delays = tabKey.split(",").map((tab) => {
-        const sample = toSample(data.now, data.tabs[tab as AccessTab], receivedAtMs);
-        return sample ? nextCheckDelayMs(sample, performance.now(), sample.open ? POLL_OPEN_MS : POLL_CLOSED_MS) : POLL_CLOSED_MS;
-      });
-      delay = Math.min(...delays);
-    }
-    const timer = setTimeout(() => void load(), data ? delay : 0); // 처음에는 바로 묻는다
-    return () => clearTimeout(timer);
-  }, [poll, attempt, tabKey, load]);
+  }, [courseId, tabKey]);
 
   return poll;
 }

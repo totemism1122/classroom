@@ -4,6 +4,7 @@ import { Send } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { TabAccessBanner } from "@/components/access/tab-access-banner";
 import { useTabAccess } from "@/components/access/use-tab-access";
+import { createTimeGate, type TimeGate } from "./time-gate";
 import type { WatermarkStudent } from "@/components/protect/watermark";
 import { setSidebarOverride } from "@/lib/sidebar-state";
 import { useHydrated } from "@/lib/use-hydrated";
@@ -142,28 +143,25 @@ export function StudentSheet({ courseId, studentId, student, template: initialTe
     };
   }, [courseId, studentId, templateId, initial, reloadTemplate]);
 
-  // 종료 1분 전에 한 번 저장해 두고, 종료되면 자동 저장을 끝낸 뒤에 입력을 닫는다. 그때 서버가 423을 주면 저장기가 기기 보관(IndexedDB)으로 남긴다.
-  // 다시 열리면(서버가 열렸다고 답함) 입력을 열고 보관분을 보낸다. 쓰는 중이던 셀의 값은 저장기가 쥐고 있어 닫혀도 화면에 그대로 있다.
+  // 시간표(createTimeGate): 종료 1분 전에 한 번 저장하고, 종료되면 저장을 기다리지 않고 바로 잠근 채 저장을 시도한다(서버가 423이면 저장기가 IndexedDB에 보관).
+  // 다시 열리면(서버가 열렸다고 답함) 입력을 열고 보관분을 보낸다. 쓰던 셀의 값은 저장기가 쥐고 있어 닫혀도 화면에 그대로 있다.
+  const gateRef = useRef<TimeGate | null>(null);
   useEffect(() => {
     if (!saver) return;
-    if (access.phase === "closing") void saver.flush();
-    if (access.phase === "closed") {
-      let live = true;
-      void saver.flush().finally(() => {
-        if (!live) return;
-        timeLockedRef.current = true;
-        setTimeLocked(true);
-      });
-      return () => {
-        live = false;
-      };
-    }
-    if ((access.phase === "open" || access.phase === "closing") && timeLockedRef.current) {
-      timeLockedRef.current = false;
-      setTimeLocked(false);
-      void saver.retry();
-    }
+    gateRef.current = createTimeGate(saver, (locked) => {
+      timeLockedRef.current = locked;
+      setTimeLocked(locked);
+    });
+    return () => {
+      gateRef.current = null;
+    };
+  }, [saver]);
+  useEffect(() => {
+    if (saver) gateRef.current?.apply(access.phase);
   }, [access.phase, saver]);
+
+  // 모든 입력 경로(셀·긴 글 창·사진·행 추가·삭제)가 저장기에 변경을 넣는 단 하나의 문. 잠긴 동안은 새 변경을 받지 않아 종료 뒤 입력이 서버로 가지 않는다.
+  const edit = useCallback((change: (p: PendingChanges) => PendingChanges): boolean => (timeLockedRef.current ? false : (saver?.edit(change) ?? false)), [saver]);
 
   // 그리드 진입 시 사이드바를 접는다(저장하지 않는 임시 값이라 사용자의 선택은 그대로다).
   useEffect(() => {
@@ -199,7 +197,7 @@ export function StudentSheet({ courseId, studentId, student, template: initialTe
 
   const onCellChange = useCallback(
     (rowId: string, key: string, value: unknown) => {
-      saver?.edit((p) => setCell(p, rowId, key, value));
+      edit((p) => setCell(p, rowId, key, value));
       setMissing((prev) => {
         if (!prev.has(cellId(rowId, key))) return prev;
         const next = new Set(prev);
@@ -207,7 +205,7 @@ export function StudentSheet({ courseId, studentId, student, template: initialTe
         return next;
       });
     },
-    [saver],
+    [edit],
   );
   const onLeave = useCallback(() => saver?.blur(), [saver]);
   const onOpenLong = useCallback((rowId: string, key: string) => setOpenLong({ rowId, key }), []);
@@ -223,33 +221,33 @@ export function StudentSheet({ courseId, studentId, student, template: initialTe
   }, [saver]);
   const onAddPhoto = useCallback(
     (rowId: string, key: string, id: string) => {
-      if (!saver?.edit((p) => setCell(p, rowId, key, [...photoIds(rowId, key), id]))) return false;
-      saver.blur(); // 사진은 올리자마자 저장한다
+      if (!edit((p) => setCell(p, rowId, key, [...photoIds(rowId, key), id]))) return false;
+      saver?.blur(); // 사진은 올리자마자 저장한다
       return true;
     },
-    [saver, photoIds],
+    [saver, edit, photoIds],
   );
   const onRemovePhoto = useCallback(
     (rowId: string, key: string, id: string) => {
       const rest = photoIds(rowId, key).filter((x) => x !== id);
-      saver?.edit((p) => setCell(p, rowId, key, rest.length > 0 ? rest : null));
+      edit((p) => setCell(p, rowId, key, rest.length > 0 ? rest : null));
       saver?.blur();
     },
-    [saver, photoIds],
+    [saver, edit, photoIds],
   );
   const onAddRow = useCallback(() => {
     const id = newRowId();
-    saver?.edit((p) => addRow(p, id));
+    edit((p) => addRow(p, id));
     saver?.blur(); // 행 추가는 바로 저장한다
-  }, [saver]);
+  }, [saver, edit]);
   const onRemoveRow = useCallback(
     (rowId: string) => {
       const has = Object.keys(saver?.getSnapshot().rows.find((r) => r.id === rowId)?.cells ?? {}).length > 0;
       if (has && !window.confirm("이 행에 쓴 내용이 함께 지워집니다. 행을 삭제할까요?")) return;
-      saver?.edit((p) => removeRow(p, rowId));
+      edit((p) => removeRow(p, rowId));
       saver?.blur();
     },
-    [saver],
+    [saver, edit],
   );
 
   const submit = async () => {
@@ -452,6 +450,7 @@ export function StudentSheet({ courseId, studentId, student, template: initialTe
       {openLong && dialogRow && (
         <LongTextDialog
           title={dialogLabel}
+          readOnly={disabled}
           value={typeof dialogRow.cells[openLong.key] === "string" ? (dialogRow.cells[openLong.key] as string) : ""}
           onChange={(value) => onCellChange(openLong.rowId, openLong.key, value)}
           onClose={() => {

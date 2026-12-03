@@ -87,7 +87,7 @@ describe("nextCheckDelayMs", () => {
 describe("기기 시계를 쓰지 않는다 (이슈 145)", () => {
   it("서버 기준 시계와 학생 시간 안내 컴포넌트는 Date.now()·인자 없는 new Date()를 쓰지 않는다", () => {
     const dir = join(process.cwd(), "src", "components", "access");
-    const files = [join(process.cwd(), "src", "lib", "access-clock.ts"), ...readdirSync(dir).map((name) => join(dir, name)), join(process.cwd(), "src", "components", "sheets", "closed-tab-notice.tsx")];
+    const files = [join(process.cwd(), "src", "lib", "access-clock.ts"), ...readdirSync(dir).map((name) => join(dir, name)), join(process.cwd(), "src", "components", "sheets", "closed-tab-notice.tsx"), join(process.cwd(), "src", "components", "sheets", "student-sheet.tsx"), join(process.cwd(), "src", "components", "sheets", "time-gate.ts"), join(process.cwd(), "src", "lib", "access-poller.ts")];
     const offenders = files.filter((path) => /Date\.now\(\)|new Date\(\)/.test(readFileSync(path, "utf8").replace(/\/\/.*$/gm, "")));
     expect(offenders).toEqual([]);
   });
