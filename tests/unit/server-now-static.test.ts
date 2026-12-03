@@ -55,7 +55,7 @@ describe("서버 코드는 now()로만 지금을 얻는다 (실제 파일)", () 
     expect(unexpected).toEqual([]);
     expect(Object.fromEntries(Object.keys(EXEMPT_COUNTS).map((p) => [p, counts[p] ?? 0]))).toEqual(Object.fromEntries(Object.entries(EXEMPT_COUNTS).map(([p, e]) => [p, e.count])));
     expect(targets.length).toBeGreaterThan(150);
-  });
+  }, 60_000); // 파일 150여 개의 타입 검사라 부하가 있으면 5초 기본값을 넘는다
 });
 
 describe("우회 형태를 실제로 잡는다", () => {
