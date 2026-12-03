@@ -7,7 +7,7 @@ import { isObservationSheet } from "./cells";
 import { canonical } from "./canonical";
 import { loadProblemStates, presetRefs } from "./problem-cells";
 import { mergeTemplateSchema, parseTemplateSchema } from "./schema";
-import type { SchemaIssue, SheetColumn, TemplateSchema } from "./types";
+import type { SchemaIssue, SheetColumn, SheetMode, TemplateSchema } from "./types";
 
 // 시트 템플릿 서비스(이슈 106, ADR 0022 1·5절). 교사 쪽 함수는 모두 teacherId·courseId로 강좌 소유를 다시 확인하고(loadOwnCourse, 절대 규칙 2),
 // 템플릿 조회에는 강좌 조건(`courseId`)을 건다. 남의 강좌의 템플릿 id를 내 강좌 경로에 넣어도 404다(존재 여부를 알리지 않는다, materials와 같다).
@@ -295,10 +295,11 @@ export function toStudentTemplate(row: { id: string; title: string; schemaJson: 
 
 /**
  * 학생 목록: 내 강좌의 게시·미보관·관찰기록 표가 아닌 템플릿(결정 H·K). 템플릿은 공유 라이브러리 데이터라 student_id가 아니라 강좌·공개 조건을 건다.
+ * `closedTabs`(closedSheetTabs의 결과)에 든 mode의 템플릿은 읽지도 않는다(ADR 0024 2절). 일부러 필수 인자라 호출부가 시간대 판정을 빼먹을 수 없다.
  */
-export async function listStudentTemplates(courseId: string): Promise<StudentTemplate[]> {
+export async function listStudentTemplates(courseId: string, closedTabs: readonly SheetMode[]): Promise<StudentTemplate[]> {
   const rows = await db.sheetTemplate.findMany({
-    where: { courseId, published: true, archivedAt: null },
+    where: { courseId, published: true, archivedAt: null, mode: { notIn: [...closedTabs] } },
     select: { id: true, title: true, schemaJson: true },
     orderBy: [{ createdAt: "asc" }, { id: "asc" }],
   });

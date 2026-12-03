@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { ASSESSMENT_TITLE, PORTFOLIO_TITLE, expectSaved, loginStudent, openGrid, pendingDump, pendingKeys, readEntry, saveState, seedSheetCourse, setTemplate } from "./support/sheets";
+import { ASSESSMENT_TITLE, PORTFOLIO_TITLE, closeTabToday, expectSaved, loginStudent, openGrid, pendingDump, pendingKeys, readEntry, saveState, seedSheetCourse, setTemplate } from "./support/sheets";
 
 // 이슈 108: 학생 그리드 화면(유형별 입력기·자동 저장·오프라인 보관·409 병합·제출). iPad(1024×768)·크롬북(1366×768) 둘 다에서 돈다.
 // 로그인(Argon2id)이 시험마다 있어 부하가 큰 PC에서는 기본 30초가 빠듯하다.
@@ -508,4 +508,22 @@ test("템플릿이 바뀌어 맞지 않게 된 값은 떼어 내 보여 주고, 
   await cell(page, 2, "이름").fill("계속 저장됨"); // 한 칸 때문에 저장이 멈추지 않는다
   await expectSaved(page);
   await expect(page.getByRole("button", { name: /1번째 행 소감/ })).toHaveCount(0); // 새 템플릿으로 바뀌었다
+});
+
+test("수행평가가 시간 밖이면 목록·표 화면이 데이터 없이 안내만 보이고, 포트폴리오는 그대로 열린다 (ADR 0024 2절)", async ({ page }) => {
+  const seed = await seedSheetCourse();
+  await loginStudent(page, seed.students[0].code, seed.courseId);
+  await closeTabToday(seed.courseId, "assessment");
+
+  await page.goto(`/courses/${seed.courseId}/assessment`);
+  await expect(page.getByTestId("closed-tab-notice")).toContainText("수행평가");
+  await expect(page.getByTestId("sheet-item")).toHaveCount(0);
+  await expect(page.getByText(ASSESSMENT_TITLE)).toHaveCount(0);
+
+  await page.goto(`/courses/${seed.courseId}/assessment/${seed.assessmentId}`); // 주소를 직접 열어도 표를 읽지 않는다
+  await expect(page.getByTestId("closed-tab-notice")).toBeVisible();
+  await expect(page.getByRole("heading", { name: ASSESSMENT_TITLE })).toHaveCount(0);
+
+  await page.goto(`/courses/${seed.courseId}/portfolio`); // 포트폴리오는 시간 밖에도 읽는다
+  await expect(page.getByTestId("sheet-item")).toContainText(PORTFOLIO_TITLE);
 });

@@ -1,4 +1,5 @@
 import { expect, type Page } from "@playwright/test";
+import { toDateColumn, today } from "@/lib/time";
 import { createTestDb } from "../../db/helpers";
 import { addStudentsTo, createCourseFor, createTeacherAccount, ensureSchoolYear } from "./fixtures";
 
@@ -163,6 +164,16 @@ export async function setTemplate(templateId: string, change: { published?: bool
       data.schemaJson = { ...schema, version: row.version + 1, columns: schema.columns.filter((c) => c.key !== change.dropColumn) };
     }
     await db.sheetTemplate.update({ where: { id: templateId }, data });
+  } finally {
+    await db.$disconnect();
+  }
+}
+
+/** 오늘 이 강좌의 탭을 닫는다: 오늘 날짜의 access_overrides `closed`(시간표 판정과 같은 표, ADR 0024). 시험 시각과 무관하게 닫힌다. */
+export async function closeTabToday(courseId: string, tab: "assessment" | "portfolio"): Promise<void> {
+  const db = createTestDb();
+  try {
+    await db.accessOverride.create({ data: { courseId, tab, onDate: toDateColumn(today()), mode: "closed" } });
   } finally {
     await db.$disconnect();
   }

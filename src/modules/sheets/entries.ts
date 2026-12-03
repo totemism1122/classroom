@@ -173,10 +173,13 @@ const versionConflict = (current: EntryView) => new HttpError(409, "다른 곳�
 
 // ---- 읽기 ----
 
-/** 내 강좌의 게시·미보관·관찰기록 표가 아닌 템플릿별 내 엔트리. 저장한 적 없으면 version 0의 empty(GET은 쓰지 않는다). */
-export async function listMyEntries(studentId: string, courseId: string): Promise<MyEntry[]> {
+/**
+ * 내 강좌의 게시·미보관·관찰기록 표가 아닌 템플릿별 내 엔트리. 저장한 적 없으면 version 0의 empty(GET은 쓰지 않는다).
+ * `closedTabs`(closedSheetTabs의 결과)에 든 mode의 템플릿은 읽지도 않는다(ADR 0024 2절). 일부러 필수 인자라 호출부가 시간대 판정을 빼먹을 수 없다.
+ */
+export async function listMyEntries(studentId: string, courseId: string, closedTabs: readonly SheetMode[]): Promise<MyEntry[]> {
   const templates = await db.sheetTemplate.findMany({
-    where: { courseId, published: true, archivedAt: null },
+    where: { courseId, published: true, archivedAt: null, mode: { notIn: [...closedTabs] } },
     select: { id: true, title: true, mode: true, schemaJson: true, entries: { where: { studentId }, select: ENTRY_FIELDS } },
     orderBy: [{ createdAt: "asc" }, { id: "asc" }],
   });
