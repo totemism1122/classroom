@@ -23,6 +23,8 @@ export class AccessPoller<T> {
   private failures = 0;
   private stopped = true;
   private generation = 0;
+  private inflight = false;
+  private refreshQueued = false;
 
   constructor(private readonly o: Options<T>) {}
 
@@ -42,7 +44,8 @@ export class AccessPoller<T> {
   refresh(): void {
     if (this.stopped) return;
     this.failures = 0;
-    this.schedule(0);
+    if (this.inflight) this.refreshQueued = true; // 요청이 겹치지 않게, 응답이 온 뒤 바로 한 번 더 묻는다
+    else this.schedule(0);
   }
 
   private schedule(delay: number): void {
@@ -53,8 +56,13 @@ export class AccessPoller<T> {
   private async run(): Promise<void> {
     this.timer = null;
     const generation = this.generation;
-    const outcome = await this.o.load();
+    this.inflight = true;
+    const outcome = await this.o.load().finally(() => {
+      this.inflight = false;
+    });
     if (this.stopped || generation !== this.generation) return;
+    const queued = this.refreshQueued;
+    this.refreshQueued = false;
     if (outcome.kind === "unauthorized") {
       this.stop();
       this.o.onUnauthorized();
@@ -62,11 +70,11 @@ export class AccessPoller<T> {
     }
     if (outcome.kind === "error") {
       this.failures++;
-      this.schedule(backoffMs(this.failures));
+      this.schedule(queued ? 0 : backoffMs(this.failures));
       return;
     }
     this.failures = 0;
     this.o.onData(outcome.data);
-    this.schedule(this.o.nextDelay(outcome.data));
+    this.schedule(queued ? 0 : this.o.nextDelay(outcome.data));
   }
 }

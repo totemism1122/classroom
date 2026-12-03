@@ -45,7 +45,7 @@ export function useAccessPoll(courseId: string, tabs: readonly AccessTab[]): Acc
         return result.status === 401 ? { kind: "unauthorized" } : { kind: "error" };
       },
       onData: setPoll,
-      onUnauthorized: () => window.location.reload(), // 세션이 끝났다: 화면 가드가 로그인으로 보낸다
+      onUnauthorized: () => {}, // 세션이 끝났다: 더 묻지 않는다(다음 이동 때 화면 가드가 로그인으로 보낸다. 새로 고침으로 끼어들면 진행 중인 이동을 끊는다)
       nextDelay: (next) => delayFor(next.data!, watched, next.receivedAtMs),
     });
     poller.start();

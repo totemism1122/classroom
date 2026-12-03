@@ -73,4 +73,31 @@ describe("AccessPoller", () => {
     await vi.advanceTimersByTimeAsync(120_000);
     expect(t.calls()).toBe(2);
   });
+
+  it("요청 중에 refresh()가 불려도 요청이 겹치지 않고, 응답 뒤 한 번 더 묻는다", async () => {
+    let active = 0;
+    let maxActive = 0;
+    let calls = 0;
+    const poller = new AccessPoller<number>({
+      load: async () => {
+        calls++;
+        active++;
+        maxActive = Math.max(maxActive, active);
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        active--;
+        return { kind: "ok", data: 1 };
+      },
+      onData: () => {},
+      onUnauthorized: () => {},
+      nextDelay: () => 30_000,
+    });
+    poller.start();
+    await vi.advanceTimersByTimeAsync(50); // 첫 요청 진행 중
+    poller.refresh();
+    poller.refresh();
+    await vi.advanceTimersByTimeAsync(500);
+    expect(maxActive).toBe(1);
+    expect(calls).toBe(2);
+    poller.stop();
+  });
 });

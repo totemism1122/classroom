@@ -407,7 +407,7 @@ test("학생 화면의 셸 버튼과 로그인 안내 버튼은 JS가 오기 전
   await expect(sidebar).toHaveCSS("width", "64px");
 
   await confirm.click();
-  await expect(page.getByRole("region", { name: "안내" })).toBeHidden();
+  await expect(page.getByRole("region", { name: "안내", exact: true })).toBeHidden();
 
   const viewport = testInfo.project.use.viewport!;
   await page.setViewportSize({ width: 600, height: 800 });
