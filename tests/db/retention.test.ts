@@ -81,18 +81,64 @@ describe("보존 정리: 배치와 기록", () => {
     await pruneRetention(NOW);
     const rows = await pruneRows();
     expect(rows).toHaveLength(1);
-    expect(rows[0]).toMatchObject({ actorType: "system", actorId: null, courseId: null, meta: { audit: 2, notifications: 1 } });
+    expect(rows[0]).toMatchObject({ actorType: "system", actorId: null, courseId: null, meta: { audit: 2, notifications: 1, ai_messages: 0, ai_threads: 0 } });
   });
 
   it("지운 행이 없으면 audit.prune을 남기지 않는다", async () => {
     await audit(ago(1));
     const result = await pruneRetention(NOW);
-    expect(result).toEqual({ audit: 0, notifications: 0 });
+    expect(result).toEqual({ audit: 0, notifications: 0, ai_messages: 0, ai_threads: 0 });
     expect(await pruneRows()).toHaveLength(0);
   });
 
   it("정리 대상 목록의 이름이 audit.prune meta의 키다", () => {
-    expect(RETENTION_TARGETS.map((t) => t.name)).toEqual(["audit", "notifications"]);
+    expect(RETENTION_TARGETS.map((t) => t.name)).toEqual(["audit", "notifications", "ai_messages", "ai_threads"]);
+  });
+});
+
+describe("보존 정리: AI 기록(ADR 0024 5절)", () => {
+  const thread = (createdAt: Date) => db.aiThread.create({ data: { courseId: world.courseA.id, studentId: world.studentA1.id, createdAt } });
+  const message = (threadId: string, createdAt: Date, role: "user" | "assistant" = "user") =>
+    db.aiMessage.create({ data: { threadId, courseId: world.courseA.id, studentId: world.studentA1.id, role, content: "내용", createdAt } });
+
+  it("메시지는 365일을 넘긴 것만 지운다(경계: 365일보다 1ms 젊으면 남는다)", async () => {
+    const t = await thread(ago(1));
+    const old = await message(t.id, ago(365, 1));
+    const edge = await message(t.id, ago(365, -1));
+    const fresh = await message(t.id, ago(1), "assistant");
+    const result = await pruneRetention(NOW);
+    expect(result.ai_messages).toBe(1);
+    const left = (await db.aiMessage.findMany()).map((m) => m.id);
+    expect(left).not.toContain(old.id);
+    expect(left).toEqual(expect.arrayContaining([edge.id, fresh.id]));
+  });
+
+  it("오래된 스레드라도 최근 메시지가 남아 있으면 지우지 않는다(메시지가 CASCADE로 같이 지워지지 않는다)", async () => {
+    const t = await thread(ago(400));
+    const recent = await message(t.id, ago(2));
+    const result = await pruneRetention(NOW);
+    expect(result.ai_threads).toBe(0);
+    expect(await db.aiThread.findUnique({ where: { id: t.id } })).not.toBeNull();
+    expect(await db.aiMessage.findUnique({ where: { id: recent.id } })).not.toBeNull();
+  });
+
+  it("메시지가 모두 지워진 오래된 스레드는 같은 실행에서 지우고, 메시지가 없는 365일 안의 스레드는 남긴다", async () => {
+    const stale = await thread(ago(400));
+    await message(stale.id, ago(380));
+    const emptyOld = await thread(ago(365, 1));
+    const emptyEdge = await thread(ago(365, -1));
+    const result = await pruneRetention(NOW);
+    expect(result).toMatchObject({ ai_messages: 1, ai_threads: 2 });
+    const left = (await db.aiThread.findMany()).map((t) => t.id);
+    expect(left).toEqual([emptyEdge.id]);
+    expect(left).not.toContain(stale.id);
+    expect(left).not.toContain(emptyOld.id);
+  });
+
+  it("ai_usage_daily는 정리 대상이 아니다(메시지가 지워져도 예산이 되살아나지 않는다)", async () => {
+    await db.aiUsageDaily.create({ data: { onDate: new Date("2025-01-01T00:00:00Z"), costUsd: "1.5", requestCount: 3 } });
+    await pruneRetention(NOW);
+    expect(await db.aiUsageDaily.count()).toBe(1);
   });
 });
 

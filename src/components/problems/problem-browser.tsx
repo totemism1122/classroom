@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { getJson, postJsonKeepalive, type ApiSuccess } from "@/lib/api-client";
 import { DIFFICULTIES, DIFFICULTY_LABEL } from "@/lib/difficulty";
+import { AiAskPanel } from "@/components/ai/ai-ask-panel";
 import { RenderedHtml } from "@/components/problems/rendered-html";
 import { ProtectedSurface } from "@/components/protect/protected-surface";
 import { useCaptureGuards } from "@/components/protect/use-capture-guards";
@@ -218,6 +219,7 @@ export function ProblemBrowser({ courseId, student, only, onPick }: BrowserProps
           )}
         </div>
       </div>
+      {!only && !onPick && <AiAskPanel key={current.id} courseId={courseId} problemId={current.id} />}
     </div>
   );
 

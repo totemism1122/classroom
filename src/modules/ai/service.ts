@@ -1,0 +1,204 @@
+import { randomUUID } from "node:crypto";
+import type { Prisma } from "@/generated/prisma/client";
+import { db } from "@/lib/db";
+import { HttpError } from "@/lib/errors";
+import { now as currentTime, toDateColumn, today } from "@/lib/time";
+import { bodyId, invalid, onlyKeys } from "@/modules/courses/input";
+import { getAiClient, type AiClient } from "./client";
+import { AI_HISTORY_TURNS, AI_MAX_OUTPUT_TOKENS, AI_QUESTION_MAX_CHARS, AI_WORK_MAX_CHARS } from "./constants";
+import { checkAiLimits, type AiLimitCheck } from "./limits";
+import { costUsd, EMPTY_USAGE, totalInputTokens, type AiUsage } from "./pricing";
+import { buildMessages, buildSystem, type AiChatMessage } from "./prompt";
+import { isAiEnabled } from "./state";
+
+// AI 질답 서비스(이슈 149, ADR 0004·0024). 호출 전 검사 순서(ADR 0024 3절):
+// isOpen(423)은 라우트가 가드 바로 뒤에서 먼저 확인한다(정적 시험이 모양을 강제한다). 형식 → 소유자 조건(내 스레드·이 강좌의 공개 문항, 아니면 403) → AI 켜짐(403 ai_disabled) → 한도(이슈 150) → Anthropic 스트리밍 → 기록.
+// 기록은 마지막에 한 트랜잭션이다: 스레드(새 것이면)·질문·답·ai_usage_daily 가산. 답이 한 글자도 없으면 메시지는 만들지 않고(실패한 호출이 한도·기록을 먹지 않는다) 사용량만 더한다.
+// 학생 이름·번호는 프롬프트에 넣지 않는다(prompt.ts는 학생 정보를 입력으로 받지 않는다).
+
+const forbidden = () => new HttpError(403, "접근 권한이 없습니다.");
+
+export type AskDeps = { getClient: () => AiClient; checkLimits: AiLimitCheck; now: () => Date };
+export const DEFAULT_DEPS: AskDeps = { getClient: getAiClient, checkLimits: checkAiLimits, now: currentTime };
+
+export type AskInput = { message: string; problemId: string | null; threadId: string | null; work: string | null };
+
+/** 본문 검사. 새 질답은 problemId, 이어 가기는 threadId(문항은 스레드가 가진다). 둘 다·둘 다 없음은 400. */
+export function parseAskInput(body: Record<string, unknown>): AskInput {
+  onlyKeys(body, ["message", "problemId", "threadId", "work"]);
+  const text = (key: string, label: string, max: number, required: boolean): string | null => {
+    const value = body[key];
+    if (value === undefined || value === null) {
+      if (required) throw invalid(`${label}을(를) 입력해 주세요.`);
+      return null;
+    }
+    const trimmed = typeof value === "string" ? value.normalize("NFC").trim() : "";
+    if (typeof value !== "string" || [...trimmed].length > max || /(?![\n\t])\p{Cc}/u.test(trimmed)) throw invalid(`${label}은(는) ${max}자 이하의 글자여야 합니다.`);
+    if (trimmed === "") {
+      if (required) throw invalid(`${label}을(를) 입력해 주세요.`);
+      return null;
+    }
+    return trimmed;
+  };
+  const message = text("message", "질문", AI_QUESTION_MAX_CHARS, true)!;
+  const work = text("work", "풀이", AI_WORK_MAX_CHARS, false);
+  const hasProblem = body.problemId !== undefined && body.problemId !== null;
+  const hasThread = body.threadId !== undefined && body.threadId !== null;
+  if (hasProblem === hasThread) throw invalid("문항(problemId) 또는 이어 갈 질답(threadId) 중 하나만 보내 주세요.");
+  return {
+    message,
+    work,
+    problemId: hasProblem ? bodyId(body.problemId, "problemId") : null,
+    threadId: hasThread ? bodyId(body.threadId, "threadId") : null,
+  };
+}
+
+export type AskEvent =
+  | { type: "start"; threadId: string }
+  | { type: "text"; text: string }
+  | { type: "done" }
+  | { type: "error"; code: string; message: string };
+
+const findOpenProblem = (courseId: string, problemId: string) => db.problem.findFirst({ where: { id: problemId, published: true, unit: { courseId } }, select: { bodyMd: true } });
+
+export type PreparedAsk = {
+  threadId: string;
+  /** 스트림을 끝까지 소비하고 기록한다. 호출한 쪽(라우트)이 끊겨도 끝까지 돈다(API가 보고하는 사용량을 예산에 넣어야 한다). */
+  run: (send: (event: AskEvent) => void) => Promise<void>;
+};
+
+/** 검사를 모두 마치고 스트리밍 준비를 한다. 여기서 던지는 HttpError는 SSE가 시작되기 전의 일반 오류 응답이 된다. */
+export async function prepareAsk(student: { studentId: string; courseId: string }, input: AskInput, deps: AskDeps = DEFAULT_DEPS): Promise<PreparedAsk> {
+  const { studentId, courseId } = student;
+
+  // 소유자 조건(절대 규칙 2): 이어 가는 스레드는 내 것·이 강좌 것이고, 새 스레드의 문항은 이 강좌의 공개 문항이다. 아니면 모두 같은 403.
+  let problem: { bodyMd: string } | null;
+  let problemId: string | null;
+  let history: AiChatMessage[] = [];
+  const isNew = input.threadId === null;
+  const threadId = input.threadId ?? randomUUID();
+  if (input.threadId !== null) {
+    const thread = await db.aiThread.findFirst({ where: { id: input.threadId, studentId, courseId }, select: { problemId: true } });
+    if (!thread) throw forbidden();
+    problemId = thread.problemId;
+    problem = problemId === null ? null : await findOpenProblem(courseId, problemId);
+    const recent = await db.aiMessage.findMany({
+      where: { threadId: input.threadId, studentId },
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+      take: AI_HISTORY_TURNS * 2,
+      select: { role: true, content: true },
+    });
+    history = recent.reverse();
+  } else {
+    problemId = input.problemId;
+    problem = await findOpenProblem(courseId, problemId!);
+    if (!problem) throw forbidden();
+  }
+
+  const at = deps.now();
+  if (!(await isAiEnabled(courseId, at))) throw new HttpError(403, "AI 질문을 쓸 수 없습니다.", "ai_disabled");
+  await deps.checkLimits({ studentId, courseId, now: at });
+
+  const settings = await db.aiSettings.findUnique({ where: { courseId }, select: { extraPrompt: true } });
+  const request = {
+    system: buildSystem(settings?.extraPrompt ?? ""),
+    messages: buildMessages(history, { problemMd: problem?.bodyMd ?? null, work: input.work, question: input.message }),
+    maxTokens: AI_MAX_OUTPUT_TOKENS,
+  };
+  const client = deps.getClient();
+
+  const run = async (send: (event: AskEvent) => void): Promise<void> => {
+    send({ type: "start", threadId });
+    let text = "";
+    let usage: AiUsage = EMPTY_USAGE;
+    let complete = false;
+    let failure: unknown = null;
+    try {
+      for await (const event of client.stream(request)) {
+        if (event.type === "text") {
+          text += event.text;
+          send({ type: "text", text: event.text });
+        } else if (event.type === "usage") usage = event.usage;
+        else complete = true;
+      }
+    } catch (error) {
+      failure = error;
+    }
+    if (failure === null && !complete) failure = new Error("스트림이 끝나기 전에 닫혔습니다.");
+    if (failure !== null) console.error("AI 호출 실패:", failure instanceof Error ? failure.message : failure);
+
+    // 끝까지 사용량을 받지 못했으면(중단·오류) 받은 글자 수로 출력 토큰을 보수적으로 어림한다(한국어는 토큰당 글자가 1~2개라 글자 수 ÷ 2 이상).
+    const billed: AiUsage = complete ? usage : { ...usage, outputTokens: Math.max(usage.outputTokens, Math.ceil([...text].length / 2)) };
+    try {
+      await record({ studentId, courseId, threadId, isNew, problemId, question: input.message, answer: text, usage: billed, startedAt: at, at: deps.now() });
+    } catch (error) {
+      console.error("AI 기록 실패:", error instanceof Error ? error.message : error);
+      send({ type: "error", code: "record_failed", message: "답을 저장하지 못했습니다." });
+      return;
+    }
+    if (failure !== null) send({ type: "error", code: "ai_failed", message: text === "" ? "답을 받지 못했습니다. 잠시 후 다시 시도해 주세요." : "답이 중간에 끊겼습니다." });
+    else send({ type: "done" });
+  };
+
+  return { threadId, run };
+}
+
+type Recording = {
+  studentId: string;
+  courseId: string;
+  threadId: string;
+  isNew: boolean;
+  problemId: string | null;
+  question: string;
+  answer: string;
+  usage: AiUsage;
+  startedAt: Date;
+  at: Date;
+};
+
+async function record(r: Recording): Promise<void> {
+  const cost = costUsd(r.usage);
+  if (r.answer === "" && cost === 0) return;
+  await db.$transaction(async (tx) => {
+    if (r.answer !== "") {
+      if (r.isNew) await tx.aiThread.create({ data: { id: r.threadId, courseId: r.courseId, studentId: r.studentId, problemId: r.problemId, createdAt: r.startedAt } });
+      const base = { threadId: r.threadId, courseId: r.courseId, studentId: r.studentId };
+      await tx.aiMessage.create({ data: { ...base, role: "user", content: r.question, createdAt: r.startedAt } });
+      await tx.aiMessage.create({
+        data: { ...base, role: "assistant", content: r.answer, inputTokens: totalInputTokens(r.usage), outputTokens: r.usage.outputTokens, costUsd: cost.toFixed(6), createdAt: r.at },
+      });
+    }
+    await addDailyUsage(tx, r.at, cost);
+  });
+}
+
+/** ai_usage_daily(KST 날짜별 비용 합계)에 한 호출을 더한다. 예산 판정은 이 표만 읽는다(ADR 0024 1절). */
+async function addDailyUsage(tx: Prisma.TransactionClient, at: Date, cost: number): Promise<void> {
+  const onDate = toDateColumn(today(at));
+  await tx.$executeRaw`
+    INSERT INTO "ai_usage_daily" ("on_date", "cost_usd", "request_count", "updated_at") VALUES (${onDate}::date, ${cost.toFixed(6)}::numeric, 1, now())
+    ON CONFLICT ("on_date") DO UPDATE SET "cost_usd" = "ai_usage_daily"."cost_usd" + EXCLUDED."cost_usd", "request_count" = "ai_usage_daily"."request_count" + 1, "updated_at" = now()`;
+}
+
+export type MyThread = { id: string; problemId: string | null; createdAt: string; messages: { id: string; role: "user" | "assistant"; content: string; createdAt: string }[] };
+
+/** 내 스레드(최근 것부터)와 메시지. 학생·강좌 조건이 항상 걸린다(절대 규칙 2). problemId를 주면 그 문항의 것만. 비용·토큰은 내보내지 않는다. */
+export async function listMyThreads(student: { studentId: string; courseId: string }, problemId: string | null, limit = 20): Promise<MyThread[]> {
+  const rows = await db.aiThread.findMany({
+    where: { studentId: student.studentId, courseId: student.courseId, ...(problemId ? { problemId } : {}) },
+    orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+    take: limit,
+    select: {
+      id: true,
+      problemId: true,
+      createdAt: true,
+      messages: { where: { studentId: student.studentId }, orderBy: [{ createdAt: "asc" }, { id: "asc" }], select: { id: true, role: true, content: true, createdAt: true } },
+    },
+  });
+  return rows.map((t) => ({
+    id: t.id,
+    problemId: t.problemId,
+    createdAt: t.createdAt.toISOString(),
+    messages: t.messages.map((m) => ({ id: m.id, role: m.role, content: m.content, createdAt: m.createdAt.toISOString() })),
+  }));
+}

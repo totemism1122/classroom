@@ -1,0 +1,377 @@
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import * as askRoute from "@/app/api/courses/[courseId]/ai/ask/route";
+import * as mineRoute from "@/app/api/courses/[courseId]/ai/threads/mine/route";
+import { db } from "@/lib/db";
+import { HttpError } from "@/lib/errors";
+import { toDateColumn, today } from "@/lib/time";
+import { AI_MODEL } from "@/modules/ai/constants";
+import type { AiClient, AiRequest, AiStreamEvent } from "@/modules/ai/client";
+import { costUsd } from "@/modules/ai/pricing";
+import { createSession } from "@/modules/auth/session";
+import { errorCode, routeCaller } from "./support/auth-http";
+import { makeWorld, type World } from "./support/builders";
+import { resetDb, resetRuntime } from "./support/reset";
+
+// AI 질문(이슈 #149, ADR 0004·0024): 실제 DB와 라우트 핸들러, 가짜 Anthropic 클라이언트. 실제 API는 부르지 않는다.
+const cookie = vi.hoisted(() => ({ token: undefined as string | undefined }));
+vi.mock("@/modules/auth/request-session", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/modules/auth/request-session")>();
+  return { ...actual, readSessionToken: async () => cookie.token };
+});
+const seam = vi.hoisted(() => ({ client: undefined as unknown, limits: undefined as unknown }));
+vi.mock("@/modules/ai/client", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/modules/ai/client")>();
+  return { ...actual, getAiClient: () => seam.client };
+});
+vi.mock("@/modules/ai/limits", () => ({ checkAiLimits: (context: unknown) => (seam.limits as (c: unknown) => Promise<void>)(context) }));
+
+const call = routeCaller((token) => (cookie.token = token));
+
+type Script = { events: AiStreamEvent[]; failAfter?: Error };
+const USAGE = { inputTokens: 1000, outputTokens: 200, cacheWriteTokens: 500, cacheReadTokens: 2000 };
+const OK_SCRIPT: Script = {
+  events: [
+    { type: "usage", usage: { ...USAGE, outputTokens: 1 } },
+    { type: "text", text: "맞는 부분은 " },
+    { type: "text", text: "양변에 같은 수를 더한 것입니다." },
+    { type: "usage", usage: USAGE },
+    { type: "end" },
+  ],
+};
+const requests: AiRequest[] = [];
+const fakeClient = (script: Script): AiClient => ({
+  async *stream(request) {
+    requests.push(request);
+    for (const event of script.events) yield event;
+    if (script.failAfter) throw script.failAfter;
+  },
+});
+
+let world: World;
+let courseA: string;
+let tokenA1: string;
+let tokenA2: string;
+let tokenB1: string;
+let tokenTeacherA: string;
+let problem: string;
+let hidden: string;
+let foreign: string;
+
+beforeAll(async () => {
+  await resetDb();
+  world = await makeWorld();
+  courseA = world.courseA.id;
+});
+afterAll(async () => {
+  await db.$disconnect();
+});
+beforeEach(async () => {
+  cookie.token = undefined;
+  requests.length = 0;
+  seam.client = fakeClient(OK_SCRIPT);
+  seam.limits = async () => {};
+  await resetRuntime();
+  tokenTeacherA = (await createSession({ teacherId: world.teacherA.id })).token;
+  tokenA1 = (await createSession({ studentId: world.studentA1.id })).token;
+  tokenA2 = (await createSession({ studentId: world.studentA2.id })).token;
+  tokenB1 = (await createSession({ studentId: world.studentB1.id })).token;
+  const unitA = await db.unit.create({ data: { courseId: courseA, chapter: "1", section: "1-1", title: "단원 A", sort: 1 } });
+  const unitB = await db.unit.create({ data: { courseId: world.courseB.id, chapter: "1", section: "1-1", title: "단원 B", sort: 1 } });
+  problem = (await db.problem.create({ data: { unitId: unitA.id, difficulty: "low", bodyMd: "x + 1 = 3일 때 x를 구하시오.", published: true } })).id;
+  hidden = (await db.problem.create({ data: { unitId: unitA.id, difficulty: "low", bodyMd: "비공개 문항", published: false } })).id;
+  foreign = (await db.problem.create({ data: { unitId: unitB.id, difficulty: "low", bodyMd: "남의 강좌 문항", published: true } })).id;
+  await db.aiSettings.create({ data: { courseId: courseA, enabled: true, extraPrompt: "반말을 쓰지 않는다" } });
+});
+
+type Opts = { as?: string; body?: unknown; type?: string | null; origin?: string };
+const ask = (body: unknown, opts: Opts = {}) =>
+  call(askRoute.POST, "POST", `/api/courses/${courseA}/ai/ask`, { as: tokenA1, body, params: { courseId: courseA }, ...opts });
+const mine = (opts: { as?: string; query?: string } = {}) =>
+  call(mineRoute.GET, "GET", `/api/courses/${courseA}/ai/threads/mine`, { as: tokenA1, params: { courseId: courseA }, ...opts });
+const events = async (res: Response) =>
+  (await res.text())
+    .split("\n\n")
+    .filter((chunk) => chunk.startsWith("data: "))
+    .map((chunk) => JSON.parse(chunk.slice(6)) as { type: string; [key: string]: unknown });
+const usageRows = () => db.aiUsageDaily.findMany();
+const q = (extra: Record<string, unknown> = {}) => ({ message: "어디서 시작해요?", problemId: problem, ...extra });
+
+describe("질문과 기록", () => {
+  it("스트리밍으로 답하고 스레드·질문·답·토큰·비용·일일 사용량을 한 번에 기록한다", async () => {
+    const res = await ask(q({ work: "x = 3 - 1" }));
+    expect(res.status).toBe(200);
+    expect(res.headers.get("content-type")).toContain("text/event-stream");
+    expect(res.headers.get("cache-control")).toContain("no-store");
+    const seen = await events(res);
+    expect(seen.map((e) => e.type)).toEqual(["start", "text", "text", "done"]);
+    expect(seen.filter((e) => e.type === "text").map((e) => e.text).join("")).toBe("맞는 부분은 양변에 같은 수를 더한 것입니다.");
+
+    const threads = await db.aiThread.findMany();
+    expect(threads).toHaveLength(1);
+    expect(threads[0]).toMatchObject({ id: seen[0].threadId, courseId: courseA, studentId: world.studentA1.id, problemId: problem, entryId: null });
+    const messages = await db.aiMessage.findMany({ orderBy: { createdAt: "asc" } });
+    expect(messages.map((m) => m.role)).toEqual(["user", "assistant"]);
+    expect(messages[0]).toMatchObject({ content: "어디서 시작해요?", inputTokens: 0, outputTokens: 0, studentId: world.studentA1.id, courseId: courseA });
+    expect(Number(messages[0].costUsd)).toBe(0);
+    const expected = costUsd(USAGE);
+    expect(messages[1]).toMatchObject({ content: "맞는 부분은 양변에 같은 수를 더한 것입니다.", inputTokens: 3500, outputTokens: 200 });
+    expect(Number(messages[1].costUsd)).toBeCloseTo(expected, 6);
+    const [daily] = await usageRows();
+    expect(daily.onDate).toEqual(toDateColumn(today(new Date())));
+    expect(Number(daily.costUsd)).toBeCloseTo(expected, 6);
+    expect(daily.requestCount).toBe(1);
+  });
+
+  it("같은 날 두 번째 호출은 같은 날짜 행에 더해진다", async () => {
+    await (await ask(q())).text();
+    await (await ask(q())).text();
+    const rows = await usageRows();
+    expect(rows).toHaveLength(1);
+    expect(rows[0].requestCount).toBe(2);
+    expect(Number(rows[0].costUsd)).toBeCloseTo(costUsd(USAGE) * 2, 6);
+  });
+
+  it("모델에는 고정 지침 + 교사 지침(캐시 표시), 문항·풀이·질문이 가고 학생 이름·번호·id는 가지 않는다", async () => {
+    await (await ask(q({ work: "x = 3 - 1" }))).text();
+    expect(requests).toHaveLength(1);
+    const [request] = requests;
+    expect(request.system).toHaveLength(2);
+    expect(request.system[1].text).toContain("반말을 쓰지 않는다");
+    expect(request.system[1].cache_control).toEqual({ type: "ephemeral" });
+    const last = request.messages[request.messages.length - 1];
+    expect(last.role).toBe("user");
+    expect(last.content).toContain("x + 1 = 3일 때 x를 구하시오.");
+    expect(last.content).toContain("x = 3 - 1");
+    expect(last.content).toContain("어디서 시작해요?");
+    const wire = JSON.stringify(request);
+    for (const secret of [world.studentA1.name, world.studentA2.name, world.studentA1.id, world.teacherA.id]) {
+      expect(wire).not.toContain(secret);
+    }
+    expect(request.maxTokens).toBeGreaterThan(0);
+  });
+
+  it("스레드를 이어 가면 최근 4턴(8개)만 프롬프트에 들어가고 문항은 스레드의 것이다", async () => {
+    const first = await events(await ask(q({ message: "질문0" })));
+    const threadId = first[0].threadId as string;
+    for (let i = 1; i <= 5; i++) await (await ask({ threadId, message: `질문${i}` })).text();
+    const last = requests[requests.length - 1];
+    // 6번째 호출: 앞선 5턴 중 최근 4턴(질문1~4와 그 답) + 이번 질문
+    expect(last.messages).toHaveLength(9);
+    expect(last.messages[0].content).toBe("질문1");
+    expect(last.messages[8].content).toContain("[문항]");
+    expect(last.messages[8].content).toContain("x + 1 = 3");
+    expect(await db.aiThread.count()).toBe(1);
+    expect(await db.aiMessage.count()).toBe(12);
+  });
+});
+
+describe("권한", () => {
+  it("무세션 401, 교사 세션 403, 다른 강좌 학생 403: 기록은 생기지 않는다", async () => {
+    expect((await ask(q(), { as: undefined })).status).toBe(401);
+    expect((await ask(q(), { as: tokenTeacherA })).status).toBe(403);
+    expect((await ask(q(), { as: tokenB1 })).status).toBe(403);
+    expect(await db.aiMessage.count()).toBe(0);
+    expect(requests).toHaveLength(0);
+  });
+
+  it("다른 출처 403, JSON이 아니면 415, 알 수 없는 항목·빈 질문·긴 질문·문항과 스레드 동시 지정은 400", async () => {
+    expect((await ask(q(), { origin: "https://evil.test" })).status).toBe(403);
+    expect((await ask(q(), { type: "text/plain" })).status).toBe(415);
+    for (const body of [q({ extra: 1 }), q({ message: "  " }), q({ message: "가".repeat(1001) }), q({ threadId: "11111111-1111-1111-1111-111111111111" }), { message: "질문" }, q({ problemId: "abc" })]) {
+      expect((await ask(body)).status).toBe(400);
+    }
+    expect(requests).toHaveLength(0);
+  });
+
+  it("다른 강좌·비공개·없는 문항은 모두 같은 403이다", async () => {
+    for (const id of [foreign, hidden, "11111111-1111-1111-1111-111111111111"]) {
+      const res = await ask(q({ problemId: id }));
+      expect(res.status).toBe(403);
+    }
+    expect(requests).toHaveLength(0);
+  });
+
+  it("다른 학생의 스레드를 이어 갈 수 없다(403). 없는 스레드도 같다", async () => {
+    const threadId = (await events(await ask(q())))[0].threadId as string;
+    const res = await ask({ threadId, message: "내 질문" }, { as: tokenA2 });
+    expect(res.status).toBe(403);
+    expect((await ask({ threadId: "11111111-1111-1111-1111-111111111111", message: "x" })).status).toBe(403);
+    expect(await db.aiMessage.count()).toBe(2);
+  });
+});
+
+describe("꺼짐·시간·한도", () => {
+  it("강좌 설정이 없거나 꺼져 있으면 403 ai_disabled이고 API를 부르지 않는다", async () => {
+    await db.aiSettings.update({ where: { courseId: courseA }, data: { enabled: false } });
+    const res = await ask(q());
+    expect(res.status).toBe(403);
+    expect(await errorCode(res)).toBe("ai_disabled");
+    await db.aiSettings.delete({ where: { courseId: courseA } });
+    expect(await errorCode(await ask(q()))).toBe("ai_disabled");
+    expect(requests).toHaveLength(0);
+  });
+
+  it("학교 전체 AI가 꺼졌거나 이번 달 예산으로 멈췄으면 403 ai_disabled이다(다음 달이면 다시 켜진다)", async () => {
+    await db.aiGlobal.create({ data: { id: 1, enabled: false } });
+    expect(await errorCode(await ask(q()))).toBe("ai_disabled");
+    const thisMonth = toDateColumn(`${today(new Date()).slice(0, 7)}-01`);
+    await db.aiGlobal.update({ where: { id: 1 }, data: { enabled: true, budgetStoppedMonth: thisMonth } });
+    expect(await errorCode(await ask(q()))).toBe("ai_disabled");
+    await db.aiGlobal.update({ where: { id: 1 }, data: { budgetStoppedMonth: toDateColumn("2020-01-01") } });
+    expect((await ask(q())).status).toBe(200);
+  });
+
+  it("AI 탭이 닫혀 있으면 423 closed이고 API를 부르지 않는다. 시간 밖에도 내 기록은 읽을 수 있다", async () => {
+    await (await ask(q())).text();
+    await db.accessOverride.create({ data: { courseId: courseA, tab: "ai", onDate: toDateColumn(today(new Date())), mode: "closed" } });
+    const res = await ask(q());
+    expect(res.status).toBe(423);
+    expect(await errorCode(res)).toBe("closed");
+    expect(requests).toHaveLength(1);
+    expect((await mine()).status).toBe(200);
+  });
+
+  it("한도 검사 함수가 던지는 429는 그대로 나가고 API를 부르지 않는다(검사는 isOpen 뒤, 호출 앞)", async () => {
+    const seen: unknown[] = [];
+    seam.limits = async (context: unknown) => {
+      seen.push(context);
+      throw new HttpError(429, "한도", "daily_limit");
+    };
+    const res = await ask(q());
+    expect(res.status).toBe(429);
+    expect(await errorCode(res)).toBe("daily_limit");
+    expect(seen).toMatchObject([{ studentId: world.studentA1.id, courseId: courseA }]);
+    expect(requests).toHaveLength(0);
+    expect(await db.aiMessage.count()).toBe(0);
+    // 닫힌 시간에는 한도 검사에 닿기 전에 423이다
+    await db.accessOverride.create({ data: { courseId: courseA, tab: "ai", onDate: toDateColumn(today(new Date())), mode: "closed" } });
+    seen.length = 0;
+    expect((await ask(q())).status).toBe(423);
+    expect(seen).toHaveLength(0);
+  });
+});
+
+describe("스트림 중단", () => {
+  it("답 도중 API 오류: 받은 만큼 기록하고 사용량은 글자 수로 어림해 더하며 error 이벤트를 보낸다", async () => {
+    seam.client = fakeClient({ events: [{ type: "usage", usage: { ...USAGE, outputTokens: 1 } }, { type: "text", text: "맞는 부분은 양변에" }], failAfter: new Error("overloaded") });
+    const res = await ask(q());
+    expect(res.status).toBe(200);
+    const seen = await events(res);
+    expect(seen.map((e) => e.type)).toEqual(["start", "text", "error"]);
+    expect(seen[2].code).toBe("ai_failed");
+    const assistant = await db.aiMessage.findFirstOrThrow({ where: { role: "assistant" } });
+    expect(assistant.content).toBe("맞는 부분은 양변에");
+    expect(assistant.outputTokens).toBe(Math.ceil([..."맞는 부분은 양변에"].length / 2));
+    const [daily] = await usageRows();
+    expect(Number(daily.costUsd)).toBeCloseTo(Number(assistant.costUsd), 6);
+    expect(Number(daily.costUsd)).toBeGreaterThan(0);
+  });
+
+  it("끝 신호 없이 스트림이 닫혀도 중단으로 보고 같은 방식으로 기록한다", async () => {
+    seam.client = fakeClient({ events: [{ type: "usage", usage: USAGE }, { type: "text", text: "일부" }] });
+    const seen = await events(await ask(q()));
+    expect(seen[seen.length - 1].type).toBe("error");
+    expect(await db.aiMessage.count({ where: { role: "assistant" } })).toBe(1);
+  });
+
+  it("글자가 없이 실패하면 스레드·메시지를 만들지 않고, 청구된 사용량만 더한다", async () => {
+    seam.client = fakeClient({ events: [{ type: "usage", usage: { ...USAGE, outputTokens: 0 } }], failAfter: new Error("boom") });
+    const seen = await events(await ask(q()));
+    expect(seen.map((e) => e.type)).toEqual(["start", "error"]);
+    expect(await db.aiThread.count()).toBe(0);
+    expect(await db.aiMessage.count()).toBe(0);
+    const [daily] = await usageRows();
+    expect(Number(daily.costUsd)).toBeCloseTo(costUsd({ ...USAGE, outputTokens: 0 }), 6);
+  });
+
+  it("아무것도 청구되지 않은 실패는 사용량도 남기지 않는다", async () => {
+    seam.client = fakeClient({ events: [], failAfter: new Error("connect") });
+    await (await ask(q())).text();
+    expect(await usageRows()).toHaveLength(0);
+  });
+
+  it("클라이언트가 끊어도 서버는 끝까지 받아 기록하고 사용량을 더한다", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    seam.client = {
+      async *stream() {
+        yield { type: "usage", usage: { ...USAGE, outputTokens: 1 } } as AiStreamEvent;
+        yield { type: "text", text: "첫 조각" } as AiStreamEvent;
+        await gate;
+        yield { type: "text", text: " 둘째 조각" } as AiStreamEvent;
+        yield { type: "usage", usage: USAGE } as AiStreamEvent;
+        yield { type: "end" } as AiStreamEvent;
+      },
+    } satisfies AiClient;
+    const res = await ask(q());
+    const reader = res.body!.getReader();
+    await reader.read(); // start
+    await reader.read(); // 첫 조각
+    await reader.cancel(); // 학생이 화면을 닫았다
+    release();
+    await vi.waitFor(async () => expect(await db.aiMessage.count({ where: { role: "assistant" } })).toBe(1), { timeout: 5000 });
+    const assistant = await db.aiMessage.findFirstOrThrow({ where: { role: "assistant" } });
+    expect(assistant.content).toBe("첫 조각 둘째 조각");
+    expect(assistant.outputTokens).toBe(USAGE.outputTokens);
+    const [daily] = await usageRows();
+    expect(Number(daily.costUsd)).toBeCloseTo(costUsd(USAGE), 6);
+  });
+});
+
+describe("GET threads/mine", () => {
+  it("내 스레드와 메시지만 돌려주고 비용·토큰은 싣지 않는다. 다른 학생의 것은 목록에 없다", async () => {
+    const a1 = (await events(await ask(q({ message: "A1 질문" }))))[0].threadId as string;
+    const a2 = (await events(await ask(q({ message: "A2 질문" }), { as: tokenA2 })))[0].threadId as string;
+    const res = await mine();
+    expect(res.status).toBe(200);
+    expect(res.headers.get("cache-control")).toBe("no-store");
+    const body = (await res.json()) as { available: boolean; threads: { id: string; problemId: string; messages: Record<string, unknown>[] }[] };
+    expect(body.available).toBe(true);
+    expect(body.threads.map((t) => t.id)).toEqual([a1]);
+    expect(body.threads[0].problemId).toBe(problem);
+    expect(body.threads[0].messages.map((m) => m.role)).toEqual(["user", "assistant"]);
+    expect(Object.keys(body.threads[0].messages[0]).sort()).toEqual(["content", "createdAt", "id", "role"]);
+    expect(JSON.stringify(body)).not.toContain(a2);
+    expect(JSON.stringify(body)).not.toContain("A2 질문");
+    const other = (await (await mine({ as: tokenA2 })).json()) as { threads: { id: string }[] };
+    expect(other.threads.map((t) => t.id)).toEqual([a2]);
+  });
+
+  it("?problemId로 한 문항의 것만 받고, 형식이 틀리면 400이다", async () => {
+    await (await ask(q())).text();
+    const other = await db.problem.create({ data: { unitId: (await db.unit.findFirstOrThrow({ where: { courseId: courseA } })).id, difficulty: "mid", bodyMd: "다른 문항", published: true } });
+    await (await ask(q({ problemId: other.id }))).text();
+    const filtered = (await (await mine({ query: `?problemId=${problem}` })).json()) as { threads: { problemId: string }[] };
+    expect(filtered.threads.map((t) => t.problemId)).toEqual([problem]);
+    expect((await mine({ query: "?problemId=abc" })).status).toBe(400);
+  });
+
+  it("무세션 401, 교사 403, 다른 강좌 학생 403. AI가 꺼져 있으면 available은 false이고 기록은 읽힌다", async () => {
+    expect((await mine({ as: undefined })).status).toBe(401);
+    expect((await mine({ as: tokenTeacherA })).status).toBe(403);
+    expect((await mine({ as: tokenB1 })).status).toBe(403);
+    await (await ask(q())).text();
+    await db.aiSettings.update({ where: { courseId: courseA }, data: { enabled: false } });
+    const body = (await (await mine()).json()) as { available: boolean; threads: unknown[] };
+    expect(body.available).toBe(false);
+    expect(body.threads).toHaveLength(1);
+  });
+});
+
+describe("모델 고정", () => {
+  it("AI_MODEL이 다른 값이면 운영 클라이언트가 503으로 거부하고, 키가 없어도 503이다", async () => {
+    const { getAiClient } = await vi.importActual<typeof import("@/modules/ai/client")>("@/modules/ai/client");
+    const unavailable = expect.objectContaining({ status: 503, code: "ai_unavailable" });
+    try {
+      vi.stubEnv("ANTHROPIC_API_KEY", "");
+      expect(() => getAiClient()).toThrowError(unavailable);
+      vi.stubEnv("ANTHROPIC_API_KEY", "test-key");
+      vi.stubEnv("AI_MODEL", "claude-opus-5-5");
+      expect(() => getAiClient()).toThrowError(unavailable);
+      vi.stubEnv("AI_MODEL", AI_MODEL);
+      expect(() => getAiClient()).not.toThrow();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+});
