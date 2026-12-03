@@ -1,0 +1,153 @@
+"use client";
+
+import { useEffect, useRef, useState } from "react";
+import { getJson } from "@/lib/api-client";
+import { createSseParser, threadIdOf } from "./sse";
+
+// 문항 옆 AI 질문 창(이슈 149). 문항을 바꾸면 key로 새로 만든다(문항마다 따로 이어 가는 질답).
+// 학교·강좌의 AI가 꺼져 있으면(GET threads/mine의 available=false) 아무것도 그리지 않는다. 시간 밖·한도 초과는 질문을 보낼 때 서버 메시지로 알린다.
+// 답은 SSE로 한 조각씩 받아 화면에 붙인다. 화면을 닫아도 서버는 끝까지 받아 기록한다.
+
+type Message = { id: string; role: "user" | "assistant"; content: string; failed?: boolean };
+type Mine = { available: boolean; threads: { id: string; messages: Message[] }[] };
+
+const FIELD = "w-full rounded border border-line-strong bg-bg px-3 py-2";
+const BTN_RETRY = "inline-flex min-h-touch items-center justify-center rounded border border-line-strong bg-bg px-4 hover:bg-accent-soft disabled:cursor-not-allowed disabled:text-fg-muted";
+const BTN_PRIMARY = "inline-flex min-h-touch items-center justify-center rounded bg-accent px-4 font-semibold text-white hover:bg-accent-hover disabled:cursor-not-allowed disabled:bg-fg-muted";
+
+export function AiAskPanel({ courseId, problemId }: { courseId: string; problemId: string }) {
+  const [available, setAvailable] = useState(false);
+  const [threadId, setThreadId] = useState<string | null>(null);
+  const [messages, setMessages] = useState<Message[]>([]);
+  const [question, setQuestion] = useState("");
+  const [work, setWork] = useState("");
+  const [sending, setSending] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
+  const serial = useRef(0);
+
+  useEffect(() => {
+    let cancelled = false;
+    void getJson<Mine>(`/api/courses/${courseId}/ai/threads/mine?problemId=${problemId}`).then((result) => {
+      if (cancelled || !result.ok) return;
+      setAvailable(result.data.available);
+      const latest = result.data.threads[0];
+      if (latest) {
+        setThreadId(latest.id);
+        setMessages(latest.messages);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [courseId, problemId]);
+
+  if (!available) return null;
+
+  const send = async (given?: string) => {
+    const text = (given ?? question).trim();
+    if (text === "" || sending) return;
+    setSending(true);
+    setNotice(null);
+    const mark = ++serial.current;
+    // 실패해 남은 질문 말풍선(다시 보내기)은 이 시도가 대신한다.
+    setMessages((all) => [...all.filter((m) => !m.failed), { id: `u${mark}`, role: "user", content: text }, { id: `a${mark}`, role: "assistant", content: "" }]);
+    if (given === undefined) setQuestion("");
+    const extra = work.trim() === "" ? {} : { work: work.trim() };
+    let failed: string | null = null;
+    let recorded = false; // 서버가 이 질문을 기록했다고 알렸는가(done, 또는 일부 답이 기록된 error)
+    try {
+      const res = await fetch(`/api/courses/${courseId}/ai/ask`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        cache: "no-store",
+        body: JSON.stringify(threadId ? { threadId, message: text, ...extra } : { problemId, message: text, ...extra }),
+      });
+      if (!res.ok || !res.body) {
+        const body = (await res.json().catch(() => null)) as { error?: { message?: string } } | null;
+        failed = body?.error?.message ?? "질문을 보내지 못했습니다. 잠시 후 다시 시도해 주세요.";
+      } else {
+        const parse = createSseParser();
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          for (const event of parse(decoder.decode(value, { stream: true }))) {
+            const id = threadIdOf(event);
+            if (id !== null) {
+              setThreadId(id);
+              recorded = true;
+            }
+            if (event.type === "text") setMessages((all) => all.map((m) => (m.id === `a${mark}` ? { ...m, content: m.content + event.text } : m)));
+            else if (event.type === "error") failed = event.message;
+          }
+        }
+        if (failed === null && !recorded) failed = "답을 받지 못했습니다. 잠시 후 다시 시도해 주세요.";
+      }
+    } catch {
+      failed = "연결이 끊겼습니다. 답은 서버에 저장되었을 수 있으니 잠시 뒤 다시 열어 확인해 주세요.";
+    }
+    if (failed !== null) {
+      setNotice(failed);
+      // 기록되지 않은 질문은 "보내지 못함"으로 표시해 다시 보낼 수 있게 하고, 빈 답 자리는 지운다.
+      setMessages((all) =>
+        all.filter((m) => !(m.id === `a${mark}` && m.content === "")).map((m) => (m.id === `u${mark}` && !recorded ? { ...m, failed: true } : m)),
+      );
+    }
+    setSending(false);
+  };
+
+  return (
+    <section aria-label="AI에게 질문" className="mt-6 rounded border border-line p-4 print:hidden" data-testid="ai-panel">
+      <h2 className="font-semibold">AI에게 질문</h2>
+      <p className="mt-1 text-cell text-fg-muted">AI는 정답을 알려 주지 않고 다음 한 걸음만 안내합니다. 이름·번호는 AI에게 보내지 않습니다.</p>
+
+      {messages.length > 0 && (
+        <ol className="mt-3 flex flex-col gap-2" aria-live="polite" data-testid="ai-messages">
+          {messages.map((m) => (
+            <li key={m.id} data-role={m.role} className={`rounded px-3 py-2 ${m.role === "user" ? "bg-accent-soft" : "border border-line bg-bg-subtle"}`}>
+              <span className="text-cell text-fg-muted">{m.role === "user" ? "나" : "AI"}</span>
+              <p className="whitespace-pre-wrap">{m.content === "" ? "답을 쓰는 중…" : m.content}</p>
+              {m.failed && (
+                <div className="mt-1 flex flex-wrap items-center gap-2">
+                  <span className="text-cell text-danger">보내지 못했습니다.</span>
+                  <button type="button" className={BTN_RETRY} disabled={sending} onClick={() => void send(m.content)}>
+                    다시 보내기
+                  </button>
+                </div>
+              )}
+            </li>
+          ))}
+        </ol>
+      )}
+
+      {notice && (
+        <p role="alert" className="mt-3 rounded border border-danger p-3 text-danger">
+          {notice}
+        </p>
+      )}
+
+      <form
+        className="mt-3 flex flex-col gap-2"
+        onSubmit={(event) => {
+          event.preventDefault();
+          void send();
+        }}
+      >
+        <label htmlFor="ai-question" className="text-head font-normal text-fg-muted">
+          질문
+        </label>
+        <textarea id="ai-question" className={FIELD} rows={2} maxLength={1000} value={question} onChange={(e) => setQuestion(e.target.value)} />
+        <details>
+          <summary className="inline-flex min-h-touch cursor-pointer items-center text-cell text-fg-muted">내 풀이 함께 보내기(선택)</summary>
+          <textarea aria-label="내 풀이" className={FIELD} rows={3} maxLength={2000} value={work} onChange={(e) => setWork(e.target.value)} />
+        </details>
+        <div>
+          <button type="submit" className={BTN_PRIMARY} disabled={sending || question.trim() === ""}>
+            {sending ? "답하는 중…" : "질문하기"}
+          </button>
+        </div>
+      </form>
+    </section>
+  );
+}

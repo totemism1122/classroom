@@ -1,0 +1,44 @@
+import { createServer } from "node:http";
+
+// E2E 전용 가짜 Anthropic API 서버(이슈 #149). 앱은 평소와 똑같이 SDK로 부르고, 하네스(run.ts)가 앱의 ANTHROPIC_BASE_URL만 이 서버로 돌린다.
+// 그래서 앱 코드에는 시험 모드·가짜 클라이언트가 없고, 운영에서 가짜 응답이 켜질 길이 없다(환경변수 하나로 켜지는 분기가 없다).
+// POST /v1/messages(stream): 고정 답을 두 조각으로 보내되 사이에 FAKE_ANTHROPIC_GAP_MS(기본 1500ms)를 둬, 시험이 "스트리밍 중"인 화면을 볼 수 있게 한다.
+
+const port = Number(process.env.FAKE_ANTHROPIC_PORT);
+if (!Number.isInteger(port)) throw new Error("FAKE_ANTHROPIC_PORT가 없습니다.");
+const gap = Number(process.env.FAKE_ANTHROPIC_GAP_MS ?? 1500);
+
+const FIRST_PART = "맞는 부분은 양변에 같은 수를 더한 것입니다. ";
+const SECOND_PART = "이제 x만 남기려면 어떻게 하면 좋을까요?";
+
+const sse = (event: string, data: unknown) => `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+createServer((req, res) => {
+  if (req.method === "GET" && req.url === "/health") {
+    res.end("ok");
+    return;
+  }
+  if (req.method !== "POST" || !req.url?.startsWith("/v1/messages")) {
+    res.statusCode = 404;
+    res.end();
+    return;
+  }
+  req.resume();
+  req.on("end", async () => {
+    res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
+    const write = (event: string, data: unknown) => res.write(sse(event, data));
+    write("message_start", {
+      type: "message_start",
+      message: { id: "msg_fake", type: "message", role: "assistant", model: "claude-haiku-5-5", content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 800, output_tokens: 1, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 } },
+    });
+    write("content_block_start", { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } });
+    write("content_block_delta", { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: FIRST_PART } });
+    await sleep(gap);
+    write("content_block_delta", { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: SECOND_PART } });
+    write("content_block_stop", { type: "content_block_stop", index: 0 });
+    write("message_delta", { type: "message_delta", delta: { stop_reason: "end_turn", stop_sequence: null }, usage: { output_tokens: 60 } });
+    write("message_stop", { type: "message_stop" });
+    res.end();
+  });
+}).listen(port, "127.0.0.1", () => console.log(`FAKE_ANTHROPIC_READY ${port}`));

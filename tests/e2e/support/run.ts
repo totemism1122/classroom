@@ -49,7 +49,7 @@ function printTails(services: { name: string; output: () => string }[]): void {
 export async function runE2e(playwrightArgs: string[]): Promise<number> {
   // 포트: 지정하지 않으면 실행마다 빈 포트를 고른다(같은 PC의 다른 worktree·실행과 겹치지 않는다). 지정했는데 점유돼 있으면 서버를 띄우기 전에 실패한다.
   const requested: Record<string, number> = {};
-  for (const name of ["E2E_APP_PORT", "E2E_HTTPS_PORT", "E2E_DB_PORT"]) {
+  for (const name of ["E2E_APP_PORT", "E2E_HTTPS_PORT", "E2E_DB_PORT", "E2E_FAKE_ANTHROPIC_PORT"]) {
     const raw = process.env[name];
     if (raw === undefined || raw === "") continue;
     const port = Number(raw);
@@ -88,8 +88,15 @@ export async function runE2e(playwrightArgs: string[]): Promise<number> {
     // EADDRINUSE로 곧바로 죽으므로, 준비 판정 중과 판정 후에 우리 프로세스가 살아 있는지를 본다(아래). 프록시는 시험 코드라서 토큰으로 확인한다.
     const databaseUrl = testDbUrl(dbPort);
     const appPort = await choose("E2E_APP_PORT");
+    // 가짜 Anthropic 서버(이슈 #149): 앱의 ANTHROPIC_BASE_URL만 여기로 돌린다. 앱에는 시험 모드가 없다.
+    const fakePort = await choose("E2E_FAKE_ANTHROPIC_PORT");
+    const fake = harness.spawn("fake-anthropic", process.execPath, ["--import", "tsx", "tests/e2e/support/fake-anthropic.ts"], { env: { FAKE_ANTHROPIC_PORT: String(fakePort) } });
+    await harness.waitReady("fake-anthropic", fake, async () => (await httpProbe(`http://127.0.0.1:${fakePort}/health`)).status === 200, { timeoutMs: SERVICE_READY_MS });
     const app = harness.spawn("app", process.execPath, [prepareStandalone()], {
       env: {
+        ANTHROPIC_API_KEY: "e2e-fake-key",
+        ANTHROPIC_BASE_URL: `http://127.0.0.1:${fakePort}`,
+        AI_MODEL: "claude-haiku-5-5",
         PORT: String(appPort),
         HOSTNAME: "127.0.0.1",
         DATABASE_URL: databaseUrl,
@@ -119,7 +126,7 @@ export async function runE2e(playwrightArgs: string[]): Promise<number> {
       { timeoutMs: SERVICE_READY_MS },
     );
 
-    for (const service of [db, app, proxy]) {
+    for (const service of [db, fake, app, proxy]) {
       if (service.exitCode() !== undefined) throw new Error(`${service.name}이(가) 준비 확인 직후 종료됐습니다.\n${service.output().trim()}`);
     }
 

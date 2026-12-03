@@ -33,6 +33,15 @@ export type RetentionTarget = {
 export const RETENTION_TARGETS: readonly RetentionTarget[] = [
   { name: "audit", table: "audit_log", column: "created_at", days: 365 },
   { name: "notifications", table: "notifications", column: "read_at", days: 90 },
+  // AI 기록(ADR 0024 5절): 메시지를 먼저, 그다음 남은 메시지가 없는 오래된 스레드. 순서가 의미를 가진다(최근 메시지가 남은 스레드는 지우지 않는다). ai_usage_daily는 대상이 아니다(예산을 되살리지 않는다).
+  { name: "ai_messages", table: "ai_messages", column: "created_at", days: 365 },
+  {
+    name: "ai_threads",
+    table: "ai_threads",
+    column: "created_at",
+    days: 365,
+    where: Prisma.sql`NOT EXISTS (SELECT 1 FROM "ai_messages" m WHERE m."thread_id" = "ai_threads"."id")`,
+  },
 ];
 
 export type RetentionOptions = { batchSize?: number; maxBatches?: number };

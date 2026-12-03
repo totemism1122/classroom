@@ -1,0 +1,29 @@
+import { AI_PRICES, type AiPrices } from "./constants";
+
+// 호출 한 번의 비용 계산(순수 함수). 토큰 필드는 Anthropic usage의 이름을 따른다:
+// input_tokens는 캐시 쓰기·읽기를 뺀 나머지 입력이고, 캐시 토큰은 별도 필드다.
+
+export type AiUsage = {
+  /** 캐시와 무관한 입력 토큰(usage.input_tokens) */
+  inputTokens: number;
+  outputTokens: number;
+  /** usage.cache_creation_input_tokens */
+  cacheWriteTokens: number;
+  /** usage.cache_read_input_tokens */
+  cacheReadTokens: number;
+};
+
+export const EMPTY_USAGE: AiUsage = { inputTokens: 0, outputTokens: 0, cacheWriteTokens: 0, cacheReadTokens: 0 };
+
+/** 토큰 수 × (USD/MTok) = 마이크로달러이므로 정수로 반올림한 뒤 100만으로 나눠 소수 6자리 USD로 만든다. */
+export function costUsd(usage: AiUsage, prices: AiPrices = AI_PRICES): number {
+  const micro =
+    usage.inputTokens * prices.inputPerMTok +
+    usage.outputTokens * prices.outputPerMTok +
+    usage.cacheWriteTokens * prices.cacheWritePerMTok +
+    usage.cacheReadTokens * prices.cacheReadPerMTok;
+  return Math.round(micro) / 1_000_000;
+}
+
+/** ai_messages의 input_tokens: 캐시를 포함한 전체 입력 토큰 */
+export const totalInputTokens = (usage: AiUsage) => usage.inputTokens + usage.cacheWriteTokens + usage.cacheReadTokens;
