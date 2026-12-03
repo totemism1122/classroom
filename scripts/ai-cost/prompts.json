@@ -1,0 +1,345 @@
+{
+  "note": "학생 질문 시뮬레이션 30개. 문항은 scripts/seed-content.ts의 수학 시드 문항(실제 수업용 샘플, 고1 수학)을 그대로 쓰고, 질문·풀이·이전 답은 교과 수준에 맞게 새로 썼다. 개인정보 없음. teacherPrompt는 운영 기본값(비어 있음).",
+  "teacherPrompt": "",
+  "prompts": [
+    {
+      "id": "p01",
+      "kind": "short",
+      "source": "scripts/seed-content.ts 다항식의 덧셈과 곱셈 1",
+      "problemMd": "다항식 $A=3x^2+2x-1$, $B=x^2-4x+5$에 대하여 $A+B$를 구하시오.",
+      "work": null,
+      "question": "어떻게 시작해야 해요?",
+      "history": []
+    },
+    {
+      "id": "p02",
+      "kind": "short",
+      "source": "scripts/seed-content.ts 다항식의 덧셈과 곱셈 2",
+      "problemMd": "$(x+2)(x-3)$을 전개하시오.",
+      "work": null,
+      "question": "분배법칙을 어떻게 쓰는지 모르겠어요.",
+      "history": []
+    },
+    {
+      "id": "p03",
+      "kind": "short",
+      "source": "scripts/seed-content.ts 이차방정식과 이차함수 1",
+      "problemMd": "이차방정식 $x^2-5x+6=0$을 푸시오.",
+      "work": null,
+      "question": "인수분해가 안 돼요 ㅠㅠ",
+      "history": []
+    },
+    {
+      "id": "p04",
+      "kind": "short",
+      "source": "scripts/seed-content.ts 두 점 사이의 거리 1",
+      "problemMd": "두 점 $A(1,\\,2)$, $B(4,\\,6)$ 사이의 거리를 구하시오.",
+      "work": null,
+      "question": "거리 공식이 뭐였죠?",
+      "history": []
+    },
+    {
+      "id": "p05",
+      "kind": "short",
+      "source": "scripts/seed-content.ts 집합의 연산 1",
+      "problemMd": "$A=\\{1,2,3\\}$, $B=\\{2,3,4\\}$일 때 $A\\cap B$를 구하시오.",
+      "work": null,
+      "question": "교집합이 뭔지 다시 설명해 주세요.",
+      "history": []
+    },
+    {
+      "id": "p06",
+      "kind": "short",
+      "source": "scripts/seed-content.ts 두 점 사이의 거리 3",
+      "problemMd": "원점과 점 $(-5,\\,12)$ 사이의 거리를 구하시오.",
+      "work": null,
+      "question": "루트 안에 음수가 들어가도 되나요?",
+      "history": []
+    },
+    {
+      "id": "p07",
+      "kind": "short",
+      "source": "scripts/seed-content.ts 이차방정식과 이차함수 3",
+      "problemMd": "이차방정식 $x^2+2x+k=0$이 중근을 가질 때 상수 $k$의 값을 구하시오.",
+      "work": null,
+      "question": "중근이 뭐예요?",
+      "history": []
+    },
+    {
+      "id": "p08",
+      "kind": "short",
+      "source": "scripts/seed-content.ts 집합의 연산 3",
+      "problemMd": "전체집합 $U$에 대하여 $n(U)=10$, $n(A)=6$, $n(B)=5$, $n(A\\cup B)=9$일 때 $n(A^c\\cap B^c)$를 구하시오.",
+      "work": null,
+      "question": "여집합 기호가 헷갈려요.",
+      "history": []
+    },
+    {
+      "id": "p09",
+      "kind": "math",
+      "source": "scripts/seed-content.ts 다항식의 덧셈과 곱셈 3",
+      "problemMd": "$(2x-1)^2$을 전개하시오.",
+      "work": null,
+      "question": "$(a-b)^2=a^2-b^2$ 이라고 쓰면 안 되나요? 왜 가운데 $-2ab$가 생기는지 모르겠어요.",
+      "history": []
+    },
+    {
+      "id": "p10",
+      "kind": "math",
+      "source": "scripts/seed-content.ts 다항식의 덧셈과 곱셈 4",
+      "problemMd": "$x+y=3$, $xy=2$일 때 $x^3+y^3$의 값을 구하시오.",
+      "work": null,
+      "question": "$x^3+y^3=(x+y)(x^2-xy+y^2)$ 공식을 쓰려고 하는데 $x^2+y^2$은 어떻게 구하죠?",
+      "history": []
+    },
+    {
+      "id": "p11",
+      "kind": "math",
+      "source": "scripts/seed-content.ts 이차방정식과 이차함수 4",
+      "problemMd": "이차방정식 $x^2-3x+1=0$의 두 근을 $\\alpha$, $\\beta$라 할 때 $\\alpha^2+\\beta^2$의 값을 구하시오.",
+      "work": null,
+      "question": "근과 계수의 관계에서 $\\alpha+\\beta=3$, $\\alpha\\beta=1$까지 구했는데 $\\alpha^2+\\beta^2$으로 어떻게 이어지는지 모르겠어요.",
+      "history": []
+    },
+    {
+      "id": "p12",
+      "kind": "math",
+      "source": "scripts/seed-content.ts 두 점 사이의 거리 4",
+      "problemMd": "두 점 $P(a,\\,1)$, $Q(2,\\,-3)$ 사이의 거리가 $5$일 때, 양수 $a$의 값을 구하시오.",
+      "work": null,
+      "question": "$(a-2)^2+16=25$까지 세웠어요. 여기서 $a$를 구할 때 $\\pm$를 어떻게 처리해야 하나요?",
+      "history": []
+    },
+    {
+      "id": "p13",
+      "kind": "math",
+      "source": "scripts/seed-content.ts 이차방정식과 이차함수 2",
+      "problemMd": "그림은 이차함수 $y=x^2-2x-3$의 그래프이다. 그래프가 $x$축과 만나는 두 점의 $x$좌표를 구하시오.\n\n![이차함수 y=x²-2x-3의 그래프](blob:00000000-0000-4000-8000-000000000001)",
+      "work": null,
+      "question": "그래프가 $x$축과 만나는 점이면 $y=0$을 넣는 건가요? 그러면 $x^2-2x-3=0$이 되는데 이건 어떻게 풀어요?",
+      "history": []
+    },
+    {
+      "id": "p14",
+      "kind": "math",
+      "source": "scripts/seed-content.ts 다항식의 덧셈과 곱셈 5",
+      "problemMd": "$(x^2+x+1)(x^2-x+1)$을 전개하시오.",
+      "work": null,
+      "question": "$(x^2+x+1)(x^2-x+1)$을 그냥 다 곱하면 항이 너무 많아요. $(x^2+1)^2-x^2$로 바꿔도 되는 건가요? 왜 그렇게 되는지 알려 주세요.",
+      "history": []
+    },
+    {
+      "id": "p15",
+      "kind": "review",
+      "source": "scripts/seed-content.ts 다항식의 덧셈과 곱셈 1",
+      "problemMd": "다항식 $A=3x^2+2x-1$, $B=x^2-4x+5$에 대하여 $A+B$를 구하시오.",
+      "work": "$3x^2+x^2=4x^2$\n$2x-4x=2x$\n$-1+5=4$\n그래서 $4x^2+2x+4$",
+      "question": "제 풀이가 맞는지 봐 주세요.",
+      "history": []
+    },
+    {
+      "id": "p16",
+      "kind": "review",
+      "source": "scripts/seed-content.ts 다항식의 덧셈과 곱셈 2",
+      "problemMd": "$(x+2)(x-3)$을 전개하시오.",
+      "work": "$(x+2)(x-3)=x^2-3x+2x-6$",
+      "question": "여기까지 했는데 맞나요?",
+      "history": []
+    },
+    {
+      "id": "p17",
+      "kind": "review",
+      "source": "scripts/seed-content.ts 이차방정식과 이차함수 1",
+      "problemMd": "이차방정식 $x^2-5x+6=0$을 푸시오.",
+      "work": "$x^2-5x+6=(x+2)(x+3)=0$\n그래서 $x=-2$ 또는 $x=-3$",
+      "question": "답이 이상한 것 같아요. 어디가 틀렸을까요?",
+      "history": []
+    },
+    {
+      "id": "p18",
+      "kind": "review",
+      "source": "scripts/seed-content.ts 두 점 사이의 거리 3",
+      "problemMd": "원점과 점 $(-5,\\,12)$ 사이의 거리를 구하시오.",
+      "work": "$\\sqrt{(-5)^2+12^2}=\\sqrt{-25+144}=\\sqrt{119}$",
+      "question": "풀이를 썼는데 한 번 확인해 주세요.",
+      "history": []
+    },
+    {
+      "id": "p19",
+      "kind": "review",
+      "source": "scripts/seed-content.ts 집합의 연산 3",
+      "problemMd": "전체집합 $U$에 대하여 $n(U)=10$, $n(A)=6$, $n(B)=5$, $n(A\\cup B)=9$일 때 $n(A^c\\cap B^c)$를 구하시오.",
+      "work": "$A^c\\cap B^c=(A\\cup B)^c$\n$n((A\\cup B)^c)=n(U)-n(A\\cup B)=10-9$",
+      "question": "$A^c\\cap B^c$를 $A\\cup B$의 여집합으로 바꿔서 풀어 봤는데 제대로 한 건지 모르겠어요.",
+      "history": []
+    },
+    {
+      "id": "p20",
+      "kind": "review",
+      "source": "scripts/seed-content.ts 두 점 사이의 거리 5",
+      "problemMd": "$x$축 위의 점 $P$에서 두 점 $A(1,\\,2)$, $B(5,\\,4)$까지의 거리가 같을 때, $P$의 $x$좌표를 구하시오.",
+      "work": "$P(x,\\,0)$\n$\\overline{PA}=\\sqrt{(x-1)^2+4}$\n$\\overline{PB}=\\sqrt{(x-5)^2+16}$\n둘이 같으니까 ...",
+      "question": "점 P를 $(x,\\,0)$으로 놓고 시작했는데 다음이 막혀요.",
+      "history": []
+    },
+    {
+      "id": "p21",
+      "kind": "review",
+      "source": "scripts/seed-content.ts 이차방정식과 이차함수 3",
+      "problemMd": "이차방정식 $x^2+2x+k=0$이 중근을 가질 때 상수 $k$의 값을 구하시오.",
+      "work": "$D=2^2-4\\cdot 1\\cdot k=4-4k=0$\n$4k=4$, $k=\\pm 1$",
+      "question": "판별식을 썼는데 답이 두 개 나와요. 뭐가 문제죠?",
+      "history": []
+    },
+    {
+      "id": "p22",
+      "kind": "long",
+      "source": "scripts/seed-content.ts 집합의 연산 2",
+      "problemMd": "그림은 두 집합 $A$, $B$의 벤 다이어그램이다. $n(A)=5$, $n(B)=4$, $n(A\\cap B)=2$일 때 $n(A\\cup B)$를 구하시오.\n\n![두 집합 A, B의 벤 다이어그램](blob:00000000-0000-4000-8000-000000000003)",
+      "work": null,
+      "question": "벤 다이어그램에서 A와 B가 겹치는 부분이 2개라고 되어 있잖아요. 그런데 저는 합집합이 그냥 5+4=9라고 생각했어요. 겹치는 부분이 두 번 세어진다는 건 알겠는데, 그럼 왜 2를 한 번만 빼는 건지 그림으로 이해가 잘 안 돼요. 5개짜리 원 안에도 겹치는 2개가 들어 있고 4개짜리 원 안에도 겹치는 2개가 들어 있으니까 2를 두 번 빼야 하는 거 아닌가 싶기도 하고요. 어떻게 생각해야 하는지 알려 주세요.",
+      "history": []
+    },
+    {
+      "id": "p23",
+      "kind": "long",
+      "source": "scripts/seed-content.ts 두 점 사이의 거리 2",
+      "problemMd": "그림과 같이 좌표평면 위에 세 점 $A(0,\\,0)$, $B(4,\\,0)$, $C(4,\\,3)$이 있다. 선분 $AC$의 길이를 구하시오.\n\n![좌표평면 위의 세 점 A, B, C](blob:00000000-0000-4000-8000-000000000002)",
+      "work": null,
+      "question": "그림을 보니까 A는 원점이고 B는 (4,0)이고 C는 (4,3)이에요. 그래서 AB 길이는 4, BC 길이는 3이라는 건 알겠는데 AC는 대각선이라서 어떻게 구하는지 모르겠어요. 중학교 때 피타고라스 정리를 배운 것 같은데 정확히 기억이 안 나요. 그리고 이 문제가 거리 공식 단원에 있는데 피타고라스 정리랑 거리 공식이 같은 건지 다른 건지도 궁금해요.",
+      "history": []
+    },
+    {
+      "id": "p24",
+      "kind": "long",
+      "source": "scripts/seed-content.ts 다항식의 덧셈과 곱셈 4",
+      "problemMd": "$x+y=3$, $xy=2$일 때 $x^3+y^3$의 값을 구하시오.",
+      "work": null,
+      "question": "x+y=3이고 xy=2라는 건 주어졌는데 x와 y를 따로 구해야 하는 건가요? 연립해서 풀면 x=1, y=2나 x=2, y=1이 나오는 것 같긴 한데 그렇게 풀면 너무 오래 걸리고 이 단원에서 배운 방법이 아닌 것 같아요. 선생님이 수업 시간에 곱셈 공식을 변형하면 된다고 하셨던 것 같은데 그게 어떤 변형이었는지 기억이 나지 않아요. 힌트만 주세요.",
+      "history": []
+    },
+    {
+      "id": "p25",
+      "kind": "long",
+      "source": "scripts/seed-content.ts 두 점 사이의 거리 5",
+      "problemMd": "$x$축 위의 점 $P$에서 두 점 $A(1,\\,2)$, $B(5,\\,4)$까지의 거리가 같을 때, $P$의 $x$좌표를 구하시오.",
+      "work": null,
+      "question": "x축 위의 점이라고 했으니까 점 P의 y좌표는 0이라는 건 알겠어요. 그리고 PA와 PB가 같다고 했으니까 거리 공식을 두 번 쓰면 된다는 것도 알겠는데, 루트가 두 개 나오니까 계산이 너무 복잡해져요. 양변을 제곱해도 되는지, 제곱하면 답이 달라지지는 않는지 궁금하고, 제곱한 다음에 x^2 항이 사라지는 건지 아닌지도 모르겠어요. 순서대로 어떻게 해야 하나요?",
+      "history": []
+    },
+    {
+      "id": "p26",
+      "kind": "followup",
+      "source": "scripts/seed-content.ts 집합의 연산 1",
+      "problemMd": "$A=\\{1,2,3\\}$, $B=\\{2,3,4\\}$일 때 $A\\cap B$를 구하시오.",
+      "work": null,
+      "question": "그럼 합집합은요?",
+      "history": [
+        {
+          "role": "user",
+          "content": "교집합이 뭔지 다시 설명해 주세요."
+        },
+        {
+          "role": "assistant",
+          "content": "교집합은 두 집합에 모두 들어 있는 원소들의 모임이에요. 문제에서 A와 B를 나란히 써 놓고, 두 집합 모두에 적혀 있는 숫자가 무엇인지 하나씩 찾아볼까요?"
+        }
+      ]
+    },
+    {
+      "id": "p27",
+      "kind": "followup",
+      "source": "scripts/seed-content.ts 이차방정식과 이차함수 1",
+      "problemMd": "이차방정식 $x^2-5x+6=0$을 푸시오.",
+      "work": null,
+      "question": "(x-2)(x-3)으로 나눴어요. 그다음엔 뭘 해요?",
+      "history": [
+        {
+          "role": "user",
+          "content": "인수분해가 안 돼요 ㅠㅠ"
+        },
+        {
+          "role": "assistant",
+          "content": "이차방정식을 인수분해하려면 곱해서 상수항 6이 되고 더해서 x의 계수 -5가 되는 두 수를 찾으면 돼요. 곱이 6인 두 정수 쌍을 먼저 모두 적어 볼래요?"
+        },
+        {
+          "role": "user",
+          "content": "1과 6, 2와 3, 그리고 음수도 있죠?"
+        },
+        {
+          "role": "assistant",
+          "content": "좋아요, 음수 쌍도 빠뜨리지 않았네요. 이 중에서 더했을 때 -5가 되는 쌍은 어느 것인지 확인해 보세요."
+        }
+      ]
+    },
+    {
+      "id": "p28",
+      "kind": "followup",
+      "source": "scripts/seed-content.ts 두 점 사이의 거리 4",
+      "problemMd": "두 점 $P(a,\\,1)$, $Q(2,\\,-3)$ 사이의 거리가 $5$일 때, 양수 $a$의 값을 구하시오.",
+      "work": "$(a-2)^2+(1+3)^2=25$\n$(a-2)^2=9$\n$a-2=\\pm 3$",
+      "question": "그럼 $a$가 $5$나 $-1$ 둘 다 되는 거 아닌가요?",
+      "history": [
+        {
+          "role": "user",
+          "content": "$(a-2)^2+16=25$까지 세웠어요. 여기서 $a$를 구할 때 $\\pm$를 어떻게 처리해야 하나요?"
+        },
+        {
+          "role": "assistant",
+          "content": "거리 공식으로 식을 잘 세웠어요. $(a-2)^2=9$처럼 제곱이 되어 있을 때는 제곱해서 $9$가 되는 수가 무엇인지 생각하면 돼요. 그런 수가 한 개뿐인지 두 개인지 확인해 볼래요?"
+        }
+      ]
+    },
+    {
+      "id": "p29",
+      "kind": "followup",
+      "source": "scripts/seed-content.ts 이차방정식과 이차함수 4",
+      "problemMd": "이차방정식 $x^2-3x+1=0$의 두 근을 $\\alpha$, $\\beta$라 할 때 $\\alpha^2+\\beta^2$의 값을 구하시오.",
+      "work": null,
+      "question": "아 그러면 합이랑 곱을 써서 바꿀 수 있다는 거죠? 그럼 식을 어떻게 바꾸나요?",
+      "history": [
+        {
+          "role": "user",
+          "content": "근과 계수의 관계에서 $\\alpha+\\beta=3$, $\\alpha\\beta=1$까지 구했는데 $\\alpha^2+\\beta^2$으로 어떻게 이어지는지 모르겠어요."
+        },
+        {
+          "role": "assistant",
+          "content": "근과 계수의 관계를 정확히 썼어요. 이제 $\\alpha^2+\\beta^2$을 $\\alpha+\\beta$와 $\\alpha\\beta$로만 나타낼 수 있는지 생각해 봐요. $(\\alpha+\\beta)^2$을 전개하면 어떤 항들이 나오나요?"
+        },
+        {
+          "role": "user",
+          "content": "$(\\alpha+\\beta)^2=\\alpha^2+2\\alpha\\beta+\\beta^2$ 이 나와요."
+        },
+        {
+          "role": "assistant",
+          "content": "맞아요. 그 식에서 우리가 구하려는 $\\alpha^2+\\beta^2$은 어느 부분인지 짚어 보고, 나머지 부분을 이미 아는 값으로 바꿀 수 있는지 살펴보세요."
+        },
+        {
+          "role": "user",
+          "content": "아 그러면 합이랑 곱을 써서 바꿀 수 있다는 거죠?"
+        },
+        {
+          "role": "assistant",
+          "content": "네, 그 방향이 맞아요. 이제 전개한 식의 양쪽에 알고 있는 값을 대입해서 정리해 보세요."
+        }
+      ]
+    },
+    {
+      "id": "p30",
+      "kind": "followup",
+      "source": "scripts/seed-content.ts 두 점 사이의 거리 1",
+      "problemMd": "두 점 $A(1,\\,2)$, $B(4,\\,6)$ 사이의 거리를 구하시오.",
+      "work": "$\\sqrt{(4-1)^2+(6-2)^2}=\\sqrt{9+16}=\\sqrt{25}=5$",
+      "question": "5가 나왔는데 맞는 답인가요?",
+      "history": [
+        {
+          "role": "user",
+          "content": "거리 공식이 뭐였죠?"
+        },
+        {
+          "role": "assistant",
+          "content": "두 점 사이의 거리는 가로 방향 차이와 세로 방향 차이를 각각 제곱해서 더한 뒤 제곱근을 씌워 구해요. 이 문제에서 A와 B의 x좌표 차이와 y좌표 차이는 각각 얼마인지 먼저 구해 볼래요?"
+        }
+      ]
+    }
+  ]
+}
