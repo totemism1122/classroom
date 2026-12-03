@@ -132,7 +132,7 @@ export async function runE2e(playwrightArgs: string[]): Promise<number> {
 
     const playwright = harness.spawn("playwright", process.execPath, [nodeBin("@playwright", "test", "cli.js"), "test", ...playwrightArgs], {
       inherit: true,
-      env: { E2E_APP_PORT: String(appPort), E2E_HTTPS_PORT: String(httpsPort), E2E_DB_PORT: String(dbPort), DATABASE_URL: databaseUrl },
+      env: { E2E_APP_PORT: String(appPort), E2E_HTTPS_PORT: String(httpsPort), E2E_DB_PORT: String(dbPort), E2E_FAKE_ANTHROPIC_PORT: String(fakePort), DATABASE_URL: databaseUrl },
     });
     const code = (await playwright.exited) ?? 1;
     if (code !== 0) printTails([app, proxy]);
