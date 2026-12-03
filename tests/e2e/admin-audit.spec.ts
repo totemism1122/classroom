@@ -19,7 +19,7 @@ async function lockIp(baseURL: string, ip: string): Promise<void> {
 test("owner는 학교 전체 탭에서 로그인 잠금 기록을 보고, 일반 교사는 그 탭이 없다", async ({ page, browser, baseURL }, testInfo) => {
   const owner = await createTeacherAccount("active", "owner");
   const other = await createTeacherAccount("active");
-  const yearId = await ensureSchoolYear(2091);
+  const yearId = await ensureSchoolYear(2083);
   const mine = await createCourseFor(owner.id, yearId);
   const theirs = await createCourseFor(other.id, yearId);
   const db = createTestDb();
