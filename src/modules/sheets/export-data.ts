@@ -16,6 +16,8 @@ export type ExportOptions = { layout: "single" | "perStudent"; teacherColumns: b
 export type ExportImage = { name: string; /** zip 안 이름(xlsx의 사진 셀 문구와 같다) */ path: string; storageKey: string };
 
 export type ExportRow = {
+  /** 행 id(고정 행 r1…, 가변 행 uuid). 엔트리가 없는 학생의 빈 행은 null */
+  rowId: string | null;
   /** 고정·가변 행의 번호(1부터). 학생이 지운 가변 행은 '삭제된 행', 엔트리가 없으면 빈 문자열 */
   label: number | string;
   /** 포함된 학생 열의 값(problem_ref는 교사 보기 값) */
@@ -29,6 +31,10 @@ export type ExportRow = {
 };
 
 export type ExportStudent = {
+  studentId: string;
+  /** 엔트리가 없으면 null */
+  entryId: string | null;
+  version: number;
   number: number;
   name: string | null;
   /** 상태 열에 쓰는 문구(이동·비활성 표시 포함) */
@@ -106,6 +112,9 @@ export async function loadExport(teacherId: string, courseId: string, templateId
     const entry = item.entryId === null ? null : byStudent.get(item.studentId) ?? null;
     const note = item.movedAway ? "다른 강좌로 이동" : item.inactive ? "비활성" : null;
     const student: ExportStudent = {
+      studentId: item.studentId,
+      entryId: item.entryId,
+      version: item.version,
       number: item.number,
       name: item.name,
       status: note ? `${item.label} (${note})` : item.label,
@@ -115,7 +124,7 @@ export async function loadExport(teacherId: string, courseId: string, templateId
       rows: [],
     };
     if (!entry) {
-      student.rows.push({ label: "", cells: {}, teacher: {}, notes: {}, images: {} });
+      student.rows.push({ rowId: null, label: "", cells: {}, teacher: {}, notes: {}, images: {} });
       return student;
     }
 
@@ -139,6 +148,7 @@ export async function loadExport(teacherId: string, courseId: string, templateId
         if (files.length > 0) images[key] = files.map((a, i) => ({ name: a.originalName, path: imageName(prefix, rowNo, key, i + 1, a.mime), storageKey: a.storageKey }));
       }
       return {
+        rowId,
         label,
         cells: shown,
         teacher: Object.fromEntries(Object.entries(teacherCells[rowId] ?? {}).filter(([k]) => teacherKeys.has(k))),
@@ -148,7 +158,7 @@ export async function loadExport(teacherId: string, courseId: string, templateId
     };
     present.forEach((id, i) => student.rows.push(build(id, i + 1, i + 1)));
     removed.forEach((id) => student.rows.push(build(id, "삭제된 행", 0)));
-    if (student.rows.length === 0) student.rows.push({ label: "", cells: {}, teacher: {}, notes: {}, images: {} });
+    if (student.rows.length === 0) student.rows.push({ rowId: null, label: "", cells: {}, teacher: {}, notes: {}, images: {} });
     return student;
   });
 

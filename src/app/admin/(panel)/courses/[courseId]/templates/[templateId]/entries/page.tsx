@@ -15,8 +15,8 @@ export default async function TemplateEntriesPage({ params }: { params: Promise<
   const { teacherId } = await requireCoursePage(courseId);
   const [course, list, photoCount] = await Promise.all([
     getCourse(teacherId, courseId),
-    orNotFound(() => listTemplateEntries(teacherId, courseId, pathId(templateId, "템플릿"))),
-    countTemplatePhotos(teacherId, courseId, pathId(templateId, "템플릿")),
+    orNotFound(async () => listTemplateEntries(teacherId, courseId, pathId(templateId, "템플릿"))),
+    orNotFound(async () => countTemplatePhotos(teacherId, courseId, pathId(templateId, "템플릿"))),
   ]);
   return (
     <EntriesPanel
