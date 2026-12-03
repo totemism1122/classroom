@@ -2,6 +2,8 @@
 
 import { Send } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { TabAccessBanner } from "@/components/access/tab-access-banner";
+import { useTabAccess } from "@/components/access/use-tab-access";
 import type { WatermarkStudent } from "@/components/protect/watermark";
 import { setSidebarOverride } from "@/lib/sidebar-state";
 import { useHydrated } from "@/lib/use-hydrated";
@@ -62,6 +64,10 @@ export function StudentSheet({ courseId, studentId, student, template: initialTe
   const [openNote, setOpenNote] = useState<{ rowId: string; key: string } | null>(null);
   const [ready, setReady] = useState(false); // 마운트 때 서버의 최신 엔트리를 읽는 동안 입력을 막는다
   const scrollRef = useRef<HTMLDivElement>(null);
+  // 시간표(이슈 145): 서버 기준으로 종료 1분 전 경고, 종료되면 저장을 먼저 끝내고 닫는다, 다시 열리면 보관분을 보내며 이어서 쓴다.
+  const access = useTabAccess(courseId, initialTemplate.mode);
+  const [timeLocked, setTimeLocked] = useState(false);
+  const timeLockedRef = useRef(false);
 
   const templateId = initialTemplate.id;
   const initial = useMemo(() => confirmedOf(entry), [entry]);
@@ -136,6 +142,29 @@ export function StudentSheet({ courseId, studentId, student, template: initialTe
     };
   }, [courseId, studentId, templateId, initial, reloadTemplate]);
 
+  // 종료 1분 전에 한 번 저장해 두고, 종료되면 자동 저장을 끝낸 뒤에 입력을 닫는다. 그때 서버가 423을 주면 저장기가 기기 보관(IndexedDB)으로 남긴다.
+  // 다시 열리면(서버가 열렸다고 답함) 입력을 열고 보관분을 보낸다. 쓰는 중이던 셀의 값은 저장기가 쥐고 있어 닫혀도 화면에 그대로 있다.
+  useEffect(() => {
+    if (!saver) return;
+    if (access.phase === "closing") void saver.flush();
+    if (access.phase === "closed") {
+      let live = true;
+      void saver.flush().finally(() => {
+        if (!live) return;
+        timeLockedRef.current = true;
+        setTimeLocked(true);
+      });
+      return () => {
+        live = false;
+      };
+    }
+    if ((access.phase === "open" || access.phase === "closing") && timeLockedRef.current) {
+      timeLockedRef.current = false;
+      setTimeLocked(false);
+      void saver.retry();
+    }
+  }, [access.phase, saver]);
+
   // 그리드 진입 시 사이드바를 접는다(저장하지 않는 임시 값이라 사용자의 선택은 그대로다).
   useEffect(() => {
     setSidebarOverride("collapsed");
@@ -166,7 +195,7 @@ export function StudentSheet({ courseId, studentId, student, template: initialTe
 
   const rows = useMemo(() => displayRows(template, snapshot.rows), [template, snapshot.rows]);
   const growable = template.rowMode === "growable";
-  const disabled = !hydrated || !saver || !ready || snapshot.readOnly;
+  const disabled = !hydrated || !saver || !ready || snapshot.readOnly || timeLocked;
 
   const onCellChange = useCallback(
     (rowId: string, key: string, value: unknown) => {
@@ -300,6 +329,7 @@ export function StudentSheet({ courseId, studentId, student, template: initialTe
         </div>
       </header>
 
+      <TabAccessBanner label={MODE_LABEL[template.mode]} access={access} />
       {snapshot.readOnly && (
         <p role="status" data-testid="sheet-locked" className="rounded border border-line bg-bg-subtle p-3 text-fg-muted">
           {lockedText(snapshot)}

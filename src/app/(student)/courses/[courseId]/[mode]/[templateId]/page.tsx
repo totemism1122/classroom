@@ -19,7 +19,7 @@ export default async function SheetPage({ params }: { params: Promise<{ courseId
   if (!SHEET_MODES.some((m) => m === mode)) notFound();
   const me = await getStudentContext(courseId);
   const closedTabs = await closedSheetTabs(courseId, new Date());
-  if (closedTabs.some((t) => t === mode)) return <ClosedTabNotice title="수행평가" />;
+  if (closedTabs.some((t) => t === mode)) return <ClosedTabNotice courseId={courseId} tab="assessment" title="수행평가" />;
   const found = (await listMyEntries(studentId, courseId, closedTabs)).find((e) => e.template.id === templateId && e.template.mode === mode);
   if (!found) notFound();
   return <StudentSheet key={templateId} courseId={courseId} studentId={studentId} student={{ number: me.number, name: me.name }} template={found.template} entry={found.entry} />;
