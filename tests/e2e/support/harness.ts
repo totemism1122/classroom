@@ -12,6 +12,14 @@ const root = join(import.meta.dirname, "..", "..", "..");
 const OUTPUT_TAIL_BYTES = 16 * 1024;
 const SHUTDOWN_GRACE_MS = 5000; // db-server가 postgres를 정상 종료하는 데 걸리는 시간보다 넉넉히
 
+// 시험 시계 변수(ADR 0025 4절)는 하네스가 그 서비스에 명시해서 준 경우에만 자식에게 간다. 셸에 남은 값이 기본 앱·DB·프록시·Playwright로 새지 않게 상속분에서 지운다.
+const CLOCK_ENV = ["E2E_CLOCK_FILE", "E2E_CLOCK_DB_TOKEN"];
+export function childEnv(extra: Record<string, string | undefined> = {}): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...process.env, ...extra };
+  for (const name of CLOCK_ENV) if (extra[name] === undefined) delete env[name];
+  return env;
+}
+
 export type Tracked = {
   name: string;
   child: ChildProcess;
@@ -53,7 +61,7 @@ export function httpProbe(url: string, options: { insecure?: boolean } = {}): Pr
 // 다만 Windows의 detached 프로세스는 콘솔이 없어 그 아래의 콘솔 프로그램이 새 창을 만들므로, 런처(win-launcher.mjs)를 거쳐 숨은 콘솔을 준다.
 function spawnDetached(command: string, args: string[], options: { env?: SpawnOptions["env"]; stdio: StdioOptions }): ChildProcess {
   const { env, stdio } = options;
-  const base = { cwd: root, env: { ...process.env, ...env }, stdio, windowsHide: true };
+  const base = { cwd: root, env: childEnv(env), stdio, windowsHide: true };
   if (process.platform === "win32") {
     return nodeSpawn(process.execPath, [join(import.meta.dirname, "win-launcher.mjs"), command, ...args], { ...base, detached: true });
   }
@@ -92,7 +100,7 @@ export class Harness {
     if (this.closing) throw new Error(`정리가 시작된 뒤에는 ${name}을(를) 띄울 수 없습니다.`);
     const verbose = process.env.E2E_VERBOSE === "1";
     const child = options.inherit
-      ? nodeSpawn(command, args, { cwd: root, env: { ...process.env, ...options.env }, stdio: "inherit", detached: process.platform !== "win32" })
+      ? nodeSpawn(command, args, { cwd: root, env: childEnv(options.env), stdio: "inherit", detached: process.platform !== "win32" })
       : spawnDetached(command, args, { env: options.env, stdio: ["ignore", "pipe", "pipe"] });
 
     // E2E_LOG_DIR이 있으면 서비스 출력을 끝부분만이 아니라 전부 <이름>.log에 남긴다(줄마다 시각을 붙여 Playwright trace와 맞춰 볼 수 있다).

@@ -3,6 +3,7 @@ import { requireStudent } from "@/modules/auth/guards";
 import { jsonNoStore } from "@/modules/courses/http";
 import { closedSheetTabs } from "@/modules/sheets/closed-tabs";
 import { listStudentTemplates } from "@/modules/sheets/templates";
+import { now } from "@/lib/time";
 
 type Context = { params: Promise<{ courseId: string }> };
 
@@ -10,6 +11,6 @@ type Context = { params: Promise<{ courseId: string }> };
 // 수행평가 탭이 닫혀 있으면 그 항목을 빼고 `closedTabs: ["assessment"]`를 싣는다(ADR 0024 2절. 목록 전체를 423으로 막지 않는다).
 export const GET = apiRoute(async (_req: Request, { params }: Context) => {
   const { courseId } = await requireStudent((await params).courseId);
-  const closedTabs = await closedSheetTabs(courseId, new Date());
+  const closedTabs = await closedSheetTabs(courseId, now());
   return jsonNoStore({ templates: await listStudentTemplates(courseId, closedTabs), closedTabs });
 });

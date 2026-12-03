@@ -15,7 +15,8 @@ ENV COREPACK_ENABLE_DOWNLOAD_PROMPT=0 \
     PNPM_HOME=/pnpm \
     PATH=/pnpm:$PATH \
     TZ=Asia/Seoul \
-    NODE_ENV=production
+    NODE_ENV=production \
+    CLASSROOM_RUNTIME=production-image
 RUN corepack enable
 
 # app 이미지와 같은 uid/gid(1001): 공유 볼륨 /data/files 권한을 맞춘다. LibreOffice는 쓰기 가능한 HOME이 필요하다.

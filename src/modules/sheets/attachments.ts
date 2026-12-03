@@ -25,6 +25,7 @@ import {
   type Scope,
 } from "./entries";
 import { LIMITS, type SheetColumn, type SheetMode, type TemplateSchema } from "./types";
+import { now } from "@/lib/time";
 
 // 학생 첨부 서비스(이슈 109, ADR 0022 2절 '이슈 109' 판단). 학생 경로의 모든 조회에는 `studentId = session.studentId`를 건다(절대 규칙 2).
 // 라우트의 순서는 가드 → 같은 사이트 → 기대 학생 헤더 → loadOwnEntry/loadWritableTemplate(소유자 조건 조회, 403) → isOpen(423) → 이 파일의 함수다.
@@ -110,7 +111,7 @@ async function takeUpload(studentId: string, at: Date): Promise<void> {
 
 /** 본문을 받기 전의 상한 검사: 분당 한도, 총량(Content-Length가 있으면 그 값까지). */
 async function admitUpload(studentId: string, req: Request): Promise<void> {
-  await takeUpload(studentId, new Date());
+  await takeUpload(studentId, now());
   const declared = Number(req.headers.get("content-length"));
   if ((await usedBytes(db, studentId)) + (Number.isFinite(declared) ? declared : 0) > STUDENT_QUOTA_BYTES) throw quotaExceeded();
 }
@@ -162,6 +163,7 @@ async function placeAttachment(tx: Prisma.TransactionClient, scope: Scope, entry
       mime: received.format.mime,
       size: received.size,
       sha256: received.sha256,
+      createdAt: at, // 위의 PENDING_STALE_MS 비교가 now()와 같은 시계를 보도록 DB 기본값에 맡기지 않는다(ADR 0025 2절)
     },
   });
   return { attachment, removedKeys };
@@ -199,7 +201,7 @@ export async function addAttachment(scope: Scope, entry: EntryRow, slot: Attachm
   if (cellCount(dataOf(entry), slot) >= max) throw limitReached(max);
   await admitUpload(scope.studentId, req);
   return receiveAndPlace(req, slot, async (received, storageKey) => {
-    const placed = await db.$transaction((tx) => placeAttachment(tx, scope, entry.id, slot, received, storageKey, new Date()));
+    const placed = await db.$transaction((tx) => placeAttachment(tx, scope, entry.id, slot, received, storageKey, now()));
     return { placed, result: toAttachmentView(placed.attachment) };
   });
 }
@@ -222,7 +224,7 @@ export async function addFirstAttachment(scope: Scope, template: FirstTemplate, 
   return receiveAndPlace(req, slot, async (received, storageKey) => {
     for (let attempt = 0; ; attempt++) {
       try {
-        const at = new Date();
+        const at = now();
         const done = await db.$transaction(async (tx) => {
           const keyed = await tx.$queryRaw<{ id: string }[]>`SELECT id FROM sheet_templates WHERE id = ${template.id}::uuid AND course_id = ${scope.courseId}::uuid FOR KEY SHARE`;
           if (keyed.length !== 1) throw forbidden();
@@ -257,7 +259,7 @@ export async function addFirstAttachment(scope: Scope, template: FirstTemplate, 
  * 첨부 한 개를 지운다(DELETE). 셀이 그 첨부를 가리키면 같은 트랜잭션에서 셀 값에서도 빼고(값이 비면 셀을 지움) version을 올린다.
  * 가리키지 않으면 행만 지우고 version은 그대로다. 제출본이 가리키는 첨부(사용자 결정 Q)는 셀에서만 빼고 행·파일은 남긴다. 파일은 커밋 뒤에 지운다. 내 엔트리의 내 첨부가 아니면 403.
  */
-export async function deleteAttachment(scope: Scope, entryId: string, attachmentId: string, at: Date = new Date()): Promise<EntryView> {
+export async function deleteAttachment(scope: Scope, entryId: string, attachmentId: string, at: Date = now()): Promise<EntryView> {
   const files: string[] = [];
   const view = await db.$transaction(async (tx) => {
     await lockOwnEntry(tx, scope, entryId);

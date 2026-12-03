@@ -8,6 +8,7 @@ import { canonical } from "./canonical";
 import { loadProblemStates, presetRefs } from "./problem-cells";
 import { mergeTemplateSchema, parseTemplateSchema } from "./schema";
 import type { SchemaIssue, SheetColumn, SheetMode, TemplateSchema } from "./types";
+import { now } from "@/lib/time";
 
 // 시트 템플릿 서비스(이슈 106, ADR 0022 1·5절). 교사 쪽 함수는 모두 teacherId·courseId로 강좌 소유를 다시 확인하고(loadOwnCourse, 절대 규칙 2),
 // 템플릿 조회에는 강좌 조건(`courseId`)을 건다. 남의 강좌의 템플릿 id를 내 강좌 경로에 넣어도 404다(존재 여부를 알리지 않는다, materials와 같다).
@@ -181,7 +182,7 @@ export async function updateTemplate(teacherId: string, courseId: string, templa
       fields.push("published");
     }
     if (patch.archived !== undefined && patch.archived !== (current.archivedAt !== null)) {
-      data.archivedAt = patch.archived ? new Date() : null;
+      data.archivedAt = patch.archived ? now() : null;
       fields.push("archived");
     }
     if (patch.schema !== undefined) {

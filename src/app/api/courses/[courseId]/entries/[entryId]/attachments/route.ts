@@ -7,6 +7,7 @@ import { jsonNoStore } from "@/modules/courses/http";
 import { addAttachment, parseAttachmentSlot } from "@/modules/sheets/attachments";
 import { loadOwnEntry, ownedPathId } from "@/modules/sheets/entries";
 import { assertExpectedStudent } from "@/modules/sheets/entries-http";
+import { now } from "@/lib/time";
 
 type Context = { params: Promise<{ courseId: string; entryId: string }> };
 
@@ -19,7 +20,7 @@ export const POST = apiRoute(async (req: Request, { params }: Context) => {
   assertExpectedStudent(req, studentId);
   const entryId = ownedPathId((await params).entryId);
   const entry = await loadOwnEntry(studentId, courseId, entryId);
-  if (!(await isOpen((await params).courseId, entry.template.mode, new Date()))) throw new HttpError(423, "지금은 작성할 수 있는 시간이 아닙니다.", "closed");
+  if (!(await isOpen((await params).courseId, entry.template.mode, now()))) throw new HttpError(423, "지금은 작성할 수 있는 시간이 아닙니다.", "closed");
   const attachment = await addAttachment({ studentId, courseId }, entry, parseAttachmentSlot(new URL(req.url)), req);
   return withApiCsp(jsonNoStore({ attachment }, 201));
 });

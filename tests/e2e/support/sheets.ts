@@ -172,20 +172,20 @@ export async function setTemplate(templateId: string, change: { published?: bool
 }
 
 /** 오늘 이 강좌의 탭을 닫는다: 오늘 날짜의 access_overrides `closed`(시간표 판정과 같은 표, ADR 0024). 시험 시각과 무관하게 닫힌다. */
-export async function closeTabToday(courseId: string, tab: "assessment" | "portfolio"): Promise<void> {
+export async function closeTabToday(courseId: string, tab: "assessment" | "portfolio", at: Date = new Date()): Promise<void> {
   const db = createTestDb();
   try {
-    await db.accessOverride.create({ data: { courseId, tab, onDate: toDateColumn(today()), mode: "closed" } });
+    await db.accessOverride.create({ data: { courseId, tab, onDate: toDateColumn(today(at)), mode: "closed" } });
   } finally {
     await db.$disconnect();
   }
 }
 
 /** 오늘 override `closed`를 지운다(closeTabToday의 반대: 다시 열린다). */
-export async function reopenTabToday(courseId: string, tab: "assessment" | "portfolio"): Promise<void> {
+export async function reopenTabToday(courseId: string, tab: "assessment" | "portfolio", at: Date = new Date()): Promise<void> {
   const db = createTestDb();
   try {
-    await db.accessOverride.deleteMany({ where: { courseId, tab, onDate: toDateColumn(today()) } });
+    await db.accessOverride.deleteMany({ where: { courseId, tab, onDate: toDateColumn(today(at)) } });
   } finally {
     await db.$disconnect();
   }
@@ -193,21 +193,21 @@ export async function reopenTabToday(courseId: string, tab: "assessment" | "port
 
 /**
  * 이 탭에 시간표를 둬서 지금은 닫아 둔다: 내일 요일의 09:00~10:00 구간 하나(오늘 요일 구간이 없으므로 닫힘).
- * 서버 시계를 바꾸지 않고, 열리는 순간은 `openTabForSeconds`(manual_opens의 끝 시각이 초 단위라 경계를 정밀하게 정한다)로 만든다.
+ * `at`은 서버의 지금이다(시계 앱은 `serverClockNow(info)`, 기본 앱은 실제 시각). 열리는 순간은 `openTabForSeconds`(manual_opens의 끝 시각이 초 단위라 경계를 정밀하게 정한다)로 만든다.
  */
-export async function giveClosedTimetable(courseId: string, tab: "assessment" | "portfolio"): Promise<void> {
+export async function giveClosedTimetable(courseId: string, tab: "assessment" | "portfolio", at: Date = new Date()): Promise<void> {
   const db = createTestDb();
   try {
-    await db.accessWindow.create({ data: { courseId, tab, weekday: (weekday() + 1) % 7, startTime: toTimeColumn(9 * 3600), endTime: toTimeColumn(10 * 3600) } });
+    await db.accessWindow.create({ data: { courseId, tab, weekday: (weekday(at) + 1) % 7, startTime: toTimeColumn(9 * 3600), endTime: toTimeColumn(10 * 3600) } });
   } finally {
     await db.$disconnect();
   }
 }
 
-/** 이 탭을 지금부터 `seconds`초 동안 연다(교사의 "지금 열기"와 같은 manual_opens 행. 끝 시각을 초 단위로 정해 종료 경계를 시험한다). */
-export async function openTabForSeconds(courseId: string, tab: "assessment" | "portfolio", seconds: number): Promise<void> {
+/** 이 탭을 `at`(서버의 지금)부터 `seconds`초 동안 연다(교사의 "지금 열기"와 같은 manual_opens 행. 끝 시각을 초 단위로 정해 종료 경계를 시험한다). */
+export async function openTabForSeconds(courseId: string, tab: "assessment" | "portfolio", seconds: number, at: Date = new Date()): Promise<void> {
   const db = createTestDb();
-  const untilAt = new Date(Date.now() + seconds * 1000);
+  const untilAt = new Date(at.getTime() + seconds * 1000);
   try {
     await db.manualOpen.upsert({ where: { courseId_tab: { courseId, tab } }, create: { courseId, tab, untilAt }, update: { untilAt } });
   } finally {

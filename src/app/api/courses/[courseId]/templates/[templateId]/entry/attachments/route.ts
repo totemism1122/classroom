@@ -7,6 +7,7 @@ import { jsonNoStore } from "@/modules/courses/http";
 import { addFirstAttachment, parseAttachmentSlot } from "@/modules/sheets/attachments";
 import { loadWritableTemplate, ownedPathId } from "@/modules/sheets/entries";
 import { assertExpectedStudent } from "@/modules/sheets/entries-http";
+import { now } from "@/lib/time";
 
 type Context = { params: Promise<{ courseId: string; templateId: string }> };
 
@@ -19,7 +20,7 @@ export const POST = apiRoute(async (req: Request, { params }: Context) => {
   assertExpectedStudent(req, studentId);
   const templateId = ownedPathId((await params).templateId);
   const template = await loadWritableTemplate(courseId, templateId);
-  if (!(await isOpen((await params).courseId, template.mode, new Date()))) throw new HttpError(423, "지금은 작성할 수 있는 시간이 아닙니다.", "closed");
+  if (!(await isOpen((await params).courseId, template.mode, now()))) throw new HttpError(423, "지금은 작성할 수 있는 시간이 아닙니다.", "closed");
   const created = await addFirstAttachment({ studentId, courseId }, template, parseAttachmentSlot(new URL(req.url)), req);
   const res = jsonNoStore(created, 201);
   res.headers.set("ETag", `"${created.entry.version}"`);

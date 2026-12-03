@@ -3,11 +3,12 @@ import { join, relative, sep } from "node:path";
 import ts from "typescript";
 import { describe, expect, it } from "vitest";
 import { isAdminRoute, routeFiles, urlSegments } from "./support/route-files";
+import { check, isTimeNowCall } from "./support/time-checker";
 
 // ADR 0024 2절: 학생 탭 라우트(와 같은 데이터를 직접 읽는 화면)가 시간대 검사를 연결했는지 강제한다. 엔트리 쓰기 라우트는 tests/unit/entry-write-open-static.test.ts가 따로 강제한다(이 시험은 그쪽을 다시 보지 않는다).
 // 여기서 보는 것:
 //  1) 학생 라우트의 모든 핸들러(와 학생 화면 page)가 아래 표에 있다. 표에 없는 새 학생 경로는 실패한다: 시간 밖에 막을지 말지 정하고 이유와 함께 표에 적어야 한다.
-//  2) 시간 밖에 막는 핸들러는 가드 다음의 최상위 문장에서 올바른 판정을 부른다: 수행평가 읽기는 `closedSheetTabs(courseId, new Date())`(읽기 규칙이 한 곳에 있다), AI는 `isOpen(courseId, "ai", now)`.
+//  2) 시간 밖에 막는 핸들러는 가드 다음의 최상위 문장에서 올바른 판정을 부른다: 수행평가 읽기는 `closedSheetTabs(courseId, now())`(읽기 규칙이 한 곳에 있다), AI는 `isOpen(courseId, "ai", now)`.
 //     한 건 읽기·AI는 `if (… 호출 …) throw …`(423), 목록·화면은 결과를 변수로 받아 목록 읽기 함수(listMyEntries·listStudentTemplates)에 넘긴다.
 //  3) 수행평가 표를 읽는 함수(listMyEntries·listStudentTemplates)를 부르는 src의 모든 파일은 그 변수를 넘긴다(빈 배열 따위로 우회하지 못한다).
 //  4) `courses/[courseId]/ai/` 아래의 학생 쓰기 라우트(#149의 POST ai/ask 등)는 표에 없어도 isOpen(…, "ai", …)을 요구받는다.
@@ -63,6 +64,16 @@ const PAGE_RULES: Record<string, Rule> = {
 };
 
 const parse = (source: string) => ts.createSourceFile("x.tsx", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+// 시각 인자는 TS 검사기로 심볼을 따라가 src/lib/time.ts의 now()인지 확인한다(ADR 0025 7절): 별칭 import는 통과, 지역 변수·다른 모듈의 now·new Date()·고정 시각은 실패.
+const checkers = new WeakMap<ts.SourceFile, ts.TypeChecker>();
+function parseChecked(source: string, fileName: string): ts.SourceFile {
+  const name = join(process.cwd(), "virtual", fileName);
+  const { checker, files } = check({ [name]: source });
+  const sf = files.get(name)!;
+  checkers.set(sf, checker);
+  return sf;
+}
+const isNowArg = (arg: ts.Expression, sf: ts.SourceFile) => isTimeNowCall(arg, checkers.get(sf)!);
 const unwrap = (e: ts.Expression): ts.Expression => (ts.isParenthesizedExpression(e) ? unwrap(e.expression) : e);
 const hasMod = (node: ts.Node, kind: ts.SyntaxKind) => !!ts.canHaveModifiers(node) && !!ts.getModifiers(node)?.some((m) => m.kind === kind);
 
@@ -144,8 +155,8 @@ function checkBody(body: ts.Block, sf: ts.SourceFile, rule: Rule, guard: RegExp,
   const after = body.statements.slice(g.index + 1);
   const okArgs = (call: ts.CallExpression) =>
     rule.kind === "ai-write"
-      ? call.arguments.length === 3 && g.courseTexts.has(call.arguments[0].getText()) && ts.isStringLiteral(call.arguments[1]) && call.arguments[1].text === "ai"
-      : call.arguments.length === 2 && g.courseTexts.has(call.arguments[0].getText()) && call.arguments[1].getText() === "new Date()";
+      ? call.arguments.length === 3 && g.courseTexts.has(call.arguments[0].getText()) && ts.isStringLiteral(call.arguments[1]) && call.arguments[1].text === "ai" && isNowArg(call.arguments[2], sf)
+      : call.arguments.length === 2 && g.courseTexts.has(call.arguments[0].getText()) && isNowArg(call.arguments[1], sf);
   for (const stmt of after) {
     const hits = unconditionalCalls(stmt, fn).filter((h) => okArgs(h.call));
     if (hits.length === 0) continue;
@@ -156,7 +167,7 @@ function checkBody(body: ts.Block, sf: ts.SourceFile, rule: Rule, guard: RegExp,
     // list: 결과를 변수로 받는다(버리는 호출은 인정하지 않는다)
     if (ts.isVariableStatement(stmt) && stmt.declarationList.declarations.some((d) => ts.isIdentifier(d.name) && d.initializer && hits.some((h) => unwrap(d.initializer!) === h.awaited))) return [];
   }
-  return [`${label}: 가드 뒤 최상위에 ${need === "throw" ? `'if (…await ${fn}(…)…) throw …'` : `'const x = await ${fn}(courseId, new Date())'`}가 없음 (${rule.kind === "ai-write" ? 'tab "ai"' : "수행평가 읽기"})`];
+  return [`${label}: 가드 뒤 최상위에 ${need === "throw" ? `'if (…await ${fn}(…)…) throw …'` : `'const x = await ${fn}(courseId, now())'`}가 없음 (${rule.kind === "ai-write" ? 'tab "ai"' : "수행평가 읽기"})`];
 }
 
 /** 목록 읽기 함수를 부르는 곳의 마지막 인자는 closedSheetTabs의 결과를 받은 변수여야 한다. 반환은 위반 목록. */
@@ -190,7 +201,7 @@ const STUDENT_PAGE_GUARD = /^(requireStudentPage|getStudentContext)$/;
 
 /** 학생 API route 파일의 위반. route는 src/app 기준 디렉터리. */
 function checkApiRoute(source: string, route: string): string[] {
-  const sf = parse(source);
+  const sf = parseChecked(source, "route.ts");
   const handlers = routeHandlers(sf);
   const rules = API_RULES[route] ?? {};
   const violations: string[] = [];
@@ -216,7 +227,7 @@ function checkApiRoute(source: string, route: string): string[] {
 
 /** 학생 화면 page 파일의 위반. page는 src/app 기준 경로(확장자 없음). */
 function checkPage(source: string, page: string): string[] {
-  const sf = parse(source);
+  const sf = parseChecked(source, "page.tsx");
   const rule = PAGE_RULES[page];
   if (!rule) return [`${page}: 시간 밖 규칙이 정해지지 않음. PAGE_RULES에 규칙을 적을 것`];
   const violations = rule.kind === "exempt" ? [] : (() => {
@@ -245,14 +256,15 @@ const imports = `import { apiRoute, HttpError } from "@/lib/errors";
 import { requireStudent } from "@/modules/auth/guards";
 import { closedSheetTabs } from "@/modules/sheets/closed-tabs";
 import { isOpen } from "@/modules/access";
+import { now } from "@/lib/time";
 import { listMyEntries } from "@/modules/sheets/entries";`;
 const route = (method: string, body: string, head = imports) => `${head}\nexport const ${method} = apiRoute(async (_req: Request, { params }: Ctx) => {\n  ${body}\n});`;
 const LIST = "api/courses/[courseId]/entries/mine";
 const ITEM = "api/courses/[courseId]/entries/[entryId]/attachments/[attachmentId]";
-const LIST_OK = `const { courseId, studentId } = await requireStudent((await params).courseId);\n  const closedTabs = await closedSheetTabs(courseId, new Date());\n  return Response.json({ entries: await listMyEntries(studentId, courseId, closedTabs), closedTabs });`;
-const ITEM_OK = `const { courseId } = await requireStudent((await params).courseId);\n  if ((await closedSheetTabs(courseId, new Date())).includes("assessment")) throw new HttpError(423, "x", "closed");\n  return Response.json({});`;
+const LIST_OK = `const { courseId, studentId } = await requireStudent((await params).courseId);\n  const closedTabs = await closedSheetTabs(courseId, now());\n  return Response.json({ entries: await listMyEntries(studentId, courseId, closedTabs), closedTabs });`;
+const ITEM_OK = `const { courseId } = await requireStudent((await params).courseId);\n  if ((await closedSheetTabs(courseId, now())).includes("assessment")) throw new HttpError(423, "x", "closed");\n  return Response.json({});`;
 const AI = "api/courses/[courseId]/ai/ask";
-const AI_OK = `const { courseId } = await requireStudent((await params).courseId);\n  if (!(await isOpen(courseId, "ai", new Date()))) throw new HttpError(423, "x", "closed");\n  return Response.json({});`;
+const AI_OK = `const { courseId } = await requireStudent((await params).courseId);\n  if (!(await isOpen(courseId, "ai", now()))) throw new HttpError(423, "x", "closed");\n  return Response.json({});`;
 
 // 고정 예제는 핸들러 하나짜리 파일이라 "표의 다른 핸들러가 파일에 없음"은 제외하고 본다(그 검사는 아래 별도 예제와 실제 파일 시험이 한다).
 const checkOne = (source: string, route: string) => checkApiRoute(source, route).filter((v) => !v.includes("표에 있는 핸들러가 파일에 없음"));
@@ -264,7 +276,7 @@ describe("학생 API 라우트 검사 (고정 예제)", () => {
 
   it("목록: 호출이 없거나, import만 있거나, 결과를 버리면 실패", () => {
     const none = `const { courseId, studentId } = await requireStudent((await params).courseId);\n  return Response.json({ entries: await listMyEntries(studentId, courseId, []) });`;
-    const discarded = `const { courseId, studentId } = await requireStudent((await params).courseId);\n  await closedSheetTabs(courseId, new Date());\n  return Response.json({ entries: await listMyEntries(studentId, courseId, []) });`;
+    const discarded = `const { courseId, studentId } = await requireStudent((await params).courseId);\n  await closedSheetTabs(courseId, now());\n  return Response.json({ entries: await listMyEntries(studentId, courseId, []) });`;
     for (const body of [none, discarded]) expect(checkOne(route("GET", body), LIST), body).not.toEqual([]);
   });
 
@@ -275,11 +287,24 @@ describe("학생 API 라우트 검사 (고정 예제)", () => {
   });
 
   it("목록: 가드보다 앞이거나 틀린 courseId·인자 수·분기 속 호출은 실패", () => {
-    const before = `const closedTabs = await closedSheetTabs((await params).courseId, new Date());\n  const { courseId, studentId } = await requireStudent((await params).courseId);\n  return Response.json({ entries: await listMyEntries(studentId, courseId, closedTabs) });`;
+    const before = `const closedTabs = await closedSheetTabs((await params).courseId, now());\n  const { courseId, studentId } = await requireStudent((await params).courseId);\n  return Response.json({ entries: await listMyEntries(studentId, courseId, closedTabs) });`;
     const otherCourse = LIST_OK.replace("closedSheetTabs(courseId,", 'closedSheetTabs("x",');
-    const noNow = LIST_OK.replace("closedSheetTabs(courseId, new Date())", "closedSheetTabs(courseId)");
-    const branch = `const { courseId, studentId } = await requireStudent((await params).courseId);\n  const closedTabs = studentId ? await closedSheetTabs(courseId, new Date()) : [];\n  return Response.json({ entries: await listMyEntries(studentId, courseId, closedTabs) });`;
+    const noNow = LIST_OK.replace("closedSheetTabs(courseId, now())", "closedSheetTabs(courseId)");
+    const branch = `const { courseId, studentId } = await requireStudent((await params).courseId);\n  const closedTabs = studentId ? await closedSheetTabs(courseId, now()) : [];\n  return Response.json({ entries: await listMyEntries(studentId, courseId, closedTabs) });`;
     for (const body of [before, otherCourse, noNow, branch]) expect(checkOne(route("GET", body), LIST), body).not.toEqual([]);
+  });
+
+  it("시각 인자는 time.ts의 now()만 인정한다: new Date()·고정 시각·변수·지역 now·다른 모듈의 now는 실패, 별칭 import는 통과 (ADR 0025 7절)", () => {
+    const withArg = (arg: string, head = imports) => route("GET", LIST_OK.replace("closedSheetTabs(courseId, now())", `closedSheetTabs(courseId, ${arg})`), head);
+    for (const arg of ["new Date()", "new Date(0)", "at", "Date.now()", "new Date(Date.now())"]) expect(checkOne(withArg(arg), LIST), arg).not.toEqual([]);
+    const shadow = route("GET", `const now = () => new Date(0);\n  ${LIST_OK}`);
+    expect(checkOne(shadow, LIST), "지역 now").not.toEqual([]);
+    const other = imports.replace('import { now } from "@/lib/time";', 'import { now } from "@/lib/other";');
+    expect(checkOne(route("GET", LIST_OK, other), LIST), "다른 모듈의 now").not.toEqual([]);
+    const aliased = imports.replace('import { now } from "@/lib/time";', 'import { now as serverNow } from "@/lib/time";');
+    expect(checkOne(route("GET", LIST_OK.replace("now()", "serverNow()"), aliased), LIST), "별칭 import").toEqual([]);
+    expect(checkOne(route("POST", AI_OK), AI), "AI now()").toEqual([]);
+    expect(checkOne(route("POST", AI_OK.replace('"ai", now()', '"ai", new Date()')), AI), "AI 시각 인자").not.toEqual([]);
   });
 
   it("지정 모듈이 아닌 곳·별칭의 closedSheetTabs는 인정하지 않는다", () => {
@@ -290,8 +315,8 @@ describe("학생 API 라우트 검사 (고정 예제)", () => {
   it("한 건 읽기: if (… 호출 …) throw면 통과, throw가 없거나 그 앞에서 return하면 실패", () => {
     expect(checkOne(route("GET", ITEM_OK), ITEM)).toEqual([]);
     const noThrow = ITEM_OK.replace('throw new HttpError(423, "x", "closed");', "return Response.json({});");
-    const afterWork = `const { courseId } = await requireStudent((await params).courseId);\n  if (courseId) { if ((await closedSheetTabs(courseId, new Date())).length) throw new HttpError(423, "x", "closed"); }\n  return Response.json({});`;
-    const notIf = `const { courseId } = await requireStudent((await params).courseId);\n  const closed = (await closedSheetTabs(courseId, new Date())).length;\n  return Response.json({ closed });`;
+    const afterWork = `const { courseId } = await requireStudent((await params).courseId);\n  if (courseId) { if ((await closedSheetTabs(courseId, now())).length) throw new HttpError(423, "x", "closed"); }\n  return Response.json({});`;
+    const notIf = `const { courseId } = await requireStudent((await params).courseId);\n  const closed = (await closedSheetTabs(courseId, now())).length;\n  return Response.json({ closed });`;
     for (const body of [noThrow, afterWork, notIf]) expect(checkOne(route("GET", body), ITEM), body).not.toEqual([]);
   });
 
@@ -319,7 +344,7 @@ describe("AI 학생 쓰기 라우트 (#149가 만든다, 표에 없어도 규칙
   it("호출이 없거나, 다른 탭 이름이거나, 조건 없이 버리면 실패", () => {
     const none = `await requireStudent((await params).courseId);\n  return Response.json({});`;
     const wrongTab = AI_OK.replace('"ai"', '"materials"');
-    const discarded = `const { courseId } = await requireStudent((await params).courseId);\n  await isOpen(courseId, "ai", new Date());\n  return Response.json({});`;
+    const discarded = `const { courseId } = await requireStudent((await params).courseId);\n  await isOpen(courseId, "ai", now());\n  return Response.json({});`;
     for (const body of [none, wrongTab, discarded]) expect(checkApiRoute(route("POST", body), AI), body).not.toEqual([]);
   });
 
@@ -332,9 +357,9 @@ describe("AI 학생 쓰기 라우트 (#149가 만든다, 표에 없어도 규칙
 
 describe("학생 화면 page 검사 (고정 예제)", () => {
   const PAGE = "(student)/courses/[courseId]/[mode]/page";
-  const pageSource = (body: string, head = `import { requireStudentPage } from "@/modules/auth/page-guards";\nimport { closedSheetTabs } from "@/modules/sheets/closed-tabs";\nimport { listMyEntries } from "@/modules/sheets/entries";`) =>
+  const pageSource = (body: string, head = `import { requireStudentPage } from "@/modules/auth/page-guards";\nimport { now } from "@/lib/time";\nimport { closedSheetTabs } from "@/modules/sheets/closed-tabs";\nimport { listMyEntries } from "@/modules/sheets/entries";`) =>
     `${head}\nexport default async function Page({ params }: Ctx) {\n  ${body}\n}`;
-  const OK = `const { courseId } = await params;\n  const { studentId } = await requireStudentPage(courseId);\n  const closedTabs = await closedSheetTabs(courseId, new Date());\n  const items = await listMyEntries(studentId, courseId, closedTabs);\n  return <p>{items.length}</p>;`;
+  const OK = `const { courseId } = await params;\n  const { studentId } = await requireStudentPage(courseId);\n  const closedTabs = await closedSheetTabs(courseId, now());\n  const items = await listMyEntries(studentId, courseId, closedTabs);\n  return <p>{items.length}</p>;`;
 
   it("가드 뒤에서 결과 변수를 읽기 함수에 넘기면 통과", () => {
     expect(checkPage(pageSource(OK), PAGE)).toEqual([]);
@@ -342,8 +367,8 @@ describe("학생 화면 page 검사 (고정 예제)", () => {
 
   it("호출이 빠지거나 빈 배열로 우회하면 실패 (화면 직접 조회로 읽기 차단이 새지 않게)", () => {
     const missing = `const { courseId } = await params;\n  const { studentId } = await requireStudentPage(courseId);\n  const items = await listMyEntries(studentId, courseId, []);\n  return <p>{items.length}</p>;`;
-    const noCall = OK.replace("  const closedTabs = await closedSheetTabs(courseId, new Date());\n", "").replace(", closedTabs)", ", [])");
-    const beforeGuard = `const { courseId } = await params;\n  const closedTabs = await closedSheetTabs(courseId, new Date());\n  const { studentId } = await requireStudentPage(courseId);\n  const x = 1;\n  const y = 2;\n  return <p>{String(await listMyEntries(studentId, courseId, closedTabs))}</p>;`;
+    const noCall = OK.replace("  const closedTabs = await closedSheetTabs(courseId, now());\n", "").replace(", closedTabs)", ", [])");
+    const beforeGuard = `const { courseId } = await params;\n  const closedTabs = await closedSheetTabs(courseId, now());\n  const { studentId } = await requireStudentPage(courseId);\n  const x = 1;\n  const y = 2;\n  return <p>{String(await listMyEntries(studentId, courseId, closedTabs))}</p>;`;
     for (const body of [missing, noCall, beforeGuard]) expect(checkPage(pageSource(body), PAGE), body).not.toEqual([]);
   });
 
@@ -390,8 +415,8 @@ describe("실제 파일 (src)", () => {
     for (const t of targets) {
       const source = readFileSync(t.file, "utf8");
       expect(t.check(source), t.label).toEqual([]);
-      expect(source, t.label).toContain("await closedSheetTabs(courseId, new Date())");
-      expect(t.check(source.replace("await closedSheetTabs(courseId, new Date())", "[]")), `${t.label} 호출 없음`).not.toEqual([]);
+      expect(source, t.label).toContain("await closedSheetTabs(courseId, now())");
+      expect(t.check(source.replace("await closedSheetTabs(courseId, now())", "[]")), `${t.label} 호출 없음`).not.toEqual([]);
     }
   });
 

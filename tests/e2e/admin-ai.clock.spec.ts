@@ -1,16 +1,28 @@
 import { expect, test, type Page } from "@playwright/test";
-import { addDays, today, weekdayOfDate } from "@/lib/time";
+import { addDays, weekdayOfDate } from "@/lib/time";
 import { monthStartOf } from "@/modules/ai/state";
 import { createTestDb } from "../db/helpers";
 import { loginAsTeacher, tryStudentLogin } from "./support/admin";
 import { currentSchoolYear, exclusiveAiGlobal, fakeAnthropicRequests, TEST_CLOSURE_PREFIX } from "./support/ai-e2e";
+import { exclusiveClock, setServerClock } from "./support/clock";
 import { addStudentsTo, createCourseFor, createTeacherAccount, createUnitFor, ensureSchoolYear } from "./support/fixtures";
 
 // 이슈 #151: 교사 AI 설정·질문 기록, owner 학교 전체 AI, 휴업일. iPad(1024×768)·크롬북(1366×768) 모두에서 돈다.
 // 학생 질문은 가짜 Anthropic 서버(tests/e2e/support/fake-anthropic.ts)가 받는다. 학교 전체 스위치·남은 수업일은 DB를 나눠 쓰는 값이라 잠금 안에서 돈다(support/ai-e2e.ts).
 
 test.describe.configure({ timeout: 150_000 });
+// 서버 시계는 시험 시계(ADR 0025)로 정한다: 일일 전체 상한이 이번 달 남은 수업일에 달려 있어(ADR 0024 4절) 실제 오늘이 월말 주말이면 AI가 꺼지고 휴업일을 고를 날이 없었다.
+// 시계는 프로젝트마다 하나라 파일들이 나눠 쓰므로 시계 잠금을 먼저, AI 전역 잠금을 다음에 잡는다.
+exclusiveClock(test);
 exclusiveAiGlobal(test);
+
+/** 수요일 한낮: 4월 남은 수업일이 있고 다음 평일(목)도 같은 달·같은 학년도(2027)다. */
+const WEEKDAY = { at: "2027-04-14T10:00:00+09:00", date: "2027-04-14" };
+/** 7월 31일 토요일: 이번 달 남은 수업일이 0이다. */
+const MONTH_END_SATURDAY = { at: "2027-07-31T10:00:00+09:00", date: "2027-07-31" };
+const SCHOOL_YEAR = currentSchoolYear(WEEKDAY.date);
+
+test.beforeEach(async ({}, info) => setServerClock(info, WEEKDAY));
 
 const YEAR = 2082; // 다른 spec이 쓰는 학년도(2083~2097)와 겹치지 않는 값
 const SECOND_PART = "이제 x만 남기려면 어떻게 하면 좋을까요?";
@@ -18,7 +30,7 @@ const SECOND_PART = "이제 x만 남기려면 어떻게 하면 좋을까요?";
 // 일일 전체 상한이 오늘 속한 학년도의 남은 수업일에 달려 있다(ADR 0024 4절). 그 학년도가 있어야 학생이 질문할 수 있고, 남은 수업일이 0인 날은 AI가 꺼지는 날이라 건너뛴다.
 async function seedCourse(options: { aiEnabled: boolean; students?: number[] }) {
   const teacher = await createTeacherAccount("active", "owner");
-  await ensureSchoolYear(currentSchoolYear());
+  await ensureSchoolYear(SCHOOL_YEAR);
   const course = await createCourseFor(teacher.id, await ensureSchoolYear(YEAR));
   const unit = await createUnitFor(course.id);
   const students = await addStudentsTo(course.id, options.students ?? [3]);
@@ -192,7 +204,7 @@ test("owner가 학교 전체 AI를 끄면 학생 질문이 403 안내로 막히�
     await expect(page.getByTestId("status-active")).toContainText("가능");
 
     // 예산 소진 차단은 owner 스위치와 별개로 보인다(스위치는 켜짐)
-    await db.aiGlobal.update({ where: { id: 1 }, data: { budgetStoppedMonth: new Date(`${monthStartOf(new Date())}T00:00:00Z`) } });
+    await db.aiGlobal.update({ where: { id: 1 }, data: { budgetStoppedMonth: new Date(`${monthStartOf(new Date(WEEKDAY.at))}T00:00:00Z`) } });
     await page.reload();
     await expect(page.getByTestId("status-owner")).toContainText("켜짐");
     await expect(page.getByTestId("status-budget")).toContainText("예산 소진");
@@ -213,29 +225,28 @@ test("일반 교사에게는 학교 전체 AI 메뉴가 없고 주소로 들어�
 });
 
 test("휴업일을 더하면 이번 달 남은 수업일이 줄고, 지우면 돌아온다", async ({ page }) => {
-  // 오늘 다음 평일이 같은 달·같은 학년도 안에 있어야 한다(월말이면 건너뛴다).
-  const base = today();
-  let day = addDays(base, 1);
+  // 시계 날짜 다음 평일이 같은 달·같은 학년도 안에 있다(시계가 4월 중순이라 항상 그렇다).
+  let day = addDays(WEEKDAY.date, 1);
   while (weekdayOfDate(day) === 0 || weekdayOfDate(day) === 6) day = addDays(day, 1);
-  test.skip(day.slice(0, 7) !== base.slice(0, 7), "오늘이 이번 달 마지막 평일이라 줄어드는 날을 고를 수 없다");
+  expect(day.slice(0, 7)).toBe(WEEKDAY.date.slice(0, 7));
 
   const owner = await createTeacherAccount("active", "owner");
-  await ensureSchoolYear(currentSchoolYear());
+  await ensureSchoolYear(SCHOOL_YEAR);
   await loginAsTeacher(page, owner);
   const remaining = async () => {
     await page.goto("/admin/ai/global");
     return Number((await page.getByTestId("remaining-days").textContent())!.replace(/\D/g, ""));
   };
   const before = await remaining();
-  test.skip(before === 0, "오늘은 이번 달 남은 수업일이 0이다");
+  expect(before).toBeGreaterThan(0);
 
   const title = `${TEST_CLOSURE_PREFIX}${crypto.randomUUID().slice(0, 6)}`;
   await page.goto("/admin/courses");
-  const section = page.getByTestId(`closures-${currentSchoolYear()}`);
+  const section = page.getByTestId(`closures-${SCHOOL_YEAR}`);
   const manage = section.getByRole("button", { name: "휴업일 관리" });
   expect((await manage.boundingBox())!.height).toBeGreaterThanOrEqual(44);
   await manage.click();
-  const form = section.getByRole("form", { name: `${currentSchoolYear()}학년도 휴업일 더하기` });
+  const form = section.getByRole("form", { name: `${SCHOOL_YEAR}학년도 휴업일 더하기` });
   await form.getByLabel("이름").fill(title);
   await form.getByLabel("시작일").fill(day);
   await form.getByLabel("종료일").fill(day);
@@ -251,4 +262,15 @@ test("휴업일을 더하면 이번 달 남은 수업일이 줄고, 지우면 �
   await page.getByRole("dialog").getByRole("button", { name: "지우기" }).click();
   await expect(section.getByTestId("closure-row").filter({ hasText: title })).toHaveCount(0);
   expect(await remaining()).toBe(before);
+});
+
+// 예전에는 이번 달 남은 수업일이 0인 날 건너뛰었다. 월말 토요일로 시계를 옮겨 그 표시를 확인한다.
+test("이번 달 남은 수업일이 0이면 학교 전체 AI 화면이 0일과 막힘 안내를 보인다", async ({ page }, info) => {
+  const owner = await createTeacherAccount("active", "owner");
+  await ensureSchoolYear(SCHOOL_YEAR);
+  setServerClock(info, MONTH_END_SATURDAY);
+  await loginAsTeacher(page, owner);
+  await page.goto("/admin/ai/global");
+  await expect(page.getByTestId("remaining-days")).toHaveText("0일");
+  await expect(page.getByText("이번 달 남은 수업일이 없어 오늘 상한이 0이라 AI 질문이 막힙니다")).toBeVisible();
 });

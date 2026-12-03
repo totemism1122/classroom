@@ -11,6 +11,7 @@ import { jsonbTextBytes } from "./schema";
 import { loadTeacherEntry, lockTeacherEntry, ownedEntry, scoreOf, teacherOf, toTeacherEntry, type TeacherEntry, type TeacherEntryRow } from "./teacher-entries";
 import type { TeacherChanges } from "./teacher-input";
 import type { TeacherData, TemplateSchema } from "./types";
+import { now } from "@/lib/time";
 
 // 교사 쓰기(이슈 111, ADR 0022 2·3절). 교사 경로는 teacher_json·score만 갱신한다(절대 규칙 4: 학생 열은 403). isOpen은 부르지 않는다(5절).
 // 검사 순서(3절): 소유자 조건 조회 403 → 형식 400 → 학생 열 403 → 읽기 전용 409 → 버전 409. 모든 쓰기는 엔트리 행을 FOR UPDATE로 잠근 트랜잭션 안이다.
@@ -66,7 +67,7 @@ function applyTeacherCells(teacher: TeacherData, cells: CellChange[]): { cells: 
  * 교사 쓰기(PATCH): teacherOnly 셀과 엔트리 총점. 내용이 바뀌면 version을 1 올린다(같은 값 재전송은 올리지 않는다). 채점 뒤(graded)의 쓰기는 regrade 스냅숏을 남긴다(결정 S).
  * 상태는 그대로다(결정 A·I). 관찰기록 표의 empty만 draft가 되고 last_saved_at을 채운다(결정 H).
  */
-export async function saveTeacherChanges(teacherId: string, courseId: string, entryId: string, expected: number, changes: TeacherChanges, at: Date = new Date()): Promise<TeacherEntry> {
+export async function saveTeacherChanges(teacherId: string, courseId: string, entryId: string, expected: number, changes: TeacherChanges, at: Date = now()): Promise<TeacherEntry> {
   return db.$transaction(async (tx) => {
     await lockTeacherEntry(tx, teacherId, courseId, entryId);
     const row = await loadTeacherEntry(tx, teacherId, courseId, entryId);
@@ -108,7 +109,7 @@ const notGradable = (message: string) => new HttpError(409, message, "not_gradab
  * 채점 완료: submitted → graded만(결정 I). 관찰기록 표는 empty·draft에서도 바로 graded이고 last_saved_at·submitted_at·graded_at을 같은 시각으로 채운다(결정 H).
  * `expected`가 있으면 그 버전과 같을 때만 한다(없으면 서버의 현재 내용을 확정한다). `grade` 스냅숏(결정 S)과 audit `sheet.grade`를 남긴다.
  */
-export async function gradeEntry(teacherId: string, courseId: string, entryId: string, expected: number | null, at: Date = new Date()): Promise<TeacherEntry> {
+export async function gradeEntry(teacherId: string, courseId: string, entryId: string, expected: number | null, at: Date = now()): Promise<TeacherEntry> {
   return db.$transaction(async (tx) => {
     await lockTeacherEntry(tx, teacherId, courseId, entryId);
     const row = await loadTeacherEntry(tx, teacherId, courseId, entryId);

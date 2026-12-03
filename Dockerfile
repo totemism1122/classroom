@@ -35,7 +35,8 @@ ENV TZ=Asia/Seoul \
     NEXT_TELEMETRY_DISABLED=1 \
     PORT=3000 \
     HOSTNAME=0.0.0.0 \
-    UV_THREADPOOL_SIZE=12
+    UV_THREADPOOL_SIZE=12 \
+    CLASSROOM_RUNTIME=production-image
 WORKDIR /app
 # worker와 같은 uid/gid(1001): 공유 볼륨 /data/files 권한을 맞춘다
 RUN groupadd --system --gid 1001 app \
