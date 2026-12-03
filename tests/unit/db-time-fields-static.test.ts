@@ -92,32 +92,68 @@ function rawClockUses(source: string): number {
   return count;
 }
 
-const WRITE_METHODS = new Set(["create", "createMany", "createManyAndReturn", "update", "updateMany", "upsert"]);
-const WRITE_ARGS = new Set(["data", "create", "update"]);
+const CREATE_METHODS = new Set(["create", "createMany", "createManyAndReturn"]);
+const UPDATE_METHODS = new Set(["update", "updateMany"]);
 
-/** `<아무거나>.<model>.<쓰기 메서드>({ data|create|update: ... })` 안에서 field를 undefined가 아닌 값으로 명시해 쓰는가. select·orderBy·where의 같은 이름은 세지 않는다. */
-function writesExplicit(source: string, model: string, field: string): boolean {
+// 명시하지 않아도 되는 쓰기: `모델.필드` → 파일 경로와 사유. (지금은 없다. 새로 생기면 사유를 적는다.)
+const WRITE_EXEMPT: Record<string, { file: string; reason: string }[]> = {};
+
+type WriteKind = "create" | "update";
+/** schema의 필드가 쓰기마다 명시돼야 하는 종류: @default(now())는 모든 create, @updatedAt은 모든 update. */
+function requiredWrites(schema: string): Record<string, WriteKind[]> {
+  const out: Record<string, WriteKind[]> = {};
+  let model = "";
+  for (const line of schema.split("\n")) {
+    const m = /^model\s+(\w+)\s*\{/.exec(line);
+    if (m) model = m[1];
+    else if (/^\}/.test(line)) model = "";
+    const f = /^\s+(\w+)\s+DateTime\??\s(.*)/.exec(line);
+    if (!model || !f) continue;
+    const kinds: WriteKind[] = [];
+    if (f[2].includes("@default(now())")) kinds.push("create");
+    if (f[2].includes("@updatedAt")) kinds.push("update");
+    if (kinds.length > 0) out[`${model}.${f[1]}`] = kinds;
+  }
+  return out;
+}
+
+/**
+ * `<아무거나>.<model>.<쓰기 메서드>(...)` 하나하나가 field를 undefined가 아닌 값으로 명시하는지 본다(같은 모델의 다른 쓰기가 명시했다고 통과하지 않는다).
+ * create 계열은 data(createMany는 배열의 모든 원소)와 upsert.create, update 계열은 data와 upsert.update를 본다. select·orderBy·where의 같은 이름은 세지 않는다.
+ * 객체 리터럴이 아니거나 spread가 섞여 확인할 수 없는 쓰기도 명시하지 않은 것으로 본다. 명시하지 않은 쓰기의 위치(줄)를 돌려준다.
+ */
+function writesMissing(source: string, model: string, field: string, kind: WriteKind): number[] {
   const sf = ts.createSourceFile("x.ts", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
   const delegate = model[0].toLowerCase() + model.slice(1);
-  const isFieldWrite = (node: ts.Node): boolean =>
-    (ts.isPropertyAssignment(node) && (ts.isIdentifier(node.name) || ts.isStringLiteral(node.name)) && node.name.text === field && !(ts.isIdentifier(node.initializer) && node.initializer.text === "undefined")) ||
-    (ts.isShorthandPropertyAssignment(node) && node.name.text === field);
-  const contains = (node: ts.Node): boolean => isFieldWrite(node) || ts.forEachChild(node, (child) => (contains(child) ? true : undefined)) === true;
-  let found = false;
+  const missing: number[] = [];
+  const hasField = (e: ts.Expression): boolean => {
+    const x = ts.isParenthesizedExpression(e) || ts.isAsExpression(e) || ts.isSatisfiesExpression(e) ? e.expression : e;
+    if (ts.isArrayLiteralExpression(x)) return x.elements.length > 0 && x.elements.every((el) => ts.isExpression(el) && hasField(el));
+    if (!ts.isObjectLiteralExpression(x)) return false;
+    return x.properties.some(
+      (p) =>
+        (ts.isPropertyAssignment(p) && (ts.isIdentifier(p.name) || ts.isStringLiteral(p.name)) && p.name.text === field && !(ts.isIdentifier(p.initializer) && p.initializer.text === "undefined")) ||
+        (ts.isShorthandPropertyAssignment(p) && p.name.text === field),
+    );
+  };
   const visit = (node: ts.Node) => {
-    if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) && WRITE_METHODS.has(node.expression.name.text)) {
+    if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression)) {
+      const method = node.expression.name.text;
       const receiver = node.expression.expression;
       const arg = node.arguments[0];
       if (ts.isPropertyAccessExpression(receiver) && receiver.name.text === delegate && arg && ts.isObjectLiteralExpression(arg)) {
-        for (const prop of arg.properties) {
-          if (ts.isPropertyAssignment(prop) && ts.isIdentifier(prop.name) && WRITE_ARGS.has(prop.name.text) && contains(prop.initializer)) found = true;
-        }
+        const prop = (name: string) => arg.properties.find((p): p is ts.PropertyAssignment => ts.isPropertyAssignment(p) && ts.isIdentifier(p.name) && p.name.text === name);
+        const targets: ts.Expression[] = [];
+        if (kind === "create" && CREATE_METHODS.has(method)) targets.push(prop("data")?.initializer ?? arg);
+        if (kind === "update" && UPDATE_METHODS.has(method)) targets.push(prop("data")?.initializer ?? arg);
+        if (method === "upsert") targets.push(prop(kind)?.initializer ?? arg);
+        for (const t of targets) if (!hasField(t)) missing.push(sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1);
       }
     }
     ts.forEachChild(node, visit);
   };
   visit(sf);
-  return found;
+  return missing;
 }
 
 describe("DB가 실제 시각으로 채우는 시각 열은 전부 분류돼 있다 (ADR 0025 2절)", () => {
@@ -128,38 +164,56 @@ describe("DB가 실제 시각으로 채우는 시각 열은 전부 분류돼 있
     expect([...fields].sort()).toEqual(Object.keys(FIELDS).sort());
   });
 
-  it("explicit로 분류한 열은 create·update·upsert·createMany의 data 안에서 명시해 쓴다", () => {
-    const texts = [...sourceFiles(join(root, "src", "modules")), ...sourceFiles(join(root, "src", "app"))].map((p) => readFileSync(p, "utf8"));
-    const missing = Object.entries(FIELDS)
-      .filter(([, kind]) => kind.kind === "explicit")
-      .map(([key]) => key)
-      .filter((key) => {
-        const [model, field] = key.split(".");
-        return !texts.some((text) => writesExplicit(text, model, field));
-      });
-    expect(missing).toEqual([]);
+  it("explicit로 분류한 열은 그 모델의 모든 쓰기가 명시한다(@default(now())는 create마다, @updatedAt은 update마다)", () => {
+    const required = requiredWrites(SCHEMA);
+    const files = [...sourceFiles(join(root, "src", "modules")), ...sourceFiles(join(root, "src", "app"))].map((p) => ({ path: relative(root, p), text: readFileSync(p, "utf8") }));
+    const violations: string[] = [];
+    for (const [key, kind] of Object.entries(FIELDS)) {
+      if (kind.kind !== "explicit") continue;
+      const [model, field] = key.split(".");
+      for (const writeKind of required[key] ?? []) {
+        for (const f of files) {
+          if (WRITE_EXEMPT[key]?.some((e) => e.file === f.path)) continue;
+          for (const line of writesMissing(f.text, model, field, writeKind)) violations.push(`${f.path}:${line} ${key} (${writeKind})`);
+        }
+      }
+    }
+    expect(violations).toEqual([]);
   });
 
-  it("검사는 쓰기 data 안의 명시만 인정한다(select·orderBy·where·다른 모델·undefined는 아니다)", () => {
-    const good = [
-      "await tx.entryAttachment.create({ data: { sheetEntryId, createdAt: at } });",
-      "await db.aiMessage.createMany({ data: [{ threadId, createdAt: startedAt }] });",
-      "await db.cellNote.upsert({ where: { id }, create: { createdAt: at }, update: { updatedAt: at } });",
-      "await db.session.update({ where: { id }, data: { lastSeenAt } });",
-    ];
-    expect(writesExplicit(good[0], "EntryAttachment", "createdAt")).toBe(true);
-    expect(writesExplicit(good[1], "AiMessage", "createdAt")).toBe(true);
-    expect(writesExplicit(good[2], "CellNote", "createdAt")).toBe(true);
-    expect(writesExplicit(good[2], "CellNote", "updatedAt")).toBe(true);
-    expect(writesExplicit(good[3], "Session", "lastSeenAt")).toBe(true);
+  it("explicit 열이 최소 한 번은 실제로 쓰인다(검사가 아무것도 안 보는 일을 막는다)", () => {
+    const files = [...sourceFiles(join(root, "src", "modules")), ...sourceFiles(join(root, "src", "app"))].map((p) => readFileSync(p, "utf8"));
+    const unseen = Object.entries(FIELDS)
+      .filter(([, kind]) => kind.kind === "explicit")
+      .map(([key]) => key)
+      .filter((key) => !files.some((text) => new RegExp(`\\b${key.split(".")[1]}\\b`).test(text)));
+    expect(unseen).toEqual([]);
+  });
+
+  it("쓰기 하나하나를 본다: 같은 모델의 다른 쓰기가 명시해도 빠진 쓰기는 실패한다 (ai/service.ts user 메시지 변이)", () => {
+    const user = "await tx.aiMessage.create({ data: { threadId, role: \"user\", createdAt: r.startedAt } });";
+    const assistant = "await tx.aiMessage.create({ data: { threadId, role: \"assistant\", createdAt: r.startedAt } });";
+    expect(writesMissing(`${user}\n${assistant}`, "AiMessage", "createdAt", "create")).toEqual([]);
+    expect(writesMissing(`${user.replace(", createdAt: r.startedAt", "")}\n${assistant}`, "AiMessage", "createdAt", "create")).toEqual([1]);
+  });
+
+  it("검사는 쓰기 data 안의 명시만 인정한다(select·orderBy·where·다른 모델·undefined·spread는 아니다)", () => {
+    expect(writesMissing("await tx.entryAttachment.create({ data: { sheetEntryId, createdAt: at } });", "EntryAttachment", "createdAt", "create")).toEqual([]);
+    expect(writesMissing("await db.aiMessage.createMany({ data: [{ threadId, createdAt: startedAt }, { threadId, createdAt: startedAt }] });", "AiMessage", "createdAt", "create")).toEqual([]);
+    expect(writesMissing("await db.cellNote.upsert({ where: { id }, create: { createdAt: at, updatedAt: at }, update: { updatedAt: at } });", "CellNote", "updatedAt", "update")).toEqual([]);
+    expect(writesMissing("await db.cellNote.upsert({ where: { id }, create: { createdAt: at }, update: { text } });", "CellNote", "createdAt", "create")).toEqual([]);
+    expect(writesMissing("await db.cellNote.update({ where: { id }, data: { text } });", "CellNote", "updatedAt", "update")).toEqual([1]);
+    expect(writesMissing("await db.aiMessage.createMany({ data: [{ threadId, createdAt: startedAt }, { threadId }] });", "AiMessage", "createdAt", "create")).toEqual([1]);
     const bad = [
-      ["await tx.entryAttachment.create({ data: { sheetEntryId } });", "EntryAttachment"],
-      ["await tx.entryAttachment.findMany({ select: { createdAt: true }, orderBy: { createdAt: \"desc\" }, where: { createdAt: { lt: at } } });", "EntryAttachment"],
-      ["await tx.entryAttachment.create({ data: { createdAt: undefined } });", "EntryAttachment"],
-      ["await tx.sheetEntry.create({ data: { createdAt: at } });", "EntryAttachment"],
-      ["await tx.entryAttachment.update({ where: { createdAt: at }, data: { name } });", "EntryAttachment"],
-    ] as const;
-    for (const [source, model] of bad) expect(writesExplicit(source, model, "createdAt"), source).toBe(false);
+      "await tx.entryAttachment.create({ data: { sheetEntryId } });",
+      "await tx.entryAttachment.create({ data: { createdAt: undefined } });",
+      "await tx.entryAttachment.create({ data: { ...rest } });",
+      "await tx.entryAttachment.create({ data: payload });",
+      "await tx.entryAttachment.update({ where: { createdAt: at }, data: { name } });",
+    ];
+    for (const source of bad) expect(writesMissing(source, "EntryAttachment", "createdAt", "create"), source).toEqual(source.includes(".update(") ? [] : [1]);
+    expect(writesMissing("await tx.entryAttachment.findMany({ select: { createdAt: true }, orderBy: { createdAt: \"desc\" } });", "EntryAttachment", "createdAt", "create")).toEqual([]);
+    expect(writesMissing("await tx.sheetEntry.create({ data: { createdAt: at } });", "EntryAttachment", "createdAt", "create")).toEqual([]);
   });
 
   it("모든 분류에 사유가 있다", () => {
