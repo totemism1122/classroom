@@ -2,16 +2,17 @@
 
 import { useEffect, useRef, useState } from "react";
 import { getJson } from "@/lib/api-client";
-import { createSseParser } from "./sse";
+import { createSseParser, threadIdOf } from "./sse";
 
 // 문항 옆 AI 질문 창(이슈 149). 문항을 바꾸면 key로 새로 만든다(문항마다 따로 이어 가는 질답).
 // 학교·강좌의 AI가 꺼져 있으면(GET threads/mine의 available=false) 아무것도 그리지 않는다. 시간 밖·한도 초과는 질문을 보낼 때 서버 메시지로 알린다.
 // 답은 SSE로 한 조각씩 받아 화면에 붙인다. 화면을 닫아도 서버는 끝까지 받아 기록한다.
 
-type Message = { id: string; role: "user" | "assistant"; content: string };
+type Message = { id: string; role: "user" | "assistant"; content: string; failed?: boolean };
 type Mine = { available: boolean; threads: { id: string; messages: Message[] }[] };
 
 const FIELD = "w-full rounded border border-line-strong bg-bg px-3 py-2";
+const BTN_RETRY = "inline-flex min-h-touch items-center justify-center rounded border border-line-strong bg-bg px-4 hover:bg-accent-soft disabled:cursor-not-allowed disabled:text-fg-muted";
 const BTN_PRIMARY = "inline-flex min-h-touch items-center justify-center rounded bg-accent px-4 font-semibold text-white hover:bg-accent-hover disabled:cursor-not-allowed disabled:bg-fg-muted";
 
 export function AiAskPanel({ courseId, problemId }: { courseId: string; problemId: string }) {
@@ -42,16 +43,18 @@ export function AiAskPanel({ courseId, problemId }: { courseId: string; problemI
 
   if (!available) return null;
 
-  const send = async () => {
-    const text = question.trim();
+  const send = async (given?: string) => {
+    const text = (given ?? question).trim();
     if (text === "" || sending) return;
     setSending(true);
     setNotice(null);
     const mark = ++serial.current;
-    setMessages((all) => [...all, { id: `u${mark}`, role: "user", content: text }, { id: `a${mark}`, role: "assistant", content: "" }]);
-    setQuestion("");
+    // 실패해 남은 질문 말풍선(다시 보내기)은 이 시도가 대신한다.
+    setMessages((all) => [...all.filter((m) => !m.failed), { id: `u${mark}`, role: "user", content: text }, { id: `a${mark}`, role: "assistant", content: "" }]);
+    if (given === undefined) setQuestion("");
     const extra = work.trim() === "" ? {} : { work: work.trim() };
     let failed: string | null = null;
+    let recorded = false; // 서버가 이 질문을 기록했다고 알렸는가(done, 또는 일부 답이 기록된 error)
     try {
       const res = await fetch(`/api/courses/${courseId}/ai/ask`, {
         method: "POST",
@@ -70,20 +73,26 @@ export function AiAskPanel({ courseId, problemId }: { courseId: string; problemI
           const { done, value } = await reader.read();
           if (done) break;
           for (const event of parse(decoder.decode(value, { stream: true }))) {
-            if (event.type === "start") setThreadId(event.threadId);
-            else if (event.type === "text") setMessages((all) => all.map((m) => (m.id === `a${mark}` ? { ...m, content: m.content + event.text } : m)));
+            const id = threadIdOf(event);
+            if (id !== null) {
+              setThreadId(id);
+              recorded = true;
+            }
+            if (event.type === "text") setMessages((all) => all.map((m) => (m.id === `a${mark}` ? { ...m, content: m.content + event.text } : m)));
             else if (event.type === "error") failed = event.message;
           }
         }
+        if (failed === null && !recorded) failed = "답을 받지 못했습니다. 잠시 후 다시 시도해 주세요.";
       }
     } catch {
       failed = "연결이 끊겼습니다. 답은 서버에 저장되었을 수 있으니 잠시 뒤 다시 열어 확인해 주세요.";
     }
-    // 답이 한 글자도 못 온 자리는 지운다(질문도 서버에 남지 않았다).
-    setMessages((all) => (failed !== null ? all.filter((m) => !(m.id === `a${mark}` && m.content === "")) : all));
     if (failed !== null) {
       setNotice(failed);
-      setQuestion((current) => (current === "" ? text : current));
+      // 기록되지 않은 질문은 "보내지 못함"으로 표시해 다시 보낼 수 있게 하고, 빈 답 자리는 지운다.
+      setMessages((all) =>
+        all.filter((m) => !(m.id === `a${mark}` && m.content === "")).map((m) => (m.id === `u${mark}` && !recorded ? { ...m, failed: true } : m)),
+      );
     }
     setSending(false);
   };
@@ -99,6 +108,14 @@ export function AiAskPanel({ courseId, problemId }: { courseId: string; problemI
             <li key={m.id} data-role={m.role} className={`rounded px-3 py-2 ${m.role === "user" ? "bg-accent-soft" : "border border-line bg-bg-subtle"}`}>
               <span className="text-cell text-fg-muted">{m.role === "user" ? "나" : "AI"}</span>
               <p className="whitespace-pre-wrap">{m.content === "" ? "답을 쓰는 중…" : m.content}</p>
+              {m.failed && (
+                <div className="mt-1 flex flex-wrap items-center gap-2">
+                  <span className="text-cell text-danger">보내지 못했습니다.</span>
+                  <button type="button" className={BTN_RETRY} disabled={sending} onClick={() => void send(m.content)}>
+                    다시 보내기
+                  </button>
+                </div>
+              )}
             </li>
           ))}
         </ol>

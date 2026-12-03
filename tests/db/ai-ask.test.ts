@@ -4,7 +4,7 @@ import * as mineRoute from "@/app/api/courses/[courseId]/ai/threads/mine/route";
 import { db } from "@/lib/db";
 import { HttpError } from "@/lib/errors";
 import { toDateColumn, today } from "@/lib/time";
-import { AI_MODEL } from "@/modules/ai/constants";
+import { AI_MAX_OUTPUT_TOKENS, AI_MODEL } from "@/modules/ai/constants";
 import type { AiClient, AiRequest, AiStreamEvent } from "@/modules/ai/client";
 import { costUsd } from "@/modules/ai/pricing";
 import { createSession } from "@/modules/auth/session";
@@ -93,6 +93,7 @@ const events = async (res: Response) =>
     .split("\n\n")
     .filter((chunk) => chunk.startsWith("data: "))
     .map((chunk) => JSON.parse(chunk.slice(6)) as { type: string; [key: string]: unknown });
+const threadOf = (seen: Record<string, unknown>[]) => seen.find((e) => typeof e.threadId === "string")?.threadId as string | undefined;
 const usageRows = () => db.aiUsageDaily.findMany();
 const q = (extra: Record<string, unknown> = {}) => ({ message: "어디서 시작해요?", problemId: problem, ...extra });
 
@@ -103,12 +104,12 @@ describe("질문과 기록", () => {
     expect(res.headers.get("content-type")).toContain("text/event-stream");
     expect(res.headers.get("cache-control")).toContain("no-store");
     const seen = await events(res);
-    expect(seen.map((e) => e.type)).toEqual(["start", "text", "text", "done"]);
+    expect(seen.map((e) => e.type)).toEqual(["text", "text", "done"]);
     expect(seen.filter((e) => e.type === "text").map((e) => e.text).join("")).toBe("맞는 부분은 양변에 같은 수를 더한 것입니다.");
 
     const threads = await db.aiThread.findMany();
     expect(threads).toHaveLength(1);
-    expect(threads[0]).toMatchObject({ id: seen[0].threadId, courseId: courseA, studentId: world.studentA1.id, problemId: problem, entryId: null });
+    expect(threads[0]).toMatchObject({ id: threadOf(seen), courseId: courseA, studentId: world.studentA1.id, problemId: problem, entryId: null });
     const messages = await db.aiMessage.findMany({ orderBy: { createdAt: "asc" } });
     expect(messages.map((m) => m.role)).toEqual(["user", "assistant"]);
     expect(messages[0]).toMatchObject({ content: "어디서 시작해요?", inputTokens: 0, outputTokens: 0, studentId: world.studentA1.id, courseId: courseA });
@@ -152,7 +153,7 @@ describe("질문과 기록", () => {
 
   it("스레드를 이어 가면 최근 4턴(8개)만 프롬프트에 들어가고 문항은 스레드의 것이다", async () => {
     const first = await events(await ask(q({ message: "질문0" })));
-    const threadId = first[0].threadId as string;
+    const threadId = threadOf(first)!;
     for (let i = 1; i <= 5; i++) await (await ask({ threadId, message: `질문${i}` })).text();
     const last = requests[requests.length - 1];
     // 6번째 호출: 앞선 5턴 중 최근 4턴(질문1~4와 그 답) + 이번 질문
@@ -192,7 +193,7 @@ describe("권한", () => {
   });
 
   it("다른 학생의 스레드를 이어 갈 수 없다(403). 없는 스레드도 같다", async () => {
-    const threadId = (await events(await ask(q())))[0].threadId as string;
+    const threadId = threadOf(await events(await ask(q())))!;
     const res = await ask({ threadId, message: "내 질문" }, { as: tokenA2 });
     expect(res.status).toBe(403);
     expect((await ask({ threadId: "11111111-1111-1111-1111-111111111111", message: "x" })).status).toBe(403);
@@ -252,36 +253,64 @@ describe("꺼짐·시간·한도", () => {
 });
 
 describe("스트림 중단", () => {
-  it("답 도중 API 오류: 받은 만큼 기록하고 사용량은 글자 수로 어림해 더하며 error 이벤트를 보낸다", async () => {
+  it("답 도중 API 오류: 받은 만큼 기록하고 사용량은 출력 상한으로 청구해 더하며 error 이벤트를 보낸다", async () => {
     seam.client = fakeClient({ events: [{ type: "usage", usage: { ...USAGE, outputTokens: 1 } }, { type: "text", text: "맞는 부분은 양변에" }], failAfter: new Error("overloaded") });
     const res = await ask(q());
     expect(res.status).toBe(200);
     const seen = await events(res);
-    expect(seen.map((e) => e.type)).toEqual(["start", "text", "error"]);
-    expect(seen[2].code).toBe("ai_failed");
+    expect(seen.map((e) => e.type)).toEqual(["text", "error"]);
+    expect(seen[1].code).toBe("ai_failed");
+    expect(seen[1].threadId).toBe((await db.aiThread.findFirstOrThrow()).id); // 기록된 스레드만 알린다
     const assistant = await db.aiMessage.findFirstOrThrow({ where: { role: "assistant" } });
     expect(assistant.content).toBe("맞는 부분은 양변에");
-    expect(assistant.outputTokens).toBe(Math.ceil([..."맞는 부분은 양변에"].length / 2));
+    expect(assistant.outputTokens).toBe(AI_MAX_OUTPUT_TOKENS); // 사용량을 끝까지 못 받으면 상한으로 청구
     const [daily] = await usageRows();
     expect(Number(daily.costUsd)).toBeCloseTo(Number(assistant.costUsd), 6);
     expect(Number(daily.costUsd)).toBeGreaterThan(0);
   });
 
-  it("끝 신호 없이 스트림이 닫혀도 중단으로 보고 같은 방식으로 기록한다", async () => {
-    seam.client = fakeClient({ events: [{ type: "usage", usage: USAGE }, { type: "text", text: "일부" }] });
+  it("끝 신호 없이 스트림이 닫혀도 중단으로 보고 기록하고, 출력 토큰은 상한(AI_MAX_OUTPUT_TOKENS)으로 청구한다", async () => {
+    seam.client = fakeClient({ events: [{ type: "usage", usage: { ...USAGE, outputTokens: 5 } }, { type: "text", text: "일부" }] });
     const seen = await events(await ask(q()));
     expect(seen[seen.length - 1].type).toBe("error");
-    expect(await db.aiMessage.count({ where: { role: "assistant" } })).toBe(1);
+    const assistant = await db.aiMessage.findFirstOrThrow({ where: { role: "assistant" } });
+    expect(assistant.outputTokens).toBe(AI_MAX_OUTPUT_TOKENS);
+    expect(Number(assistant.costUsd)).toBeCloseTo(costUsd({ ...USAGE, outputTokens: AI_MAX_OUTPUT_TOKENS }), 6);
   });
 
-  it("글자가 없이 실패하면 스레드·메시지를 만들지 않고, 청구된 사용량만 더한다", async () => {
+  it("글자 없이 실패한 첫 질문 뒤 같은 문항으로 다시 질문해도 403이 아니고 기록된다(DB에 없는 스레드 id를 알리지 않는다)", async () => {
+    seam.client = fakeClient({ events: [], failAfter: new Error("connect") });
+    const failed = await events(await ask(q()));
+    expect(threadOf(failed)).toBeUndefined();
+    seam.client = fakeClient(OK_SCRIPT);
+    const retry = await ask(q());
+    expect(retry.status).toBe(200);
+    const seen = await events(retry);
+    expect(seen[seen.length - 1].type).toBe("done");
+    expect(await db.aiThread.count()).toBe(1);
+  });
+
+  it("기록 트랜잭션이 실패해도 일일 사용량은 따로 더해지고 record_failed에는 스레드 id가 없다", async () => {
+    seam.client = fakeClient({ events: [{ type: "usage", usage: USAGE }, { type: "text", text: "가".repeat(20_001) }, { type: "end" }] }); // content 20000자 CHECK 위반
+    const seen = await events(await ask(q()));
+    expect(seen.map((e) => e.type)).toEqual(["text", "error"]);
+    expect(seen[1].code).toBe("record_failed");
+    expect(threadOf(seen)).toBeUndefined();
+    expect(await db.aiMessage.count()).toBe(0);
+    const [daily] = await usageRows();
+    expect(Number(daily.costUsd)).toBeCloseTo(costUsd(USAGE), 6);
+    expect(daily.requestCount).toBe(1);
+  });
+
+  it("글자가 없이 실패하면 스레드·메시지를 만들지 않고, 사용량을 받았으면 출력 상한으로 청구해 사용량만 더한다", async () => {
     seam.client = fakeClient({ events: [{ type: "usage", usage: { ...USAGE, outputTokens: 0 } }], failAfter: new Error("boom") });
     const seen = await events(await ask(q()));
-    expect(seen.map((e) => e.type)).toEqual(["start", "error"]);
+    expect(seen.map((e) => e.type)).toEqual(["error"]);
+    expect(threadOf(seen)).toBeUndefined(); // DB에 없는 스레드 id는 알리지 않는다
     expect(await db.aiThread.count()).toBe(0);
     expect(await db.aiMessage.count()).toBe(0);
     const [daily] = await usageRows();
-    expect(Number(daily.costUsd)).toBeCloseTo(costUsd({ ...USAGE, outputTokens: 0 }), 6);
+    expect(Number(daily.costUsd)).toBeCloseTo(costUsd({ ...USAGE, outputTokens: AI_MAX_OUTPUT_TOKENS }), 6);
   });
 
   it("아무것도 청구되지 않은 실패는 사용량도 남기지 않는다", async () => {
@@ -305,7 +334,6 @@ describe("스트림 중단", () => {
     } satisfies AiClient;
     const res = await ask(q());
     const reader = res.body!.getReader();
-    await reader.read(); // start
     await reader.read(); // 첫 조각
     await reader.cancel(); // 학생이 화면을 닫았다
     release();
@@ -320,8 +348,8 @@ describe("스트림 중단", () => {
 
 describe("GET threads/mine", () => {
   it("내 스레드와 메시지만 돌려주고 비용·토큰은 싣지 않는다. 다른 학생의 것은 목록에 없다", async () => {
-    const a1 = (await events(await ask(q({ message: "A1 질문" }))))[0].threadId as string;
-    const a2 = (await events(await ask(q({ message: "A2 질문" }), { as: tokenA2 })))[0].threadId as string;
+    const a1 = threadOf(await events(await ask(q({ message: "A1 질문" }))))!;
+    const a2 = threadOf(await events(await ask(q({ message: "A2 질문" }), { as: tokenA2 })))!;
     const res = await mine();
     expect(res.status).toBe(200);
     expect(res.headers.get("cache-control")).toBe("no-store");

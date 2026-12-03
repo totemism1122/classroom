@@ -54,15 +54,15 @@ export function parseAskInput(body: Record<string, unknown>): AskInput {
 }
 
 export type AskEvent =
-  | { type: "start"; threadId: string }
   | { type: "text"; text: string }
-  | { type: "done" }
-  | { type: "error"; code: string; message: string };
+  /** threadId는 기록이 끝난 뒤에만 알린다(DB에 없는 id를 화면이 이어 가기에 쓰면 403이 된다). */
+  | { type: "done"; threadId: string }
+  /** threadId는 일부 답이 기록됐을 때만 있다. 없으면 이 질문은 DB에 남지 않았다(다시 보내도 된다). */
+  | { type: "error"; code: string; message: string; threadId?: string };
 
 const findOpenProblem = (courseId: string, problemId: string) => db.problem.findFirst({ where: { id: problemId, published: true, unit: { courseId } }, select: { bodyMd: true } });
 
 export type PreparedAsk = {
-  threadId: string;
   /** 스트림을 끝까지 소비하고 기록한다. 호출한 쪽(라우트)이 끊겨도 끝까지 돈다(API가 보고하는 사용량을 예산에 넣어야 한다). */
   run: (send: (event: AskEvent) => void) => Promise<void>;
 };
@@ -108,39 +108,53 @@ export async function prepareAsk(student: { studentId: string; courseId: string 
   const client = deps.getClient();
 
   const run = async (send: (event: AskEvent) => void): Promise<void> => {
-    send({ type: "start", threadId });
     let text = "";
     let usage: AiUsage = EMPTY_USAGE;
     let complete = false;
+    let sawUsage = false;
     let failure: unknown = null;
     try {
       for await (const event of client.stream(request)) {
         if (event.type === "text") {
           text += event.text;
           send({ type: "text", text: event.text });
-        } else if (event.type === "usage") usage = event.usage;
+        } else if (event.type === "usage") {
+          usage = event.usage;
+          sawUsage = true;
+        }
         else complete = true;
       }
     } catch (error) {
       failure = error;
     }
     if (failure === null && !complete) failure = new Error("스트림이 끝나기 전에 닫혔습니다.");
+    if (failure === null && text === "") failure = new Error("빈 응답입니다.");
     if (failure !== null) console.error("AI 호출 실패:", failure instanceof Error ? failure.message : failure);
 
-    // 끝까지 사용량을 받지 못했으면(중단·오류) 받은 글자 수로 출력 토큰을 보수적으로 어림한다(한국어는 토큰당 글자가 1~2개라 글자 수 ÷ 2 이상).
-    const billed: AiUsage = complete ? usage : { ...usage, outputTokens: Math.max(usage.outputTokens, Math.ceil([...text].length / 2)) };
+    // 끝까지 사용량을 받지 못했으면(중단·오류) 출력 토큰을 상한(max_tokens)으로 청구한다: 얼마나 청구됐는지 알 수 없으므로 보수적으로 예산에 넣는다.
+    // API가 요청을 받기 전에 실패해 사용량도 글자도 없으면 청구된 것이 없다.
+    const billed: AiUsage = complete || (!sawUsage && text === "") ? usage : { ...usage, outputTokens: AI_MAX_OUTPUT_TOKENS };
+    const recording = { studentId, courseId, threadId, isNew, problemId, question: input.message, answer: text, usage: billed, startedAt: at, at: deps.now() };
     try {
-      await record({ studentId, courseId, threadId, isNew, problemId, question: input.message, answer: text, usage: billed, startedAt: at, at: deps.now() });
+      await record(recording);
     } catch (error) {
       console.error("AI 기록 실패:", error instanceof Error ? error.message : error);
-      send({ type: "error", code: "record_failed", message: "답을 저장하지 못했습니다." });
+      // 메시지 기록이 실패해도 청구된 비용은 예산에서 빠지면 안 된다: 사용량만 따로 더한다.
+      await addDailyUsage(db, recording.at, costUsd(billed)).catch((e) => console.error("AI 사용량 기록 실패:", e instanceof Error ? e.message : e));
+      send({ type: "error", code: "record_failed", message: "답을 저장하지 못했습니다. 다시 질문해 주세요." });
       return;
     }
-    if (failure !== null) send({ type: "error", code: "ai_failed", message: text === "" ? "답을 받지 못했습니다. 잠시 후 다시 시도해 주세요." : "답이 중간에 끊겼습니다." });
-    else send({ type: "done" });
+    if (failure !== null) {
+      send({
+        type: "error",
+        code: "ai_failed",
+        message: text === "" ? "답을 받지 못했습니다. 잠시 후 다시 시도해 주세요." : "답이 중간에 끊겼습니다.",
+        ...(text === "" ? {} : { threadId }),
+      });
+    } else send({ type: "done", threadId });
   };
 
-  return { threadId, run };
+  return { run };
 }
 
 type Recording = {
@@ -173,7 +187,7 @@ async function record(r: Recording): Promise<void> {
 }
 
 /** ai_usage_daily(KST 날짜별 비용 합계)에 한 호출을 더한다. 예산 판정은 이 표만 읽는다(ADR 0024 1절). */
-async function addDailyUsage(tx: Prisma.TransactionClient, at: Date, cost: number): Promise<void> {
+async function addDailyUsage(tx: Pick<Prisma.TransactionClient, "$executeRaw">, at: Date, cost: number): Promise<void> {
   const onDate = toDateColumn(today(at));
   await tx.$executeRaw`
     INSERT INTO "ai_usage_daily" ("on_date", "cost_usd", "request_count", "updated_at") VALUES (${onDate}::date, ${cost.toFixed(6)}::numeric, 1, now())

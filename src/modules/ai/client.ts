@@ -65,6 +65,10 @@ export function createAnthropicClient(sdk: Anthropic): AiClient {
   };
 }
 
+/** 요청 하나의 제한 시간과 재시도 횟수(재시도마다 비용이 청구될 수 있어 적게 둔다). */
+const REQUEST_TIMEOUT_MS = 60_000;
+const MAX_RETRIES = 1;
+
 let cached: AiClient | undefined;
 
 /**
@@ -79,6 +83,6 @@ export function getAiClient(): AiClient {
   }
   const apiKey = process.env.ANTHROPIC_API_KEY;
   if (!apiKey) throw unavailable();
-  cached ??= createAnthropicClient(new Anthropic({ apiKey, maxRetries: 1 }));
+  cached ??= createAnthropicClient(new Anthropic({ apiKey, timeout: REQUEST_TIMEOUT_MS, maxRetries: MAX_RETRIES }));
   return cached;
 }

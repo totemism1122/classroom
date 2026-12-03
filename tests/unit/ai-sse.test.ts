@@ -1,12 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { createSseParser } from "@/components/ai/sse";
+import { createSseParser, threadIdOf } from "@/components/ai/sse";
 
 describe("AI 응답 SSE 해석", () => {
   it("한 청크의 여러 이벤트를 차례로 돌려준다", () => {
     const parse = createSseParser();
-    const events = parse('data: {"type":"start","threadId":"t"}\n\ndata: {"type":"text","text":"안녕"}\n\n');
+    const events = parse('data: {"type":"done","threadId":"t"}\n\ndata: {"type":"text","text":"안녕"}\n\n');
     expect(events).toEqual([
-      { type: "start", threadId: "t" },
+      { type: "done", threadId: "t" },
       { type: "text", text: "안녕" },
     ]);
   });
@@ -15,11 +15,18 @@ describe("AI 응답 SSE 해석", () => {
     const parse = createSseParser();
     expect(parse('data: {"type":"te')).toEqual([]);
     expect(parse('xt","text":"가"}\n')).toEqual([]);
-    expect(parse("\ndata: {\"type\":\"done\"}\n\n")).toEqual([{ type: "text", text: "가" }, { type: "done" }]);
+    expect(parse("\ndata: {\"type\":\"done\",\"threadId\":\"t\"}\n\n")).toEqual([{ type: "text", text: "가" }, { type: "done", threadId: "t" }]);
   });
 
   it("깨진 JSON·data가 아닌 줄은 버린다", () => {
     const parse = createSseParser();
-    expect(parse('data: {oops}\n\n: ping\n\ndata: {"type":"done"}\n\n')).toEqual([{ type: "done" }]);
+    expect(parse('data: {oops}\n\n: ping\n\ndata: {"type":"done","threadId":"t"}\n\n')).toEqual([{ type: "done", threadId: "t" }]);
+  });
+
+  it("이어 갈 스레드 id는 done과 기록된 error에서만 받고, 기록 안 된 error·text에서는 받지 않는다", () => {
+    expect(threadIdOf({ type: "done", threadId: "t" })).toBe("t");
+    expect(threadIdOf({ type: "error", code: "ai_failed", message: "끊김", threadId: "t" })).toBe("t");
+    expect(threadIdOf({ type: "error", code: "ai_failed", message: "실패" })).toBeNull();
+    expect(threadIdOf({ type: "text", text: "가" })).toBeNull();
   });
 });
