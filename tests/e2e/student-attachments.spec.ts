@@ -207,3 +207,29 @@ test("사진 창: 열면 초점이 창으로 옮겨져 안에 갇히고, Escape�
   await expect(dialog(page)).toHaveCount(0);
   if (browserName !== "webkit") await expect(photoButton(page, 1)).toBeFocused(); // WebKit은 클릭한 버튼에 초점을 주지 않아 돌려줄 곳이 없다
 });
+
+// 이슈 136: 긴 글 창도 사진 창과 같이 초점이 창 안에 갇히고, Escape로 닫으면 연 버튼으로 돌아온다.
+test("긴 글 창: 열면 글 상자에 초점이 가고 Tab이 창 안에서만 돌며, Escape로 닫으면 연 버튼으로 돌아온다", async ({ page, browserName }) => {
+  const seed = await seedSheetCourse();
+  await loginStudent(page, seed.students[0].code, seed.courseId);
+  await openGrid(page, seed.courseId, "assessment", seed.assessmentId);
+  const opener = page.getByRole("button", { name: "1번째 행 소감 (긴 글 편집창 열기)" });
+  await opener.focus();
+  await page.keyboard.press("Enter");
+  const editor = page.getByRole("dialog").getByRole("textbox");
+  await expect(editor).toBeFocused();
+  if (browserName !== "webkit") {
+    const inside = () => page.evaluate(() => !!document.activeElement?.closest('[role="dialog"]'));
+    for (let i = 0; i < 8; i++) {
+      await page.keyboard.press("Tab");
+      expect(await inside()).toBe(true);
+    }
+    for (let i = 0; i < 3; i++) {
+      await page.keyboard.press("Shift+Tab");
+      expect(await inside()).toBe(true);
+    }
+  }
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  if (browserName !== "webkit") await expect(opener).toBeFocused();
+});

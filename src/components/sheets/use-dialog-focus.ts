@@ -6,14 +6,15 @@ import { useEffect, useRef } from "react";
 
 const FOCUSABLE = 'button:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href], input:not([disabled]):not([tabindex="-1"]), [tabindex]:not([tabindex="-1"])';
 
-export function useDialogFocus(onClose: () => void) {
+export function useDialogFocus(onClose: () => void, initialFocus?: React.RefObject<HTMLElement | null>) {
   const sectionRef = useRef<HTMLElement>(null);
   useEffect(() => {
     const opener = document.activeElement;
-    sectionRef.current?.focus();
+    (initialFocus?.current ?? sectionRef.current)?.focus(); // 창 안에 바로 쓸 곳이 있으면(긴 글 창) 거기로, 아니면 창 자체로
     return () => {
       if (opener instanceof HTMLElement && opener.isConnected) opener.focus();
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- 열릴 때 한 번만
   }, []);
   const onKeyDown = (event: React.KeyboardEvent) => {
     if (event.key === "Escape") return onClose();

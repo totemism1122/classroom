@@ -2,6 +2,7 @@
 
 import { useEffect, useRef } from "react";
 import { LIMITS } from "@/modules/sheets/types";
+import { useDialogFocus } from "./use-dialog-focus";
 
 // 긴 글 확장 편집창. 화상 키보드가 아래에서 올라오므로 창을 화면 위쪽에 붙인다. 글자는 바뀔 때마다 자동 저장 모듈로 넘어가고, 닫으면 바로 저장한다.
 // readOnly이면 읽기만 한다(교사가 학생의 긴 글을 볼 때, 이슈 111).
@@ -16,16 +17,16 @@ type Props = {
 
 export function LongTextDialog({ title, value, onChange, onClose, readOnly = false }: Props) {
   const ref = useRef<HTMLTextAreaElement>(null);
+  const { sectionRef, onKeyDown } = useDialogFocus(onClose, ref);
   useEffect(() => {
-    const el = ref.current;
-    el?.focus();
+    const el = ref.current; // 초점은 useDialogFocus가 먼저 글 상자에 준다. 여기서는 커서만 글 끝으로 보낸다.
     el?.setSelectionRange(el.value.length, el.value.length);
   }, []);
 
   return (
-    <div className="fixed inset-0 z-50" onKeyDown={(e) => e.key === "Escape" && onClose()}>
+    <div className="fixed inset-0 z-50">
       <button type="button" tabIndex={-1} aria-label="편집창 닫기" className="absolute inset-0 bg-fg/40" onClick={onClose} />
-      <section role="dialog" aria-modal="true" aria-label={title} className="absolute inset-x-0 top-0 mx-auto flex max-w-reading flex-col gap-3 rounded-b border border-line bg-bg p-4 shadow-lg">
+      <section ref={sectionRef} tabIndex={-1} onKeyDown={onKeyDown} role="dialog" aria-modal="true" aria-label={title} className="outline-none absolute inset-x-0 top-0 mx-auto flex max-w-reading flex-col gap-3 rounded-b border border-line bg-bg p-4 shadow-lg">
         <h2 className="font-semibold">{title}</h2>
         <textarea
           ref={ref}
