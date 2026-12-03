@@ -134,7 +134,7 @@ export async function prepareAsk(student: { studentId: string; courseId: string 
     // 끝까지 사용량을 받지 못했으면(중단·오류) 출력 토큰을 상한(max_tokens)으로 청구한다: 얼마나 청구됐는지 알 수 없으므로 보수적으로 예산에 넣는다.
     // API가 요청을 받기 전에 실패해 사용량도 글자도 없으면 청구된 것이 없다.
     const billed: AiUsage = complete || (!sawUsage && text === "") ? usage : { ...usage, outputTokens: AI_MAX_OUTPUT_TOKENS };
-    const recording = { studentId, courseId, threadId, isNew, problemId, question: input.message, answer: text, usage: billed, startedAt: at, at: deps.now() };
+    const recording = { studentId, courseId, threadId, isNew, problemId, question: input.message, answer: text, usage: billed, startedAt: at, at: new Date(Math.max(deps.now().getTime(), at.getTime() + 1)) };
     try {
       await record(recording);
     } catch (error) {
