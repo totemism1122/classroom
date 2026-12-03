@@ -1,7 +1,7 @@
 import { expect, type Page } from "@playwright/test";
-import { toDateColumn, today } from "@/lib/time";
+import { toDateColumn, toTimeColumn, today, weekday } from "@/lib/time";
 import { createTestDb } from "../../db/helpers";
-import { addStudentsTo, createCourseFor, createTeacherAccount, ensureSchoolYear } from "./fixtures";
+import { addStudentsTo, createCourseFor, createTeacherAccount, ensureSchoolYear, type TestTeacher } from "./fixtures";
 
 // 학생 그리드 시험(이슈 108)의 데이터 준비: 교사·강좌·게시된 템플릿 두 개(수행평가 고정 행, 포트폴리오 가변 행)와 학생.
 // 템플릿은 DB에 직접 넣는다(학생 화면이 읽는 것은 게시된 템플릿뿐이다). 학생 입력은 실제 화면·API를 거친다.
@@ -42,6 +42,7 @@ const portfolioSchema = {
 };
 
 export type SheetSeed = {
+  teacher: TestTeacher;
   courseId: string;
   assessmentId: string;
   portfolioId: string;
@@ -49,9 +50,9 @@ export type SheetSeed = {
 };
 
 /** 학생 `count`명이 있는 강좌와 게시된 템플릿 둘. */
-export async function seedSheetCourse(count = 1): Promise<SheetSeed> {
+export async function seedSheetCourse(count = 1, year = YEAR): Promise<SheetSeed> {
   const teacher = await createTeacherAccount("active");
-  const course = await createCourseFor(teacher.id, await ensureSchoolYear(YEAR));
+  const course = await createCourseFor(teacher.id, await ensureSchoolYear(year));
   const made = await addStudentsTo(course.id, Array.from({ length: count }, (_, i) => i + 1));
   const db = createTestDb();
   try {
@@ -59,6 +60,7 @@ export async function seedSheetCourse(count = 1): Promise<SheetSeed> {
     const portfolio = await db.sheetTemplate.create({ data: { courseId: course.id, title: PORTFOLIO_TITLE, mode: "portfolio", schemaJson: portfolioSchema, published: true } });
     const rows = await db.student.findMany({ where: { courseId: course.id }, select: { id: true, number: true } });
     return {
+      teacher,
       courseId: course.id,
       assessmentId: assessment.id,
       portfolioId: portfolio.id,
@@ -174,6 +176,40 @@ export async function closeTabToday(courseId: string, tab: "assessment" | "portf
   const db = createTestDb();
   try {
     await db.accessOverride.create({ data: { courseId, tab, onDate: toDateColumn(today()), mode: "closed" } });
+  } finally {
+    await db.$disconnect();
+  }
+}
+
+/** 오늘 override `closed`를 지운다(closeTabToday의 반대: 다시 열린다). */
+export async function reopenTabToday(courseId: string, tab: "assessment" | "portfolio"): Promise<void> {
+  const db = createTestDb();
+  try {
+    await db.accessOverride.deleteMany({ where: { courseId, tab, onDate: toDateColumn(today()) } });
+  } finally {
+    await db.$disconnect();
+  }
+}
+
+/**
+ * 이 탭에 시간표를 둬서 지금은 닫아 둔다: 내일 요일의 09:00~10:00 구간 하나(오늘 요일 구간이 없으므로 닫힘).
+ * 서버 시계를 바꾸지 않고, 열리는 순간은 `openTabForSeconds`(manual_opens의 끝 시각이 초 단위라 경계를 정밀하게 정한다)로 만든다.
+ */
+export async function giveClosedTimetable(courseId: string, tab: "assessment" | "portfolio"): Promise<void> {
+  const db = createTestDb();
+  try {
+    await db.accessWindow.create({ data: { courseId, tab, weekday: (weekday() + 1) % 7, startTime: toTimeColumn(9 * 3600), endTime: toTimeColumn(10 * 3600) } });
+  } finally {
+    await db.$disconnect();
+  }
+}
+
+/** 이 탭을 지금부터 `seconds`초 동안 연다(교사의 "지금 열기"와 같은 manual_opens 행. 끝 시각을 초 단위로 정해 종료 경계를 시험한다). */
+export async function openTabForSeconds(courseId: string, tab: "assessment" | "portfolio", seconds: number): Promise<void> {
+  const db = createTestDb();
+  const untilAt = new Date(Date.now() + seconds * 1000);
+  try {
+    await db.manualOpen.upsert({ where: { courseId_tab: { courseId, tab } }, create: { courseId, tab, untilAt }, update: { untilAt } });
   } finally {
     await db.$disconnect();
   }
