@@ -13,7 +13,8 @@ const OUTPUT_TAIL_BYTES = 16 * 1024;
 const SHUTDOWN_GRACE_MS = 5000; // db-server가 postgres를 정상 종료하는 데 걸리는 시간보다 넉넉히
 
 // 시험 시계 변수(ADR 0025 4절)는 하네스가 그 서비스에 명시해서 준 경우에만 자식에게 간다. 셸에 남은 값이 기본 앱·DB·프록시·Playwright로 새지 않게 상속분에서 지운다.
-const CLOCK_ENV = ["E2E_CLOCK_FILE", "E2E_CLOCK_DB_TOKEN"];
+// 운영 표지(CLASSROOM_RUNTIME)·SITE_DOMAIN도 같이 지운다: 개발 셸이 .env를 읽어 둔 경우 시계 가드(운영 설정이면 거부)에 걸리지 않게 하되, 앱은 하네스가 준 환경만 본다.
+const CLOCK_ENV = ["E2E_CLOCK_FILE", "E2E_CLOCK_DB_TOKEN", "SITE_DOMAIN", "CLASSROOM_RUNTIME"];
 export function childEnv(extra: Record<string, string | undefined> = {}): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...process.env, ...extra };
   for (const name of CLOCK_ENV) if (extra[name] === undefined) delete env[name];

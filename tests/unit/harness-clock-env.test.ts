@@ -27,6 +27,16 @@ describe("하네스 자식 프로세스의 환경", () => {
     expect(childEnv({ E2E_CLOCK_FILE: "/tmp/given", E2E_CLOCK_DB_TOKEN: "t" })).toMatchObject({ E2E_CLOCK_FILE: "/tmp/given", E2E_CLOCK_DB_TOKEN: "t" });
   });
 
+  it("개발 셸의 운영 설정(SITE_DOMAIN·운영 표지)도 상속되지 않는다", () => {
+    process.env.SITE_DOMAIN = "class.example.kr";
+    process.env.CLASSROOM_RUNTIME = "production-image";
+    const env = childEnv();
+    expect(env.SITE_DOMAIN).toBeUndefined();
+    expect(env.CLASSROOM_RUNTIME).toBeUndefined();
+    delete process.env.SITE_DOMAIN;
+    delete process.env.CLASSROOM_RUNTIME;
+  });
+
   it("다른 환경변수는 상속된다", () => {
     expect(childEnv().PATH).toBe(process.env.PATH);
   });
