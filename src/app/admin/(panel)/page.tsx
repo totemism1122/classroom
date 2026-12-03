@@ -1,4 +1,4 @@
-import { GraduationCap, Users } from "lucide-react";
+import { GraduationCap, ScrollText, Users } from "lucide-react";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { BTN } from "@/components/admin/ui";
@@ -18,6 +18,10 @@ export default async function AdminHomePage() {
           <GraduationCap aria-hidden className="size-5" />
           강좌와 명단
         </Link>
+        <Link href="/admin/audit" className={BTN}>
+          <ScrollText aria-hidden className="size-5" />
+          감사 기록
+        </Link>
         {me.role === "owner" && (
           <Link href="/admin/teachers" className={BTN}>
             <Users aria-hidden className="size-5" />
@@ -25,7 +29,6 @@ export default async function AdminHomePage() {
           </Link>
         )}
       </div>
-      <p className="mt-6 rounded border border-line bg-bg-subtle p-4 text-fg-muted">감사 기록 화면은 준비 중입니다.</p>
     </>
   );
 }

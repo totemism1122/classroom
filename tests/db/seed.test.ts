@@ -331,7 +331,7 @@ describe("시드", () => {
     it("학생·교사 화면의 서비스가 시나리오를 채워 준다(학생에게는 3종만, 지정 문항이 열려 있고, 교사 목록에 상태 분포가 보인다)", async () => {
       const { course, list } = await templates();
       const student = await db.student.findFirstOrThrow({ where: { courseId: course.id, number: 1 } });
-      const mine = await listMyEntries(student.id, course.id);
+      const mine = await listMyEntries(student.id, course.id, []);
       expect(mine.map((m) => [m.template.mode, m.entry.status])).toEqual([["assessment", "graded"], ["portfolio", "draft"], ["assessment", "graded"]]); // 관찰기록 표는 학생에게 없다
       const refs = mine[0].entry.data.rows.map((r) => (r.cells.problem as { state: string } | undefined)?.state);
       expect(refs).toEqual(["open", "open", "open", "open", "open"]); // 행별 지정 문항(결정 T)

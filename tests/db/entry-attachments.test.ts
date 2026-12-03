@@ -486,7 +486,7 @@ describe("상태·시간대·헤더", () => {
     expect(storedFiles()).toEqual([pathForKey(a.storageKey)]);
   });
 
-  it("isOpen: 템플릿 mode를 tab으로 부르고 닫혀 있으면 423(업로드·삭제), 읽기는 시간과 무관하다", async () => {
+  it("isOpen: 템플릿 mode를 tab으로 부르고 닫혀 있으면 423(업로드·삭제). 읽기는 수행평가만 423, 포트폴리오는 시간과 무관하다 (ADR 0024 2절)", async () => {
     const t = await seedTemplate(cid());
     const e = await seedEntry(t.id, world.studentA1.id);
     const a = await uploadOk(st1, e.id);
@@ -498,9 +498,17 @@ describe("상태·시간대·헤더", () => {
     expect((await remove(st1, e.id, a.id)).status).toBe(423);
     expect(access.calls.map(([courseId, tab]) => [courseId, tab])).toEqual([[cid(), "assessment"], [cid(), "assessment"]]);
     access.calls = [];
-    expect((await read(st1, e.id, a.id)).status).toBe(200);
-    expect(access.calls).toEqual([]);
+    const closedRead = await read(st1, e.id, a.id); // 수행평가 엔트리의 첨부 읽기는 닫힌 시간에 423(ADR 0022 2절의 "시간과 무관"을 ADR 0024가 대체)
+    expect(closedRead.status).toBe(423);
+    expect(await errorCode(closedRead)).toBe("closed");
+    expect(access.calls.map(([courseId, tab]) => [courseId, tab])).toEqual([[cid(), "assessment"]]);
     expect(await db.entryAttachment.count()).toBe(1);
+    const p = await seedTemplate(cid(), { ...FIXED, mode: "portfolio" });
+    const pe = await seedEntry(p.id, world.studentA1.id);
+    const pa = await seedAttachmentRow(pe.id, world.studentA1.id);
+    expect((await read(st1, pe.id, pa.id)).status).toBe(200); // 포트폴리오 읽기는 시간 밖에도 허용
+    access.open = true;
+    expect((await read(st1, e.id, a.id)).status).toBe(200);
   });
 
   it("X-Student-Id: 없으면 400, 다른 학생이면 409 session_changed이고 아무것도 쓰지 않는다. 읽기는 헤더를 요구하지 않는다", async () => {

@@ -288,9 +288,8 @@ const CACHE_CONTROL = "private, no-store";
 const FILE_SELECT = { storageKey: true, mime: true, originalName: true } as const;
 const served = (a: { storageKey: string; mime: string; originalName: string }): ServedFile => ({ storageKey: a.storageKey, mime: a.mime, name: a.originalName, cacheControl: CACHE_CONTROL });
 
-/** 학생: 내 엔트리의 내 첨부만(헤더 없는 GET이라 권한은 세션이 정한다). 아니면 같은 403. */
+/** 학생: 내 엔트리의 내 첨부만(헤더 없는 GET이라 권한은 세션이 정한다). 아니면 같은 403. 호출부가 loadOwnEntry로 엔트리의 소유·공개를 먼저 확인한다(시간대 검사가 그 사이에 든다). */
 export async function findStudentAttachment(scope: Scope, entryId: string, attachmentId: string): Promise<ServedFile> {
-  await loadOwnEntry(scope.studentId, scope.courseId, entryId);
   const attachment = await db.entryAttachment.findFirst({ where: { id: attachmentId, entryId, studentId: scope.studentId }, select: FILE_SELECT });
   if (!attachment) throw forbidden();
   return served(attachment);
