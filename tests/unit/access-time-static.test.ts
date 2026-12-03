@@ -21,8 +21,8 @@ function sourceFiles(dir: string): string[] {
 
 // 로컬 시간대에 기대는 읽기. UTC 계열은 date·time 열을 읽는 데 쓰므로 Hours·Minutes·Day만 막는다(getUTCDate 등은 달력 계산에 쓴다).
 const LOCAL_GETTER = /\.(getHours|getUTCHours|getMinutes|getUTCMinutes|getDay|getUTCDay|getDate|getMonth|getFullYear|getSeconds)\s*\(/;
-// timeZone 없이 Date를 문자열로 바꾸는 호출(서버 TZ에 기대어 날짜·시각이 달라진다). 숫자의 toLocaleString은 대상이 아니라 한 줄에 Date가 있을 때만 본다.
-const LOCAL_FORMAT = /\.(toLocaleDateString|toLocaleTimeString|toDateString|toTimeString)\s*\(|\bDate\b.*\.toLocaleString\s*\(/;
+// timeZone 없이 Date를 문자열로 바꾸는 호출(서버 TZ에 기대어 날짜·시각이 달라진다). 숫자 서식도 `.toLocaleString(`을 쓰지 않고 src/lib/format-number.ts의 formatNumber를 쓴다.
+const LOCAL_FORMAT = /\.(toLocaleString|toLocaleDateString|toLocaleTimeString|toDateString|toTimeString)\s*\(/;
 const usesLocalTime = (text: string) =>
   stripComments(text).split("\n").some((line) => LOCAL_GETTER.test(line) || (LOCAL_FORMAT.test(line) && !/timeZone/.test(line)));
 // 시간표 표 접근: 델리게이트(점·괄호 접근)와 표 이름 문자열
@@ -52,10 +52,10 @@ describe("시간표 판정은 access 모듈 한 곳 (절대 규칙 3)", () => {
   });
 
   it("검사 정규식이 위반 예를 실제로 잡는다", () => {
-    for (const bad of ["new Date().getMonth()", "d.getFullYear()", "d.getSeconds()", "d.getDate()", "d.getHours()", "d.getUTCDay()", "d.toLocaleDateString()", "d.toLocaleTimeString('ko-KR')", "d.toDateString()", "d.toTimeString()", "new Date(x).toLocaleString('ko-KR')"]) {
+    for (const bad of ["new Date().getMonth()", "d.getFullYear()", "d.getSeconds()", "d.getDate()", "d.getHours()", "d.getUTCDay()", "d.toLocaleDateString()", "d.toLocaleTimeString('ko-KR')", "d.toDateString()", "d.toTimeString()", "new Date(x).toLocaleString('ko-KR')", "d.toLocaleString(\"ko-KR\")", "row.createdAt.toLocaleString()", "now().toLocaleString(\"ko-KR\")", "const x = d.toLocaleString(); // Date", "n.toLocaleString('en-US')"]) {
       expect(usesLocalTime(bad), bad).toBe(true);
     }
-    for (const good of ["t.getUTCDate()", "t.getUTCMonth()", "t.getUTCFullYear()", "new Date(x).toLocaleString('ko-KR', { timeZone: 'Asia/Seoul' })", "n.toLocaleString('en-US')"]) {
+    for (const good of ["t.getUTCDate()", "t.getUTCMonth()", "t.getUTCFullYear()", "new Date(x).toLocaleString('ko-KR', { timeZone: 'Asia/Seoul' })", "formatNumber(n)"]) {
       expect(usesLocalTime(good), good).toBe(false);
     }
     for (const bad of ["db.accessWindow.findMany()", "db['accessWindow'].count()", "FROM access_windows", "JOIN manual_opens", "tx.accessOverride.delete()"]) {

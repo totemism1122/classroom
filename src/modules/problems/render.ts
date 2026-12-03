@@ -10,6 +10,7 @@ import remarkMath from "remark-math";
 import remarkParse from "remark-parse";
 import remarkRehype from "remark-rehype";
 import { unified, type Processor } from "unified";
+import { formatNumber } from "../../lib/format-number.ts";
 
 // 마크다운 렌더러(ADR 0018 7절). 서버에서 렌더하고 정화한 HTML만 클라이언트에 준다.
 // 파이프라인: remark-parse(+표·취소선, 원시 HTML 구문 끔) → remark-math → remark-rehype → blob 그림 변환 → rehype-sanitize(허용 목록)
@@ -236,7 +237,7 @@ function findViolation(root: TreeNode): MarkdownViolation | null {
       if (columns > MARKDOWN_LIMITS.maxTableColumns || tableCells > MARKDOWN_LIMITS.maxTableCells) {
         return {
           code: "markdown_table_too_large",
-          message: `표는 열 ${MARKDOWN_LIMITS.maxTableColumns}개, 칸 전체 ${MARKDOWN_LIMITS.maxTableCells.toLocaleString("en-US")}개 이하여야 합니다.`,
+          message: `표는 열 ${MARKDOWN_LIMITS.maxTableColumns}개, 칸 전체 ${formatNumber(MARKDOWN_LIMITS.maxTableCells, "en-US")}개 이하여야 합니다.`,
         };
       }
     }
@@ -244,7 +245,7 @@ function findViolation(root: TreeNode): MarkdownViolation | null {
       if (typeof node.value === "string" && definesMacro(node.value)) return { code: "markdown_math_macro", message: "수식에서 매크로 정의는 쓸 수 없습니다." };
       mathChars += chars(node.value);
       if (mathChars > MARKDOWN_LIMITS.maxMathChars) {
-        return { code: "markdown_math_too_long", message: `수식은 한 필드에 모두 ${MARKDOWN_LIMITS.maxMathChars.toLocaleString("en-US")}자 이하여야 합니다.` };
+        return { code: "markdown_math_too_long", message: `수식은 한 필드에 모두 ${formatNumber(MARKDOWN_LIMITS.maxMathChars, "en-US")}자 이하여야 합니다.` };
       }
     }
     for (const child of node.children ?? []) stack.push([child, depth + 1]);
@@ -301,7 +302,7 @@ export function precheckLines(source: string): MarkdownViolation | null {
     while (end < source.length && source[end] !== "\n" && source[end] !== "\r") end++;
     if (start === source.length && lines > 0) return null; // 마지막 줄바꿈 뒤의 빈 조각은 줄이 아니다
     if (++lines > MARKDOWN_LIMITS.maxLines) {
-      return { code: "markdown_too_many_blocks", message: `글이 ${MARKDOWN_LIMITS.maxLines.toLocaleString("en-US")}줄을 넘습니다. 줄 수를 줄이거나 나누어 주세요.` };
+      return { code: "markdown_too_many_blocks", message: `글이 ${formatNumber(MARKDOWN_LIMITS.maxLines, "en-US")}줄을 넘습니다. 줄 수를 줄이거나 나누어 주세요.` };
     }
     const here = leadingMarkers(source, start, end);
     // 한 줄에 표지가 maxDepth개를 넘으면 그 줄 하나로 중첩이 maxDepth단계를 넘으므로(인용 1단계, 목록은 목록+항목 2단계) 파싱 뒤에도 markdown_too_deep다.
@@ -309,7 +310,7 @@ export function precheckLines(source: string): MarkdownViolation | null {
     if (here > MARKDOWN_LIMITS.maxDepth) return tooDeep();
     markers += here;
     if (markers > MARKDOWN_LIMITS.maxContainerMarkers) {
-      return { code: "markdown_too_many_blocks", message: `인용·목록·표·코드 블록의 표지가 모두 ${MARKDOWN_LIMITS.maxContainerMarkers.toLocaleString("en-US")}개를 넘습니다. 줄이거나 중첩을 풀어 주세요.` };
+      return { code: "markdown_too_many_blocks", message: `인용·목록·표·코드 블록의 표지가 모두 ${formatNumber(MARKDOWN_LIMITS.maxContainerMarkers, "en-US")}개를 넘습니다. 줄이거나 중첩을 풀어 주세요.` };
     }
     if (end >= source.length) return null;
     start = source[end] === "\r" && source[end + 1] === "\n" ? end + 2 : end + 1;
