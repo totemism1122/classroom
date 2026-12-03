@@ -9,7 +9,7 @@ import { describe, expect, it } from "vitest";
 
 const SRC = join(process.cwd(), "src");
 const ACCESS_DIR = join("src", "modules", "access") + sep;
-const SERVER_DIRS = [join("src", "app", "api"), join("src", "modules")];
+const SERVER_DIRS = [join("src", "app", "api"), join("src", "modules"), join("worker", "src")];
 
 function sourceFiles(dir: string): string[] {
   return readdirSync(dir).flatMap((name) => {
@@ -19,15 +19,26 @@ function sourceFiles(dir: string): string[] {
   });
 }
 
-const files = sourceFiles(SRC).map((path) => ({ path: relative(process.cwd(), path), text: readFileSync(path, "utf8") }));
+// 로컬 시간대에 기대는 읽기. UTC 계열은 date·time 열을 읽는 데 쓰므로 Hours·Minutes·Day만 막는다(getUTCDate 등은 달력 계산에 쓴다).
+const LOCAL_GETTER = /\.(getHours|getUTCHours|getMinutes|getUTCMinutes|getDay|getUTCDay|getDate|getMonth|getFullYear|getSeconds)\s*\(/;
+// timeZone 없이 Date를 문자열로 바꾸는 호출(서버 TZ에 기대어 날짜·시각이 달라진다). 숫자의 toLocaleString은 대상이 아니라 한 줄에 Date가 있을 때만 본다.
+const LOCAL_FORMAT = /\.(toLocaleDateString|toLocaleTimeString|toDateString|toTimeString)\s*\(|\bDate\b.*\.toLocaleString\s*\(/;
+const usesLocalTime = (text: string) =>
+  stripComments(text).split("\n").some((line) => LOCAL_GETTER.test(line) || (LOCAL_FORMAT.test(line) && !/timeZone/.test(line)));
+// 시간표 표 접근: 델리게이트(점·괄호 접근)와 표 이름 문자열
+const TABLE_ACCESS = /\.(accessWindow|accessOverride|manualOpen)\b|\[\s*["'`](accessWindow|accessOverride|manualOpen)["'`]\s*\]|\b(access_windows|access_overrides|manual_opens)\b/;
 
-const stripComments = (text: string) => text.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, "");
+const files = [...sourceFiles(SRC), ...sourceFiles(join(process.cwd(), "worker", "src"))].map((path) => ({ path: relative(process.cwd(), path), text: readFileSync(path, "utf8") }));
+
+function stripComments(text: string): string {
+  return text.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, "");
+}
 
 describe("시간표 판정은 access 모듈 한 곳 (절대 규칙 3)", () => {
-  it("시간표 표 델리게이트는 src/modules/access/ 안에서만 쓴다", () => {
+  it("시간표 표(델리게이트·괄호 접근·표 이름)는 src/modules/access/ 안에서만 쓴다", () => {
     const offenders = files
       .filter((f) => !f.path.startsWith(ACCESS_DIR))
-      .filter((f) => /\.(accessWindow|accessOverride|manualOpen)\b/.test(stripComments(f.text)))
+      .filter((f) => TABLE_ACCESS.test(stripComments(f.text)))
       .map((f) => f.path);
     expect(offenders).toEqual([]);
   });
@@ -35,9 +46,22 @@ describe("시간표 판정은 access 모듈 한 곳 (절대 규칙 3)", () => {
   it("서버 코드는 시각·요일을 로컬 getter로 읽지 않는다(src/lib/time.ts 사용)", () => {
     const offenders = files
       .filter((f) => SERVER_DIRS.some((dir) => f.path.startsWith(dir + sep)))
-      .filter((f) => /\.(getHours|getUTCHours|getMinutes|getUTCMinutes|getDay|getUTCDay)\s*\(/.test(stripComments(f.text)))
+      .filter((f) => usesLocalTime(f.text))
       .map((f) => f.path);
     expect(offenders).toEqual([]);
+  });
+
+  it("검사 정규식이 위반 예를 실제로 잡는다", () => {
+    for (const bad of ["new Date().getMonth()", "d.getFullYear()", "d.getSeconds()", "d.getDate()", "d.getHours()", "d.getUTCDay()", "d.toLocaleDateString()", "d.toLocaleTimeString('ko-KR')", "d.toDateString()", "d.toTimeString()", "new Date(x).toLocaleString('ko-KR')"]) {
+      expect(usesLocalTime(bad), bad).toBe(true);
+    }
+    for (const good of ["t.getUTCDate()", "t.getUTCMonth()", "t.getUTCFullYear()", "new Date(x).toLocaleString('ko-KR', { timeZone: 'Asia/Seoul' })", "n.toLocaleString('en-US')"]) {
+      expect(usesLocalTime(good), good).toBe(false);
+    }
+    for (const bad of ["db.accessWindow.findMany()", "db['accessWindow'].count()", "FROM access_windows", "JOIN manual_opens", "tx.accessOverride.delete()"]) {
+      expect(TABLE_ACCESS.test(bad), bad).toBe(true);
+    }
+    expect(TABLE_ACCESS.test("const accessWindowRule = 1")).toBe(false);
   });
 
   it("시간표 판정 모듈이 실제로 있다(위 검사가 빈 목록으로 통과하지 않게)", () => {

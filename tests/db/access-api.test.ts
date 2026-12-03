@@ -148,6 +148,30 @@ describe("권한 표", () => {
   });
 });
 
+describe("같은 출처 검사", () => {
+  it("다른 출처·cross-site 요청은 소유 교사 세션이어도 쓰기 라우트 전부 403이고 DB가 바뀌지 않는다", async () => {
+    await postManual(cA.id, sessionA, { tab: "ai", minutes: 10 });
+    await postOverride(cA.id, sessionA, { tab: "ai", date: "2027-03-15", mode: "closed" });
+    await putWindows(cA.id, "ai", sessionA);
+    const before = { windows: await db.accessWindow.count(), overrides: await db.accessOverride.count(), manual: await db.manualOpen.count() };
+    const variants: { origin?: string; headers?: Record<string, string> }[] = [{ origin: "https://evil.example" }, { headers: { "sec-fetch-site": "cross-site" } }];
+    for (const v of variants) {
+      const calls = [
+        call(windowsPut, "PUT", `${base(cA.id)}/windows/ai`, { as: sessionA, params: { courseId: cA.id, tab: "ai" }, body: { windows: [] }, ...v }),
+        call(overridePost, "POST", `${base(cA.id)}/overrides`, { as: sessionA, params: { courseId: cA.id }, body: { tab: "ai", date: "2027-03-16", mode: "open" }, ...v }),
+        call(overrideDelete, "DELETE", `${base(cA.id)}/overrides`, { as: sessionA, params: { courseId: cA.id }, query: "?tab=ai&date=2027-03-15", ...v }),
+        call(manualPost, "POST", `${base(cA.id)}/manual-open`, { as: sessionA, params: { courseId: cA.id }, body: { tab: "ai", minutes: 5 }, ...v }),
+        call(manualDelete, "DELETE", `${base(cA.id)}/manual-open`, { as: sessionA, params: { courseId: cA.id }, query: "?tab=ai", ...v }),
+      ];
+      for (const res of await Promise.all(calls)) {
+        expect(res.status, JSON.stringify(v)).toBe(403);
+        expect(await errorCode(res)).toBe("forbidden");
+      }
+    }
+    expect({ windows: await db.accessWindow.count(), overrides: await db.accessOverride.count(), manual: await db.manualOpen.count() }).toEqual(before);
+  });
+});
+
 describe("시간표 쓰기·읽기", () => {
   it("PUT windows는 그 탭의 시간표를 통째로 바꾸고 다른 탭·강좌는 건드리지 않는다", async () => {
     await putWindows(cA2.id, "assessment", sessionA);

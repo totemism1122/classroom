@@ -143,4 +143,17 @@ describe("nextChange: 다음 경계 시각", () => {
     expect(nextChange(data({ windows: [win(1, hm(9), hm(10))] }), kst("2027-03-08T08:00:00"), 0)).toEqual(kst("2027-03-08T09:00:00"));
     expect(nextChange(data({ windows: [win(1, hm(9), hm(10))] }), kst("2027-03-08T10:30:00"), 3)).toBeNull();
   });
+
+  it("연말·윤일을 넘는 경계: 12-31 → 다음 해 1-1, 2028-02-28 → 02-29(윤일) → 03-01", () => {
+    // 2027-12-31은 금요일, 2028-01-01 토, 2028-01-03 월. 2028-02-28 월, 02-29 화, 03-01 수.
+    const monday = data({ windows: [win(1, hm(9), hm(10))] });
+    expect(nextChange(monday, kst("2027-12-31T12:00:00"))).toEqual(kst("2028-01-03T09:00:00"));
+    const closedLeap = data({ windows: [win(2, hm(9), hm(10))], overrides: { "2028-02-29": "closed" } });
+    expect(nextChange(closedLeap, kst("2028-02-28T12:00:00"))).toEqual(kst("2028-03-07T09:00:00")); // 윤일 화요일은 닫힘, 다음 화요일
+    const openLeap = data({ windows: [win(1, hm(9), hm(10))], overrides: { "2028-02-29": "open" } });
+    expect(nextChange(openLeap, kst("2028-02-28T10:00:00"))).toEqual(kst("2028-02-29T00:00:00"));
+    expect(nextChange(openLeap, kst("2028-02-29T12:00:00"))).toEqual(kst("2028-03-01T00:00:00"));
+    const newYear = data({ windows: [win(6, hm(9), hm(10))] }); // 2028-01-01은 토요일
+    expect(nextChange(newYear, kst("2027-12-31T23:59:59"))).toEqual(kst("2028-01-01T09:00:00"));
+  });
 });
