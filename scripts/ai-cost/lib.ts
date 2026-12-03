@@ -3,14 +3,14 @@
 import { readFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 import type Anthropic from "@anthropic-ai/sdk";
-import { AI_MAX_OUTPUT_TOKENS, AI_MODEL, AI_PRICES } from "@/modules/ai/constants";
+import { AI_DEFAULT_MONTHLY_BUDGET_USD, AI_DEFAULT_STUDENT_DAILY_LIMIT, AI_MAX_OUTPUT_TOKENS, AI_MODEL, AI_PRICES } from "@/modules/ai/constants";
 import { createAnthropicClient } from "@/modules/ai/client";
 import { costUsd, estimateMaxCostUsd, type AiUsage } from "@/modules/ai/pricing";
 import { buildMessages, buildSystem, type AiChatMessage } from "@/modules/ai/prompt";
 
-/** ADR 0004의 가정: 학생당 하루 30회, 월 예산 $90, 1회 약 $0.0006 (budget.ts의 기본값과 같다). */
-export const STUDENT_DAILY_LIMIT = 30;
-export const MONTHLY_BUDGET_USD = 90;
+/** ADR 0004의 가정: 학생당 하루 30회·월 예산 $90(constants.ts의 기본값을 쓴다), 1회 약 $0.0006. */
+export const STUDENT_DAILY_LIMIT = AI_DEFAULT_STUDENT_DAILY_LIMIT;
+export const MONTHLY_BUDGET_USD = AI_DEFAULT_MONTHLY_BUDGET_USD;
 export const ADR_ASSUMED_COST_USD = 0.0006;
 /** --count에서 출력 토큰 가정치: 한국어 3~5문장 답은 대략 150~300토큰. */
 export const DEFAULT_ASSUMED_OUTPUT_TOKENS = 250;
@@ -163,6 +163,14 @@ export function summarize(calls: CallResult[]): Summary {
   };
 }
 
+/** 실제 호출 한 건이 측정에 쓸 수 없는 응답인지(운영 service.ts의 sawUsage와 같은 기준). 문제가 있으면 이유를 돌려준다. */
+export function invalidRun(usage: AiUsage, sawUsage: boolean, answerChars: number): string | null {
+  if (!sawUsage) return "usage 이벤트가 없습니다.";
+  if (usage.inputTokens + usage.outputTokens + usage.cacheWriteTokens + usage.cacheReadTokens === 0) return "usage 토큰이 모두 0입니다.";
+  if (answerChars === 0) return "답 글자가 없습니다.";
+  return null;
+}
+
 // ---- 명령줄 ----
 
 export type Mode = "offline" | "count" | "run" | "report";
@@ -214,6 +222,7 @@ export function renderReport(measurement: MeasurementFile | null): string {
 - ADR 0004 가정: 1회 약 ${usd(ADR_ASSUMED_COST_USD, 4)}, 학생당 하루 ${STUDENT_DAILY_LIMIT}회, 월 예산 $${MONTHLY_BUDGET_USD}
 - 프롬프트: scripts/ai-cost/prompts.json (seed-content.ts의 수학 시드 문항 17개로 만든 30개: 짧은 질문 8, 수식 6, 풀이 검토 7, 긴 질문 4, 이어지는 대화 5)
 - 요청 본문은 운영 경로(buildSystem·buildMessages·createAnthropicClient)가 만든 것과 같다.
+- 운영 기본(teacherPrompt 빈 값)에서는 system 접두부가 캐시 최소 길이보다 짧아 캐시가 걸리지 않을 수 있다. 그러면 캐시 쓰기·읽기 토큰은 0이고 입력은 모두 일반 단가로 계산된다. 교사 지침을 길게 쓴 강좌는 달라질 수 있으나 이번 측정에는 넣지 않았다.
 `;
   if (!measurement) {
     return `${head}
@@ -235,11 +244,8 @@ export function renderReport(measurement: MeasurementFile | null): string {
 `;
   }
   const s = summarize(measurement.calls);
-  const kind = measurement.mode === "run" ? "실측(실제 호출 usage)" : `예상(입력은 countTokens, 출력은 가정 ${measurement.assumedOutputTokens}토큰, 캐시 절감 미반영)`;
-  const verdict =
-    s.ratioToAdr <= 1.5
-      ? "ADR 0004 가정과 비슷하거나 더 싸다. 한도(학생 30회, 월 $90)를 그대로 둔다."
-      : "ADR 0004 가정보다 비싸다. 한도 조정안을 사용자에게 묻는다(이슈 153 완료 기준).";
+  const kind = measurement.mode === "run" ? "실측(실제 호출 usage)" : `예상치(입력은 countTokens, 출력은 가정 ${measurement.assumedOutputTokens}토큰, 캐시 절감 미반영)`;
+  const estimateNote = measurement.mode === "run" ? "" : "\n> 예상치(출력 토큰 가정·캐시 미반영)입니다. 판정 아님.\n";
   return `${head}
 ## 결과 (${kind}, ${measurement.createdAt})
 
@@ -258,6 +264,6 @@ export function renderReport(measurement: MeasurementFile | null): string {
 | ADR 0004 가정(${usd(ADR_ASSUMED_COST_USD, 4)}) 대비 | 평균 ${s.ratioToAdr.toFixed(2)}배 (차이 ${usd(s.meanCostUsd - ADR_ASSUMED_COST_USD)}) |
 
 ## 판단
-${verdict}
-`;
+사용자 판단 필요(이슈 #153). 이 문서는 ADR 0004 가정 대비 배수와 여유만 보여 주고, 한도(학생 ${STUDENT_DAILY_LIMIT}회·월 $${MONTHLY_BUDGET_USD}) 변경 여부는 정하지 않는다.
+${estimateNote}`;
 }

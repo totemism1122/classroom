@@ -41,7 +41,7 @@
     {
       "id": "p05",
       "kind": "short",
-      "source": "scripts/seed-content.ts 집합의 연산 1",
+      "source": "scripts/seed-content.ts 집합의 연산 (복사 시연용) 1",
       "problemMd": "$A=\\{1,2,3\\}$, $B=\\{2,3,4\\}$일 때 $A\\cap B$를 구하시오.",
       "work": null,
       "question": "교집합이 뭔지 다시 설명해 주세요.",
@@ -68,7 +68,7 @@
     {
       "id": "p08",
       "kind": "short",
-      "source": "scripts/seed-content.ts 집합의 연산 3",
+      "source": "scripts/seed-content.ts 집합의 연산 (복사 시연용) 3",
       "problemMd": "전체집합 $U$에 대하여 $n(U)=10$, $n(A)=6$, $n(B)=5$, $n(A\\cup B)=9$일 때 $n(A^c\\cap B^c)$를 구하시오.",
       "work": null,
       "question": "여집합 기호가 헷갈려요.",
@@ -167,7 +167,7 @@
     {
       "id": "p19",
       "kind": "review",
-      "source": "scripts/seed-content.ts 집합의 연산 3",
+      "source": "scripts/seed-content.ts 집합의 연산 (복사 시연용) 3",
       "problemMd": "전체집합 $U$에 대하여 $n(U)=10$, $n(A)=6$, $n(B)=5$, $n(A\\cup B)=9$일 때 $n(A^c\\cap B^c)$를 구하시오.",
       "work": "$A^c\\cap B^c=(A\\cup B)^c$\n$n((A\\cup B)^c)=n(U)-n(A\\cup B)=10-9$",
       "question": "$A^c\\cap B^c$를 $A\\cup B$의 여집합으로 바꿔서 풀어 봤는데 제대로 한 건지 모르겠어요.",
@@ -194,7 +194,7 @@
     {
       "id": "p22",
       "kind": "long",
-      "source": "scripts/seed-content.ts 집합의 연산 2",
+      "source": "scripts/seed-content.ts 집합의 연산 (복사 시연용) 2",
       "problemMd": "그림은 두 집합 $A$, $B$의 벤 다이어그램이다. $n(A)=5$, $n(B)=4$, $n(A\\cap B)=2$일 때 $n(A\\cup B)$를 구하시오.\n\n![두 집합 A, B의 벤 다이어그램](blob:00000000-0000-4000-8000-000000000003)",
       "work": null,
       "question": "벤 다이어그램에서 A와 B가 겹치는 부분이 2개라고 되어 있잖아요. 그런데 저는 합집합이 그냥 5+4=9라고 생각했어요. 겹치는 부분이 두 번 세어진다는 건 알겠는데, 그럼 왜 2를 한 번만 빼는 건지 그림으로 이해가 잘 안 돼요. 5개짜리 원 안에도 겹치는 2개가 들어 있고 4개짜리 원 안에도 겹치는 2개가 들어 있으니까 2를 두 번 빼야 하는 거 아닌가 싶기도 하고요. 어떻게 생각해야 하는지 알려 주세요.",
@@ -230,7 +230,7 @@
     {
       "id": "p26",
       "kind": "followup",
-      "source": "scripts/seed-content.ts 집합의 연산 1",
+      "source": "scripts/seed-content.ts 집합의 연산 (복사 시연용) 1",
       "problemMd": "$A=\\{1,2,3\\}$, $B=\\{2,3,4\\}$일 때 $A\\cap B$를 구하시오.",
       "work": null,
       "question": "그럼 합집합은요?",

@@ -7,6 +7,7 @@
 - ADR 0004 가정: 1회 약 $0.0006, 학생당 하루 30회, 월 예산 $90
 - 프롬프트: scripts/ai-cost/prompts.json (seed-content.ts의 수학 시드 문항 17개로 만든 30개: 짧은 질문 8, 수식 6, 풀이 검토 7, 긴 질문 4, 이어지는 대화 5)
 - 요청 본문은 운영 경로(buildSystem·buildMessages·createAnthropicClient)가 만든 것과 같다.
+- 운영 기본(teacherPrompt 빈 값)에서는 system 접두부가 캐시 최소 길이보다 짧아 캐시가 걸리지 않을 수 있다. 그러면 캐시 쓰기·읽기 토큰은 0이고 입력은 모두 일반 단가로 계산된다. 교사 지침을 길게 쓴 강좌는 달라질 수 있으나 이번 측정에는 넣지 않았다.
 
 ## 결과
 측정 전. 사용자 승인을 받은 뒤 `--count`(무료 토큰 카운팅)와 `--run --yes-i-approve-cost`(실제 30회 호출)를 실행하고 `--report`로 이 절을 채운다.

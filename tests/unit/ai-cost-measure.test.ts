@@ -1,8 +1,9 @@
 import { join } from "node:path";
 import type Anthropic from "@anthropic-ai/sdk";
 import { describe, expect, it } from "vitest";
-import { AI_MAX_OUTPUT_TOKENS, AI_MODEL, AI_PRICES } from "@/modules/ai/constants";
+import { AI_DEFAULT_MONTHLY_BUDGET_USD, AI_DEFAULT_STUDENT_DAILY_LIMIT, AI_MAX_OUTPUT_TOKENS, AI_MODEL, AI_PRICES } from "@/modules/ai/constants";
 import { createAnthropicClient } from "@/modules/ai/client";
+import { studentDailyLimit } from "@/modules/ai/budget";
 import { buildMessages, buildSystem } from "@/modules/ai/prompt";
 import {
   assertRealEndpoint,
@@ -11,6 +12,9 @@ import {
   captureRequestBody,
   countParams,
   EXPECTED_PROMPT_COUNT,
+  invalidRun,
+  MONTHLY_BUDGET_USD,
+  STUDENT_DAILY_LIMIT,
   loadPrompts,
   parseCli,
   percentile,
@@ -59,6 +63,43 @@ describe("비용 계산", () => {
     const text = renderReport(measurement);
     expect(text).not.toContain("측정 전");
     expect(text).toContain("$0.000200");
+  });
+});
+
+describe("보고서 판정과 한도 상수", () => {
+  const run = (calls: ReturnType<typeof callFromCount>[], mode: "run" | "count" = "run"): MeasurementFile => ({ mode, createdAt: "2026-12-04T00:00:00.000Z", model: AI_MODEL, prices: AI_PRICES, assumedOutputTokens: 250, calls });
+
+  it("자동 판정 없이 배수만 보여 주고 사용자 판단으로 둔다(비싸든 싸든 같은 결론)", () => {
+    for (const output of [10, 600]) {
+      const text = renderReport(run([callFromCount({ id: "a", kind: "short" }, 1000, output)]));
+      expect(text).toContain("사용자 판단 필요(이슈 #153)");
+      expect(text).toContain("배");
+      expect(text).not.toMatch(/그대로 둔다|한도 조정안을 사용자에게 묻는다/);
+    }
+  });
+
+  it("count 결과 보고서는 예상치·판정 아님을 표시하고 run은 표시하지 않는다", () => {
+    const calls = [callFromCount({ id: "a", kind: "short" }, 1000, 250)];
+    expect(renderReport(run(calls, "count"))).toContain("예상치(출력 토큰 가정·캐시 미반영)입니다. 판정 아님.");
+    expect(renderReport(run(calls, "run"))).not.toContain("판정 아님");
+  });
+
+  it("보고서에 캐시가 안 걸릴 수 있다는 설명이 있다", () => {
+    expect(renderReport(null)).toContain("캐시 최소 길이보다 짧아 캐시가 걸리지 않을 수 있다");
+  });
+
+  it("lib의 한도 상수는 constants.ts의 값을 쓴다", () => {
+    expect(STUDENT_DAILY_LIMIT).toBe(AI_DEFAULT_STUDENT_DAILY_LIMIT);
+    expect(MONTHLY_BUDGET_USD).toBe(AI_DEFAULT_MONTHLY_BUDGET_USD);
+    expect(studentDailyLimit({})).toBe(AI_DEFAULT_STUDENT_DAILY_LIMIT);
+  });
+
+  it("실제 호출 응답 검사: usage 없음·토큰 전부 0·답 없음은 실패, 정상은 통과", () => {
+    const ok = { inputTokens: 500, outputTokens: 120, cacheWriteTokens: 0, cacheReadTokens: 0 };
+    expect(invalidRun(ok, true, 300)).toBeNull();
+    expect(invalidRun(ok, false, 300)).toMatch(/usage 이벤트/);
+    expect(invalidRun({ inputTokens: 0, outputTokens: 0, cacheWriteTokens: 0, cacheReadTokens: 0 }, true, 300)).toMatch(/모두 0/);
+    expect(invalidRun(ok, true, 0)).toMatch(/답 글자/);
   });
 });
 

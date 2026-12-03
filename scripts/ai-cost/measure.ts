@@ -8,6 +8,9 @@
 //   pnpm tsx scripts/ai-cost/measure.ts --report [--file <결과.json>]   결과로 docs/ai-cost-measurement.md 생성(결과가 없으면 "측정 전" 뼈대)
 // 결과는 scripts/ai-cost/results/*.json에 저장된다(.gitignore).
 // ANTHROPIC_BASE_URL이 설정돼 있으면 가짜 서버로 측정될 수 있어 중단한다.
+//   Claude Code 세션 안에서는 이 변수가 이미 설정돼 있으므로 `env -u ANTHROPIC_BASE_URL pnpm tsx ...`로 지우고 실행한다.
+//   --env-file은 셸에 이미 있는 환경변수를 덮어쓰지 않는다(셸에 다른 ANTHROPIC_API_KEY가 있으면 그 키가 쓰인다).
+// scripts 전용: 여기서 키를 읽는 것은 ai-server-only 정적 시험(src만 검사) 범위 밖의 예외다.
 import Anthropic from "@anthropic-ai/sdk";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -26,6 +29,7 @@ import {
   EXPECTED_PROMPT_COUNT,
   loadPrompts,
   parseCli,
+  invalidRun,
   renderReport,
   summarize,
   worstCaseCostUsd,
@@ -98,7 +102,8 @@ async function main(): Promise<void> {
     return;
   }
 
-  // 실제 호출: 순차(캐시 효과가 실제처럼 나오게). 첫 실패에서 멈추고 지금까지의 결과를 저장한다.
+  // 실제 호출: 순차(운영처럼 같은 접두부가 이어서 요청된다). 첫 실패에서 멈추고 지금까지의 결과를 저장한다.
+  // 운영 기본(teacherPrompt 빈 값)은 system 접두부가 캐시 최소 길이보다 짧아 캐시가 걸리지 않을 수 있다(캐시 토큰 0은 이상이 아니다).
   const client = createAnthropicClient(sdk);
   const calls: CallResult[] = [];
   let failure: string | null = null;
@@ -106,13 +111,18 @@ async function main(): Promise<void> {
     let usage: AiUsage = EMPTY_USAGE;
     let answerChars = 0;
     let complete = false;
+    let sawUsage = false;
     try {
       for await (const event of client.stream(buildAiRequest(p, file.teacherPrompt))) {
         if (event.type === "text") answerChars += event.text.length;
-        else if (event.type === "usage") usage = event.usage;
-        else complete = true;
+        else if (event.type === "usage") {
+          usage = event.usage;
+          sawUsage = true;
+        } else complete = true;
       }
       if (!complete) throw new Error("스트림이 끝나기 전에 닫혔습니다.");
+      const invalid = invalidRun(usage, sawUsage, answerChars);
+      if (invalid) throw new Error(invalid);
     } catch (error) {
       failure = `${p.id}: ${error instanceof Error ? error.message : String(error)}`;
       break;
