@@ -2,7 +2,6 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 import * as askRoute from "@/app/api/courses/[courseId]/ai/ask/route";
 import * as mineRoute from "@/app/api/courses/[courseId]/ai/threads/mine/route";
 import { db } from "@/lib/db";
-import { HttpError } from "@/lib/errors";
 import { toDateColumn, today } from "@/lib/time";
 import { AI_MAX_OUTPUT_TOKENS, AI_MODEL } from "@/modules/ai/constants";
 import type { AiClient, AiRequest, AiStreamEvent } from "@/modules/ai/client";
@@ -18,13 +17,14 @@ vi.mock("@/modules/auth/request-session", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/modules/auth/request-session")>();
   return { ...actual, readSessionToken: async () => cookie.token };
 });
-const seam = vi.hoisted(() => ({ client: undefined as unknown, limits: undefined as unknown }));
+const seam = vi.hoisted(() => ({ client: undefined as unknown }));
 vi.mock("@/modules/ai/client", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/modules/ai/client")>();
   return { ...actual, getAiClient: () => seam.client };
 });
-vi.mock("@/modules/ai/limits", () => ({ checkAiLimits: (context: unknown) => (seam.limits as (c: unknown) => Promise<void>)(context) }));
 
+// 2094-12-02(목) 12:00 KST. makeWorld의 학년도(2094-03-02~2095-02-28) 안이고 이번 달 남은 수업일은 21일이다.
+const NOW = new Date("2094-12-02T03:00:00Z");
 const call = routeCaller((token) => (cookie.token = token));
 
 type Script = { events: AiStreamEvent[]; failAfter?: Error };
@@ -63,13 +63,16 @@ beforeAll(async () => {
   courseA = world.courseA.id;
 });
 afterAll(async () => {
+  vi.useRealTimers();
   await db.$disconnect();
 });
 beforeEach(async () => {
+  // 일일 전체 상한이 학년도·수업일에 달려 있으므로(ADR 0024 4절) 시계를 학년도 안의 평일(KST 낮)로 고정한다.
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(NOW);
   cookie.token = undefined;
   requests.length = 0;
   seam.client = fakeClient(OK_SCRIPT);
-  seam.limits = async () => {};
   await resetRuntime();
   tokenTeacherA = (await createSession({ teacherId: world.teacherA.id })).token;
   tokenA1 = (await createSession({ studentId: world.studentA1.id })).token;
@@ -121,6 +124,23 @@ describe("질문과 기록", () => {
     expect(daily.onDate).toEqual(toDateColumn(today(new Date())));
     expect(Number(daily.costUsd)).toBeCloseTo(expected, 6);
     expect(daily.requestCount).toBe(1);
+  });
+
+  it("이어 묻기: 마지막 메시지 시각이 지금보다 뒤여도(시계 오차) 새 질문·답이 그 뒤 순서로 기록된다", async () => {
+    const threadId = threadOf(await events(await ask(q())))!;
+    const ahead = new Date(NOW.getTime() + 3_600_000);
+    await db.aiMessage.updateMany({ where: { threadId, role: "user" }, data: { createdAt: ahead } });
+    await db.aiMessage.updateMany({ where: { threadId, role: "assistant" }, data: { createdAt: new Date(ahead.getTime() + 1) } });
+    await (await ask({ threadId, message: "다음 질문" })).text();
+    const rows = await db.aiMessage.findMany({ where: { threadId }, orderBy: [{ createdAt: "asc" }, { id: "asc" }] });
+    const fresh = rows.filter((m) => m.createdAt.getTime() > ahead.getTime() + 1);
+    expect(fresh.map((m) => m.role)).toEqual(["user", "assistant"]);
+    expect(fresh[0].content).toBe("다음 질문");
+    expect(fresh[0].createdAt.getTime()).toBeGreaterThan(ahead.getTime() + 1);
+    expect(fresh[1].createdAt.getTime()).toBeGreaterThan(fresh[0].createdAt.getTime());
+    const shown = (await (await mine()).json()) as { threads: { messages: { role: string; content: string }[] }[] };
+    expect(shown.threads[0].messages.map((m) => m.role)).toEqual(["user", "assistant", "user", "assistant"]);
+    expect(shown.threads[0].messages[2].content).toBe("다음 질문");
   });
 
   it("같은 날 두 번째 호출은 같은 날짜 행에 더해진다", async () => {
@@ -232,23 +252,21 @@ describe("꺼짐·시간·한도", () => {
     expect((await mine()).status).toBe(200);
   });
 
-  it("한도 검사 함수가 던지는 429는 그대로 나가고 API를 부르지 않는다(검사는 isOpen 뒤, 호출 앞)", async () => {
-    const seen: unknown[] = [];
-    seam.limits = async (context: unknown) => {
-      seen.push(context);
-      throw new HttpError(429, "한도", "daily_limit");
-    };
-    const res = await ask(q());
-    expect(res.status).toBe(429);
-    expect(await errorCode(res)).toBe("daily_limit");
-    expect(seen).toMatchObject([{ studentId: world.studentA1.id, courseId: courseA }]);
-    expect(requests).toHaveLength(0);
-    expect(await db.aiMessage.count()).toBe(0);
-    // 닫힌 시간에는 한도 검사에 닿기 전에 423이다
-    await db.accessOverride.create({ data: { courseId: courseA, tab: "ai", onDate: toDateColumn(today(new Date())), mode: "closed" } });
-    seen.length = 0;
-    expect((await ask(q())).status).toBe(423);
-    expect(seen).toHaveLength(0);
+  it("학생 일일 한도를 넘으면 429 ai_student_limit이고 API를 부르지 않는다(검사는 isOpen 뒤, 호출 앞)", async () => {
+    vi.stubEnv("AI_DAILY_LIMIT_PER_STUDENT", "1");
+    try {
+      expect((await ask(q())).status).toBe(200);
+      const res = await ask(q());
+      expect(res.status).toBe(429);
+      expect(await errorCode(res)).toBe("ai_student_limit");
+      expect(requests).toHaveLength(1);
+      expect(await db.aiMessage.count()).toBe(2);
+      // 닫힌 시간에는 한도 검사에 닿기 전에 423이다
+      await db.accessOverride.create({ data: { courseId: courseA, tab: "ai", onDate: toDateColumn(today(new Date())), mode: "closed" } });
+      expect((await ask(q())).status).toBe(423);
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 });
 

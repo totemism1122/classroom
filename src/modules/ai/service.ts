@@ -1,25 +1,25 @@
 import { randomUUID } from "node:crypto";
-import type { Prisma } from "@/generated/prisma/client";
 import { db } from "@/lib/db";
 import { HttpError } from "@/lib/errors";
-import { now as currentTime, toDateColumn, today } from "@/lib/time";
+import { now as currentTime } from "@/lib/time";
 import { bodyId, invalid, onlyKeys } from "@/modules/courses/input";
+import { settleUsage } from "./budget";
 import { getAiClient, type AiClient } from "./client";
 import { AI_HISTORY_TURNS, AI_MAX_OUTPUT_TOKENS, AI_QUESTION_MAX_CHARS, AI_WORK_MAX_CHARS } from "./constants";
-import { checkAiLimits, type AiLimitCheck } from "./limits";
-import { costUsd, EMPTY_USAGE, totalInputTokens, type AiUsage } from "./pricing";
+import { reserveAiCall, type AiLimitCheck } from "./limits";
+import { costUsd, EMPTY_USAGE, estimateMaxCostUsd, totalInputTokens, type AiUsage } from "./pricing";
 import { buildMessages, buildSystem, type AiChatMessage } from "./prompt";
 import { isAiEnabled } from "./state";
 
 // AI 질답 서비스(이슈 149, ADR 0004·0024). 호출 전 검사 순서(ADR 0024 3절):
-// isOpen(423)은 라우트가 가드 바로 뒤에서 먼저 확인한다(정적 시험이 모양을 강제한다). 형식 → 소유자 조건(내 스레드·이 강좌의 공개 문항, 아니면 403) → AI 켜짐(403 ai_disabled) → 한도(이슈 150) → Anthropic 스트리밍 → 기록.
+// isOpen(423)은 라우트가 가드 바로 뒤에서 먼저 확인한다(정적 시험이 모양을 강제한다). 형식 → 소유자 조건(내 스레드·이 강좌의 공개 문항, 아니면 403) → AI 켜짐(403 ai_disabled) → 한도 예약(429, limits.ts) → Anthropic 스트리밍 → 기록·예약 해제.
 // 기록은 마지막에 한 트랜잭션이다: 스레드(새 것이면)·질문·답·ai_usage_daily 가산. 답이 한 글자도 없으면 메시지는 만들지 않고(실패한 호출이 한도·기록을 먹지 않는다) 사용량만 더한다.
 // 학생 이름·번호는 프롬프트에 넣지 않는다(prompt.ts는 학생 정보를 입력으로 받지 않는다).
 
 const forbidden = () => new HttpError(403, "접근 권한이 없습니다.");
 
-export type AskDeps = { getClient: () => AiClient; checkLimits: AiLimitCheck; now: () => Date };
-export const DEFAULT_DEPS: AskDeps = { getClient: getAiClient, checkLimits: checkAiLimits, now: currentTime };
+export type AskDeps = { getClient: () => AiClient; reserve: AiLimitCheck; now: () => Date };
+export const DEFAULT_DEPS: AskDeps = { getClient: getAiClient, reserve: reserveAiCall, now: currentTime };
 
 export type AskInput = { message: string; problemId: string | null; threadId: string | null; work: string | null };
 
@@ -75,6 +75,7 @@ export async function prepareAsk(student: { studentId: string; courseId: string 
   let problem: { bodyMd: string } | null;
   let problemId: string | null;
   let history: AiChatMessage[] = [];
+  let lastMessageAt: Date | null = null;
   const isNew = input.threadId === null;
   const threadId = input.threadId ?? randomUUID();
   if (input.threadId !== null) {
@@ -89,15 +90,17 @@ export async function prepareAsk(student: { studentId: string; courseId: string 
       select: { role: true, content: true },
     });
     history = recent.reverse();
+    lastMessageAt = (await db.aiMessage.findFirst({ where: { threadId: input.threadId, studentId }, orderBy: [{ createdAt: "desc" }, { id: "desc" }], select: { createdAt: true } }))?.createdAt ?? null;
   } else {
     problemId = input.problemId;
     problem = await findOpenProblem(courseId, problemId!);
     if (!problem) throw forbidden();
   }
 
-  const at = deps.now();
-  if (!(await isAiEnabled(courseId, at))) throw new HttpError(403, "AI 질문을 쓸 수 없습니다.", "ai_disabled");
-  await deps.checkLimits({ studentId, courseId, now: at });
+  const now = deps.now();
+  if (!(await isAiEnabled(courseId, now))) throw new HttpError(403, "AI 질문을 쓸 수 없습니다.", "ai_disabled");
+  // 대화 순서: 질문 시각은 스레드의 마지막 메시지보다 늦어야 한다(시계 오차·겹친 요청이 이어 묻기의 순서를 뒤집지 않게).
+  const at = lastMessageAt === null ? now : new Date(Math.max(now.getTime(), lastMessageAt.getTime() + 1));
 
   const settings = await db.aiSettings.findUnique({ where: { courseId }, select: { extraPrompt: true } });
   const request = {
@@ -106,8 +109,9 @@ export async function prepareAsk(student: { studentId: string; courseId: string 
     maxTokens: AI_MAX_OUTPUT_TOKENS,
   };
   const client = deps.getClient();
+  const reservation = await deps.reserve({ studentId, courseId, now, estimatedCostUsd: estimateMaxCostUsd(JSON.stringify(request.system).length + JSON.stringify(request.messages).length) });
 
-  const run = async (send: (event: AskEvent) => void): Promise<void> => {
+  const execute = async (send: (event: AskEvent) => void): Promise<void> => {
     let text = "";
     let usage: AiUsage = EMPTY_USAGE;
     let complete = false;
@@ -140,7 +144,7 @@ export async function prepareAsk(student: { studentId: string; courseId: string 
     } catch (error) {
       console.error("AI 기록 실패:", error instanceof Error ? error.message : error);
       // 메시지 기록이 실패해도 청구된 비용은 예산에서 빠지면 안 된다: 사용량만 따로 더한다.
-      await addDailyUsage(db, recording.at, costUsd(billed)).catch((e) => console.error("AI 사용량 기록 실패:", e instanceof Error ? e.message : e));
+      await db.$transaction((tx) => settleUsage(tx, recording.at, costUsd(billed))).catch((e) => console.error("AI 사용량 기록 실패:", e instanceof Error ? e.message : e));
       send({ type: "error", code: "record_failed", message: "답을 저장하지 못했습니다. 다시 질문해 주세요." });
       return;
     }
@@ -152,6 +156,15 @@ export async function prepareAsk(student: { studentId: string; courseId: string 
         ...(text === "" ? {} : { threadId }),
       });
     } else send({ type: "done", threadId });
+  };
+
+  // 예약은 성공·실패·중단 어느 쪽이든 기록이 끝나면(또는 기록이 실패해도) 푼다. 비용은 기록이 실제 값으로 이미 더했다.
+  const run = async (send: (event: AskEvent) => void): Promise<void> => {
+    try {
+      await execute(send);
+    } finally {
+      reservation.release();
+    }
   };
 
   return { run };
@@ -182,16 +195,8 @@ async function record(r: Recording): Promise<void> {
         data: { ...base, role: "assistant", content: r.answer, inputTokens: totalInputTokens(r.usage), outputTokens: r.usage.outputTokens, costUsd: cost.toFixed(6), createdAt: r.at },
       });
     }
-    await addDailyUsage(tx, r.at, cost);
+    await settleUsage(tx, r.at, cost);
   });
-}
-
-/** ai_usage_daily(KST 날짜별 비용 합계)에 한 호출을 더한다. 예산 판정은 이 표만 읽는다(ADR 0024 1절). */
-async function addDailyUsage(tx: Pick<Prisma.TransactionClient, "$executeRaw">, at: Date, cost: number): Promise<void> {
-  const onDate = toDateColumn(today(at));
-  await tx.$executeRaw`
-    INSERT INTO "ai_usage_daily" ("on_date", "cost_usd", "request_count", "updated_at") VALUES (${onDate}::date, ${cost.toFixed(6)}::numeric, 1, now())
-    ON CONFLICT ("on_date") DO UPDATE SET "cost_usd" = "ai_usage_daily"."cost_usd" + EXCLUDED."cost_usd", "request_count" = "ai_usage_daily"."request_count" + 1, "updated_at" = now()`;
 }
 
 export type MyThread = { id: string; problemId: string | null; createdAt: string; messages: { id: string; role: "user" | "assistant"; content: string; createdAt: string }[] };

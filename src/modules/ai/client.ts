@@ -35,18 +35,27 @@ function mergeUsage(previous: AiUsage, raw: RawUsage): AiUsage {
   };
 }
 
-export function createAnthropicClient(sdk: Anthropic): AiClient {
+/**
+ * 요청 하나의 전체 마감(헤더부터 마지막 조각까지). SDK의 timeout은 응답 헤더까지만 재므로 본문이 멈추면(undici bodyTimeout 300초) 오래 매달린다.
+ * 마감에 닿으면 스트림이 중단 오류를 던지고, service.ts가 중단 규칙대로(출력 상한 청구) 기록한다.
+ */
+export const REQUEST_DEADLINE_MS = 60_000;
+
+export function createAnthropicClient(sdk: Anthropic, deadlineMs: number = REQUEST_DEADLINE_MS): AiClient {
   return {
     async *stream({ system, messages, maxTokens }) {
-      const events = await sdk.messages.create({
-        model: AI_MODEL,
-        max_tokens: maxTokens,
-        system,
-        messages,
-        // 짧은 힌트에 추론은 필요 없고 추론 토큰은 출력 단가로 청구된다.
-        thinking: { type: "disabled" },
-        stream: true,
-      });
+      const events = await sdk.messages.create(
+        {
+          model: AI_MODEL,
+          max_tokens: maxTokens,
+          system,
+          messages,
+          // 짧은 힌트에 추론은 필요 없고 추론 토큰은 출력 단가로 청구된다.
+          thinking: { type: "disabled" },
+          stream: true,
+        },
+        { signal: AbortSignal.timeout(deadlineMs) },
+      );
       let usage: AiUsage = { inputTokens: 0, outputTokens: 0, cacheWriteTokens: 0, cacheReadTokens: 0 };
       for await (const event of events) {
         if (event.type === "message_start") {
@@ -65,7 +74,7 @@ export function createAnthropicClient(sdk: Anthropic): AiClient {
   };
 }
 
-/** 요청 하나의 제한 시간과 재시도 횟수(재시도마다 비용이 청구될 수 있어 적게 둔다). */
+/** 헤더까지의 제한 시간(전체 마감은 REQUEST_DEADLINE_MS)과 재시도 횟수(재시도마다 비용이 청구될 수 있어 적게 둔다). */
 const REQUEST_TIMEOUT_MS = 60_000;
 const MAX_RETRIES = 1;
 

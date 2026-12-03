@@ -1,4 +1,4 @@
-import { AI_PRICES, type AiPrices } from "./constants";
+import { AI_MAX_OUTPUT_TOKENS, AI_PRICES, type AiPrices } from "./constants";
 
 // 호출 한 번의 비용 계산(순수 함수). 토큰 필드는 Anthropic usage의 이름을 따른다:
 // input_tokens는 캐시 쓰기·읽기를 뺀 나머지 입력이고, 캐시 토큰은 별도 필드다.
@@ -27,3 +27,13 @@ export function costUsd(usage: AiUsage, prices: AiPrices = AI_PRICES): number {
 
 /** ai_messages의 input_tokens: 캐시를 포함한 전체 입력 토큰 */
 export const totalInputTokens = (usage: AiUsage) => usage.inputTokens + usage.cacheWriteTokens + usage.cacheReadTokens;
+
+/** 입력 글자 한 개를 토큰 2개로 보는 보수적 추정(한국어는 글자당 1~2토큰). 예약용이라 실제보다 크게 잡는다. */
+const TOKENS_PER_CHAR_UPPER = 2;
+
+/**
+ * 호출 한 건의 최악 비용(USD): 입력은 캐시 없는 단가·글자당 2토큰, 출력은 max_tokens 전부. 한도 예약(limits.ts)에 쓰고, 응답 뒤 실제 비용으로 정산한다.
+ */
+export function estimateMaxCostUsd(inputChars: number): number {
+  return costUsd({ ...EMPTY_USAGE, inputTokens: Math.ceil(inputChars * TOKENS_PER_CHAR_UPPER), outputTokens: AI_MAX_OUTPUT_TOKENS });
+}
