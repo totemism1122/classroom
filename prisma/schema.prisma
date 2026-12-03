@@ -1,4 +1,4 @@
-// 1단계(ADR 0009), 2단계(ADR 0018, 게시판), 3단계(ADR 0022, 시트 엔진 다섯 표) 테이블을 둔다. 4단계는 마이그레이션을 추가한다.
+// 1단계(ADR 0009), 2단계(ADR 0018, 게시판), 3단계(ADR 0022, 시트 엔진 다섯 표), 4단계(ADR 0024, 시간표·AI 아홉 표) 테이블을 둔다.
 // 테이블·열 이름은 snake_case, 시각은 timestamptz, id는 DB가 만드는 uuid.
 // Prisma가 표현하지 못하는 CHECK 제약은 마이그레이션 SQL 끝에 있다(이름이 xxx_yyy 꼴로 테스트와 1:1).
 generator client {
@@ -98,6 +98,31 @@ enum EntryVersionReason {
   @@map("entry_version_reason")
 }
 
+/// 시간표가 걸리는 학생 탭(ADR 0024 2절). `src/modules/access`의 AccessTab 타입과 같다.
+enum AccessTab {
+  materials
+  problems
+  portfolio
+  assessment
+  ai
+
+  @@map("access_tab")
+}
+
+enum AccessOverrideMode {
+  open
+  closed
+
+  @@map("access_override_mode")
+}
+
+enum AiMessageRole {
+  user
+  assistant
+
+  @@map("ai_message_role")
+}
+
 model Teacher {
   id                    String      @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   email                 String      @unique
@@ -129,7 +154,8 @@ model SchoolYear {
   /// 학년도 종료 시 읽기 전용
   readOnly Boolean  @default(false) @map("read_only")
 
-  courses Course[]
+  courses  Course[]
+  closures SchoolClosure[]
 
   @@map("school_years")
 }
@@ -144,13 +170,19 @@ model Course {
   /// ADR 0006: 강좌별 자동 로그인 ON/OFF
   rememberEnabled Boolean @default(false) @map("remember_enabled")
 
-  schoolYear     SchoolYear      @relation(fields: [schoolYearId], references: [id])
-  teacher        Teacher         @relation(fields: [teacherId], references: [id])
-  students       Student[]
-  notifications  Notification[]
-  materials      Material[]
-  units          Unit[]
-  sheetTemplates SheetTemplate[]
+  schoolYear      SchoolYear       @relation(fields: [schoolYearId], references: [id])
+  teacher         Teacher          @relation(fields: [teacherId], references: [id])
+  students        Student[]
+  notifications   Notification[]
+  materials       Material[]
+  units           Unit[]
+  sheetTemplates  SheetTemplate[]
+  accessWindows   AccessWindow[]
+  accessOverrides AccessOverride[]
+  manualOpens     ManualOpen[]
+  aiSettings      AiSettings?
+  aiThreads       AiThread[]
+  aiMessages      AiMessage[]
 
   /// ADR 0014: 두 교사가 같은 반에 같은 과목명 강좌를 열 수 있도록 교사를 포함한다.
   @@unique([schoolYearId, teacherId, subject, grade, classNo], map: "courses_year_teacher_subject_grade_class_key")
@@ -179,6 +211,8 @@ model Student {
   entryVersions  SheetEntryVersion[]
   attachments    EntryAttachment[]
   cellNotes      CellNote[]
+  aiThreads      AiThread[]
+  aiMessages     AiMessage[]
 
   @@unique([courseId, number])
   @@map("students")
@@ -404,6 +438,7 @@ model Problem {
   copies     Problem[]      @relation("ProblemCopies")
   views      ProblemView[]
   images     ProblemImage[]
+  aiThreads  AiThread[]
 
   @@index([unitId, difficulty, sort])
   @@index([copiedFromId])
@@ -502,6 +537,7 @@ model SheetEntry {
   versions    SheetEntryVersion[]
   attachments EntryAttachment[]
   notes       CellNote[]
+  aiThreads   AiThread[]
 
   @@unique([templateId, studentId])
   /// 자식 표의 복합 FK 대상: 자식의 student_id가 엔트리의 학생과 같음을 DB가 보장한다.
@@ -582,4 +618,156 @@ model CellNote {
   @@index([studentId])
   @@index([teacherId])
   @@map("cell_notes")
+}
+
+// ---- 4단계: 시간표·AI (ADR 0024) ----
+// 시간표 표(access_*)는 강좌 설정이라 학생 열이 없고 소유자 조건은 course: { teacherId }다. 강좌 삭제 때 함께 지운다(CASCADE).
+// ai_threads·ai_messages는 학생 데이터(절대 규칙 2)라 student_id·course_id를 직접 가지고 학생·강좌 삭제는 RESTRICT다.
+// Prisma가 표현하지 못하는 CHECK는 마이그레이션 SQL 끝에 있다.
+
+// 요일 0=일…6=토(src/lib/time.ts), 시각은 KST 벽시계 값(날짜·시간대 없음). 같은 요일에 구간을 여러 개 둘 수 있다.
+model AccessWindow {
+  id        String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  courseId  String    @map("course_id") @db.Uuid
+  tab       AccessTab
+  weekday   Int
+  startTime DateTime  @map("start_time") @db.Time(0)
+  endTime   DateTime  @map("end_time") @db.Time(0)
+
+  course Course @relation(fields: [courseId], references: [id], onDelete: Cascade)
+
+  @@unique([courseId, tab, weekday, startTime])
+  @@map("access_windows")
+}
+
+// 특정 날짜 하루 전체를 강제로 열거나 닫는다.
+model AccessOverride {
+  id       String             @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  courseId String             @map("course_id") @db.Uuid
+  tab      AccessTab
+  onDate   DateTime           @map("on_date") @db.Date
+  mode     AccessOverrideMode
+
+  course Course @relation(fields: [courseId], references: [id], onDelete: Cascade)
+
+  @@unique([courseId, tab, onDate])
+  @@map("access_overrides")
+}
+
+// 교사가 "지금부터 N분 열기"로 만든다. (course_id, tab)당 한 행이고 until_at이 지나면 판정이 무시한다.
+model ManualOpen {
+  id        String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  courseId  String    @map("course_id") @db.Uuid
+  tab       AccessTab
+  untilAt   DateTime  @map("until_at") @db.Timestamptz(3)
+  createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  course Course @relation(fields: [courseId], references: [id], onDelete: Cascade)
+
+  @@unique([courseId, tab])
+  @@map("manual_opens")
+}
+
+// owner가 학년도마다 넣는 휴업일 기간(양끝 포함). 남은 수업일 = 학년도 안의 월~금 − 이 기간(ADR 0024 4절).
+model SchoolClosure {
+  id           String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  schoolYearId String   @map("school_year_id") @db.Uuid
+  startsOn     DateTime @map("starts_on") @db.Date
+  endsOn       DateTime @map("ends_on") @db.Date
+  title        String
+
+  schoolYear SchoolYear @relation(fields: [schoolYearId], references: [id], onDelete: Cascade)
+
+  @@index([schoolYearId, startsOn])
+  @@map("school_closures")
+}
+
+// 강좌별 AI 설정. 행이 없으면 꺼짐·빈 지침이다(AI 기본 OFF). 학생당 일일 한도·월 예산·모델은 환경변수다(ADR 0024 1절).
+model AiSettings {
+  id          String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  courseId    String   @unique @map("course_id") @db.Uuid
+  enabled     Boolean  @default(false)
+  /// 교사 지침(시스템 프롬프트에 붙는다). 2000자 이하.
+  extraPrompt String   @default("") @map("extra_prompt")
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt   DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  course Course @relation(fields: [courseId], references: [id], onDelete: Cascade)
+
+  @@map("ai_settings")
+}
+
+// 학교 전체 AI 설정 한 행(id = 1, CHECK). 마이그레이션에서 넣지 않는다: 없으면 켜짐·두 달 값 null로 읽고, 쓸 때 id=1 upsert한다.
+// budget_*_month는 KST 달의 1일 날짜다. budget_stopped_month가 이번 KST 달이면 예산 소진으로 꺼져 있고, 다음 달 1일에 저절로 풀린다.
+// enabled(owner 수동 끄기)와 별개 열이라 자동 재개가 owner의 끄기를 뒤집지 않는다.
+model AiGlobal {
+  id                 Int       @id @default(1) @db.SmallInt
+  enabled            Boolean   @default(true)
+  budgetStoppedMonth DateTime? @map("budget_stopped_month") @db.Date
+  budgetWarnedMonth  DateTime? @map("budget_warned_month") @db.Date
+  updatedAt          DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@map("ai_global")
+}
+
+// course_id는 질문 당시의 강좌다(students.course_id에 복합 FK를 걸지 않는다: 학생 이동이 막힌다). 학생·문항·엔트리 소속은 서비스가 만들 때 검사한다.
+// entry_id는 비어 있을 수 있고, 값이 있으면 (entry_id, student_id) 복합 FK가 엔트리의 학생과 같음을 보장한다(MATCH SIMPLE: entry_id가 null이면 검사하지 않는다).
+model AiThread {
+  id        String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  courseId  String   @map("course_id") @db.Uuid
+  studentId String   @map("student_id") @db.Uuid
+  entryId   String?  @map("entry_id") @db.Uuid
+  problemId String?  @map("problem_id") @db.Uuid
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  course   Course      @relation(fields: [courseId], references: [id], onDelete: Restrict)
+  student  Student     @relation(fields: [studentId], references: [id], onDelete: Restrict)
+  entry    SheetEntry? @relation(fields: [entryId, studentId], references: [id, studentId], onDelete: Restrict, onUpdate: NoAction)
+  problem  Problem?    @relation(fields: [problemId], references: [id], onDelete: SetNull)
+  messages AiMessage[]
+
+  /// 메시지의 복합 FK 대상: 메시지의 course_id·student_id가 스레드의 것과 같음을 DB가 보장한다.
+  @@unique([id, courseId, studentId])
+  @@index([courseId, createdAt])
+  @@index([studentId, createdAt])
+  @@index([createdAt])
+  @@index([entryId, studentId])
+  @@index([problemId])
+  @@map("ai_threads")
+}
+
+// 질문(user)과 답(assistant) 한 건씩. 토큰·비용은 assistant 행에만 채운다. 1년이 지나면 보존 정리 잡이 지운다(ADR 0024 5절).
+// 예산 판정은 이 표가 아니라 ai_usage_daily만 읽으므로 이 표의 삭제가 예산을 되살리지 않는다.
+model AiMessage {
+  id           String        @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  threadId     String        @map("thread_id") @db.Uuid
+  courseId     String        @map("course_id") @db.Uuid
+  studentId    String        @map("student_id") @db.Uuid
+  role         AiMessageRole
+  content      String
+  inputTokens  Int           @default(0) @map("input_tokens")
+  outputTokens Int           @default(0) @map("output_tokens")
+  costUsd      Decimal       @default(0) @map("cost_usd") @db.Decimal(10, 6)
+  createdAt    DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  thread  AiThread @relation(fields: [threadId, courseId, studentId], references: [id, courseId, studentId], onDelete: Cascade, onUpdate: NoAction)
+  course  Course   @relation(fields: [courseId], references: [id], onDelete: Restrict)
+  student Student  @relation(fields: [studentId], references: [id], onDelete: Restrict)
+
+  @@index([threadId, createdAt])
+  @@index([studentId, createdAt])
+  @@index([courseId, createdAt])
+  @@index([createdAt])
+  @@map("ai_messages")
+}
+
+// KST 날짜별 AI 비용 합계. 학생·강좌·스레드 열이 없다: 메시지 삭제(보존 정리·CASCADE)로 예산이 되살아나지 않게 별도로 쌓는다.
+// 호출이 끝날 때 메시지를 쓰는 같은 트랜잭션에서 INSERT … ON CONFLICT (on_date) DO UPDATE로 더한다.
+model AiUsageDaily {
+  onDate       DateTime @id @map("on_date") @db.Date
+  costUsd      Decimal  @default(0) @map("cost_usd") @db.Decimal(12, 6)
+  requestCount Int      @default(0) @map("request_count")
+  updatedAt    DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@map("ai_usage_daily")
 }

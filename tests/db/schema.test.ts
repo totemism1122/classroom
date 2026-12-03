@@ -8,7 +8,7 @@ import { resetDb } from "./support/reset";
 const root = join(import.meta.dirname, "..", "..");
 const prismaCli = join(root, "node_modules", "prisma", "build", "index.js");
 
-// 1단계(9개) + 2단계(ADR 0018, 7개) + 3단계(ADR 0022, 5개). 단계가 늘면 이 목록에 더한다.
+// 1단계(9개) + 2단계(ADR 0018, 7개) + 3단계(ADR 0022, 5개) + 4단계(ADR 0024, 9개). 단계가 늘면 이 목록에 더한다.
 const APP_TABLES = [
   "audit_log",
   "file_blobs",
@@ -31,6 +31,15 @@ const APP_TABLES = [
   "sheet_entry_versions",
   "entry_attachments",
   "cell_notes",
+  "access_windows",
+  "access_overrides",
+  "manual_opens",
+  "school_closures",
+  "ai_settings",
+  "ai_global",
+  "ai_threads",
+  "ai_messages",
+  "ai_usage_daily",
 ];
 
 // ARCHITECTURE 7절 "개인정보 컬럼 최소": 번호·이름 외 개인정보 열을 두지 않는다. 열이 늘면 이 목록을 보고 판단하게 한다.
@@ -54,7 +63,7 @@ async function columnsOf(table: string): Promise<string[]> {
 }
 
 describe("마이그레이션 결과", () => {
-  it("1·2·3단계 테이블 21개가 모두 있다", async () => {
+  it("1·2·3·4단계 테이블 30개가 모두 있다", async () => {
     const rows = await db.$queryRaw<{ table_name: string }[]>`
       SELECT table_name FROM information_schema.tables
       WHERE table_schema = 'public' AND table_name <> '_prisma_migrations' ORDER BY table_name`;
