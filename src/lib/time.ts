@@ -60,3 +60,64 @@ export function seoulEpochDay(at: Date = now()): number {
   const [year, month, day] = today(at).split("-").map(Number);
   return Date.UTC(year, month - 1, day) / 86_400_000;
 }
+
+// ---- 날짜·시각 열(date·time(0))과 KST 시각의 변환 (ADR 0024 8절) ----
+// Prisma는 `date`·`time(0)` 열을 UTC 기준 Date로 주고받는다. 한국 날짜는 `YYYY-MM-DDT00:00:00Z`, 한국 벽시계 시각은 1970-01-01의 UTC 시·분·초로 쓴다.
+// `new Date()`를 그대로 넣거나 로컬 getter(getHours 등)로 읽지 않는다. 한국은 일광절약시간이 없어 UTC+9 고정이다.
+
+const DAY_MS = 86_400_000;
+const KST_OFFSET_MS = 9 * 3_600_000;
+
+/** 서울 기준 하루 안의 초(0~86399) */
+export function secondsOfDay(at: Date = now()): number {
+  const { hour, minute, second } = seoulParts(at);
+  return hour * 3600 + minute * 60 + second;
+}
+
+/** YYYY-MM-DD → `date` 열 값(UTC 자정) */
+export function toDateColumn(date: string): Date {
+  return new Date(`${date}T00:00:00Z`);
+}
+
+/** `date` 열 값 → YYYY-MM-DD */
+export function fromDateColumn(value: Date): string {
+  return value.toISOString().slice(0, 10);
+}
+
+/** 날짜에 일수를 더한다(음수 가능). YYYY-MM-DD 입력·출력. */
+export function addDays(date: string, days: number): string {
+  return fromDateColumn(new Date(toDateColumn(date).getTime() + days * DAY_MS));
+}
+
+/** YYYY-MM-DD의 요일(0=일 … 6=토). 달력 날짜의 성질이라 시간대와 무관하다. */
+export function weekdayOfDate(date: string): number {
+  return toDateColumn(date).getUTCDay();
+}
+
+/** 한국 날짜와 그날의 초로 순간(instant)을 만든다. */
+export function seoulInstant(date: string, seconds: number): Date {
+  return new Date(toDateColumn(date).getTime() + seconds * 1000 - KST_OFFSET_MS);
+}
+
+/** `time(0)` 열 값 → 하루 안의 초 */
+export function fromTimeColumn(value: Date): number {
+  return value.getUTCHours() * 3600 + value.getUTCMinutes() * 60 + value.getUTCSeconds();
+}
+
+/** 하루 안의 초 → `time(0)` 열 값 */
+export function toTimeColumn(seconds: number): Date {
+  return new Date(Date.UTC(1970, 0, 1, 0, 0, seconds));
+}
+
+const CLOCK = /^([01]\d|2[0-3]):([0-5]\d)$/;
+
+/** "HH:MM"(00:00~23:59) → 하루 안의 초. 형식이 틀리면 null. */
+export function parseClock(text: string): number | null {
+  const match = CLOCK.exec(text);
+  return match ? Number(match[1]) * 3600 + Number(match[2]) * 60 : null;
+}
+
+/** 하루 안의 초 → "HH:MM"(초는 버린다) */
+export function formatClock(seconds: number): string {
+  return `${String(Math.floor(seconds / 3600)).padStart(2, "0")}:${String(Math.floor((seconds % 3600) / 60)).padStart(2, "0")}`;
+}

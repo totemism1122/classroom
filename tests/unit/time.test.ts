@@ -1,5 +1,20 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { now, seoulParts, today, weekday } from "@/lib/time";
+import {
+  addDays,
+  formatClock,
+  fromDateColumn,
+  fromTimeColumn,
+  now,
+  parseClock,
+  secondsOfDay,
+  seoulInstant,
+  seoulParts,
+  toDateColumn,
+  today,
+  toTimeColumn,
+  weekday,
+  weekdayOfDate,
+} from "@/lib/time";
 
 describe("Asia/Seoul 시간 헬퍼", () => {
   afterEach(() => vi.useRealTimers());
@@ -43,5 +58,38 @@ describe("Asia/Seoul 시간 헬퍼", () => {
     expect(now().toISOString()).toBe("2027-03-02T15:30:00.000Z");
     expect(today()).toBe("2027-03-03");
     expect(weekday()).toBe(3);
+  });
+});
+
+describe("date·time 열 변환 (ADR 0024 8절)", () => {
+  it("KST 0~9시는 UTC로는 전날이어도 서울 날짜·요일·초를 쓴다", () => {
+    const at = new Date("2027-03-07T15:30:00Z"); // 서울 2027-03-08(월) 00:30
+    expect(today(at)).toBe("2027-03-08");
+    expect(weekday(at)).toBe(1);
+    expect(secondsOfDay(at)).toBe(30 * 60);
+    expect(toDateColumn(today(at)).toISOString()).toBe("2027-03-08T00:00:00.000Z");
+  });
+
+  it("날짜 열 왕복과 날짜 계산", () => {
+    expect(fromDateColumn(toDateColumn("2027-02-28"))).toBe("2027-02-28");
+    expect(addDays("2027-02-28", 1)).toBe("2027-03-01");
+    expect(addDays("2027-03-01", -1)).toBe("2027-02-28");
+    expect(weekdayOfDate("2027-03-07")).toBe(0);
+    expect(weekdayOfDate("2027-03-08")).toBe(1);
+  });
+
+  it("한국 날짜·초로 순간을 만든다", () => {
+    expect(seoulInstant("2027-03-08", 0).toISOString()).toBe("2027-03-07T15:00:00.000Z");
+    expect(seoulInstant("2027-03-08", 9 * 3600 + 30 * 60).toISOString()).toBe("2027-03-08T00:30:00.000Z");
+    expect(secondsOfDay(seoulInstant("2027-03-08", 12345))).toBe(12345);
+  });
+
+  it("time 열 값 왕복(UTC getter)과 HH:MM 변환", () => {
+    expect(fromTimeColumn(new Date("1970-01-01T09:05:30Z"))).toBe(9 * 3600 + 5 * 60 + 30);
+    expect(toTimeColumn(9 * 3600 + 5 * 60).toISOString()).toBe("1970-01-01T09:05:00.000Z");
+    expect(parseClock("09:05")).toBe(9 * 3600 + 5 * 60);
+    expect(parseClock("23:59")).toBe(23 * 3600 + 59 * 60);
+    for (const bad of ["24:00", "9:05", "09:60", "09:05:00", "", "ab:cd"]) expect(parseClock(bad), bad).toBeNull();
+    expect(formatClock(9 * 3600 + 5 * 60 + 59)).toBe("09:05");
   });
 });

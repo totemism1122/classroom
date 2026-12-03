@@ -1,6 +1,7 @@
 import type { ProblemDifficulty } from "@/generated/prisma/enums";
 import { PROBLEM_IMPORT_MAX_ROWS } from "./import-limits";
 import { normalizeNewlines, PROBLEM_FIELD_MAX_CHARS } from "./render";
+import { formatNumber } from "@/lib/format-number";
 
 // 문항 xlsx 일괄 등록의 파서(ADR 0018 이력 #53). 순수 함수라 DB·HTTP를 모른다. 오류는 던지지 않고 시트 행 번호가 붙은 issues로 돌려준다(미리보기에서 한꺼번에 보여 주려고).
 // 저장 검사는 문항 API와 같다: 필드 길이·NUL, 마크다운 검사(inspectMarkdown의 비용 상한: 중첩·표·수식·매크로 정의). 그림은 받지 않는다.
@@ -53,7 +54,7 @@ function columnName(index: number): string {
 /** 마크다운 한 칸의 저장 검사. 통과하면 null, 아니면 교사에게 보여 줄 이유. */
 function markdownProblem(label: string, value: string, inspect: InspectFn): string | null {
   if (value.includes("\u0000")) return `${label}: 쓸 수 없는 문자가 있습니다.`;
-  if (chars(value) > PROBLEM_FIELD_MAX_CHARS) return `${label}: ${PROBLEM_FIELD_MAX_CHARS.toLocaleString("en-US")}자 이하여야 합니다.`;
+  if (chars(value) > PROBLEM_FIELD_MAX_CHARS) return `${label}: ${formatNumber(PROBLEM_FIELD_MAX_CHARS, "en-US")}자 이하여야 합니다.`;
   const inspected = inspect(value);
   if (inspected.violation) return `${label}: ${inspected.violation.message}`;
   if (inspected.refs.length > 0) return `${label}: 일괄 등록에서는 그림을 받지 않습니다. 그림은 편집기에서 추가하세요.`;
@@ -120,7 +121,7 @@ export function parseProblemLines(lines: RawProblemLine[], inspect: InspectFn): 
     if (orderText !== "") {
       const value = /^\d+$/.test(orderText) ? Number(orderText) : NaN;
       if (value >= 1 && value <= MAX_ORDER) order = value;
-      else messages.push(`순서: 1~${MAX_ORDER.toLocaleString("en-US")} 사이의 정수여야 합니다(비워 두면 파일의 행 순서).`);
+      else messages.push(`순서: 1~${formatNumber(MAX_ORDER, "en-US")} 사이의 정수여야 합니다(비워 두면 파일의 행 순서).`);
     }
 
     if (messages.length > 0) issues.push(...messages.map((message) => ({ line, message })));
