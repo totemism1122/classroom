@@ -18,8 +18,8 @@ const COLUMNS: SheetColumn[] = [
   { key: "op", label: "의견", type: "long_text", teacherOnly: true },
 ];
 
-const row = (over: Partial<ExportRow> = {}): ExportRow => ({ label: 1, cells: {}, teacher: {}, notes: {}, images: {}, ...over });
-const student = (over: Partial<ExportStudent> = {}): ExportStudent => ({ number: 1, name: "김가나", status: "제출", score: null, lastSavedAt: null, submittedAt: null, rows: [row()], ...over });
+const row = (over: Partial<ExportRow> = {}): ExportRow => ({ rowId: null, label: 1, cells: {}, teacher: {}, notes: {}, images: {}, ...over });
+const student = (over: Partial<ExportStudent> = {}): ExportStudent => ({ studentId: "s1", entryId: null, version: 0, number: 1, name: "김가나", status: "제출", score: null, lastSavedAt: null, submittedAt: null, rows: [row()], ...over });
 const data = (over: Partial<ExportData> = {}): ExportData => ({
   courseLabel: "수학 1학년 1반",
   templateTitle: "수행평가",
@@ -257,7 +257,7 @@ describe("시트 이름", () => {
       await buildExportXlsx(
         data({
           options: { layout: "perStudent", teacherColumns: true, hidden: false },
-          students: [student({ number: 1, name: "김가나" }), student({ number: 2, name: null }), student({ number: 1, name: "김가나", status: "제출 (다른 강좌로 이동)" })],
+          students: [student({ studentId: "s1", entryId: null, version: 0, number: 1, name: "김가나" }), student({ number: 2, name: null }), student({ studentId: "s1", entryId: null, version: 0, number: 1, name: "김가나", status: "제출 (다른 강좌로 이동)" })],
         }),
       ),
     );

@@ -115,6 +115,9 @@ export function EntriesPanel({ course, template, entries, photoCount }: Props) {
           </label>
         </div>
         <div className="mt-3 flex flex-wrap gap-3">
+          <GuardedLink href={`${base}/aggregate`} className={BTN} data-testid="open-aggregate">
+            집계 보기
+          </GuardedLink>
           <a href={xlsxHref} download className={BTN_PRIMARY} data-testid="export-xlsx" onClick={(e) => (pass.current ? (pass.current = false) : void checkAndDownload(e, xlsxHref))}>
             엑셀로 내보내기
           </a>
