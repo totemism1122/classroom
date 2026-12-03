@@ -24,9 +24,9 @@ export function LongTextDialog({ title, value, onChange, onClose, readOnly = fal
   }, []);
 
   return (
-    <div className="fixed inset-0 z-50">
+    <div className="fixed inset-0 z-50" onKeyDown={onKeyDown}>
       <button type="button" tabIndex={-1} aria-label="편집창 닫기" className="absolute inset-0 bg-fg/40" onClick={onClose} />
-      <section ref={sectionRef} tabIndex={-1} onKeyDown={onKeyDown} role="dialog" aria-modal="true" aria-label={title} className="outline-none absolute inset-x-0 top-0 mx-auto flex max-w-reading flex-col gap-3 rounded-b border border-line bg-bg p-4 shadow-lg">
+      <section ref={sectionRef} tabIndex={-1} role="dialog" aria-modal="true" aria-label={title} className="outline-none absolute inset-x-0 top-0 mx-auto flex max-w-reading flex-col gap-3 rounded-b border border-line bg-bg p-4 shadow-lg">
         <h2 className="font-semibold">{title}</h2>
         <textarea
           ref={ref}

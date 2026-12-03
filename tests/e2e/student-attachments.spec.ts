@@ -219,6 +219,7 @@ test("긴 글 창: 열면 글 상자에 초점이 가고 Tab이 창 안에서만
   const editor = page.getByRole("dialog").getByRole("textbox");
   await expect(editor).toBeFocused();
   if (browserName !== "webkit") {
+    // WebKit(iPad의 Safari)은 기본 설정에서 Tab으로 버튼에 가지 않아 가두기를 볼 수 없다. 초점 복귀는 키보드로 열었으므로 WebKit에서도 본다.
     const inside = () => page.evaluate(() => !!document.activeElement?.closest('[role="dialog"]'));
     for (let i = 0; i < 8; i++) {
       await page.keyboard.press("Tab");
@@ -231,5 +232,5 @@ test("긴 글 창: 열면 글 상자에 초점이 가고 Tab이 창 안에서만
   }
   await page.keyboard.press("Escape");
   await expect(page.getByRole("dialog")).toHaveCount(0);
-  if (browserName !== "webkit") await expect(opener).toBeFocused();
+  await expect(opener).toBeFocused();
 });

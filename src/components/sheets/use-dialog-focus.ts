@@ -2,7 +2,7 @@
 
 import { useEffect, useRef } from "react";
 
-// 표 화면의 창(사진 창·문항 창)이 쓰는 초점 관리: 열릴 때 창으로 초점을 옮기고 닫히면 연 버튼으로 돌려주며, Tab은 창 안에서만 돈다. Esc는 닫는다.
+// 표 화면의 창(사진 창·문항 창·메모 창·긴 글 창)이 쓰는 초점 관리: 열릴 때 창으로 초점을 옮기고 닫히면 연 버튼으로 돌려주며, Tab은 창 안에서만 돈다. Esc는 닫는다.
 
 const FOCUSABLE = 'button:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href], input:not([disabled]):not([tabindex="-1"]), [tabindex]:not([tabindex="-1"])';
 
