@@ -56,6 +56,8 @@ type Props = {
   account: ShellAccount;
   /** 로그아웃 뒤 이동할 로그인 화면 */
   logoutTo: string;
+  /** 상단 바 오른쪽 끝에 놓는 요소(교사 화면의 알림 배지). 없으면 비운다. */
+  headerEnd?: React.ReactNode;
   children: React.ReactNode;
 };
 
@@ -81,7 +83,7 @@ function toggleSidebar() {
 const isTypingTarget = (target: EventTarget | null) =>
   target instanceof HTMLElement && (target.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName));
 
-export function AppShell({ title, nav, account, logoutTo, children }: Props) {
+export function AppShell({ title, nav, account, logoutTo, headerEnd, children }: Props) {
   const router = useRouter();
   const pathname = usePathname();
   const pref = useSyncExternalStore(subscribeSidebarPref, readSidebarPref, () => null);
@@ -294,6 +296,7 @@ export function AppShell({ title, nav, account, logoutTo, children }: Props) {
             메뉴
           </button>
           <p className="truncate font-semibold">{title}</p>
+          {headerEnd}
         </header>
         <main id="main-content" tabIndex={-1} className="mx-auto w-full max-w-reading flex-1 px-4 py-6 outline-none md:px-6 lg:max-w-page print:max-w-none print:p-0">
           {children}

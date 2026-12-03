@@ -274,6 +274,7 @@ describe("sheet_entry_versions", () => {
       SELECT conname, confupdtype::text AS confupdtype FROM pg_constraint
       WHERE contype = 'f' AND confrelid = 'sheet_entries'::regclass AND conrelid <> 'sheet_entries'::regclass AND array_length(conkey, 1) = 2`;
     expect(rows.map((r) => r.conname).sort()).toEqual([
+      "ai_threads_entry_id_student_id_fkey", // 4단계(ADR 0024)
       "cell_notes_entry_id_student_id_fkey", "entry_attachments_entry_id_student_id_fkey", "sheet_entry_versions_entry_id_student_id_fkey",
     ]);
     for (const row of rows) expect(row.confupdtype, row.conname).toBe("a");

@@ -1,0 +1,132 @@
+"use client";
+
+import { Bell } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { BTN } from "@/components/admin/ui";
+import { getJson, postEmpty } from "@/lib/api-client";
+import { useHydrated } from "@/lib/use-hydrated";
+
+// 교사 화면 머리글의 알림 배지와 목록(ADR 0023 3절). 수와 목록은 서버가 범위를 정해 돌려준다.
+
+type Item = { id: string; body: string; createdAt: string; readAt: string | null };
+type Page = { items: Item[]; unreadCount: number };
+
+const LIST_LIMIT = 20;
+const when = (iso: string) => new Date(iso).toLocaleString("ko-KR", { timeZone: "Asia/Seoul", month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
+
+export function NotificationBell() {
+  const hydrated = useHydrated();
+  const [count, setCount] = useState(0);
+  const [items, setItems] = useState<Item[] | null>(null);
+  const [open, setOpen] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const rootRef = useRef<HTMLDivElement>(null);
+
+  const refresh = useCallback(async (withList: boolean) => {
+    const res = await getJson<Page>(`/api/admin/notifications?limit=${withList ? LIST_LIMIT : 0}`);
+    if (!res.ok) {
+      if (withList) setError("알림을 불러오지 못했습니다.");
+      return;
+    }
+    setError(null);
+    setCount(res.data.unreadCount);
+    if (withList) setItems(res.data.items);
+  }, []);
+
+  useEffect(() => {
+    // 마운트 때 배지 수를 가져온다(외부 시스템 동기화).
+    let alive = true;
+    void getJson<Page>("/api/admin/notifications?limit=0").then((res) => {
+      if (alive && res.ok) setCount(res.data.unreadCount);
+    });
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (event: KeyboardEvent) => event.key === "Escape" && setOpen(false);
+    const onPointer = (event: PointerEvent) => rootRef.current && !rootRef.current.contains(event.target as Node) && setOpen(false);
+    window.addEventListener("keydown", onKey);
+    window.addEventListener("pointerdown", onPointer);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("pointerdown", onPointer);
+    };
+  }, [open]);
+
+  const toggle = () => {
+    const next = !open;
+    setOpen(next);
+    if (next) void refresh(true);
+  };
+
+  const act = async (path: string) => {
+    const res = await postEmpty(path);
+    if (!res.ok) {
+      setError("읽음 처리하지 못했습니다. 다시 시도해 주세요.");
+      return;
+    }
+    await refresh(true);
+  };
+
+  return (
+    <div ref={rootRef} className="relative ml-auto">
+      <button
+        type="button"
+        onClick={toggle}
+        disabled={!hydrated}
+        aria-expanded={open}
+        aria-controls="notification-panel"
+        aria-label={count > 0 ? `알림, 읽지 않은 알림 ${count}건` : "알림"}
+        className="relative inline-flex min-h-touch min-w-touch items-center justify-center rounded text-fg hover:bg-accent-soft"
+      >
+        <Bell aria-hidden className="size-5" />
+        {count > 0 && (
+          <span data-testid="notification-badge" className="absolute right-0 top-1 min-w-5 rounded bg-danger px-1 text-center text-head text-white">
+            {count > 99 ? "99+" : count}
+          </span>
+        )}
+      </button>
+      {open && (
+        <section id="notification-panel" aria-label="알림 목록" className="absolute right-0 top-full z-30 mt-1 w-80 rounded border border-line bg-bg p-3 shadow-lg">
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="font-semibold">알림</h2>
+            <button type="button" onClick={() => void act("/api/admin/notifications/read-all")} disabled={count === 0} className={BTN}>
+              모두 읽음
+            </button>
+          </div>
+          {error && (
+            <p role="alert" className="mt-2 text-danger">
+              {error}
+            </p>
+          )}
+          {items === null ? (
+            <p className="mt-2 text-fg-muted">불러오는 중…</p>
+          ) : items.length === 0 ? (
+            <p className="mt-2 text-fg-muted">알림이 없습니다.</p>
+          ) : (
+            <ul className="mt-2 flex max-h-96 flex-col gap-2 overflow-y-auto">
+              {items.map((item) => (
+                <li key={item.id} data-testid="notification-item" data-read={item.readAt !== null} className={`rounded border border-line p-2 ${item.readAt ? "text-fg-muted" : "bg-accent-soft"}`}>
+                  <p className="text-cell">{item.body}</p>
+                  <div className="mt-1 flex items-center justify-between gap-2">
+                    <time dateTime={item.createdAt} className="text-head font-normal text-fg-muted">
+                      {when(item.createdAt)}
+                    </time>
+                    {item.readAt === null && (
+                      <button type="button" onClick={() => void act(`/api/admin/notifications/${item.id}/read`)} className={BTN}>
+                        읽음
+                      </button>
+                    )}
+                  </div>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+      )}
+    </div>
+  );
+}

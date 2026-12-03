@@ -24,7 +24,8 @@ export async function noteDuplicateSessions(
   });
   if (activeSessions < 2) return;
   const pending = await tx.notification.findFirst({
-    where: { studentId: student.id, kind: "duplicate_session", readAt: null },
+    // 지금 강좌까지 본다: 지운 강좌에 남은 읽지 않은 알림은 아무도 읽음 처리할 수 없어 새 알림을 영원히 막는다(ADR 0023 3절).
+    where: { studentId: student.id, courseId: student.courseId, kind: "duplicate_session", readAt: null },
     select: { id: true },
   });
   if (pending) return;
