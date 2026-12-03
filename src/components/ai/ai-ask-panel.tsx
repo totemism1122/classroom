@@ -7,6 +7,7 @@ import { createSseParser, threadIdOf } from "./sse";
 // 문항 옆 AI 질문 창(이슈 149). 문항을 바꾸면 key로 새로 만든다(문항마다 따로 이어 가는 질답).
 // 학교·강좌의 AI가 꺼져 있으면(GET threads/mine의 available=false) 아무것도 그리지 않는다. 시간 밖·한도 초과는 질문을 보낼 때 서버 메시지로 알린다.
 // 답은 SSE로 한 조각씩 받아 화면에 붙인다. 화면을 닫아도 서버는 끝까지 받아 기록한다.
+// 연결이 끊기면 서버가 기록했을 수 있으므로(이슈 150) "다시 보내기"를 내기 전에 내 기록(threads/mine)을 다시 읽어 확인한다. 저장됐으면 그대로 보여 주고 다시 보내기는 없다.
 
 type Message = { id: string; role: "user" | "assistant"; content: string; failed?: boolean };
 type Mine = { available: boolean; threads: { id: string; messages: Message[] }[] };
@@ -24,6 +25,7 @@ export function AiAskPanel({ courseId, problemId }: { courseId: string; problemI
   const [sending, setSending] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const serial = useRef(0);
+  const savedUsers = useRef(0); // 서버에 저장된 내 질문 수(연결이 끊겼을 때 저장 여부 비교 기준)
 
   useEffect(() => {
     let cancelled = false;
@@ -34,6 +36,7 @@ export function AiAskPanel({ courseId, problemId }: { courseId: string; problemI
       if (latest) {
         setThreadId(latest.id);
         setMessages(latest.messages);
+        savedUsers.current = latest.messages.filter((m) => m.role === "user").length;
       }
     });
     return () => {
@@ -54,6 +57,7 @@ export function AiAskPanel({ courseId, problemId }: { courseId: string; problemI
     if (given === undefined) setQuestion("");
     const extra = work.trim() === "" ? {} : { work: work.trim() };
     let failed: string | null = null;
+    let disconnected = false;
     let recorded = false; // 서버가 이 질문을 기록했다고 알렸는가(done, 또는 일부 답이 기록된 error)
     try {
       const res = await fetch(`/api/courses/${courseId}/ai/ask`, {
@@ -85,7 +89,30 @@ export function AiAskPanel({ courseId, problemId }: { courseId: string; problemI
         if (failed === null && !recorded) failed = "답을 받지 못했습니다. 잠시 후 다시 시도해 주세요.";
       }
     } catch {
-      failed = "연결이 끊겼습니다. 답은 서버에 저장되었을 수 있으니 잠시 뒤 다시 열어 확인해 주세요.";
+      disconnected = true;
+    }
+    if (recorded) savedUsers.current += 1;
+    if (disconnected) {
+      // 끊긴 연결: 서버는 끝까지 받아 기록한다. 저장됐으면 그 기록을 보여 주고 다시 보내기를 내지 않는다.
+      const check = await getJson<Mine>(`/api/courses/${courseId}/ai/threads/mine?problemId=${problemId}`);
+      const thread = check.ok ? (threadId ? check.data.threads.find((t) => t.id === threadId) : check.data.threads[0]) : undefined;
+      const count = thread?.messages.filter((m) => m.role === "user").length ?? 0;
+      if (thread && count > savedUsers.current) {
+        savedUsers.current = count;
+        setThreadId(thread.id);
+        setMessages(thread.messages);
+        setNotice("연결이 끊겼지만 질문과 답은 저장되었습니다.");
+        setSending(false);
+        return;
+      }
+      if (!check.ok) {
+        // 저장 여부를 알 수 없으면 다시 보내지 않는다(중복 질문·비용). 기록을 열어 확인하게 한다.
+        setNotice("연결이 끊겼고 저장 여부를 확인하지 못했습니다. 잠시 뒤 화면을 다시 열어 확인해 주세요.");
+        setMessages((all) => all.filter((m) => !(m.id === `a${mark}` && m.content === "")));
+        setSending(false);
+        return;
+      }
+      failed = "연결이 끊겨 질문을 보내지 못했습니다. 다시 보내 주세요.";
     }
     if (failed !== null) {
       setNotice(failed);

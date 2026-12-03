@@ -1,4 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
+import { today } from "@/lib/time";
+import { remainingSchoolDays } from "@/modules/ai/budget-calc";
 import { createTestDb } from "../db/helpers";
 import { addStudentsTo, createCourseFor, createTeacherAccount, createUnitFor, ensureSchoolYear } from "./support/fixtures";
 
@@ -10,11 +12,18 @@ test.describe.configure({ timeout: 120_000 });
 const FIRST = "맞는 부분은 양변에 같은 수를 더한 것입니다.";
 const SECOND = "이제 x만 남기려면 어떻게 하면 좋을까요?";
 
+// 일일 전체 상한이 오늘 속한 학년도와 이번 달 남은 수업일에 달려 있다(ADR 0024 4절): 오늘을 품은 학년도에 강좌를 둔다.
+// 월말 주말처럼 남은 수업일이 0이면 AI가 꺼지는 날이라 이 시험은 건너뛴다.
+const TODAY = today();
+const SCHOOL_YEAR = Number(TODAY.slice(0, 4)) - (TODAY < `${TODAY.slice(0, 4)}-03-02` ? 1 : 0);
+const NO_SCHOOL_DAYS = remainingSchoolDays({ today: TODAY, yearStart: `${SCHOOL_YEAR}-03-02`, yearEnd: `${SCHOOL_YEAR + 1}-02-28`, closures: [] }) === 0;
+test.skip(NO_SCHOOL_DAYS, "오늘은 이번 달 남은 수업일이 0이라 AI 상한이 0이다");
+
 type Seed = { courseId: string; code: string };
 
 async function seed(aiEnabled: boolean): Promise<Seed> {
   const teacher = await createTeacherAccount("active");
-  const course = await createCourseFor(teacher.id, await ensureSchoolYear(2090));
+  const course = await createCourseFor(teacher.id, await ensureSchoolYear(SCHOOL_YEAR));
   const unit = await createUnitFor(course.id);
   const [student] = await addStudentsTo(course.id, [3]);
   const db = createTestDb();
@@ -75,4 +84,32 @@ test("AI가 꺼진 강좌에는 질문 창이 없다", async ({ page }) => {
   await expect(page.getByTestId("problem-body")).toBeVisible();
   await page.waitForLoadState("networkidle");
   await expect(page.getByTestId("ai-panel")).toHaveCount(0);
+});
+
+// 이슈 #150: 연결이 끊기면 다시 보내기 전에 내 기록을 읽어 저장 여부를 확인한다(중복 질문·비용 방지).
+test("연결이 끊겨도 서버가 기록했으면 저장된 대화를 보이고 다시 보내기를 내지 않는다", async ({ page }) => {
+  const s = await seed(true);
+  await openProblems(page, s);
+  // 서버는 끝까지 받아 기록하지만 브라우저에는 연결 오류로 보인다.
+  await page.route("**/ai/ask", async (route) => {
+    await route.fetch();
+    await route.abort("connectionreset");
+  });
+  const panel = page.getByTestId("ai-panel");
+  await panel.getByLabel("질문", { exact: true }).fill("어디서 시작해요?");
+  await panel.getByRole("button", { name: "질문하기" }).click();
+  await expect(panel.getByRole("alert")).toContainText("저장되었습니다");
+  await expect(panel.locator('[data-role="assistant"]')).toContainText(SECOND);
+  await expect(panel.getByRole("button", { name: "다시 보내기" })).toHaveCount(0);
+});
+
+test("연결이 끊겨 서버에 닿지 못했으면 다시 보내기가 남는다", async ({ page }) => {
+  const s = await seed(true);
+  await openProblems(page, s);
+  await page.route("**/ai/ask", (route) => route.abort("connectionreset"));
+  const panel = page.getByTestId("ai-panel");
+  await panel.getByLabel("질문", { exact: true }).fill("어디서 시작해요?");
+  await panel.getByRole("button", { name: "질문하기" }).click();
+  await expect(panel.getByRole("button", { name: "다시 보내기" })).toBeVisible();
+  await expect(panel.getByRole("alert")).toContainText("보내지 못");
 });
