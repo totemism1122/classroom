@@ -137,6 +137,15 @@ describe("GET /api/admin/notifications", () => {
     }
   });
 
+  it("limit 없이 부르면 30건, limit=100이면 100건까지 돌려주고 이어 읽을 커서가 있다", async () => {
+    await db.notification.createMany({ data: Array.from({ length: 101 }, () => ({ teacherId: tA.id, kind: "ai_budget", body: "본문" })) });
+    for (const [query, count] of [["", 30], ["?limit=100", 100]] as const) {
+      const p = await page(sessionA, query);
+      expect(p.items, query).toHaveLength(count);
+      expect(p.nextCursor, query).not.toBeNull();
+    }
+  });
+
   it("커서 페이지: (created_at, id) 내림차순으로 겹침·빠짐 없이 이어지고 끝에서 nextCursor는 null", async () => {
     const ids: string[] = [];
     for (let i = 0; i < 5; i++) ids.unshift((await make({ teacherId: tA.id, kind: "ai_budget" })).id);

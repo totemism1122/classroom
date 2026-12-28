@@ -24,6 +24,8 @@ type CellKey = `${string}|${string}`;
 
 const cellKey = (rowKey: string, column: string): CellKey => `${rowKey}|${column}`;
 const same = (a: unknown, b: unknown) => (a ?? null) === (b ?? null);
+const numberOrNone = (v: unknown): number | undefined => (v === undefined || v === null || v === "" ? undefined : Number(v));
+const NUMERIC = { sortingFn: "basic", sortUndefined: "last" } as const;
 
 export function AggregatePanel({ course, templateId, aggregate }: Props) {
   const hydrated = useHydrated();
@@ -64,15 +66,24 @@ export function AggregatePanel({ course, templateId, aggregate }: Props) {
   };
 
   // 정렬·필터는 저장된 값 기준이다(입력 중인 값은 저장하면 반영된다)
+  // 숫자 열의 빈 값은 undefined로 두어 방향과 무관하게 뒤로 보낸다(Number("")는 0이라 값처럼 섞인다).
   const columns = useMemo<ColumnDef<AggregateRow>[]>(() => {
     const defs: ColumnDef<AggregateRow>[] = [
       { id: "number", header: "번호", accessorFn: (r) => r.number },
       { id: "name", header: "이름", accessorFn: (r) => r.name ?? "" },
       { id: "status", header: "상태", accessorFn: (r) => r.status, filterFn: "equalsString" },
       { id: "row", header: "행", accessorFn: (r) => (typeof r.rowLabel === "number" ? r.rowLabel : 0), enableSorting: false },
-      ...studentCols.map<ColumnDef<AggregateRow>>((c) => ({ id: `s:${c.key}`, header: c.label, accessorFn: (r) => r.cells[c.key] ?? "", sortingFn: c.type === "number" ? (a, b, id) => Number(a.getValue(id)) - Number(b.getValue(id)) : "alphanumeric" })),
-      ...teacherCols.map<ColumnDef<AggregateRow>>((c) => ({ id: `t:${c.key}`, header: c.label, accessorFn: (r) => r.teacher[c.key] ?? "" })),
-      { id: "score", header: "총점", accessorFn: (r) => r.score ?? "" },
+      ...studentCols.map<ColumnDef<AggregateRow>>((c) =>
+        c.type === "number"
+          ? { id: `s:${c.key}`, header: c.label, accessorFn: (r) => numberOrNone(r.cells[c.key]), ...NUMERIC }
+          : { id: `s:${c.key}`, header: c.label, accessorFn: (r) => r.cells[c.key] ?? "", sortingFn: "alphanumeric" },
+      ),
+      ...teacherCols.map<ColumnDef<AggregateRow>>((c) =>
+        c.type === "number"
+          ? { id: `t:${c.key}`, header: c.label, accessorFn: (r) => numberOrNone(r.teacher[c.key]), ...NUMERIC }
+          : { id: `t:${c.key}`, header: c.label, accessorFn: (r) => r.teacher[c.key] ?? "" },
+      ),
+      { id: "score", header: "총점", accessorFn: (r) => r.score ?? undefined, ...NUMERIC },
       { id: "result", header: "저장 결과", enableSorting: false, accessorFn: (r) => results[r.entryId ?? ""]?.text ?? "" },
     ];
     return defs;
@@ -86,6 +97,8 @@ export function AggregatePanel({ course, templateId, aggregate }: Props) {
     state: { sorting, globalFilter: search, columnFilters },
     autoResetPageIndex: false, // 쪽 나누기가 없다(상태가 매 렌더 새로 만들어지면 되돌림이 끝없이 이어진다)
     onSortingChange: setSorting,
+    // 아래 함수는 열과 상관없이 행 전체를 보므로 열 하나에만 건다(기본값은 맞지 않는 행을 열 수만큼 다시 본다)
+    getColumnCanGlobalFilter: (column) => column.id === "number",
     globalFilterFn: (row, _id, filter: string) => {
       const needle = filter.trim().toLowerCase();
       const r = row.original;
