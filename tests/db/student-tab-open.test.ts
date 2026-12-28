@@ -5,7 +5,8 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 import { GET as attachmentGet } from "@/app/api/courses/[courseId]/entries/[entryId]/attachments/[attachmentId]/route";
 import { GET as mineGet } from "@/app/api/courses/[courseId]/entries/mine/route";
 import { GET as materialsGet } from "@/app/api/courses/[courseId]/materials/route";
-import { POST as viewPost } from "@/app/api/courses/[courseId]/problems/[problemId]/view/route";
+import { GET as answerGet } from "@/app/api/courses/[courseId]/problems/[problemId]/answer/route";
+import { GET as problemsGet } from "@/app/api/courses/[courseId]/units/[unitId]/problems/route";
 import { GET as templatesGet } from "@/app/api/courses/[courseId]/templates/route";
 import { GET as unitsGet } from "@/app/api/courses/[courseId]/units/route";
 import { db } from "@/lib/db";
@@ -22,7 +23,7 @@ import { makeWorld, type World } from "./support/builders";
 import { resetDb, resetRuntime } from "./support/reset";
 
 // ADR 0024 2절: 학생 탭 라우트의 시간 밖 규칙을 실제 isOpen(실제 DB의 시간표)으로 본다. 다른 db 시험은 isOpen을 열림 고정으로 대체하지만 여기서는 대체하지 않는다.
-// 수행평가 탭은 읽기도 막는다(목록은 항목을 빼고 closedTabs를 싣는다, 한 건 읽기는 423). 포트폴리오·자료·문항은 시간 밖에도 읽는다. 문항 열람 기록 POST도 막지 않는다.
+// 수행평가 탭은 읽기도 막는다(목록은 항목을 빼고 closedTabs를 싣는다, 한 건 읽기는 423). 포트폴리오·자료·문항은 시간 밖에도 읽는다.
 const cookie = vi.hoisted(() => ({ token: undefined as string | undefined }));
 vi.mock("@/modules/auth/request-session", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/modules/auth/request-session")>();
@@ -177,7 +178,7 @@ describe("수행평가 첨부 읽기 (GET entries/:entryId/attachments/:attachme
   });
 });
 
-describe("자료·문항은 시간 밖에도 읽고, 열람 기록은 막지 않는다 (ADR 0024 2절)", () => {
+describe("자료·문항은 시간 밖에도 읽는다 (ADR 0024 2절)", () => {
   it("materials·problems 탭이 닫혀 있어도 자료 목록·소단원 목록은 200", async () => {
     await closeTab("materials");
     await closeTab("problems");
@@ -185,12 +186,13 @@ describe("자료·문항은 시간 밖에도 읽고, 열람 기록은 막지 않
     expect((await call(unitsGet, "GET", `/api/courses/${courseId()}/units`, { as: st1, params: { courseId: courseId() } })).status).toBe(200);
   });
 
-  it("problems가 닫혀 있어도 문항 열람 기록 POST는 423이 아니다 (공개 문항이면 2xx)", async () => {
+  it("problems가 닫혀 있어도 문항 목록·정답 GET은 200", async () => {
     const unit = await db.unit.create({ data: { courseId: courseId(), chapter: "1", section: "1-1", title: "단원", sort: 1 } });
     const problem = await db.problem.create({ data: { unitId: unit.id, difficulty: "low", bodyMd: "공개", published: true } });
     await closeTab("problems");
-    const res = await call(viewPost, "POST", `/api/courses/${courseId()}/problems/${problem.id}/view`, { as: st1, params: { courseId: courseId(), problemId: problem.id }, body: { dwellMs: 1500 } });
-    expect(res.status).not.toBe(423);
-    expect(res.status).toBeLessThan(300);
+    const list = await call(problemsGet, "GET", `/api/courses/${courseId()}/units/${unit.id}/problems`, { as: st1, params: { courseId: courseId(), unitId: unit.id } });
+    expect(list.status).toBe(200);
+    const answer = await call(answerGet, "GET", `/api/courses/${courseId()}/problems/${problem.id}/answer`, { as: st1, params: { courseId: courseId(), problemId: problem.id } });
+    expect(answer.status).toBe(200);
   });
 });

@@ -13,7 +13,7 @@ import { LibraryCopyForm, type CopyTarget } from "./library-copy";
 import { BTN, CARD, TD, TH } from "./ui";
 
 // 공유 라이브러리 미리보기(이슈 #55, ADR 0014): 다른 교사의 자료·소단원을 읽기만 하고 "내 강좌로 복사"한다. 수정·삭제 버튼은 없다(원본은 소유 교사만).
-// 서버가 렌더·정화한 HTML만 RenderedHtml로 보여 준다. 학생 관련 값(열람 기록·응답 수)은 이 화면에 없다.
+// 서버가 렌더·정화한 HTML만 RenderedHtml로 보여 준다. 학생 관련 값(응답 수 등)은 이 화면에 없다.
 
 function Back({ kind }: { kind: "materials" | "units" | "templates" }) {
   return (

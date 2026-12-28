@@ -3,6 +3,13 @@
   servers {
     protocols h1 h2
   }
+  # 접근 로그는 켜지 않지만 기본 로그(응답 중 끊김 warn, 오류 error)에는 요청이 남는다. 상태·err_id·원인·IP는 장애 추적용으로 두고
+  # 어느 문항인지만 가린다(ADR 0029).
+  log default {
+    format filter {
+      request>uri regexp "/problems/[^/?]+" "/problems/-"
+    }
+  }
 }
 
 # 보안 헤더. 아래 handle 블록과 handle_errors가 모두 가져다 쓴다(handle은 배타적이라 사이트 전체에 한 번에 걸 수 없는 경로가 생기지 않도록 각 블록에서 import).

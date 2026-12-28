@@ -71,7 +71,6 @@ beforeEach(async () => {
   rmSync(filesDir, { recursive: true, force: true });
   mkdirSync(filesDir, { recursive: true });
   // 라이브러리 시험은 파일마다 자료·소단원을 새로 만든다(앞 시험의 것이 목록에 섞이지 않게)
-  await db.problemView.deleteMany();
   await db.problemImage.deleteMany();
   await db.problem.deleteMany();
   await db.unit.deleteMany();
@@ -147,7 +146,7 @@ async function makeSourceMaterial() {
   return { id: material.id as string, blobId: file.blobId!, fileId: file.id };
 }
 
-/** 교사 A의 소단원: 해설 공개 켬, 문항 둘(하: 본문·정답에 그림, 중: 해설에 그림), 공개 상태, 학생 열람 기록 한 건 */
+/** 교사 A의 소단원: 해설 공개 켬, 문항 둘(하: 본문·정답에 그림, 중: 해설에 그림), 공개 상태 */
 async function makeSourceUnit() {
   const unit = await db.unit.create({ data: { courseId: courseA, chapter: "1. 수와 식", section: "1-1", title: "다항식", sort: 1, solutionVisibleLow: true, solutionVisibleMid: true } });
   const imgA = await uploadImage("sample.png");
@@ -160,7 +159,6 @@ async function makeSourceUnit() {
   const low = await post({ difficulty: "low", bodyMd: `본문 ![그림](blob:${imgA})`, answerMd: `정답 ![그림](blob:${imgA})`, solutionMd: "해설" });
   const mid = await post({ difficulty: "mid", bodyMd: "중간 문항 $x^2$", answerMd: "3", solutionMd: `해설 ![그림](blob:${imgB})` });
   await db.problem.updateMany({ where: { unitId: unit.id }, data: { published: true } });
-  await db.problemView.create({ data: { problemId: low, studentId: world.studentA1.id, dwellMs: 1234 } });
   return { unit, low, mid, imgA, imgB };
 }
 
@@ -221,8 +219,8 @@ describe("목록·상세 읽기", () => {
     expect(units.items).toHaveLength(1);
     expect(Object.keys(units.items[0]).sort()).toEqual(["courseLabel", "id", "kind", "ownerEmail", "title", "updatedAt"]);
     expect(units.items[0]).toMatchObject({ id: unit.id, kind: "unit", title: "다항식", updatedAt: null });
-    // 열람 기록이 있어도 응답 어디에도 학생·열람 값이 없다
-    expect(JSON.stringify([materials, units])).not.toMatch(/dwell|view|student|가학생|1234/i);
+    // 응답 어디에도 학생 값이 없다
+    expect(JSON.stringify([materials, units])).not.toMatch(/student|가학생/i);
   });
 
   it("kind가 없거나 모르는 값이면 400", async () => {
@@ -253,7 +251,7 @@ describe("목록·상세 읽기", () => {
     expect(detail.problems[0].bodyHtml).toContain(`/api/admin/problems/${low}/images/${imgA}`);
     expect(detail.problems[1].solutionHtml).toContain(`/api/admin/problems/${mid}/images/${imgB}`);
     expect(Object.keys(detail.problems[0]).sort()).toEqual(["answerHtml", "bodyHtml", "difficulty", "id", "solutionHtml", "sort"]);
-    expect(JSON.stringify(detail)).not.toMatch(/dwell|view|student|1234/i);
+    expect(JSON.stringify(detail)).not.toMatch(/student|가학생/i);
   });
 
   it("없는 id·형식 오류는 404", async () => {
@@ -417,7 +415,7 @@ describe("경합: blob 잠금 순서", () => {
 });
 
 describe("소단원 복사", () => {
-  it("소속 문항을 모두 복사한다: 미공개, 출처·순서·난이도·원문·렌더 결과를 그대로, 그림은 같은 blob을 가리키고, 열람 기록은 옮기지 않는다", async () => {
+  it("소속 문항을 모두 복사한다: 미공개, 출처·순서·난이도·원문·렌더 결과를 그대로, 그림은 같은 blob을 가리킨다", async () => {
     const source = await makeSourceUnit();
     await db.unit.create({ data: { courseId: courseB, chapter: "기존", section: "0", title: "B의 기존 소단원", sort: 4 } });
     const blobsBefore = await db.fileBlob.count();
@@ -444,8 +442,6 @@ describe("소단원 복사", () => {
     expect(originals.every((o) => o.published)).toBe(true); // 원본은 그대로
     expect(await db.fileBlob.count()).toBe(blobsBefore); // 그림 파일은 복제하지 않는다
     expect(await db.problemImage.count({ where: { blobId: source.imgA } })).toBe(4); // 원본 본문·정답 + 사본 본문·정답
-    expect(await db.problemView.count({ where: { problemId: { in: copies.map((c) => c.id) } } })).toBe(0); // 학생 데이터는 복사하지 않는다
-    expect(await db.problemView.count()).toBe(1);
   });
 
   it("사본의 그림 주소는 응답할 때 사본의 강좌·문항으로 바뀐다: 원본 강좌 경로가 새지 않고 B의 학생이 그림을 받는다", async () => {

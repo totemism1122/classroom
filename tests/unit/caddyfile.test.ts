@@ -39,7 +39,22 @@ describe("Caddyfile 문법 형태", () => {
 describe("Caddyfile 전역 설정", () => {
   it("맨 앞의 전역 블록에서 HTTP/1.1·2만 켠다", () => {
     const code = caddyfile.split("\n").filter((line) => line.trim() !== "" && !line.trim().startsWith("#"));
-    expect(code.slice(0, 5)).toEqual(["{", "  servers {", "    protocols h1 h2", "  }", "}"]);
+    expect(code.slice(0, 4)).toEqual(["{", "  servers {", "    protocols h1 h2", "  }"]);
+  });
+
+  // ADR 0029: 접근 로그를 켜지 않아도 Caddy 기본 로그(그림 중단 warn, 오류 error)에는 요청 주소가 남는다. 문항 id만 가린다.
+  it("전역 기본 로그가 요청 주소의 문항 id를 가린다", () => {
+    const global = /^\{\n([\s\S]*?)\n\}$/m.exec(caddyfile)?.[1];
+    expect(global).toContain(
+      ['  log default {', '    format filter {', '      request>uri regexp "/problems/[^/?]+" "/problems/-"', '    }', '  }'].join("\n"),
+    );
+    const masked = (uri: string) => uri.replace(/\/problems\/[^/?]+/g, "/problems/-");
+    expect(masked("/api/courses/c1/problems/p1/images/b1?x=1")).toBe("/api/courses/c1/problems/-/images/b1?x=1");
+    expect(masked("/api/courses/c1/problems/p1/answer")).toBe("/api/courses/c1/problems/-/answer");
+  });
+
+  it("접근 로그를 켜지 않는다: log 지시문은 전역 기본 로그 하나뿐이다", () => {
+    expect(caddyfile.split("\n").filter((line) => /^\s*log(\s|$)/.test(line))).toEqual(["  log default {"]);
   });
 });
 

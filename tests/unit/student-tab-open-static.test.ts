@@ -41,7 +41,6 @@ const API_RULES: Record<string, Record<string, Rule>> = {
   "api/courses/[courseId]/problems/[problemId]/images/[blobId]": { GET: READ_ALLOWED },
   "api/courses/[courseId]/ai/ask": { POST: { kind: "ai-write" } },
   "api/courses/[courseId]/ai/threads/mine": { GET: { kind: "exempt", reason: "AI 기록 읽기는 시간 밖에도 허용(ADR 0024 6절)" } },
-  "api/courses/[courseId]/problems/[problemId]/view": { POST: { kind: "exempt", reason: "열람 기록은 읽기에 딸린 기록이라 시간 밖에도 막지 않는다(ADR 0024 2절 조율 결정)" } },
   "api/courses/[courseId]/templates": { GET: { kind: "sheet-read", mode: "list" } },
   "api/courses/[courseId]/entries/mine": { GET: { kind: "sheet-read", mode: "list" } },
   "api/courses/[courseId]/entries/[entryId]": { PATCH: ENTRY_WRITE("PATCH") },

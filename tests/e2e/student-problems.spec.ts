@@ -1,10 +1,9 @@
 import { crc32, deflateSync } from "node:zlib";
 import { expect, test, type Page } from "@playwright/test";
-import { createTestDb } from "../db/helpers";
 import { loginAsTeacher } from "./support/admin";
 import { addStudentsTo, createCourseFor, createTeacherAccount, ensureSchoolYear } from "./support/fixtures";
 
-// 이슈 #54: 학생 연습문제 화면과 캡처 억제 계층, 열람 로그(ADR 0018 6절·이력 #54). 실제 proxy·CSP를 거친다.
+// 이슈 #54: 학생 연습문제 화면과 캡처 억제 계층(ADR 0018 6절·이력 #54). 실제 proxy·CSP를 거친다.
 // iPad(1024×768)와 크롬북(1366×768) 두 프로젝트 모두에서 돈다. 벽시계 시각의 값은 단언하지 않는다(서버 시각 시험은 클라이언트 시계를 10일 어긋나게 한 상대 비교).
 // 로그인 직후 사이드바 링크를 미리 가져오는 도중에 goto로 이동하면 WebKit이 오류를 내므로(#73 리뷰) 하이드레이션·networkidle 뒤에 링크를 눌러 이동한다.
 
@@ -34,7 +33,7 @@ function solidPng(width: number, height: number, rgba: readonly number[]): Buffe
   return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), chunk("IHDR", header), chunk("IDAT", deflateSync(raw)), chunk("IEND", Buffer.alloc(0))]);
 }
 
-type Seed = { courseId: string; unitId: string; studentId: string; number: number; name: string; code: string; problemIds: string[] };
+type Seed = { courseId: string; unitId: string; number: number; name: string; code: string; };
 
 /**
  * 교사 API로 소단원·문항(그림 한 장, 수식, 해설 공개)을 만들고, 그 강좌의 학생 한 명을 DB에 넣는다. 문항 둘은 공개, 하나는 비공개.
@@ -66,19 +65,13 @@ async function seed(page: Page): Promise<Seed> {
   const patched = await page.request.patch(`/api/admin/courses/${course.id}/units/${unit.id}`, { data: { solutionVisibleLow: true }, headers: { origin } });
   expect(patched.status(), await patched.text()).toBe(200);
   const problems = `/api/admin/courses/${course.id}/units/${unit.id}/problems`;
-  const first = await post(problems, { difficulty: "low", bodyMd: `첫 번째 문항 $x^2+1$\n\n${markdown}`, answerMd: "정답은 $\\frac{1}{2}$", solutionMd: "해설 풀이", published: true });
-  const second = await post(problems, { difficulty: "low", bodyMd: `두 번째 문항\n\n${wideMarkdown}`, answerMd: "둘째 정답", solutionMd: "둘째 해설", published: true });
+  await post(problems, { difficulty: "low", bodyMd: `첫 번째 문항 $x^2+1$\n\n${markdown}`, answerMd: "정답은 $\\frac{1}{2}$", solutionMd: "해설 풀이", published: true });
+  await post(problems, { difficulty: "low", bodyMd: `두 번째 문항\n\n${wideMarkdown}`, answerMd: "둘째 정답", solutionMd: "둘째 해설", published: true });
   await post(problems, { difficulty: "low", bodyMd: "비공개 문항", published: false });
 
   const [student] = await addStudentsTo(course.id, [7]);
-  const db = createTestDb();
-  try {
-    const row = await db.student.findFirstOrThrow({ where: { courseId: course.id, number: student.number }, select: { id: true } });
-    await page.context().clearCookies();
-    return { courseId: course.id, unitId: unit.id, studentId: row.id, ...student, problemIds: [first.problem.id, second.problem.id] };
-  } finally {
-    await db.$disconnect();
-  }
+  await page.context().clearCookies();
+  return { courseId: course.id, unitId: unit.id, ...student };
 }
 
 /** React가 문서에 hydration을 끝냈다. */
@@ -388,46 +381,30 @@ test("워터마크: 내 번호·이름·서울 시각 문구, 10%·pointer-event
   expect(await page.getByTestId("watermark").evaluate((el) => el.parentElement?.getAttribute("data-testid"))).toBe("problem-surface");
 });
 
-test("열람 로그: 문항을 바꾸거나 화면을 떠나면 내 열람 기록이 한 번씩 남는다", async ({ page }) => {
+test("문항 이동·화면 이탈: 학생 화면은 아무 것도 써 보내지 않고, 떠나면 차단이 풀린다", async ({ page }) => {
   const s = await seed(page);
+  const writes: string[] = [];
+  page.on("request", (request) => {
+    if (request.method() !== "GET" && request.url().includes(`/api/courses/${s.courseId}/`)) writes.push(`${request.method()} ${request.url()}`);
+  });
   await openProblems(page, s);
   await expect(page.getByTestId("problem-body")).toContainText("첫 번째 문항");
+  await page.getByRole("button", { name: "다음" }).click();
+  await expect(page.getByTestId("problem-body")).toContainText("두 번째 문항");
+  await page.getByRole("link", { name: "강좌 홈" }).click();
+  await page.waitForURL(`**/courses/${s.courseId}`);
 
-  const db = createTestDb();
-  try {
-    const rowsOf = (problemId: string) => db.problemView.findMany({ where: { studentId: s.studentId, problemId } });
-
-    // 다음 문항으로 가면 앞 문항의 체류가 keepalive 요청으로 간다.
-    await page.getByRole("button", { name: "다음" }).click();
-    await expect.poll(async () => (await rowsOf(s.problemIds[0])).length).toBe(1);
-    const [first] = await rowsOf(s.problemIds[0]);
-    expect(first.dwellMs).toBeGreaterThanOrEqual(0);
-    expect(first.dwellMs).toBeLessThanOrEqual(1_800_000);
-
-    // 화면을 떠나면(링크 이동) 보고 있던 문항의 기록이 남는다.
-    await expect(page.getByTestId("problem-body")).toContainText("두 번째 문항");
-    await page.getByRole("link", { name: "강좌 홈" }).click();
-    await page.waitForURL(`**/courses/${s.courseId}`);
-    await expect.poll(async () => (await rowsOf(s.problemIds[1])).length).toBe(1);
-
-    // 화면을 떠나면 차단도 풀린다(문항 화면이 걸어 둔 document 이벤트가 남지 않는다).
-    await hydrated(page);
-    const afterLeaving = await page.evaluate(() => {
-      const copy = new Event("copy", { bubbles: true, cancelable: true });
-      const menu = new Event("contextmenu", { bubbles: true, cancelable: true });
-      const key = new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key: "c", ctrlKey: true });
-      document.body.dispatchEvent(copy);
-      document.body.dispatchEvent(menu);
-      document.body.dispatchEvent(key);
-      return [copy.defaultPrevented, menu.defaultPrevented, key.defaultPrevented];
-    });
-    expect(afterLeaving).toEqual([false, false, false]);
-
-    // 기록은 모두 내 것이다.
-    const all = await db.problemView.findMany({ where: { problem: { unit: { courseId: s.courseId } } } });
-    expect(all.length).toBe(2);
-    expect(all.every((row) => row.studentId === s.studentId)).toBe(true);
-  } finally {
-    await db.$disconnect();
-  }
+  // 화면을 떠나면 차단도 풀린다(문항 화면이 걸어 둔 document 이벤트가 남지 않는다).
+  await hydrated(page);
+  const afterLeaving = await page.evaluate(() => {
+    const copy = new Event("copy", { bubbles: true, cancelable: true });
+    const menu = new Event("contextmenu", { bubbles: true, cancelable: true });
+    const key = new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key: "c", ctrlKey: true });
+    document.body.dispatchEvent(copy);
+    document.body.dispatchEvent(menu);
+    document.body.dispatchEvent(key);
+    return [copy.defaultPrevented, menu.defaultPrevented, key.defaultPrevented];
+  });
+  expect(afterLeaving).toEqual([false, false, false]);
+  expect(writes).toEqual([]); // 열람 기록은 보내지 않는다(ADR 0029)
 });
