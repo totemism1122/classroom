@@ -21,7 +21,7 @@
    - `ANTHROPIC_API_KEY`: 11절. 비워 두면 AI 질답만 쓸 수 없다(연습은 비워 두고 했다).
    - **값을 따옴표로 감싸지 않는다.** 3·5단계의 `docker run --env-file`은 따옴표를 값의 일부로 읽는다(compose와 다르다).
 2. 이미지를 만든다: `docker compose build`. 소요와 메모리는 12절.
-   - DB 볼륨이 한 번 만들어진 뒤에는 `.env`의 `POSTGRES_PASSWORD`만 바꿔도 DB의 비밀번호는 바뀌지 않는다(처음 초기화할 때만 읽는다). 바꾸려면 DB에서 `ALTER USER`로 먼저 바꾸고 `POSTGRES_PASSWORD`·`DATABASE_URL`을 맞춘다.
+   - DB 볼륨이 한 번 만들어진 뒤에는 `.env`의 `POSTGRES_PASSWORD`만 바꿔도 DB의 비밀번호는 바뀌지 않는다(처음 초기화할 때만 읽는다). 바꾸려면 psql 안에서 `\password <사용자>`로 먼저 바꾸고(명령줄에 비밀번호를 적으면 셸 기록에 남는다) `POSTGRES_PASSWORD`·`DATABASE_URL`을 맞춘다.
 3. DB만 올리고 준비될 때까지 기다린 뒤 마이그레이션을 적용한다. 네트워크 이름은 `<프로젝트이름>_default`이고 프로젝트 이름은 기본이 폴더 이름이다(`docker network ls`로 확인).
    ```
    docker compose up -d db

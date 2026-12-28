@@ -74,7 +74,7 @@ fi
 # 큐는 없어도 된다: worker가 시작할 때 스키마와 예약을 다시 만들고, 대기 중인 변환은 주기 정리가 다시 넣는다.
 case "$BACKUP_MODE" in
   docker)
-    # 컨테이너 안에는 env_file(.env)의 POSTGRES_USER·POSTGRES_DB가 이미 있다. 호스트 쪽에 비밀을 꺼내지 않는다.
+    # 컨테이너 안에는 compose environment로 넘긴 POSTGRES_USER·POSTGRES_DB가 이미 있다. 호스트 쪽에 비밀을 꺼내지 않는다.
     dump_db() { docker compose exec -T db sh -c 'exec pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Fc --exclude-schema=pgboss'; }
     dump_files() { docker compose run --rm -T --no-deps app tar -C /data/files -cf - .; }
     HAVE_FILES=1
