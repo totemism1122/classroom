@@ -11,10 +11,10 @@ const root = join(import.meta.dirname, "..", "..");
 const driverPath = join(import.meta.dirname, "fixtures", "e2e-harness-driver.ts");
 
 type Info = { driver: number; service: number; grandchild: number; port: number; runDir: string };
-type Driver = { info: Promise<Info>; exit: Promise<{ code: number | null; output: string }>; pid: number };
+type Driver = { info: Promise<Info>; exit: Promise<{ code: number | null; output: string }>; pid: number; proceed: () => void };
 
 function startDriver(scenario: string): Driver {
-  const child = spawn(process.execPath, ["--import", "tsx", driverPath, scenario], { cwd: root, stdio: ["ignore", "pipe", "pipe"] });
+  const child = spawn(process.execPath, ["--import", "tsx", driverPath, scenario], { cwd: root, stdio: ["pipe", "pipe", "pipe"] });
   let output = "";
   let resolveInfo!: (info: Info) => void;
   const info = new Promise<Info>((resolve) => (resolveInfo = resolve));
@@ -25,7 +25,7 @@ function startDriver(scenario: string): Driver {
   createInterface({ input: child.stdout }).on("line", onLine);
   createInterface({ input: child.stderr }).on("line", onLine);
   const exit = new Promise<{ code: number | null; output: string }>((resolve) => child.on("close", (code) => resolve({ code, output })));
-  return { info, exit, pid: child.pid! };
+  return { info, exit, pid: child.pid!, proceed: () => child.stdin.end("go\n") };
 }
 
 async function waitUntil(condition: () => boolean | Promise<boolean>, timeoutMs: number, what: string): Promise<void> {
@@ -51,6 +51,7 @@ describe("E2E 하네스 수명주기", () => {
     expect(isAlive(info.service)).toBe(true);
     expect(isAlive(info.grandchild)).toBe(true);
     const started = Date.now();
+    driver.proceed(); // 생존을 확인했으니 정리를 시작하게 한다(#174)
     expect((await driver.exit).code).toBe(0);
     // POSIX: 정상 경로는 종료 대기를 이벤트 루프를 막지 않고 하므로 SHUTDOWN_GRACE(5초)를 다 기다리지 않는다. Windows에는 유예 시간이 없다.
     if (process.platform !== "win32") expect(Date.now() - started).toBeLessThan(5000);
