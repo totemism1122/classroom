@@ -2,12 +2,10 @@ import { randomBytes } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { networkInterfaces } from "node:os";
 import { join } from "node:path";
-import { dirname } from "node:path";
 import { parseEnv } from "node:util";
 import { Harness, httpProbe } from "../tests/e2e/support/harness";
 import { assertPortsFree, pickFreePort } from "../tests/e2e/support/ports";
 import { prepareStandalone, runToEnd } from "../tests/e2e/support/run";
-import { removeStandaloneEnvFiles } from "../tests/e2e/support/standalone-env";
 
 // 실기기 확인 장치(docs/gate-2-device-check.md). docker·PostgreSQL 설치 없이 이 PC 한 대에서
 // 임시 DB → 시드 → 운영과 같은 standalone 앱 → LAN에서 접속할 수 있는 HTTPS 프록시를 띄우고, 접속 주소와 교사 계정을 출력한다.
@@ -18,7 +16,7 @@ import { removeStandaloneEnvFiles } from "../tests/e2e/support/standalone-env";
 // 같은 LAN의 다른 기기가 접속하는 장치이므로 자식 프로세스에는 필요한 환경변수만 넘긴다: OS 기본 변수와 SEED_*_URL뿐이다.
 // 루트 .env는 SEED_*_URL만 읽는다(ANTHROPIC_API_KEY 같은 실제 키가 임시 앱에 닿지 않게). 앱이 쓰는 비밀 값은 아래에서 새로 만든다.
 // next build가 루트 .env를 .next/standalone/에 복사하고 standalone server.js가 그것을 다시 읽으므로(--skip-build여도 이전 빌드의 복사본이 남는다),
-// 앱을 띄우기 직전에 .next/standalone의 .env·.env.*를 지운다(removeStandaloneEnvFiles).
+// prepareStandalone이 앱을 띄우기 직전에 .next/standalone의 .env·.env.*를 지운다(removeStandaloneEnvFiles).
 
 const root = join(import.meta.dirname, "..");
 
@@ -81,7 +79,6 @@ try {
 
   const appPort = await pickFreePort(new Set([httpsPort, dbPort]));
   const standaloneServer = prepareStandalone();
-  removeStandaloneEnvFiles(dirname(standaloneServer));
   const app = harness.spawn("app", process.execPath, [standaloneServer], {
     env: { PORT: String(appPort), HOSTNAME: "127.0.0.1", DATABASE_URL: databaseUrl, FILES_DIR: filesDir, ...secrets },
   });

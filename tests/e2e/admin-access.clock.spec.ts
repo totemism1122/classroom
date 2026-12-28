@@ -1,6 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
-import { seoulParts, now } from "@/lib/time";
+import { seoulParts } from "@/lib/time";
 import { loginAsTeacher, newGuestContext } from "./support/admin";
+import { exclusiveClock, serverClockNow, setServerClock } from "./support/clock";
 import { createCourseFor, createTeacherAccount, ensureSchoolYear } from "./support/fixtures";
 import { ASSESSMENT_TITLE, loginStudent, seedSheetCourse } from "./support/sheets";
 
@@ -8,6 +9,10 @@ import { ASSESSMENT_TITLE, loginStudent, seedSheetCourse } from "./support/sheet
 // 다른 spec과 학년도가 겹치지 않게 시간표 화면은 2096, 읽기 전용은 2095, 학생 연동은 2097(student-access.spec과 같은 값, 강좌는 시험마다 새로)을 쓴다(이슈 #161).
 
 test.describe.configure({ timeout: 180_000 });
+exclusiveClock(test); // 서버 시계는 시험 시계(ADR 0025)다. 프로젝트마다 하나라 이 프로젝트의 다른 spec 파일과 번갈아 쓴다
+
+// 월요일 한낮으로 고정한다: "내일 요일"·"오늘 요일 종일" 시험이 자정 근처 실행 시각과 요일에 기대지 않는다.
+test.beforeEach(async ({}, info) => setServerClock(info, { at: "2027-04-12T10:00:00+09:00" }));
 
 const section = (page: Page, label: string) => page.getByTestId(`tab-${label}`);
 
@@ -38,7 +43,7 @@ test("시간표를 저장하면 학생 수행평가 화면이 닫히고, 오늘 
   await expect(studentPage.getByTestId("sheet-item")).toContainText(ASSESSMENT_TITLE);
 
   // 내일 요일에만 여는 시간표 → 지금은 닫힘
-  const tomorrow = (seoulParts(now()).weekday + 1) % 7;
+  const tomorrow = (seoulParts(serverClockNow(testInfo)).weekday + 1) % 7;
   await saveSingleWindow(page, "assessment", "수행평가", tomorrow, "09:00", "10:00");
   await expect(page.getByTestId("status-assessment")).toHaveAttribute("data-open", "false");
   await expect(page.getByTestId("status-assessment")).toContainText("열리는 시각");
@@ -46,12 +51,12 @@ test("시간표를 저장하면 학생 수행평가 화면이 닫히고, 오늘 
   await expect(studentPage.getByTestId("closed-tab-notice")).toBeVisible();
 
   // 오늘 요일 종일(00:00~23:59) → 열림. 학생 화면은 저절로 목록으로 돌아온다
-  await saveSingleWindow(page, "assessment", "수행평가", seoulParts(now()).weekday, "00:00", "23:59");
+  await saveSingleWindow(page, "assessment", "수행평가", seoulParts(serverClockNow(testInfo)).weekday, "00:00", "23:59");
   await expect(page.getByTestId("status-assessment")).toHaveAttribute("data-open", "true");
   await expect(studentPage.getByTestId("sheet-item")).toContainText(ASSESSMENT_TITLE, { timeout: 45_000 });
 
   // 날짜 예외: 오늘 하루 닫음 → 학생 화면 닫힘, 지우면 다시 열림
-  await page.getByLabel("날짜", { exact: true }).fill(seoulParts(now()).date);
+  await page.getByLabel("날짜", { exact: true }).fill(seoulParts(serverClockNow(testInfo)).date);
   await page.getByRole("button", { name: "예외 추가" }).click();
   await expect(page.getByTestId("override-item")).toHaveCount(1);
   await expect(page.getByTestId("status-portfolio")).toHaveAttribute("data-open", "true"); // 예외는 고른 탭(수행평가)에만

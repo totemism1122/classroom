@@ -4,6 +4,7 @@ import { assertSameSiteRequest } from "@/modules/auth/request-info";
 import { isOpen } from "@/modules/access";
 import { loadOwnEntry, ownedPathId, submitEntry } from "@/modules/sheets/entries";
 import { assertExpectedStudent, entryResponse, parseOptionalIfMatch } from "@/modules/sheets/entries-http";
+import { now } from "@/lib/time";
 
 type Context = { params: Promise<{ courseId: string; entryId: string }> };
 
@@ -14,6 +15,6 @@ export const POST = apiRoute(async (req: Request, { params }: Context) => {
   assertExpectedStudent(req, studentId);
   const entryId = ownedPathId((await params).entryId);
   const entry = await loadOwnEntry(studentId, courseId, entryId);
-  if (!(await isOpen((await params).courseId, entry.template.mode, new Date()))) throw new HttpError(423, "지금은 제출할 수 있는 시간이 아닙니다.", "closed");
+  if (!(await isOpen((await params).courseId, entry.template.mode, now()))) throw new HttpError(423, "지금은 제출할 수 있는 시간이 아닙니다.", "closed");
   return entryResponse(await submitEntry({ studentId, courseId }, entryId, parseOptionalIfMatch(req)));
 });

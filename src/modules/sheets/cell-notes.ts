@@ -5,6 +5,7 @@ import { resolveWritableColumn } from "./cells";
 import { assertEntryWritable, dataOf, forbidden, schemaOf } from "./entries";
 import { loadTeacherEntry, ownedEntry, teacherOf, type TeacherNoteView } from "./teacher-entries";
 import { isKnownRow } from "./teacher-writes";
+import { now } from "@/lib/time";
 
 // 셀 메모(이슈 111, ADR 0022 1·2절 '이슈 111' 판단). 교사가 학생 열(teacherOnly 아님)에만 단다. 모든 조회는 소유자 조건 `entry: { template: { courseId, course: { teacherId } } }`를 건다.
 // 메모는 별도 표라 엔트리 version을 올리지 않고 audit도 남기지 않는다. 학생에게는 결정 D로 거른 뒤에만 보인다(entries.ts). 읽기 전용 학년도의 쓰기는 409다.
@@ -26,7 +27,7 @@ async function loadNoteTarget(tx: Prisma.TransactionClient, teacherId: string, c
 }
 
 /** 셀 메모 쓰기: 셀당 하나라 upsert다. 없으면 만들고(created) 있으면 본문을 바꾼다. */
-export async function saveNote(teacherId: string, courseId: string, entryId: string, input: { rowId: string; key: string; body: string }, at: Date = new Date()): Promise<{ note: TeacherNoteView; created: boolean }> {
+export async function saveNote(teacherId: string, courseId: string, entryId: string, input: { rowId: string; key: string; body: string }, at: Date = now()): Promise<{ note: TeacherNoteView; created: boolean }> {
   return db.$transaction(async (tx) => {
     const row = await loadNoteTarget(tx, teacherId, courseId, entryId, input.rowId, input.key);
     const where = { entryId_rowId_columnKey: { entryId, rowId: input.rowId, columnKey: input.key } };
@@ -51,7 +52,7 @@ async function loadOwnNote(tx: Prisma.TransactionClient, teacherId: string, cour
   return { row, note };
 }
 
-export async function updateNote(teacherId: string, courseId: string, entryId: string, noteId: string, body: string, at: Date = new Date()): Promise<TeacherNoteView> {
+export async function updateNote(teacherId: string, courseId: string, entryId: string, noteId: string, body: string, at: Date = now()): Promise<TeacherNoteView> {
   return db.$transaction(async (tx) => {
     const { row } = await loadOwnNote(tx, teacherId, courseId, entryId, noteId);
     const saved = await tx.cellNote.update({ where: { id: noteId, entryId, studentId: row.studentId }, data: { teacherId, body, updatedAt: at }, select: NOTE_SELECT });

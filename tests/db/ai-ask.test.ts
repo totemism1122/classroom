@@ -23,7 +23,7 @@ vi.mock("@/modules/ai/client", async (importOriginal) => {
   return { ...actual, getAiClient: () => seam.client };
 });
 
-// 2094-12-02(목) 12:00 KST. makeWorld의 학년도(2094-03-02~2095-02-28) 안이고 이번 달 남은 수업일은 21일이다.
+// 2094-12-02(목) 12:00 KST. makeWorld의 학년도(2094-03-02~2095-02-28) 안이고 이번 달 남은 수업일은 22일이다(12월 2일부터 31일까지의 월~금).
 const NOW = new Date("2094-12-02T03:00:00Z");
 const call = routeCaller((token) => (cookie.token = token));
 

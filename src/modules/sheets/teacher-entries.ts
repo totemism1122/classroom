@@ -8,6 +8,7 @@ import { isObservationSheet, studentColumns, teacherColumns } from "./cells";
 import { dataOf, forbidden, schemaOf } from "./entries";
 import { applyPresets, loadProblemStates, presentTeacherProblemCells, problemRefIds } from "./problem-cells";
 import type { SheetMode, TeacherData, TemplateSchema } from "./types";
+import { now } from "@/lib/time";
 
 // 교사 열람 서비스(이슈 111, ADR 0022 2절 '이슈 111' 판단). 모든 조회는 소유자 조건 `template: { courseId, course: { teacherId } }`를 건다(절대 규칙 2, owner도 마찬가지).
 // 남의 엔트리·없는 엔트리는 같은 403이다(존재 여부를 알리지 않는다). 교사는 학생 입력을 쓰지 않으므로(절대 규칙 4) 이 파일은 읽기와 엔트리 만들기뿐이고, 쓰기는 teacher-writes.ts다.
@@ -263,7 +264,7 @@ const entryExists = (current: TeacherEntry) => new HttpError(409, "이미 이 �
  * 엔트리가 없는 학생에게 empty 행을 만든다(teacherOnly 값·메모를 적어 두려는 교사용). 학생은 `{ id, courseId: 템플릿의 강좌, 활성 }`로 읽어 다른 강좌의 학생은 404다.
  * 트랜잭션 첫머리에 템플릿 행을 FOR KEY SHARE로 잠근 뒤(템플릿 수정·삭제와 직렬화, 잠금 순서 템플릿 → 엔트리, ADR 0022 3절) 검사하고 만든다. 이미 있으면 409 entry_exists와 current.
  */
-export async function createTeacherEntry(teacherId: string, courseId: string, templateId: string, studentId: string, at: Date = new Date()): Promise<TeacherEntry> {
+export async function createTeacherEntry(teacherId: string, courseId: string, templateId: string, studentId: string, at: Date = now()): Promise<TeacherEntry> {
   assertWritable(await loadOwnCourse(teacherId, courseId));
   const existing = async (client: Client) => {
     const found = await client.sheetEntry.findFirst({ where: { templateId, studentId, template: { courseId, course: { teacherId } } }, select: ENTRY_SELECT });

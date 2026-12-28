@@ -1,3 +1,5 @@
+import { PrismaPg } from "@prisma/adapter-pg";
+import { PrismaClient } from "@/generated/prisma/client";
 import { startTestDb } from "../../support/test-db";
 
 // E2E용 임시 PostgreSQL을 별도 프로세스로 띄운다(scripts/e2e.ts가 소유).
@@ -8,6 +10,19 @@ const baseDir = process.env.E2E_RUN_DIR;
 if (!Number.isInteger(port) || !baseDir) throw new Error("E2E_DB_PORT와 E2E_RUN_DIR가 필요합니다. scripts/e2e.ts가 넘겨 줍니다.");
 
 const db = await startTestDb({ port, baseDir });
+
+// 시험 DB 표지(ADR 0025 4절): 시험 시계를 켠 앱은 기동 때 이 표의 토큰이 하네스가 준 토큰과 같은지 본다. 마이그레이션·스키마에는 없고(이 임시 DB에만 생긴다),
+// 운영 DB에는 어떤 경로로도 생기지 않는다. 토큰은 실행마다 새로 만든 값이다.
+const token = process.env.E2E_CLOCK_DB_TOKEN;
+if (token) {
+  const client = new PrismaClient({ adapter: new PrismaPg({ connectionString: db.url }) });
+  try {
+    await client.$executeRawUnsafe("CREATE TABLE e2e_clock_marker (token text PRIMARY KEY)");
+    await client.$executeRawUnsafe("INSERT INTO e2e_clock_marker (token) VALUES ($1)", token);
+  } finally {
+    await client.$disconnect();
+  }
+}
 console.log(`E2E_DB_READY ${db.url}`);
 
 // POSIX에서는 SIGTERM으로 정상 종료한다. Windows는 신호가 없어 하네스가 트리를 강제 종료하고 실행 폴더를 지운다.
