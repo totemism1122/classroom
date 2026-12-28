@@ -468,10 +468,10 @@ test("학생 목록은 공개된 글만 고정 먼저 보여 주고, 미공개·
   const db = createTestDb();
   let hidden: string, foreign: string, shown: string;
   try {
-    shown = (await db.material.create({ data: { courseId: course.id, title: "일반 공개 글", published: true } })).id;
-    await db.material.create({ data: { courseId: course.id, title: "고정 공개 글", published: true, pinned: true } });
-    hidden = (await db.material.create({ data: { courseId: course.id, title: "공개 전 비밀 글", bodyMd: "새면 안 되는 본문", published: false } })).id;
-    foreign = (await db.material.create({ data: { courseId: otherCourse.id, title: "다른 강좌의 글", published: true } })).id;
+    shown = (await db.material.create({ data: { courseId: course.id, category: "document", title: "일반 공개 글", published: true } })).id;
+    await db.material.create({ data: { courseId: course.id, category: "document", title: "고정 공개 글", published: true, pinned: true } });
+    hidden = (await db.material.create({ data: { courseId: course.id, category: "document", title: "공개 전 비밀 글", bodyMd: "새면 안 되는 본문", published: false } })).id;
+    foreign = (await db.material.create({ data: { courseId: otherCourse.id, category: "document", title: "다른 강좌의 글", published: true } })).id;
   } finally {
     await db.$disconnect();
   }

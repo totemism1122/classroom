@@ -46,7 +46,7 @@ const makeBlob = (overrides: Partial<{ status: "none" | "queued" | "ready" | "fa
 const imageRef = (problemId: string, blobId: string, field: "body" | "answer" | "solution" = "body") => ({ problemId, blobId, field });
 
 const makeMaterial = (courseId = world.courseA.id, extra: { copiedFromId?: string } = {}) =>
-  db.material.create({ data: { courseId, title: "1주차 자료", ...extra } });
+  db.material.create({ data: { courseId, category: "document", title: "1주차 자료", ...extra } });
 
 const makeUnit = (courseId = world.courseA.id, extra: { copiedFromId?: string } = {}) =>
   db.unit.create({ data: { courseId, chapter: "1. 다항식", section: "1-1", title: "다항식의 연산", sort: 1, ...extra } });
@@ -57,7 +57,7 @@ const makeProblem = (unitId: string, extra: { copiedFromId?: string; difficulty?
 describe("열 목록", () => {
   it("2단계 표 일곱 개의 열이 ADR 0018·0020과 같다 (file_blobs에 ref_count는 없다, materials·problems의 *_html·render_version은 0020)", async () => {
     expect(await columnsOf("materials")).toEqual(
-      ["body_html", "body_md", "copied_from_id", "course_id", "created_at", "id", "pinned", "published", "render_version", "title", "updated_at"],
+      ["body_html", "body_md", "category", "copied_from_id", "course_id", "created_at", "id", "pinned", "published", "render_version", "title", "updated_at"],
     );
     expect(await columnsOf("material_files")).toEqual(
       ["blob_id", "external_url", "id", "kind", "link_public", "material_id", "sort", "title"],

@@ -81,7 +81,7 @@ const uploadOk = async (name: string, bytes: Buffer = fixture(name), as = sA, co
 
 /** 업로드한 blob을 자료에 붙여 학생·교사 읽기 대상(material_files.id)으로 만든다. */
 async function attach(blobId: string, opts: { courseId?: string; published?: boolean; kind?: "pdf" | "docx" | "hwp" } = {}) {
-  const material = await db.material.create({ data: { courseId: opts.courseId ?? world.courseA.id, title: "자료", published: opts.published ?? true } });
+  const material = await db.material.create({ data: { courseId: opts.courseId ?? world.courseA.id, category: "document", title: "자료", published: opts.published ?? true } });
   return db.materialFile.create({ data: { materialId: material.id, kind: opts.kind ?? "pdf", title: "첨부", blobId } });
 }
 
@@ -383,7 +383,7 @@ describe("학생 읽기: GET /api/courses/:courseId/files/:fileId", () => {
   });
 
   it("없는 id·형식 오류·링크 종류(저장 파일 아님)는 같은 403이다", async () => {
-    const material = await db.material.create({ data: { courseId: world.courseA.id, title: "링크", published: true } });
+    const material = await db.material.create({ data: { courseId: world.courseA.id, category: "document", title: "링크", published: true } });
     const link = await db.materialFile.create({
       data: { materialId: material.id, kind: "video_link", title: "영상", externalUrl: "https://www.youtube.com/watch?v=abcdefghijk" },
     });
@@ -460,7 +460,7 @@ describe("교사 읽기: GET /api/admin/files/:fileId (공유 라이브러리)",
     const file = await attach((await uploadOk("sample.pdf")).id);
     expect((await adminGet(undefined, file.id)).status).toBe(401);
     expect((await adminGet(stA, file.id)).status).toBe(403);
-    const material = await db.material.create({ data: { courseId: world.courseA.id, title: "링크" } });
+    const material = await db.material.create({ data: { courseId: world.courseA.id, category: "document", title: "링크" } });
     const link = await db.materialFile.create({ data: { materialId: material.id, kind: "gdoc_link", title: "문서", externalUrl: "https://docs.google.com/document/d/x" } });
     for (const id of [crypto.randomUUID(), "not-a-uuid", link.id]) expect((await adminGet(sA, id)).status, id).toBe(404);
     const orphan = await uploadOk("sample.pdf"); // 올리기만 하고 첨부하지 않음: blob id로는 이 경로에서 읽을 수 없다

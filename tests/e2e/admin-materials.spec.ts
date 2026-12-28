@@ -97,7 +97,7 @@ test("저장한 자료를 수정한다: 첨부를 바로 올리고, 순서·이�
   const db = createTestDb();
   let materialId: string;
   try {
-    materialId = (await db.material.create({ data: { courseId: course.id, title: "수정할 자료", bodyMd: "처음 본문" } })).id;
+    materialId = (await db.material.create({ data: { courseId: course.id, category: "document", title: "수정할 자료", bodyMd: "처음 본문" } })).id;
   } finally {
     await db.$disconnect();
   }
@@ -161,7 +161,7 @@ test("지원하지 않는 링크는 안내 문구가 나오고 입력이 남는�
   const course = await createCourseFor(teacher.id, await ensureSchoolYear(YEAR));
   const db = createTestDb();
   try {
-    await db.material.create({ data: { courseId: course.id, title: "링크 시험" } });
+    await db.material.create({ data: { courseId: course.id, category: "document", title: "링크 시험" } });
   } finally {
     await db.$disconnect();
   }
@@ -227,7 +227,7 @@ test("읽기 전용 학년도의 자료 화면은 쓰기 버튼이 꺼지고 안
   const course = await createCourseFor(teacher.id, await ensureSchoolYear(READ_ONLY_YEAR, true));
   const db = createTestDb();
   try {
-    await db.material.create({ data: { courseId: course.id, title: "지난 학년 자료", published: true } });
+    await db.material.create({ data: { courseId: course.id, category: "document", title: "지난 학년 자료", published: true } });
   } finally {
     await db.$disconnect();
   }
@@ -257,7 +257,7 @@ test("교사 B가 교사 A 강좌의 자료 화면 주소를 열면 403 화면�
   const db = createTestDb();
   let materialId: string;
   try {
-    materialId = (await db.material.create({ data: { courseId: course.id, title: "A의 자료", published: true } })).id;
+    materialId = (await db.material.create({ data: { courseId: course.id, category: "document", title: "A의 자료", published: true } })).id;
   } finally {
     await db.$disconnect();
   }
@@ -278,7 +278,7 @@ test("자료 첨부 업로드는 10MB를 넘어도 잘리지 않고, 성공·오
   const db = createTestDb();
   let materialId: string;
   try {
-    materialId = (await db.material.create({ data: { courseId: course.id, title: "큰 파일" } })).id;
+    materialId = (await db.material.create({ data: { courseId: course.id, category: "document", title: "큰 파일" } })).id;
   } finally {
     await db.$disconnect();
   }

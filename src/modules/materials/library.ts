@@ -1,3 +1,4 @@
+import type { MaterialCategory } from "@/generated/prisma/enums";
 import { db } from "@/lib/db";
 import { HttpError } from "@/lib/errors";
 import { record } from "@/modules/audit";
@@ -24,17 +25,18 @@ export async function listLibraryMaterials(): Promise<LibraryItem[]> {
   return rows.map((row) => toLibraryItem("material", row));
 }
 
-export type LibraryMaterialDetail = LibraryItem & { bodyHtml: string; files: FileView[] };
+export type LibraryMaterialDetail = LibraryItem & { category: MaterialCategory; bodyHtml: string; files: FileView[] };
 
 /** 미리보기: 렌더해 둔 본문과 첨부. 원문(마크다운)은 싣지 않는다. */
 export async function getLibraryMaterial(materialId: string): Promise<LibraryMaterialDetail> {
   const row = await db.material.findUnique({
     where: { id: materialId },
-    select: { id: true, title: true, updatedAt: true, bodyHtml: true, renderVersion: true, course: { select: LIBRARY_COURSE_SELECT }, files: { select: FILE_SELECT, orderBy: FILE_ORDER } },
+    select: { id: true, category: true, title: true, updatedAt: true, bodyHtml: true, renderVersion: true, course: { select: LIBRARY_COURSE_SELECT }, files: { select: FILE_SELECT, orderBy: FILE_ORDER } },
   });
   if (!row) throw notFound();
   return {
     ...toLibraryItem("material", row),
+    category: row.category,
     bodyHtml: row.renderVersion === RENDER_VERSION ? row.bodyHtml : await renderStaleMaterial(row.id),
     files: row.files.map(toFileView),
   };
@@ -52,6 +54,7 @@ export async function copyMaterial(teacherId: string, courseId: string, sourceId
       const source = await tx.material.findUnique({
         where: { id: sourceId },
         select: {
+          category: true,
           title: true,
           bodyMd: true,
           bodyHtml: true,

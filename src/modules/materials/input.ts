@@ -1,6 +1,7 @@
 import { bodyId, invalid, onlyKeys, optionalBoolField, optionalTextField, textField } from "@/modules/courses/input";
 import { normalizeNewlines } from "@/modules/problems/render";
 import { MAX_BODY_LENGTH, MAX_FILE_TITLE_LENGTH, MAX_TITLE_LENGTH } from "./limits";
+import { isMaterialCategory } from "@/lib/material-kinds";
 import type { MaterialInput } from "./service";
 import { formatNumber } from "@/lib/format-number";
 
@@ -21,9 +22,15 @@ function bodyMdField(body: Record<string, unknown>): string {
   return value;
 }
 
+function categoryField(body: Record<string, unknown>): MaterialInput["category"] {
+  if (!isMaterialCategory(body.category)) throw invalid("분류를 영상자료와 문서자료 중에서 골라 주세요.");
+  return body.category;
+}
+
 export function parseMaterialCreate(body: Record<string, unknown>): MaterialInput {
-  onlyKeys(body, ["title", "bodyMd", "pinned", "published"]);
+  onlyKeys(body, ["category", "title", "bodyMd", "pinned", "published"]);
   return {
+    category: categoryField(body),
     title: textField(body, "title", "제목", MAX_TITLE_LENGTH),
     bodyMd: body.bodyMd === undefined ? "" : bodyMdField(body),
     pinned: optionalBoolField(body, "pinned", "고정") ?? false,
@@ -32,8 +39,9 @@ export function parseMaterialCreate(body: Record<string, unknown>): MaterialInpu
 }
 
 export function parseMaterialPatch(body: Record<string, unknown>): Partial<MaterialInput> {
-  onlyKeys(body, ["title", "bodyMd", "pinned", "published"]);
+  onlyKeys(body, ["category", "title", "bodyMd", "pinned", "published"]);
   const patch: Partial<MaterialInput> = {};
+  if (body.category !== undefined) patch.category = categoryField(body);
   if (body.title !== undefined) patch.title = textField(body, "title", "제목", MAX_TITLE_LENGTH);
   if (body.bodyMd !== undefined) patch.bodyMd = bodyMdField(body);
   const pinned = optionalBoolField(body, "pinned", "고정");

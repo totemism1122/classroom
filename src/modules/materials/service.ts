@@ -1,5 +1,5 @@
 import { Prisma } from "@/generated/prisma/client";
-import type { BlobStatus, MaterialFileKind } from "@/generated/prisma/enums";
+import type { BlobStatus, MaterialCategory, MaterialFileKind } from "@/generated/prisma/enums";
 import { db } from "@/lib/db";
 import { HttpError } from "@/lib/errors";
 import { record } from "@/modules/audit";
@@ -43,6 +43,7 @@ export type FileView = {
 };
 export type MaterialSummary = {
   id: string;
+  category: MaterialCategory;
   title: string;
   pinned: boolean;
   published: boolean;
@@ -68,6 +69,7 @@ const MATERIAL_ORDER = [{ pinned: "desc" }, { createdAt: "desc" }, { id: "desc" 
 
 const SUMMARY_SELECT = {
   id: true,
+  category: true,
   title: true,
   pinned: true,
   published: true,
@@ -125,7 +127,7 @@ export async function getMaterial(teacherId: string, courseId: string, materialI
   return toDetail(row);
 }
 
-export type MaterialInput = { title: string; bodyMd: string; pinned: boolean; published: boolean };
+export type MaterialInput = { category: MaterialCategory; title: string; bodyMd: string; pinned: boolean; published: boolean };
 
 export async function createMaterial(teacherId: string, courseId: string, input: MaterialInput, signal?: AbortSignal): Promise<MaterialDetail> {
   assertWritable(await loadOwnCourse(teacherId, courseId));
@@ -343,13 +345,14 @@ export async function reorderFiles(teacherId: string, courseId: string, material
 // ---- 학생: 공개된 자료만 ----
 
 export type StudentFileView = Omit<FileView, "linkPublic">;
-export type StudentMaterialSummary = { id: string; title: string; pinned: boolean; createdAt: string; updatedAt: string; fileCount: number };
+export type StudentMaterialSummary = { id: string; category: MaterialCategory; title: string; pinned: boolean; createdAt: string; updatedAt: string; fileCount: number };
 /** 학생에게는 원문(bodyMd)이 아니라 서버가 렌더·정화해 저장해 둔 HTML(bodyHtml)만 간다(ADR 0018 7절). 교사의 한 건 조회(MaterialDetail)는 편집을 위해 원문을 준다. */
 export type StudentMaterialDetail = Omit<StudentMaterialSummary, "fileCount"> & { bodyHtml: string; files: StudentFileView[] };
 
 // 학생용 select는 교사 쪽(DETAIL_SELECT)과 따로 둔다: 공개 여부·복사 원본·공개 검사 결과 같은 교사용 필드가 학생 응답으로 새지 않게 한다.
 const STUDENT_DETAIL_SELECT = {
   id: true,
+  category: true,
   title: true,
   pinned: true,
   createdAt: true,
@@ -362,11 +365,11 @@ const STUDENT_DETAIL_SELECT = {
 // 공개 검사 결과는 교사 화면용이다(학생 응답에 싣지 않는다).
 const toStudentFile = (file: FileView): StudentFileView => ({ id: file.id, kind: file.kind, title: file.title, sort: file.sort, blob: file.blob, link: file.link });
 
-/** courseId는 requireStudent가 세션의 강좌와 맞다고 확인한 값이다. 공개(published) 자료만, 고정 글이 먼저. */
-export async function listPublishedMaterials(courseId: string): Promise<StudentMaterialSummary[]> {
+/** courseId는 requireStudent가 세션의 강좌와 맞다고 확인한 값이다. 공개(published) 자료만, 고정 글이 먼저. category를 주면 그 분류(하위 탭, ADR 0026)만. */
+export async function listPublishedMaterials(courseId: string, category?: MaterialCategory): Promise<StudentMaterialSummary[]> {
   const rows = await db.material.findMany({
-    where: { courseId, published: true },
-    select: { id: true, title: true, pinned: true, createdAt: true, updatedAt: true, _count: { select: { files: true } } },
+    where: { courseId, published: true, category },
+    select: { id: true, category: true, title: true, pinned: true, createdAt: true, updatedAt: true, _count: { select: { files: true } } },
     orderBy: MATERIAL_ORDER,
   });
   return rows.map(({ _count, createdAt, updatedAt, ...row }) => ({ ...row, createdAt: createdAt.toISOString(), updatedAt: updatedAt.toISOString(), fileCount: _count.files }));
@@ -381,6 +384,7 @@ export async function getPublishedMaterial(courseId: string, materialId: string)
   if (!row) throw forbidden();
   return {
     id: row.id,
+    category: row.category,
     title: row.title,
     pinned: row.pinned,
     createdAt: row.createdAt.toISOString(),
