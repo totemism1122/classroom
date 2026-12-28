@@ -46,32 +46,41 @@ export const RETENTION_TARGETS: readonly RetentionTarget[] = [
 
 export type RetentionOptions = { batchSize?: number; maxBatches?: number };
 
-async function pruneTarget(target: RetentionTarget, now: Date, batchSize: number, maxBatches: number): Promise<number> {
+/** 지운 수를 묶음마다 counts에 더한다(도중에 실패해도 그때까지의 수가 남는다). */
+async function pruneTarget(target: RetentionTarget, now: Date, batchSize: number, maxBatches: number, counts: Record<string, number>): Promise<void> {
   const cutoff = new Date(now.getTime() - target.days * DAY_MS);
   const table = Prisma.raw(`"${target.table}"`);
   const column = Prisma.raw(`"${target.column}"`);
   const extra = target.where ? Prisma.sql` AND ${target.where}` : Prisma.empty;
-  let total = 0;
   for (let i = 0; i < maxBatches; i++) {
     const deleted = await db.$executeRaw`
       DELETE FROM ${table} WHERE id IN (
-        SELECT id FROM ${table} WHERE ${column} < ${cutoff}${extra} ORDER BY ${column} LIMIT ${batchSize})`;
-    total += deleted;
+        SELECT id FROM ${table} WHERE ${column} < ${cutoff}${extra} LIMIT ${batchSize})`;
+    counts[target.name] += deleted;
     if (deleted < batchSize) break;
   }
-  return total;
 }
 
-/** 보존 기간이 지난 행을 지우고 대상 이름별 삭제 수를 돌려준다. 지운 행이 있으면 audit.prune을 하나 남긴다. */
+/** 보존 기간이 지난 행을 지우고 대상 이름별 삭제 수를 돌려준다. 지운 행이 있으면 audit.prune을 하나 남긴다. 한 대상이 실패해도 나머지는 지우고, 기록한 뒤에 실패로 끝낸다. */
 export async function pruneRetention(
   now: Date = new Date(),
   { batchSize = RETENTION_BATCH_SIZE, maxBatches = RETENTION_MAX_BATCHES }: RetentionOptions = {},
 ): Promise<Record<string, number>> {
   const counts: Record<string, number> = {};
-  for (const target of RETENTION_TARGETS) counts[target.name] = await pruneTarget(target, now, batchSize, maxBatches);
+  const failed: string[] = [];
+  for (const target of RETENTION_TARGETS) {
+    counts[target.name] = 0;
+    try {
+      await pruneTarget(target, now, batchSize, maxBatches, counts);
+    } catch (error) {
+      console.error(`[worker] 보존 정리 실패(${target.name}):`, error);
+      failed.push(target.name);
+    }
+  }
   if (Object.values(counts).some((n) => n > 0)) {
     await record({ actorType: "system", actorId: null, action: "audit.prune", meta: counts });
   }
+  if (failed.length > 0) throw new Error(`보존 정리 실패: ${failed.join(", ")}`);
   return counts;
 }
 

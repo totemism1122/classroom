@@ -19,7 +19,7 @@ export const GET = apiRoute(async (req: Request, { params }: Context) => {
   const { entryId, attachmentId } = await params;
   const entry = await loadOwnEntry(studentId, courseId, ownedPathId(entryId));
   if ((await closedSheetTabs(courseId, now())).includes(entry.template.mode)) throw new HttpError(423, "지금은 열려 있는 시간이 아닙니다.", "closed");
-  return fileResponse(req, await findStudentAttachment({ studentId, courseId }, entry.id, ownedPathId(attachmentId)));
+  return fileResponse(req, await findStudentAttachment({ studentId, courseId }, entry, ownedPathId(attachmentId)));
 });
 
 // 첨부 한 개 지우기(셀에 붙이지 못한 업로드 취소). 셀이 가리키고 있으면 셀 값에서도 빼고 version을 올린다. 응답은 현재 엔트리와 ETag.

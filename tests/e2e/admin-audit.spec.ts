@@ -2,6 +2,7 @@ import { expect, test } from "@playwright/test";
 import { createTestDb } from "../db/helpers";
 import { loginAsTeacher, postFromIp, workerClientIp } from "./support/admin";
 import { createCourseFor, createTeacherAccount, ensureSchoolYear } from "./support/fixtures";
+import { hydrated } from "./support/sheets";
 
 // 감사 기록 화면 E2E (이슈 #147, ADR 0023): 탭별 범위, owner의 학교 전체 탭에 student.login.locked.
 
@@ -70,4 +71,55 @@ test("owner는 학교 전체 탭에서 로그인 잠금 기록을 보고, 일반
   const status = await guestPage.evaluate(async () => (await fetch("/api/admin/audit?scope=system")).status);
   expect(status).toBe(403);
   await guest.close();
+});
+
+test("'더 보기'가 실패해도 다시 누를 수 있고, 범위 탭은 화살표 키로 옮긴다", async ({ page }) => {
+  const teacher = await createTeacherAccount("active");
+  const course = await createCourseFor(teacher.id, await ensureSchoolYear(2083), { classNo: 3 });
+  const db = createTestDb();
+  try {
+    await db.auditLog.createMany({ data: Array.from({ length: 60 }, () => ({ actorType: "teacher" as const, actorId: teacher.id, courseId: course.id, action: "e2e.more" })) });
+  } finally {
+    await db.$disconnect();
+  }
+  await loginAsTeacher(page, teacher);
+  await page.goto("/admin/audit");
+  await hydrated(page);
+  const rows = page.getByTestId("audit-row").filter({ hasText: "e2e.more" });
+  await expect(page.getByTestId("audit-row")).toHaveCount(50);
+
+  await page.route(/\/api\/admin\/audit\?.*cursor=/, (route) => route.fulfill({ status: 500, json: { error: { code: "internal", message: "시험 실패" } } }));
+  const more = page.getByRole("button", { name: "더 보기" });
+  await more.click();
+  await expect(page.getByText("시험 실패")).toBeVisible();
+  await expect(page.getByTestId("audit-row")).toHaveCount(50);
+  await page.unroute(/\/api\/admin\/audit\?.*cursor=/);
+  await more.click();
+  await expect(rows).toHaveCount(60);
+  await expect(page.getByText("시험 실패")).toHaveCount(0);
+
+  // 탭 접근성: 패널과 연결되고, 고른 탭만 Tab 순서에 있으며, 화살표·Home·End로 옮긴다
+  const panel = page.getByRole("tabpanel");
+  await expect(tab(page, "내 강좌")).toHaveAttribute("aria-controls", (await panel.getAttribute("id"))!);
+  await expect(page.getByRole("tabpanel", { name: "내 강좌" })).toBeVisible();
+  await expect(tab(page, "내 계정")).toHaveAttribute("tabindex", "-1");
+  await tab(page, "내 강좌").focus();
+  // 조합키가 눌린 화살표는 브라우저 몫이다(Alt+←는 '뒤로')
+  for (const key of ["Alt+ArrowRight", "Control+ArrowRight", "Meta+ArrowRight", "Shift+ArrowRight"]) {
+    await page.keyboard.press(key);
+    await expect(tab(page, "내 강좌"), key).toHaveAttribute("aria-selected", "true");
+    await expect(tab(page, "내 강좌"), key).toBeFocused();
+  }
+  await page.keyboard.press("ArrowRight");
+  await expect(tab(page, "내 계정")).toBeFocused();
+  await expect(tab(page, "내 계정")).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByRole("tabpanel", { name: "내 계정" })).toBeVisible();
+  await page.keyboard.press("ArrowRight"); // 끝에서 처음으로
+  await expect(tab(page, "내 강좌")).toBeFocused();
+  await page.keyboard.press("ArrowLeft");
+  await expect(tab(page, "내 계정")).toBeFocused();
+  await page.keyboard.press("Home");
+  await expect(tab(page, "내 강좌")).toBeFocused();
+  await page.keyboard.press("End");
+  await expect(tab(page, "내 계정")).toBeFocused();
 });

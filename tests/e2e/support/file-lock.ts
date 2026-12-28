@@ -1,4 +1,4 @@
-import { mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, rm, rmdir, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { test as baseTest, TestInfo } from "@playwright/test";
 
@@ -13,7 +13,7 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 type Owner = { id: string; expiresAt: number };
 
-export type FileLock = { acquire: (id: string, holdMs: number) => Promise<void>; release: (id: string) => Promise<void>; dir: string };
+export type FileLock = { acquire: (id: string, holdMs: number) => Promise<void>; release: (id: string) => Promise<void>; owns: (id: string) => Promise<boolean>; dir: string };
 
 export function createFileLock(lockDir: string, label: string): FileLock {
   const ownerFile = join(lockDir, "owner");
@@ -26,19 +26,41 @@ export function createFileLock(lockDir: string, label: string): FileLock {
     }
   }
 
-  // 만료된(또는 주인 표시가 끝내 안 생긴) 잠금을 버린다. 옮긴 뒤 지워서, 그 사이 새로 잡힌 잠금을 지우지 않는다.
-  async function dropIfStale(): Promise<void> {
+  const ageOf = (path: string): Promise<number | null> => stat(path).then((s) => Date.now() - s.mtimeMs, () => null);
+
+  async function isStale(): Promise<boolean> {
     const owner = await readOwner();
-    const lockAge = await stat(lockDir).then((s) => Date.now() - s.mtimeMs, () => null);
-    if (lockAge === null) return;
-    const stale = owner ? Date.now() > owner.expiresAt : lockAge > 10_000;
-    if (!stale) return;
-    const trash = `${lockDir}.stale-${process.pid}-${Date.now()}`;
-    await rename(lockDir, trash).then(() => rm(trash, { recursive: true, force: true }), () => undefined);
+    const lockAge = await ageOf(lockDir);
+    if (lockAge === null) return false;
+    return owner ? Date.now() > owner.expiresAt : lockAge > 10_000;
   }
+
+  // 만료된(또는 주인 표시가 끝내 안 생긴) 잠금을 버린다. 판단과 옮기기 사이에 다른 대기자가 먼저 버리고 새로 잡을 수 있으므로,
+  // 버리는 일은 표시 폴더를 만든 한 명만 하고 그 안에서 다시 판단한다. 옮긴 뒤 지워서, 그 사이 새로 잡힌 잠금을 지우지 않는다.
+  async function dropIfStale(): Promise<void> {
+    if (!(await isStale())) return;
+    const breaker = `${lockDir}.breaking`;
+    try {
+      await mkdir(breaker);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      if (((await ageOf(breaker)) ?? 0) > 10_000) await rmdir(breaker).catch(() => undefined); // 버리던 워커가 죽어 남긴 표시
+      return;
+    }
+    try {
+      if (!(await isStale())) return;
+      const trash = `${lockDir}.stale-${process.pid}-${Date.now()}`;
+      await rename(lockDir, trash).then(() => rm(trash, { recursive: true, force: true }), () => undefined);
+    } finally {
+      await rmdir(breaker).catch(() => undefined);
+    }
+  }
+
+  const owns = async (id: string) => (await readOwner())?.id === id;
 
   return {
     dir: lockDir,
+    owns,
     async acquire(id, holdMs) {
       const deadline = Date.now() + WAIT_MAX_MS;
       for (;;) {
@@ -55,7 +77,7 @@ export function createFileLock(lockDir: string, label: string): FileLock {
       }
     },
     async release(id) {
-      if ((await readOwner())?.id === id) await rm(lockDir, { recursive: true, force: true });
+      if (await owns(id)) await rm(lockDir, { recursive: true, force: true });
     },
   };
 }
@@ -76,6 +98,8 @@ export function exclusiveWith(test: typeof baseTest, lockFor: (info: TestInfo) =
     await hooks.afterAcquire(info);
   });
   test.afterEach(async ({}, info) => {
+    // 잠금을 못 잡았거나(beforeEach 실패) 만료돼 넘어갔으면 공유 상태는 다른 워커의 것이다: 건드리지 않는다.
+    if (!(await lockFor(info).owns(lockId(info)))) return;
     await hooks.beforeRelease(info).catch(() => undefined); // 실패한 시험이 남긴 상태가 다른 spec으로 새지 않게(다음 시험도 시작할 때 다시 되돌린다)
     await lockFor(info).release(lockId(info));
   });
