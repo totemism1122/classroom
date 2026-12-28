@@ -1,5 +1,11 @@
+import type { Root } from "hast";
+import rehypeSanitize from "rehype-sanitize";
+import rehypeStringify from "rehype-stringify";
+import remarkParse from "remark-parse";
+import remarkRehype from "remark-rehype";
+import { unified } from "unified";
 import { describe, expect, it } from "vitest";
-import { fillImageUrls, imagePlaceholder, inspectMarkdown, MARKDOWN_LIMITS, MATH_MAX_CHARS, parseBlobRef, precheckLines, renderMarkdown } from "@/modules/problems/render";
+import { fillImageUrls, imagePlaceholder, inspectMarkdown, MARKDOWN_LIMITS, MATH_MAX_CHARS, parseBlobRef, precheckLines, renderMarkdown, SANITIZE_SCHEMA } from "@/modules/problems/render";
 
 // 마크다운 렌더러(ADR 0018 7절): XSS 벡터 표, KaTeX 표본, 그림 참조 변환. 렌더러의 규칙을 같은 스레드에서 시험한다(풀·시간 제한은 render-pool.test.ts, ADR 0020).
 // 비용 시험은 결정적인 단언(폴백 모양·위반 코드·사전 검사 거절 여부)만 쓴다. 벽시계 시간 단언은 CI 부하에서 간헐 실패하므로 두지 않는다(ADR 0020 7절).
@@ -20,6 +26,56 @@ function expectInert(html: string, label: string) {
   if (!html.includes('class="katex')) expect(html, label).not.toMatch(/<[^>]*\sstyle\s*=/i);
   expect(html, label).not.toMatch(/(href|src)\s*=\s*["']?\s*(javascript|data|vbscript|blob):/i);
 }
+
+describe("정화 단독: 그림 변환기가 없어도 img의 src는 이 사이트의 `/` 경로만 남는다(#89)", () => {
+  const sanitizedSrc = (src: string) => {
+    const tree: Root = { type: "root", children: [{ type: "element", tagName: "img", properties: { src, alt: "a" }, children: [] }] };
+    const [img] = unified().use(rehypeSanitize, SANITIZE_SCHEMA).runSync(tree).children;
+    return img?.type === "element" ? img.properties.src : undefined;
+  };
+
+  it.each([
+    "https://evil.host/x.png",
+    "http://evil.host/x.png",
+    "HTTPS://evil.host/x.png",
+    "HtTp://evil.host/x.png",
+    "https:evil.host/x.png",
+    " https://evil.host/x.png",
+    "ht\ttps://evil.host/x.png",
+    "//evil.host/x.png",
+    " //evil.host/x.png",
+    "/\\evil.host/x.png",
+    "\\\\evil.host\\x.png",
+    "/\t/evil.host/x.png",
+    "/\n/evil.host/x.png",
+    "/\r/evil.host/x.png",
+    "\t//evil.host/x.png",
+    "data:image/png;base64,AAAA",
+    "DATA:image/svg+xml,<svg/>",
+    "javascript:alert(1)",
+    "JaVaScRiPt:alert(1)",
+    " javascript:alert(1)",
+    "java\tscript:alert(1)",
+    "\u0001javascript:alert(1)",
+    "vbscript:x",
+    `blob:${ID}`,
+    "evil.host/x.png",
+    "",
+  ])("%j는 지워진다", (src) => {
+    expect(sanitizedSrc(src)).toBeUndefined();
+  });
+
+  it.each([imagePlaceholder(ID), IMG_URL(ID)])("내부 그림 주소 %s는 남는다", (src) => {
+    expect(sanitizedSrc(src)).toBe(src);
+  });
+
+  it("그림 변환기를 뺀 마크다운 파이프라인에서도 외부 주소는 나가지 않는다", async () => {
+    const md = "![a](https://evil.host/1.png) ![b](//evil.host/2.png) ![c][r] ![d](DATA:image/png;base64,AAAA)\n\n[r]: HTTP://evil.host/3.png";
+    const html = String(await unified().use(remarkParse).use(remarkRehype).use(rehypeSanitize, SANITIZE_SCHEMA).use(rehypeStringify).process(md));
+    expect(html).not.toContain("src=");
+    expect(html).not.toContain("evil.host");
+  });
+});
 
 describe("XSS 벡터 표: 위험한 입력은 실행 가능한 요소·속성으로 나가지 않는다", () => {
   const vectors: [string, string][] = [

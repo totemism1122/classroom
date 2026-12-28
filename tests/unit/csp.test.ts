@@ -47,7 +47,7 @@ describe("buildCsp", () => {
     expect(prod).toMatchObject({
       "default-src": ["'self'"],
       "style-src": ["'self'", "'unsafe-inline'"],
-      "img-src": ["'self'", "blob:", "https://i.ytimg.com", "https://i.vimeocdn.com"],
+      "img-src": ["'self'", "https://i.ytimg.com", "https://i.vimeocdn.com"],
       "font-src": ["'self'"],
       "connect-src": ["'self'"],
       "worker-src": ["'self'"],
@@ -58,9 +58,10 @@ describe("buildCsp", () => {
     });
   });
 
-  it("img-src는 같은 출처·blob:·영상 썸네일 두 호스트뿐이다: data:·와일드카드가 없다(ADR 0019, #83)", () => {
-    expect(prod["img-src"]).toEqual(["'self'", "blob:", "https://i.ytimg.com", "https://i.vimeocdn.com"]);
+  it("img-src는 같은 출처·영상 썸네일 두 호스트뿐이다: data:·blob:·와일드카드가 없다(ADR 0019, #83, #89)", () => {
+    expect(prod["img-src"]).toEqual(["'self'", "https://i.ytimg.com", "https://i.vimeocdn.com"]);
     expect(prod["img-src"]).not.toContain("data:");
+    expect(prod["img-src"]).not.toContain("blob:");
     expect(prod["img-src"].some((value) => value.includes("*"))).toBe(false);
   });
 
