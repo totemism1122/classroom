@@ -38,12 +38,22 @@ test("교사가 pdf 업로드와 유튜브 링크로 글을 작성하면 목록�
   await editor.getByLabel(/링크 붙이기/).fill(YOUTUBE);
   await editor.getByRole("button", { name: "링크 붙이기" }).click();
   await expect(editor.getByTestId("queued-attachment")).toHaveCount(2);
-  await editor.getByRole("button", { name: "저장", exact: true }).click();
+  // 분류(영상자료·문서자료)를 고르기 전에는 저장되지 않는다(ADR 0026). 미리 골라진 값이 없고 고르는 줄은 44px이다
+  const save = editor.getByRole("button", { name: "저장", exact: true });
+  for (const name of ["영상자료", "문서자료"]) await expect(editor.getByRole("radio", { name })).not.toBeChecked();
+  await expect(save).toBeDisabled();
+  await editor.getByLabel("제목").press("Enter"); // Enter 제출도 막힌다
+  await expect(editor.getByText("분류를 골라야 저장할 수 있습니다.")).toBeVisible();
+  await expect(page.getByTestId("material-row")).toHaveCount(0);
+  expect((await editor.locator("label", { hasText: "문서자료" }).boundingBox())!.height).toBeGreaterThanOrEqual(44);
+  await editor.getByRole("radio", { name: "문서자료" }).check();
+  await save.click();
 
   await expect(page.getByTestId("panel-message")).toContainText("자료를 저장했습니다. 비공개 상태");
   const row = page.getByTestId("material-row").filter({ hasText: "1단원 학습지" });
   await expect(row).toHaveCount(1);
   await expect(row).toContainText("비공개");
+  await expect(row.getByTestId("material-category")).toHaveText("문서자료");
   await expect(row.getByTestId("material-files")).toHaveText("PDF 1 · 영상 1");
 
   // DB: 자료는 이 강좌 소속이고 파일(pdf)과 정규화한 유튜브 주소가 붙었다
@@ -52,7 +62,7 @@ test("교사가 pdf 업로드와 유튜브 링크로 글을 작성하면 목록�
   try {
     const material = await db.material.findFirstOrThrow({ where: { courseId: course.id, title: "1단원 학습지" }, include: { files: { orderBy: { sort: "asc" }, include: { blob: true } } } });
     materialId = material.id;
-    expect(material).toMatchObject({ published: false, pinned: false });
+    expect(material).toMatchObject({ category: "document", published: false, pinned: false });
     expect(material.files.map((f) => [f.kind, f.externalUrl])).toEqual([
       ["pdf", null],
       ["video_link", "https://www.youtube.com/watch?v=dQw4w9WgXcQ"],
@@ -73,7 +83,7 @@ test("교사가 pdf 업로드와 유튜브 링크로 글을 작성하면 목록�
   // 공개
   await row.getByRole("button", { name: "1단원 학습지 공개하기" }).click();
   await expect(page.getByTestId("panel-message")).toContainText("학생에게 공개했습니다");
-  await expect(row.locator("td").nth(1)).toHaveText("공개");
+  await expect(row.locator("td").nth(2)).toHaveText("공개");
 
   const after = await pageFetch(studentLogin.page, `/api/courses/${course.id}/materials`);
   expect((after.body as { materials: { id: string; title: string; fileCount: number }[] }).materials).toMatchObject([{ id: materialId, title: "1단원 학습지", fileCount: 2 }]);
@@ -134,6 +144,8 @@ test("저장한 자료를 수정한다: 첨부를 바로 올리고, 순서·이�
   await expect(editor.getByTestId("attachment")).toHaveCount(2);
 
   // 저장하면 목록에 반영된다
+  await expect(editor.getByRole("radio", { name: "문서자료" })).toBeChecked();
+  await editor.getByRole("radio", { name: "영상자료" }).check();
   await editor.getByLabel("제목").fill("수정한 자료");
   await editor.getByLabel("목록 맨 위에 고정").check();
   await editor.getByRole("button", { name: "저장", exact: true }).click();
@@ -141,6 +153,7 @@ test("저장한 자료를 수정한다: 첨부를 바로 올리고, 순서·이�
   const row = page.getByTestId("material-row").filter({ hasText: "수정한 자료" });
   await expect(row.getByTestId("material-files")).toHaveText("PDF 1 · docx 1");
   await expect(row.getByLabel("고정됨")).toBeVisible();
+  await expect(row.getByTestId("material-category")).toHaveText("영상자료");
 
   // 자료를 지우면 파일도 함께 지워진다
   await row.getByRole("button", { name: "수정한 자료 지우기" }).click();
@@ -199,6 +212,7 @@ test("공개로 저장하면 첨부가 모두 붙은 뒤에 공개되고, 첨부
   // 첨부가 모두 붙으면 공개된다
   await page.getByRole("button", { name: "새 자료" }).click();
   let editor = page.getByRole("region", { name: "새 자료" });
+  await editor.getByRole("radio", { name: "영상자료" }).check();
   await editor.getByLabel("제목").fill("바로 공개");
   await editor.getByLabel("학생에게 공개").check();
   await editor.getByLabel(/링크 붙이기/).fill(YOUTUBE);
@@ -210,6 +224,7 @@ test("공개로 저장하면 첨부가 모두 붙은 뒤에 공개되고, 첨부
   // 첨부 하나가 실패하면 자료는 비공개로 남고, 실패한 첨부는 대기열에 남아 안내가 나온다
   await page.getByRole("button", { name: "새 자료" }).click();
   editor = page.getByRole("region", { name: "새 자료" });
+  await editor.getByRole("radio", { name: "영상자료" }).check();
   await editor.getByLabel("제목").fill("첨부 실패");
   await editor.getByLabel("학생에게 공개").check();
   await editor.getByLabel(/링크 붙이기/).fill(YOUTUBE);
@@ -244,7 +259,7 @@ test("읽기 전용 학년도의 자료 화면은 쓰기 버튼이 꺼지고 안
   await expect(editor.getByRole("button", { name: "저장", exact: true })).toBeDisabled();
   // 서버도 409다
   const res = await page.request.post(`/api/admin/courses/${course.id}/materials`, {
-    data: { title: "x" },
+    data: { category: "document", title: "x" },
     headers: { origin: new URL(page.url()).origin },
   });
   expect(res.status()).toBe(409);

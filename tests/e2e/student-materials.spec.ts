@@ -77,10 +77,10 @@ async function settle(page: Page): Promise<void> {
 type Seeded = { id: string; files: { id: string; kind: string; title: string }[] };
 type Attachment = { path: string; name: string } | { bytes: Buffer; name: string } | { url: string };
 
-async function seedMaterial(request: APIRequestContext, origin: string, courseId: string, spec: { title: string; bodyMd?: string; published: boolean; attachments: Attachment[] }): Promise<Seeded> {
+async function seedMaterial(request: APIRequestContext, origin: string, courseId: string, spec: { title: string; category?: "video" | "document"; bodyMd?: string; published: boolean; attachments: Attachment[] }): Promise<Seeded> {
   const base = `/api/admin/courses/${courseId}/materials`;
   const headers = { origin };
-  const created = await request.post(base, { data: { title: spec.title, bodyMd: spec.bodyMd ?? "", pinned: false, published: false }, headers });
+  const created = await request.post(base, { data: { category: spec.category ?? "document", title: spec.title, bodyMd: spec.bodyMd ?? "", pinned: false, published: false }, headers });
   expect(created.status(), await created.text()).toBe(201);
   const id = ((await created.json()) as { material: { id: string } }).material.id;
   const files: Seeded["files"] = [];
@@ -160,7 +160,7 @@ test("학생: 본문·pdf(canvas)·변환 안내·hwp 안내·구글 문서·영
   const settled = await watchViolations(sp);
 
   // 목록 → 글
-  await sp.goto(`/courses/${course.id}/materials`);
+  await sp.goto(`/courses/${course.id}/materials?tab=document`);
   await expect(sp.getByRole("heading", { name: "수업자료", level: 1 })).toBeVisible();
   await sp.getByTestId("material-item").filter({ hasText: "1단원 학습지" }).click();
   await sp.waitForURL(`**/courses/${course.id}/materials/${material.id}`);
@@ -363,6 +363,7 @@ test("이어보기: 재생 위치를 iframe 메시지로만 받아 5초마다 �
   await loginAsTeacher(page, teacher);
   const material = await seedMaterial(page.request, new URL(page.url()).origin, course.id, {
     title: "영상 자료",
+    category: "video",
     published: true,
     attachments: [{ url: `https://youtu.be/${YOUTUBE_ID}` }, { url: "https://vimeo.com/123456789" }],
   });
@@ -481,13 +482,56 @@ test("학생 목록은 공개된 글만 고정 먼저 보여 주고, 미공개·
   const sp = login.page;
   await settle(sp);
 
-  // 목록: 공개 글만, 고정 먼저
+  // 영상자료가 기본 탭이다(ADR 0026). 비어 있으면 안내 문구가 나온다
+  const tabs = sp.getByRole("navigation", { name: "자료 분류" });
+  const videoTab = tabs.getByRole("link", { name: "영상자료" });
+  const documentTab = tabs.getByRole("link", { name: "문서자료" });
   await sp.goto(`/courses/${course.id}/materials`);
+  await expect(videoTab).toHaveAttribute("aria-current", "page");
+  await expect(sp.getByText("아직 올라온 영상자료가 없습니다.")).toBeVisible();
+  for (const tab of [videoTab, documentTab]) expect((await tab.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+
+  // 키보드로 문서자료 탭을 고른다. 목록: 그 분류의 공개 글만, 고정 먼저
+  await hydrated(sp);
+  await documentTab.focus();
+  await sp.keyboard.press("Enter");
+  await sp.waitForURL(`**/courses/${course.id}/materials?tab=document`);
+  await expect(documentTab).toHaveAttribute("aria-current", "page");
   await expect(sp.getByTestId("material-item")).toHaveCount(2);
   await expect(sp.getByTestId("material-item").first()).toContainText("고정 공개 글");
   await expect(sp.locator("main")).not.toContainText("공개 전 비밀 글");
   await expect(sp.locator("main")).not.toContainText("다른 강좌의 글");
   await expect(sp.getByRole("link", { name: "수업자료", exact: true })).toHaveAttribute("aria-current", "page"); // 사이드바 선택 표시
+
+  // 탭은 주소에 남는다: 새로고침·뒤로 가기·글에서 목록으로 돌아오기
+  await sp.reload();
+  await expect(documentTab).toHaveAttribute("aria-current", "page");
+  await sp.goBack();
+  await expect(videoTab).toHaveAttribute("aria-current", "page");
+  await sp.goForward();
+  await expect(documentTab).toHaveAttribute("aria-current", "page");
+  await sp.getByTestId("material-item").filter({ hasText: "일반 공개 글" }).click();
+  await sp.waitForURL(`**/courses/${course.id}/materials/${shown}`);
+  await sp.getByRole("link", { name: "수업자료 목록" }).click();
+  await sp.waitForURL(`**/courses/${course.id}/materials?tab=document`);
+
+  // 영상자료 탭에는 영상 글만 있고 비공개 영상 글은 없다. 모르는 탭 값은 기본 탭이다
+  const videoDb = createTestDb();
+  try {
+    await videoDb.material.createMany({
+      data: [
+        { courseId: course.id, category: "video", title: "공개 영상 글", published: true },
+        { courseId: course.id, category: "video", title: "공개 전 영상 글", published: false },
+      ],
+    });
+  } finally {
+    await videoDb.$disconnect();
+  }
+  await sp.goto(`/courses/${course.id}/materials?tab=audio`);
+  await expect(videoTab).toHaveAttribute("aria-current", "page");
+  await expect(sp.getByTestId("material-item")).toHaveCount(1);
+  await expect(sp.getByTestId("material-item")).toContainText("공개 영상 글");
+  await expect(sp.locator("main")).not.toContainText("공개 전 영상 글");
 
   // 공개 글은 열린다(첨부가 없어도)
   await sp.goto(`/courses/${course.id}/materials/${shown}`);
