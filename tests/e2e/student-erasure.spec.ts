@@ -13,7 +13,7 @@ test.describe.configure({ timeout: 120_000 });
 const YEAR = 2085;
 const schema = { version: 1, mode: "portfolio", layout: "rows", rowMode: "fixed", rowCount: 1, columns: [{ key: "memo", label: "소감", type: "text" }] };
 
-test("학생이 내 작성 자료를 받고, 교사가 비활성화한 뒤 확인 입력으로 지우면 로그인할 수 없다", async ({ page, browser, baseURL }, testInfo) => {
+test("학생이 내 작성 자료를 받고, 교사가 비활성화한 뒤 확인 입력으로 지우면 로그인할 수 없다", async ({ browser, baseURL }, testInfo) => {
   const teacher = await createTeacherAccount("active");
   const course = await createCourseFor(teacher.id, await ensureSchoolYear(YEAR));
   const [student] = await addStudentsTo(course.id, [1]);
