@@ -988,7 +988,8 @@ test.describe("[4] 시간 외 423", () => {
       ];
       // 새 학생 쓰기 라우트가 생기면 여기서 실패한다(막을지 정해 목록에 넣는다). 열람 기록만 시간 밖에도 받는다(ADR 0024 2절).
       const writeRoutes = routesUnder(["api/courses"], () => "ID").filter((route) => route.method !== "GET" && !/\/problems\/ID\/view$/.test(route.path));
-      expect(writes.length, writeRoutes.map((r) => `${r.method} ${r.path}`).join("\n")).toBe(writeRoutes.length);
+      const keys = (list: ApiRoute[]) => list.map((r) => `${r.method} ${r.path.split("?")[0].replace(/[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}/g, "ID")}`).sort();
+      expect(keys(writes)).toEqual(keys(writeRoutes));
       for (const write of writes) {
         const res = await studentSend(page, studentId, write.method, write.path, write.body);
         expect([res.status, res.code], `${write.method} ${write.path}`).toEqual([423, "closed"]);

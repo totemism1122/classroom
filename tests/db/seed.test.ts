@@ -439,6 +439,7 @@ describe("시드", () => {
         expect(teacher.notifications.length, teacher.email).toBeGreaterThan(0);
         for (const n of teacher.notifications) {
           if (n.course) expect(n.course.teacherId).toBe(teacher.id);
+          if (n.readAt) expect(n.readAt >= n.createdAt, "생기기 전에 읽은 알림").toBe(true);
         }
       }
       expect(new Set(teachers.flatMap((t) => t.notifications.map((n) => n.kind)))).toEqual(new Set(["duplicate_session", "ai_budget"]));

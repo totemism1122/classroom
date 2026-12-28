@@ -76,7 +76,7 @@ async function seedNotifications(owner: Owner, other: Owner): Promise<void> {
   const rows: Prisma.NotificationUncheckedCreateInput[] = [
     await duplicate(owner, 2),
     await duplicate(owner, 3),
-    { teacherId: owner.teacherId, kind: "ai_budget", body: "(가상 예시) 이번 달 AI 사용액이 월 예산의 80%에 도달했습니다.", readAt: new Date(Date.now() - DAY_MS) },
+    { teacherId: owner.teacherId, kind: "ai_budget", body: "(가상 예시) 이번 달 AI 사용액이 월 예산의 80%에 도달했습니다.", readAt: new Date(Date.now() - 3600_000) },
     await duplicate(other, 1),
   ];
   await db.notification.createMany({ data: rows.map((row, i) => ({ ...row, id: NOTIFICATION_IDS[i], createdAt: new Date(Date.now() - (rows.length - i) * 3600_000) })) });

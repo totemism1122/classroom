@@ -164,9 +164,9 @@ describe("보안 점검표 대응표 (docs/security-checklist.md)", () => {
     expect(splitCells("| 1 | a \\| b | 통과 |")).toEqual(["1", "a | b", "통과"]);
   });
 
-  it("교사 간 격리 대응표에 이슈 #11이 나열한 대상이 모두 있다", () => {
+  it("교사 간 격리 대응표에 이슈 #11과 3·4단계 관문이 나열한 대상이 모두 있다", () => {
     const targets = isolation.map((row) => row[0]).join("\n");
-    for (const name of ["강좌 상세·수정", "명단 조회", "학생 수정·재발급·이동", "일괄 발급", "명단 반영", "알림", "감사 로그", "목록 API"]) {
+    for (const name of ["강좌 상세·수정", "명단 조회", "학생 수정·재발급·이동", "일괄 발급", "명단 반영", "알림", "감사 로그", "목록 API", "학생 엔트리", "내보내기", "템플릿: 읽기", "시간표(", "AI 설정·AI 기록"]) {
       expect(targets, name).toContain(name);
     }
     for (const row of isolation) {
@@ -175,6 +175,16 @@ describe("보안 점검표 대응표 (docs/security-checklist.md)", () => {
     }
     // 브라우저 확인이 필요한 대상은 security.spec이 맡는다
     expect(isolation.filter((row) => row[1] === "통과").every((row) => row[2].includes("tests/db/") || row[2].includes("tests/e2e/security.spec.ts")), "통과 대상은 db 시험이나 security.spec이 맡는다").toBe(true);
+  });
+
+  it("6절에 4단계 관문의 행(예산·단가·보존 정리)이 있고 통과이며 검증 위치가 있다", () => {
+    const gate = tableRows(checklist, "## 6. 4단계 관문의 그 밖의 확인 (7절 항목 밖, 이슈 #154)");
+    for (const name of ["학생 일일 30회", "일일 전체 상한", "월 $90의 80%·100% 알림", "1회 단가 재측정", "보존 정리"]) {
+      const row = gate.find((cells) => cells[0].startsWith(name));
+      expect(row, name).toBeDefined();
+      expect(row![1], name).toBe("통과");
+      expect(row![2], name).toContain("::");
+    }
   });
 
   it("뒤 단계에서 검증하는 교사 간 격리 항목은 3절에 [n]단계 표시로 있다", () => {
