@@ -67,7 +67,8 @@ case "$BACKUP_MODE" in
     running=$(docker compose ps --status running --status restarting -q app worker < /dev/null) || die "docker compose ps 실패."
     [ -z "$running" ] || die "app 또는 worker가 실행 중(또는 재시작 중)입니다. 먼저 멈추세요: docker compose stop app worker"
     db_name=$(docker compose exec -T db sh -c 'printf %s "$POSTGRES_DB"' < /dev/null) || die "db 컨테이너에 접속할 수 없습니다."
-    project=$(printf %s "${COMPOSE_PROJECT_NAME:-$(basename "$ROOT_DIR")}" | tr 'A-Z' 'a-z' | tr -cd 'a-z0-9_-')
+    # 이름은 compose에 묻는다. .env의 COMPOSE_PROJECT_NAME은 이 셸에 없어 폴더 이름으로 짐작하면 확인 화면이 다른 프로젝트를 가리킨다.
+    project=$(docker compose ps db --format '{{.Project}}' < /dev/null) || die "docker compose ps 실패."
     target="docker compose 프로젝트 '$project'의 db 컨테이너"
     files_target="docker compose 프로젝트 '$project'의 app 볼륨 /data/files"
     restore_db() { docker compose exec -T db sh -c 'exec pg_restore -U "$POSTGRES_USER" -d "$POSTGRES_DB" "$@"' sh "${pgflags[@]}"; }

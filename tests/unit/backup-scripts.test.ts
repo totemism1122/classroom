@@ -85,6 +85,7 @@ if [ "\${FAKE_DUMP_FAIL:-0}" = 1 ]; then echo "boom" >&2; exit 3; fi`,
 if [ -t 0 ]; then echo "docker: stdin is a tty" >&2; exit 9; fi
 case "$*" in
   *"ps --status running"*) if [ "\${FAKE_APP_RUNNING:-0}" = 1 ]; then echo abc123; fi ;;
+  *"ps db --format"*) echo "\${FAKE_PROJECT:-classroom}" ;;
   *printf*) printf classroom ;;
   *pg_dump*) echo "PGDMP-BODY" ;;
   *"tar -C /data/files -cf"*) echo "TAR-BODY" ;;
@@ -499,8 +500,9 @@ esac`,
       const local = restore(["--yes", "--identity", identity, dump]);
       expect(local.stderr).toContain("이 컴퓨터:");
       expect(local.stderr).toContain("대상 DB 이름: new");
-      const docker = restore(["--yes", "--identity", identity, dump], { BACKUP_MODE: "docker", COMPOSE_PROJECT_NAME: "My_Class" });
-      expect(docker.stderr).toContain("프로젝트 'my_class'");
+      // 프로젝트 이름은 compose에 묻는다: .env의 COMPOSE_PROJECT_NAME은 셸 환경변수에 없어 폴더 이름으로 짐작하면 틀린다(이슈 183).
+      const docker = restore(["--yes", "--identity", identity, dump], { BACKUP_MODE: "docker", FAKE_PROJECT: "classroom-restore" });
+      expect(docker.stderr).toContain("프로젝트 'classroom-restore'");
       expect(docker.stderr).toContain("대상 DB 이름: classroom");
     });
   });
