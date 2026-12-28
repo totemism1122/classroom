@@ -5,15 +5,23 @@
 ## 0. 첫 배포 (빈 서버에서 교사 로그인까지)
 아래 명령은 2026-12-28 로컬 연습(Docker Desktop, arm64, `SITE_DOMAIN=classroom.localhost`, 빈 볼륨)에서 1~6단계를 실제로 돌려 교사 로그인까지 확인했다. **실제 서버(amd64, 공인 도메인·인증서, 방화벽)에서는 아직 실행해 보지 않았다.** 모두 저장소 폴더에서 실행한다.
 
-미리 준비할 것(서버에서만 가능, 미확인): Docker Engine과 compose 플러그인, 도메인의 A 레코드를 서버 IP로, 방화벽 22·80·443(1절), 저장소 받기.
+미리 준비할 것(서버에서만 가능, 미확인):
+- **저장소를 비공개로 되돌린다(10절).** 배포 전에 끝낸다.
+- Docker Engine과 compose 플러그인, 방화벽 22·80·443(1절).
+- 도메인의 A 레코드를 서버 IP로. **AAAA 레코드는 넣지 않는다**(3절).
+- 4GB 서버라면 스왑 2GB(12절).
+- 저장소 받기: 비공개 저장소는 서버에서 만든 SSH 키를 GitHub 저장소의 **읽기 전용** 배포 키로 등록해 받는다(개인 계정 키나 토큰을 서버에 두지 않는다).
+
+**비밀값 주의**: `docker compose config`와 `docker inspect`의 출력에는 `.env`의 비밀값이 그대로 나온다. 이슈·채팅·로그에 붙여 넣지 않는다.
 
 1. `.env`를 만든다: `cp .env.example .env && chmod 600 .env`. 다음 값을 채운다.
    - `SITE_DOMAIN`: 실제 도메인. 비어 있으면 `docker compose`가 거부한다.
    - `POSTGRES_PASSWORD`: `openssl rand -hex 24`. 같은 값을 `DATABASE_URL`의 비밀번호 자리에도 넣는다(URL에 들어가므로 hex처럼 특수문자 없는 값).
    - `SESSION_SECRET`, `CODE_PEPPER`: 각각 `openssl rand -base64 48`. 4절의 8번처럼 사본을 보관한다.
    - `ANTHROPIC_API_KEY`: 11절. 비워 두면 AI 질답만 쓸 수 없다(연습은 비워 두고 했다).
-   - **값을 따옴표로 감싸지 않는다.** 3·6단계의 `docker run --env-file`은 따옴표를 값의 일부로 읽는다(compose와 다르다).
+   - **값을 따옴표로 감싸지 않는다.** 3·5단계의 `docker run --env-file`은 따옴표를 값의 일부로 읽는다(compose와 다르다).
 2. 이미지를 만든다: `docker compose build`. 소요와 메모리는 12절.
+   - DB 볼륨이 한 번 만들어진 뒤에는 `.env`의 `POSTGRES_PASSWORD`만 바꿔도 DB의 비밀번호는 바뀌지 않는다(처음 초기화할 때만 읽는다). 바꾸려면 DB에서 `ALTER USER`로 먼저 바꾸고 `POSTGRES_PASSWORD`·`DATABASE_URL`을 맞춘다.
 3. DB만 올리고 준비될 때까지 기다린 뒤 마이그레이션을 적용한다. 네트워크 이름은 `<프로젝트이름>_default`이고 프로젝트 이름은 기본이 폴더 이름이다(`docker network ls`로 확인).
    ```
    docker compose up -d db
@@ -23,13 +31,14 @@
    ```
    마지막 줄에 `All migrations have been successfully applied.`가 나와야 한다.
 4. 전체를 올린다: `docker compose up -d`. `docker compose ps`에서 네 서비스가 모두 `Up`이고(`Restarting`이 없다), `docker compose logs worker`에 `worker ready`와 `렌더 백필: ... 실패 0`이 보여야 한다.
-   - 마이그레이션보다 먼저 올리면: caddy·app·worker는 뜨고 `/api/health`와 첫 화면도 200이지만(health는 DB 연결만 본다) 교사 로그인은 500이고 worker 로그에 `렌더 백필 실패`(테이블 없음)가 남는다. 마이그레이션을 적용한 뒤 `docker compose restart app worker`로 다시 띄운다(이 재시작은 연습하지 않았고, 연습은 볼륨을 비우고 위 순서로 다시 했다).
+   - 마이그레이션보다 먼저 올리면: caddy·app·worker는 뜨고 `/api/health`와 첫 화면도 200이지만(health는 DB 연결만 본다) 교사 로그인은 500이고 worker 로그에 `렌더 백필 실패`(테이블 없음)가 남는다. 마이그레이션을 적용한 뒤 `docker compose restart app worker`로 다시 띄운다. worker는 재시작하면 `실패 0`이 되는 것을 확인했고(2026-12-28 로컬 연습), app의 재시작은 **미확인**.
 5. 첫 owner 교사를 만든다. **`-it`로 실행하고 `--password` 인자를 쓰지 않는다**(셸 기록에 남는다). 이메일을 묻고, 비밀번호(12자 이상)를 두 번 묻는데 입력은 화면에 보이지 않는다.
    ```
    docker run --rm -it --network <프로젝트이름>_default --env-file .env classroom-migrate pnpm teacher:create
    ```
    `.env not found. Continuing without it.`는 정상이다(값은 `--env-file`로 이미 넘어갔다). `owner 교사를 만들었습니다`가 나오면 된다. owner 복구(`--recover <이메일>`)도 같은 이미지에서 `pnpm teacher:create --recover <이메일>`로 한다(복구는 연습하지 않았다).
 6. `https://<도메인>/`에서 교사 로그인(이메일·비밀번호)을 확인한다. 연습에서는 로그인 API(`/api/auth/teacher`)가 200이었고, `docker compose down` 뒤 `docker compose up -d` 한 번으로 다시 떠서 같은 계정으로 로그인됐다(서버 재부팅은 미확인).
+7. **학생에게 열기 전에** 3절(접속 IP), 4절(백업), 9절(AI 응답)을 마친다.
 
 **로컬에서 다시 연습할 때**: `.env`에 `SITE_DOMAIN=classroom.localhost`, `COMPOSE_PROJECT_NAME`(개발 환경과 다른 이름)을 두고, 커밋하지 않는 override 파일에 `caddy.ports: !override ["127.0.0.1:80:80", "127.0.0.1:443:443"]`를 넣어 `COMPOSE_FILE`로 함께 읽는다. 인증서는 Caddy 내부 CA라서 `docker compose cp caddy:/data/caddy/pki/authorities/local/root.crt .` 뒤 `curl --cacert root.crt`를 쓴다. 볼륨을 지우면 CA가 새로 만들어지므로 다시 복사한다.
 
@@ -47,6 +56,7 @@ curl -sI https://<도메인>/ | grep -iE 'strict-transport|x-content-type|referr
 curl -si -X POST https://<도메인>/api/auth/student -H 'content-type: application/json' -d '{}' | grep -iE 'strict-transport|x-content-type|referrer-policy|content-security|permissions-policy|^server'
 ```
 둘 다 HSTS(`max-age=86400; includeSubDomains`), `nosniff`, `strict-origin-when-cross-origin`, Content-Security-Policy, Permissions-Policy가 한 번씩 보이고, `Server` 헤더는 없어야 한다.
+`curl -sI https://<도메인>/ | grep -i alt-svc`는 아무것도 내지 않아야 한다(UDP 443을 열지 않으므로 HTTP/3을 껐다, alt-svc가 없어야 한다).
 CSP는 Caddy가 아니라 Next(`src/proxy.ts`, ADR 0019)가 내보내므로 두 명령 모두 한 줄씩 보여야 한다. 둘째(`/api/`)는 nonce 없는 `default-src 'none'; frame-ancestors 'none'...` 고정 정책이다. 첫 명령의 CSP는 `script-src`에 `nonce-`와 `strict-dynamic`, `frame-ancestors 'none'`가 있어야 하며, 두 번 실행하면 nonce가 달라야 한다. `unsafe-eval`이 보이면 개발 서버 설정이 운영에 섞인 것이다.
 확인함(날짜 2026-12-28, 로컬 연습): 위 두 응답에 다섯 헤더가 보이고 `Server`가 없었으며, `/`의 CSP는 nonce가 요청마다 달랐고 `unsafe-eval`이 없었다. `-d '{}'` 요청의 상태는 400이다. 실제 도메인에서는 **미확인**.
 - [ ] Caddy가 직접 만든 오류 응답에도 헤더가 붙는지 본다. 앱을 잠깐 멈추고(`docker compose stop app`) 같은 `curl -sI https://<도메인>/`로 502 응답의 헤더(CSP는 앱이 내보내므로 없는 것이 정상)를 확인한 뒤 `docker compose start app`. 본문이 한도(8KB)를 넘는 로그인 요청의 413 응답도 같은 방식으로 본다. `server`가 없고 CSP를 뺀 네 헤더가 있어야 한다. 확인함(날짜 2026-12-28, 로컬 연습): 처음에는 502·413 모두 보안 헤더가 없고 `server: Caddy`가 나가서 `handle_errors`를 더했고(이슈 182), 고친 뒤 둘 다 정상이었다. 실제 서버에서는 **미확인**.

@@ -44,3 +44,15 @@ describe("docker-compose.yml worker 격리", () => {
     expect(compose.services.worker.mem_limit).toMatch(/^\d+[mg]$/);
   });
 });
+
+// worker의 DB 계정은 superuser라 `COPY ... FROM PROGRAM`으로 db 컨테이너의 환경을 읽을 수 있다. db에 .env 전체를 주면
+// SESSION_SECRET·CODE_PEPPER·API 키가 그 길로 읽혀 위의 worker 격리가 우회된다(ADR 0018 3절).
+describe("docker-compose.yml db 환경", () => {
+  it("db에는 .env 전체가 아니라 POSTGRES_USER·POSTGRES_PASSWORD·POSTGRES_DB만 주고, 값이 없으면 거부한다", () => {
+    const { env_file, environment } = compose.services.db;
+    expect(env_file).toBeUndefined();
+    const env = environment as Record<string, string>;
+    expect(Object.keys(env).sort()).toEqual(["POSTGRES_DB", "POSTGRES_PASSWORD", "POSTGRES_USER"]);
+    for (const [key, value] of Object.entries(env)) expect(value, key).toMatch(new RegExp(`^\\$\\{${key}:\\?[^}]+\\}$`));
+  });
+});
