@@ -71,15 +71,6 @@ export function postJson<T = unknown>(path: string, body: unknown = {}, options?
   return send<T>("POST", path, { body: JSON.stringify(body), contentType: "application/json", ...extra });
 }
 
-/**
- * 응답을 기다리지 않고 버리는 JSON POST(열람 기록). `keepalive`라 페이지를 떠나는 도중에도 요청이 끝까지 간다(ADR 0018 이력 #54).
- * navigator.sendBeacon이 아니라 fetch인 이유: 헤더(Content-Type: application/json)를 정해 서버의 Origin·JSON 검사를 그대로 지킨다.
- * 실패(네트워크·429)는 버린다.
- */
-export function postJsonKeepalive(path: string, body: unknown): void {
-  void send("POST", path, { body: JSON.stringify(body), contentType: "application/json", keepalive: true });
-}
-
 export function patchJson<T = unknown>(path: string, body: unknown, options: RequestOptions = {}): Promise<ApiResult<T>> {
   return send<T>("PATCH", path, { body: JSON.stringify(body), contentType: "application/json", ...options });
 }

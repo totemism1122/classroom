@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { changeProblem, problemViewDwell, expectSaved, loginStudent, openGrid, readEntry, seedProblems, seedSheetCourse } from "./support/sheets";
+import { changeProblem, expectSaved, loginStudent, openGrid, readEntry, seedProblems, seedSheetCourse } from "./support/sheets";
 
 // 이슈 110: 표의 연습문제 칸(problem_ref) — 문항 고르기 창, 칸의 요약, 펼쳐 보기(워터마크·해설 공개 규칙), 새로고침 뒤 유지, 비공개·삭제 표시.
 // iPad(1024×768)·크롬북(1366×768) 둘 다에서 돈다.
@@ -54,7 +54,6 @@ test("창에서 소단원·난이도로 찾아 고르면 칸에 요약이 보이
   expect(entry.dataJson).toEqual({ rows: [{ id: "r1", cells: { ref: { id: problems.midId, summary: "1-1 다항식 · 중 · 중 문항 본문" } } }] });
 
   // 펼쳐 보기: 그 문항 하나만(소단원·탭·이전·다음 없음), 워터마크, 해설은 비공개 난이도라 없다
-  const dwellBefore = await problemViewDwell(student.id, problems.midId);
   await expandButton(page).click();
   await expect(dialog(page)).toBeVisible();
   await expect(page.getByTestId("problem-body")).toHaveCount(1);
@@ -70,9 +69,6 @@ test("창에서 소단원·난이도로 찾아 고르면 칸에 요약이 보이
   await page.getByRole("button", { name: "닫기", exact: true }).click();
   await expect(dialog(page)).toHaveCount(0);
   if (browserName !== "webkit") await expect(expandButton(page)).toBeFocused(); // 연 곳으로 초점이 돌아온다(WebKit은 클릭한 버튼에 초점을 주지 않아 돌려줄 곳이 없다)
-
-  // 열람 기록은 기존 규칙대로 남는다(창에서 본 것도 학생이 문항을 본 것이다. 1분 안의 열람은 한 행에 합쳐지므로 체류 시간 합이 늘었는지 본다)
-  await expect.poll(() => problemViewDwell(student.id, problems.midId)).toBeGreaterThan(dwellBefore);
 
   // 새로고침 뒤에도 유지
   await page.reload();

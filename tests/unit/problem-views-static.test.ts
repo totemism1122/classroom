@@ -1,37 +1,44 @@
-import { readdirSync, readFileSync, statSync } from "node:fs";
-import { join, relative, sep } from "node:path";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { join, relative } from "node:path";
 import { describe, expect, it } from "vitest";
 
-// 절대 규칙 2·ADR 0018 이력 #54: 남의 열람 기록을 읽는 경로를 만들지 않는다.
-// 열람 기록(problem_views)에 닿는 코드는 쓰기 서비스(views.ts)와 문항 삭제의 건수 세기(problems.ts)뿐이다.
-// 4단계의 교사 집계 조회가 생기면 이 목록과 ADR을 함께 고친다(조건은 `problem: { unit: { course: { teacherId } } }`).
+// ADR 0029(사용자 결정): 학생이 어느 문항을 언제 얼마나 봤는지는 저장하지 않는다. 열람 기록의 표·경로·전송 코드가 다시 생기지 않는지 본다.
 
 const root = join(import.meta.dirname, "..", "..");
-const ALLOWED = [join("src", "modules", "problems", "views.ts"), join("src", "modules", "problems", "problems.ts")];
-const TOUCHES = /\bproblemView\b|problem_views/;
+// Teacher·Student·LibraryProblemView(화면에 내려주는 문항 모양)는 열람 기록이 아니다: 앞에 다른 글자가 붙은 이름은 보지 않는다.
+const FORBIDDEN = /(?<![A-Za-z])(problem_?views?\b|recordProblemView\b|dwell_?ms\b)/i;
+const forbiddenIn = (source: string) => FORBIDDEN.test(source);
 
-function sourceFiles(dir: string): string[] {
+function filesUnder(dir: string): string[] {
   return readdirSync(dir).flatMap((name) => {
     const path = join(dir, name);
-    if (statSync(path).isDirectory()) return name === "generated" ? [] : sourceFiles(path);
-    return /\.(ts|tsx|js|jsx|mjs|cjs)$/.test(name) ? [path] : [];
+    if (statSync(path).isDirectory()) return name === "generated" || name === "node_modules" || name === "dist" ? [] : filesUnder(path);
+    return /\.(ts|tsx|js|jsx|mjs|cjs|prisma)$/.test(name) ? [path] : [];
   });
 }
 
-describe("열람 기록(problem_views) 접근 (ADR 0018 이력 #54)", () => {
-  const files = sourceFiles(join(root, "src")).map((file) => relative(root, file));
+describe("문항 열람 기록은 저장하지 않는다 (ADR 0029)", () => {
+  const files = [...["src", "scripts", "worker"].flatMap((dir) => filesUnder(join(root, dir))), join(root, "prisma", "schema.prisma")];
 
-  it("src에서 problem_views를 만지는 파일은 허용 목록뿐이다(라우트·화면·다른 모듈에서 읽지 않는다)", () => {
-    const touching = files.filter((file) => TOUCHES.test(readFileSync(join(root, file), "utf8")));
-    expect(touching.sort()).toEqual([...ALLOWED].sort());
+  it("검사기 자체: 모델·표·전송 코드는 잡고 문항 화면 모양의 타입 이름은 놔둔다", () => {
+    for (const bad of ["db.problemView.create", "model ProblemView {", '@@map("problem_views")', "recordProblemView()", "{ dwellMs: 1 }"]) {
+      expect(forbiddenIn(bad), bad).toBe(true);
+    }
+    for (const fine of ["StudentProblemView", "TeacherProblemView[]", "LibraryProblemView"]) expect(forbiddenIn(fine), fine).toBe(false);
   });
 
-  it("view 라우트는 쓰기 서비스만 부르고 problemView 모델을 직접 쓰지 않는다", () => {
-    const route = join("src", "app", "api", "courses", "[courseId]", "problems", "[problemId]", "view", "route.ts");
-    expect(files).toContain(route);
-    const source = readFileSync(join(root, route), "utf8");
-    expect(source).toContain("recordProblemView");
-    expect(source).not.toMatch(/\bexport\s+const\s+(GET|PUT|PATCH|DELETE)\b/);
-    expect(route.split(sep)).not.toContain("admin");
+  it("앱·스크립트·worker·스키마에 열람 기록의 흔적이 없다", () => {
+    expect(files.length).toBeGreaterThan(100);
+    expect(files.filter((file) => forbiddenIn(readFileSync(file, "utf8"))).map((file) => relative(root, file))).toEqual([]);
+  });
+
+  it("학생의 소단원·문항 API는 읽기(GET)뿐이고 view 경로가 없다", () => {
+    const base = join(root, "src", "app", "api", "courses", "[courseId]");
+    const routes = ["units", "problems"].flatMap((dir) => filesUnder(join(base, dir))).filter((file) => file.endsWith("route.ts"));
+    expect(routes.length).toBeGreaterThanOrEqual(4);
+    for (const route of routes) {
+      expect(readFileSync(route, "utf8"), relative(root, route)).not.toMatch(/\bexport\b[^\n=({]*\b(POST|PUT|PATCH|DELETE)\b/);
+    }
+    expect(existsSync(join(base, "problems", "[problemId]", "view"))).toBe(false);
   });
 });

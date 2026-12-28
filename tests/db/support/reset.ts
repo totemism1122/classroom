@@ -56,7 +56,7 @@ export async function resetRows(client: PrismaClient = db): Promise<void> {
 }
 
 // 월드: 파일 시작에서 한 번 만들어 시험 사이에 남기는 표(교사·학년도·강좌·학생). resetRuntime은 이 표들을 뺀 나머지 전부를 지운다.
-// 그래서 로그인 시도·감사·세션 같은 표는 물론 앞으로 생기는 열람 기록 등도 목록 없이 시험 사이에 비워진다.
+// 그래서 로그인 시도·감사·세션 같은 표는 물론 앞으로 생기는 표도 목록 없이 시험 사이에 비워진다.
 // 반대로 월드처럼 파일 시작에 만들어 두고 시험 사이에 남겨야 하는 새 표(공유 템플릿 등)는 여기에 더해야 한다.
 const WORLD_TABLES = new Set(["teachers", "school_years", "courses", "students"]);
 

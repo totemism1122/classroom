@@ -195,7 +195,7 @@ describe("엔트리 경로 판정 (고정 예제)", () => {
     for (const r of [
       "api/courses/[courseId]/templates",
       "api/courses/[courseId]/materials/[materialId]",
-      "api/courses/[courseId]/problems/[problemId]/view",
+      "api/courses/[courseId]/problems/[problemId]/answer",
       "api/admin/courses/[courseId]/templates/[templateId]/export.xlsx",
       "api/admin/library",
       "api/me",
@@ -303,7 +303,7 @@ describe("학생 엔트리 쓰기 라우트의 isOpen 검사 (고정 예제)", (
 
   it("엔트리 경로가 아니면 isOpen이 없어도 상관하지 않는다", () => {
     const src = routeSource("student", "POST", `await requireStudent((await params).courseId);\n  return Response.json({});`);
-    expect(findEntryWriteViolations(src, "api/courses/[courseId]/problems/[problemId]/view")).toEqual([]);
+    expect(findEntryWriteViolations(src, "api/courses/[courseId]/problems/[problemId]/answer")).toEqual([]);
   });
 });
 

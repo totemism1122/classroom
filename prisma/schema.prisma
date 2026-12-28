@@ -206,7 +206,6 @@ model Student {
   sessions       Session[]
   rememberTokens RememberToken[]
   notifications  Notification[]
-  problemViews   ProblemView[]
   sheetEntries   SheetEntry[]
   entryVersions  SheetEntryVersion[]
   attachments    EntryAttachment[]
@@ -436,7 +435,6 @@ model Problem {
   unit       Unit           @relation(fields: [unitId], references: [id], onDelete: Restrict)
   copiedFrom Problem?       @relation("ProblemCopies", fields: [copiedFromId], references: [id], onDelete: SetNull)
   copies     Problem[]      @relation("ProblemCopies")
-  views      ProblemView[]
   images     ProblemImage[]
   aiThreads  AiThread[]
 
@@ -459,24 +457,6 @@ model ProblemImage {
   @@id([problemId, blobId, field])
   @@index([blobId])
   @@map("problem_images")
-}
-
-// 학생 데이터(절대 규칙 2): 조회는 where student_id = 세션 학생 또는 교사의 내 강좌 조건.
-// 문항 삭제 시 그 문항의 기록은 함께 지운다(CASCADE). 학생 삭제는 RESTRICT(ADR 0009의 학생 제거 = inactive).
-model ProblemView {
-  id        String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  problemId String   @map("problem_id") @db.Uuid
-  studentId String   @map("student_id") @db.Uuid
-  openedAt  DateTime @default(now()) @map("opened_at") @db.Timestamptz(3)
-  /// 문항을 보고 있던 시간(밀리초)
-  dwellMs   Int      @default(0) @map("dwell_ms")
-
-  problem Problem @relation(fields: [problemId], references: [id], onDelete: Cascade)
-  student Student @relation(fields: [studentId], references: [id], onDelete: Restrict)
-
-  @@index([problemId, openedAt])
-  @@index([studentId, openedAt])
-  @@map("problem_views")
 }
 
 // ---- 3단계: 시트 엔진 (ADR 0022) ----
