@@ -237,12 +237,12 @@ Apple Silicon(arm64) 맥의 Docker Desktop에서 잰 값이다. **amd64 서버�
 4GB 서버에서 직접 빌드: 빈 서버의 첫 빌드는 위 조건에서 성공했다. **서비스가 떠 있는 상태의 업데이트 빌드는 재지 않았다.** 빌드 최대(약 3.1GB)에 실행 중인 컨테이너(위 값)와 OS를 더하면 4GB에 거의 차므로, 서버에 스왑 2GB를 두고 수업이 없는 시간에 빌드한다.
 
 ## 13. 장애가 났을 때: Caddy 오류 로그 (이슈 204)
-"아까 3교시에 왜 안 됐나"는 Caddy 로그의 `http.log.error` 줄에서 찾는다. 앱이 멈췄거나 연결이 끊긴 요청(502)과 본문 초과(413)가 요청마다 한 줄씩 남는다.
+"아까 3교시에 왜 안 됐나"는 Caddy 로그에서 찾는다. 앱이 멈춰 있었거나(502) 본문이 너무 큰(413) 요청은 `http.log.error` 줄로, 응답 도중 끊긴 요청은 `http.handlers.reverse_proxy`의 `warn` "aborting with incomplete response" 줄로 남는다.
 ```
-docker compose logs caddy | grep http.log.error
-docker compose logs --since 2027-03-02T10:00:00 --until 2027-03-02T11:00:00 caddy | grep http.log.error
+docker compose logs caddy | grep -E 'http.log.error|incomplete response'
+docker compose logs --since 2027-03-02T10:00:00 --until 2027-03-02T11:00:00 caddy | grep -E 'http.log.error|incomplete response'
 ```
-- `status`가 상태 코드, `msg`가 원인, `err_id`가 오류 하나를 가리키는 값, `ts`가 시각(Unix 초)이다. 요청 주소의 문항·그림·학생·엔트리·첨부·스레드 id와 파일 이름은 `-`로 가려져 있고 학생 식별 헤더는 없다(ADR 0029).
+- `status`가 상태 코드(끊긴 줄에는 없다), `msg`가 원인, `err_id`가 오류 하나를 가리키는 값(`http.log.error` 줄), `ts`가 시각(Unix 초)이다. 요청 주소의 문항·그림·학생·엔트리·첨부·스레드 id와 파일 이름은 `-`로 가려져 있고 요청 헤더는 남지 않는다(ADR 0029).
 - 로그는 서비스마다 20MB 10개까지 남고 오래된 것부터 지워진다(`docker-compose.yml`의 `logging`).
 - 앱 쪽 원인은 같은 시각의 `docker compose logs app`에서 본다.
 - 컨테이너를 새로 만들면(`--force-recreate`, `down`) 그 전 로그는 사라진다. 원인을 보기 전에는 다시 만들지 않는다.
