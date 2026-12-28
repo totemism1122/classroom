@@ -101,7 +101,7 @@ function assertStudentVisible(template: { published: boolean; archivedAt: Date |
 }
 
 /** 셀 메모는 결정 D로 학생에게 거른다: assessment는 graded일 때만, portfolio는 항상. */
-const notesVisible = (mode: SheetMode, status: SheetEntryStatus) => mode === "portfolio" || status === "graded";
+export const notesVisible = (mode: SheetMode, status: SheetEntryStatus) => mode === "portfolio" || status === "graded";
 
 type RawNote = { entryId: string; rowId: string; columnKey: string; body: string; updatedAt: Date };
 type ViewRow = Prisma.SheetEntryGetPayload<{ select: typeof ENTRY_FIELDS }> & { template: { mode: SheetMode; schemaJson: unknown } };

@@ -29,7 +29,7 @@
 
 ### 삭제 정책(FK)과 학생 데이터 소유
 - 학생 데이터는 `sheet_entries`·`sheet_entry_versions`·`entry_attachments`·`cell_notes`이고 **모두 `student_id`를 직접 가진다**(절대 규칙 2의 `where: { studentId: session.studentId }`를 어느 표에서나 같은 모양으로 쓰기 위해). 세 자식 표의 `student_id`가 엔트리의 학생과 다른 행은 만들 수 없도록 `(entry_id, student_id) → sheet_entries(id, student_id)` **복합 FK**를 둔다(`sheet_entries`에 `(id, student_id)` 유일 제약이 있다). 서비스 코드의 실수로 한 학생의 엔트리에 다른 학생 소유로 첨부·메모가 붙을 수 없다.
-- `student_id → students`는 네 표 모두 **RESTRICT**(학생을 빼는 방법은 inactive뿐, ADR 0009).
+- `student_id → students`는 네 표 모두 **RESTRICT**(학생을 빼는 기본은 inactive, ADR 0009. 삭제 요청의 영구 삭제는 ADR 0028이 순서대로 지운다).
 - `sheet_entries.template_id → sheet_templates`는 **RESTRICT**: 템플릿 삭제는 엔트리가 하나라도 있으면 DB가 막고 API는 409 `has_entries`로 답한다. 이때 교사에게는 **보관**(`archived_at`)을 권한다. 보관한 템플릿은 학생 목록·새 엔트리에서 빠지지만 기존 엔트리는 교사 화면·xlsx에서 그대로 열린다(복원 = `archived_at` null). 엔트리가 없는 템플릿(비공개 초안·방금 만든 것)은 하드 삭제를 허용한다.
 - `sheet_templates.course_id → courses`는 RESTRICT(강좌는 학생·자료·소단원이 없을 때만 지워지고, 템플릿도 같은 조건이 된다. `deleteCourse`의 P2003 → 409 처리가 그대로 받는다).
 - `sheet_entry_versions.entry_id`·`cell_notes.entry_id → sheet_entries`는 **CASCADE**(DB 안의 기록뿐이라 건너뛸 정리가 없다). `entry_attachments.entry_id`는 **RESTRICT**: 파일이 디스크에 있으므로 행만 DB가 지우면 파일이 고아가 된다. 첨부 삭제는 서비스 함수 한 곳이 행을 지운 같은 트랜잭션에서 키를 모으고 커밋 뒤에 파일을 지운다(ADR 0018의 blob 삭제와 같은 순서). 엔트리를 지우는 경로는 3단계에 없다.

@@ -1,16 +1,18 @@
 "use client";
 
-import { ArrowRightLeft, KeyRound, Power, PowerOff } from "lucide-react";
+import { ArrowRightLeft, KeyRound, Power, PowerOff, Trash2 } from "lucide-react";
 import { useCallback, useMemo, useState } from "react";
 import { getJson, patchJson, postEmpty, postJson } from "@/lib/api-client";
 import { courseLabel, formatSeoulDateTime } from "@/lib/format";
 import { useHydrated } from "@/lib/use-hydrated";
 import { useClearOnRestore, useLeaveGuard } from "@/lib/use-leave-guard";
+import type { ErasurePreview, ErasureResult } from "@/modules/courses/erasure";
 import { GuardedLink } from "@/components/shell/guarded-link";
 import type { RosterResult } from "@/modules/courses/roster";
 import type { StudentView } from "@/modules/courses/students";
 import { CodeSlips, type Slip } from "./code-slips";
 import { ConfirmDialog } from "./confirm-dialog";
+import { EraseStudentDialog } from "./erase-student-dialog";
 import { LoginLockCard } from "./login-lock-card";
 import { PanelMessage, type PanelMessageValue } from "./panel-message";
 import { RosterImport } from "./roster-import";
@@ -19,7 +21,7 @@ import { BTN, BTN_PRIMARY, CARD, INPUT, SELECT, LABEL, TD, TH } from "./ui";
 // 명단 화면(이슈 #9, ADR 0007·0016). 서버가 내 강좌의 명단을 처음 한 번 내려주고, 이후에는 API 응답으로 이 상태를 갱신한다.
 // 평문 코드는 발급·재발급·명단 확정 응답을 받아 이 컴포넌트의 상태(codes: 번호 → 코드)에만 둔다(절대 규칙 5).
 // 새로고침하거나 화면을 떠나면 사라진다. router.refresh()를 쓰지 않는 이유도 같다(서버 데이터에는 코드가 없다).
-// 하드 삭제는 없다: 학생을 빼는 방법은 비활성화뿐이다(ARCHITECTURE 5절).
+// 학생을 빼는 기본은 비활성화다. 삭제 요청을 받은 비활성 학생만 영구 삭제한다(ADR 0028).
 
 export type TargetCourse = { id: string; label: string };
 export type CourseHeader = { id: string; subject: string; grade: number; classNo: number; year: number; readOnly: boolean };
@@ -38,6 +40,8 @@ export function StudentsPanel({ course, initialStudents, targets }: Props) {
   const hydrated = useHydrated(); // 인원 수 폼은 하이드레이션이 끝나야 입력·제출할 수 있다(이슈 #24)
   const [pending, setPending] = useState<Pending>(null);
   const [moveTarget, setMoveTarget] = useState("");
+  const [erasing, setErasing] = useState<ErasurePreview | null>(null);
+  const [erased, setErased] = useState<ErasureResult[]>([]);
 
   const base = `/api/admin/courses/${course.id}/students`;
   const label = courseLabel(course);
@@ -137,6 +141,23 @@ export function StudentsPanel({ course, initialStudents, targets }: Props) {
     } else fail(result.message ?? "활성화하지 못했습니다. 다시 시도해 주세요.");
   };
 
+  const openErase = async (student: StudentView) => {
+    setBusy(true);
+    const result = await getJson<ErasurePreview>(`${base}/${student.id}/erase`);
+    setBusy(false);
+    if (result.ok) setErasing(result.data);
+    else fail(result.message ?? "삭제할 자료를 불러오지 못했습니다. 다시 시도해 주세요.");
+  };
+
+  const eraseDone = (result: ErasureResult) => {
+    const number = erasing?.student.number;
+    setErasing(null);
+    setStudents((rows) => rows.filter((s) => s.id !== result.studentId));
+    setCodes((current) => Object.fromEntries(Object.entries(current).filter(([n]) => Number(n) !== number)));
+    setErased((list) => [...list, result]);
+    ok(`${number}번의 자료를 지웠습니다. 파일은 늦어도 24시간 안에 지워집니다.`);
+  };
+
   return (
     <>
       <div className="print:hidden">
@@ -157,6 +178,18 @@ export function StudentsPanel({ course, initialStudents, targets }: Props) {
         )}
 
         <PanelMessage message={message} />
+        {erased.length > 0 && (
+          <div role="status" className="mt-4 rounded border border-warning bg-bg-subtle p-3" data-testid="erased-note">
+            <p>운영 노트에 아래 값만 적어 두세요(이름·번호는 적지 않습니다). 백업에서 복원하면 이 값으로 다시 지웁니다. 명단 파일을 다시 올리면 지운 번호·이름이 다시 생깁니다.</p>
+            <ul className="mt-1 font-mono">
+              {erased.map((e) => (
+                <li key={e.studentId}>
+                  {e.studentId} {e.erasedOn}
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
 
         <div className="mt-6 grid gap-4 lg:grid-cols-2">
           <section aria-labelledby="slots-heading" className={CARD}>
@@ -241,10 +274,16 @@ export function StudentsPanel({ course, initialStudents, targets }: Props) {
                           비활성화
                         </button>
                       ) : (
-                        <button type="button" disabled={busy || readOnly || !hydrated} onClick={() => void activate(student)} className={BTN} aria-label={`${student.number}번 활성화`}>
-                          <Power aria-hidden className="size-5" />
-                          활성화
-                        </button>
+                        <>
+                          <button type="button" disabled={busy || readOnly || !hydrated} onClick={() => void activate(student)} className={BTN} aria-label={`${student.number}번 활성화`}>
+                            <Power aria-hidden className="size-5" />
+                            활성화
+                          </button>
+                          <button type="button" disabled={busy || !hydrated} onClick={() => void openErase(student)} className={BTN} aria-label={`${student.number}번 자료 삭제`}>
+                            <Trash2 aria-hidden className="size-5" />
+                            삭제
+                          </button>
+                        </>
                       )}
                     </div>
                   </td>
@@ -261,6 +300,17 @@ export function StudentsPanel({ course, initialStudents, targets }: Props) {
       </div>
 
       <CodeSlips courseLabel={label} slips={slips} onClear={() => setCodes({})} />
+
+      <EraseStudentDialog
+        url={erasing ? `${base}/${erasing.student.id}/erase` : ""}
+        preview={erasing}
+        onDone={eraseDone}
+        onError={(text) => {
+          setErasing(null);
+          fail(text);
+        }}
+        onCancel={() => setErasing(null)}
+      />
 
       <ConfirmDialog
         open={pending?.kind === "reissue"}
@@ -285,6 +335,7 @@ export function StudentsPanel({ course, initialStudents, targets }: Props) {
         onCancel={() => setPending(null)}
       >
         <p>이 학생은 로그인할 수 없게 되고, 로그인된 기기는 모두 로그아웃됩니다. 학생 데이터는 지워지지 않습니다.</p>
+        <p>자료 삭제를 요청한 학생이라면, 비활성화하기 전에 &apos;내 작성 자료 내려받기&apos;를 먼저 안내하세요. 비활성화한 뒤에는 &apos;삭제&apos; 단추가 생깁니다.</p>
       </ConfirmDialog>
 
       <ConfirmDialog

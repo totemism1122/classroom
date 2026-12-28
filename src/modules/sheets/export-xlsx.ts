@@ -61,15 +61,15 @@ const leadingHeaders = (data: ExportData): Header[] => [
   { text: "행", width: 10 },
 ];
 
-const columnHeader = (c: SheetColumn): Header => ({ text: c.hidden ? `${c.label} (삭제된 열)` : c.label, width: Math.min(60, Math.max(10, Math.round((c.width ?? 120) / 7))) });
+export const columnHeader = (c: SheetColumn): Header => ({ text: c.hidden ? `${c.label} (삭제된 열)` : c.label, width: Math.min(60, Math.max(10, Math.round((c.width ?? 120) / 7))) });
 
-function setText(cell: ExcelJS.Cell, raw: string): void {
+export function setText(cell: ExcelJS.Cell, raw: string): void {
   cell.value = raw.replace(NONCHARS, "");
   if (startsLikeFormula(raw)) cell.numFmt = "@";
   cell.alignment = { vertical: "top", wrapText: true };
 }
 
-function setValue(cell: ExcelJS.Cell, column: SheetColumn, value: unknown, row: ExportRow): void {
+export function setValue(cell: ExcelJS.Cell, column: SheetColumn, value: unknown, row: Pick<ExportRow, "images">): void {
   cell.alignment = { vertical: "top", wrapText: true };
   switch (column.type) {
     case "number":

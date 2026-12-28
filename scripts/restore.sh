@@ -116,3 +116,4 @@ if [ -n "$files_backup" ]; then
   age -d -i "$identity" "$files_backup" | restore_files || die "파일 복원 실패."
   log "파일 복원 완료"
 fi
+log "앱을 열기 전에: 마이그레이션 뒤 운영 노트의 삭제 목록을 다시 적용하세요 (docs/deploy-checklist.md 13절)."

@@ -1,5 +1,10 @@
+# 컨테이너 로그에는 오류의 쿼리 값(학생 id·입력)이 섞일 수 있어 크기를 제한한다(ADR 0028 3절).
+x-logging: &logging
+  driver: json-file
+  options: { max-size: "10m", max-file: "5" }
 services:
   caddy:
+    logging: *logging
     image: caddy:2
     ports: ["80:80", "443:443"]
     # Caddyfile의 {$SITE_DOMAIN}이 읽는 값. 비면 사이트 블록이 전역 옵션으로 읽혀 caddy가 시작하지 못한다. .env 전체는 주지 않는다.
@@ -9,6 +14,7 @@ services:
     depends_on: [app]
     restart: unless-stopped
   app:
+    logging: *logging
     # 앱 프로세스 1개 고정. 늘리면 AI 예약이 프로세스별로 갈라지므로 예약 표 ADR 먼저(ADR 0024 이력 이슈 150).
     build: .
     env_file: .env
@@ -18,6 +24,7 @@ services:
     depends_on: [db]
     restart: unless-stopped
   worker:
+    logging: *logging
     build: { context: ., dockerfile: worker/Dockerfile }
     # .env 전체를 주지 않는다: soffice가 문서 안 링크로 /proc/<pid>/environ을 읽어도 비밀(SESSION_SECRET·API 키 등)이 없도록 필요한 값만 넘긴다(ADR 0018 3절).
     environment:
@@ -32,6 +39,7 @@ services:
     networks: [worker_net]
     restart: unless-stopped
   db:
+    logging: *logging
     image: postgres:16
     # .env 전체를 주지 않는다: worker의 DB 계정은 superuser라 COPY ... FROM PROGRAM으로 이 컨테이너의 환경을 읽을 수 있다(ADR 0018 3절).
     environment:

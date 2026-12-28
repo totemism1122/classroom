@@ -294,7 +294,7 @@ model AuditLog {
   actorType ActorType @map("actor_type")
   /// student·teacher의 id. system이면 null
   actorId   String?   @map("actor_id") @db.Uuid
-  /// FK 없음: 참조 대상이 지워져도 기록은 불변이다 (ADR 0009)
+  /// FK 없음: 참조 대상이 지워져도 기록은 불변이다 (ADR 0009). 학생 개인 삭제만 식별값을 지운다 (ADR 0028)
   courseId  String?   @map("course_id") @db.Uuid
   action    String
   target    String?
