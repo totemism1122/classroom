@@ -12,7 +12,7 @@ import { buildMessages, buildSystem, type AiChatMessage } from "./prompt";
 import { isAiEnabled } from "./state";
 
 // AI 질답 서비스(이슈 149, ADR 0004·0024). 호출 전 검사 순서(ADR 0024 3절):
-// isOpen(423)은 라우트가 가드 바로 뒤에서 먼저 확인한다(정적 시험이 모양을 강제한다). 형식 → 소유자 조건(내 스레드·이 강좌의 공개 문항, 아니면 403) → AI 켜짐(403 ai_disabled) → 한도 예약(429, limits.ts) → Anthropic 스트리밍 → 기록·예약 해제.
+// 라우트가 가드 바로 뒤에서 isOpen(423, 정적 시험이 모양을 강제한다)과 isAssessmentSession(423)을 먼저 확인한다. 이어서 형식 → 소유자 조건(내 스레드·이 강좌의 공개 문항, 아니면 403) → AI 켜짐(403 ai_disabled) → 한도 예약(429, limits.ts) → Anthropic 스트리밍 → 기록·예약 해제.
 // 기록은 마지막에 한 트랜잭션이다: 스레드(새 것이면)·질문·답·ai_usage_daily 가산. 답이 한 글자도 없으면 메시지는 만들지 않고(실패한 호출이 한도·기록을 먹지 않는다) 사용량만 더한다.
 // 학생 이름·번호는 프롬프트에 넣지 않는다(prompt.ts는 학생 정보를 입력으로 받지 않는다).
 

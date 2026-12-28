@@ -58,6 +58,7 @@ export function AiSettingsPanel({ course, initial }: Props) {
       </p>
       <h1 className="mt-1 text-2xl font-semibold">{courseLabel(course)} AI</h1>
       <p className="mt-1 text-fg-muted">{course.year}학년도 · 학생이 문항 옆에서 AI에게 질문할 수 있게 하고 안내 지침을 더합니다.</p>
+      <p className="mt-1 text-fg-muted">수행평가가 시간표·날짜 예외·지금 열기로 열린 동안에는 AI를 켠 강좌에서도 학생의 AI 질문이 막힙니다.</p>
       <AiCourseTabs courseId={course.id} current="settings" />
 
       {course.readOnly && (
