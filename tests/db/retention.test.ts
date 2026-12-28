@@ -1,7 +1,7 @@
 import { PgBoss } from "pg-boss";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { db } from "@/lib/db";
-import { RETENTION_CRON, RETENTION_QUEUE, RETENTION_TZ, RETENTION_TARGETS, pruneRetention, startRetention } from "../../worker/src/retention";
+import { RETENTION_BATCH_SIZE, RETENTION_CRON, RETENTION_MAX_BATCHES, RETENTION_QUEUE, RETENTION_TZ, RETENTION_TARGETS, pruneRetention, startRetention } from "../../worker/src/retention";
 import { makeWorld, type World } from "./support/builders";
 import { resetDb, resetRuntime } from "./support/reset";
 
@@ -89,6 +89,37 @@ describe("보존 정리: 배치와 기록", () => {
     const result = await pruneRetention(NOW);
     expect(result).toEqual({ audit: 0, notifications: 0, ai_messages: 0, ai_threads: 0 });
     expect(await pruneRows()).toHaveLength(0);
+  });
+
+  it("한 대상이 실패해도 나머지는 지우고, 그때까지 지운 수를 audit.prune에 남긴 뒤 실패로 끝난다", async () => {
+    await audit(ago(400));
+    for (let i = 0; i < 3; i++) await note({ readAt: ago(100 + i) });
+    const t = await db.aiThread.create({ data: { courseId: world.courseA.id, studentId: world.studentA1.id, createdAt: ago(400) } });
+    // 알림을 두 번 지운 뒤(마지막 한 건 차례) 실패시킨다.
+    await db.$executeRawUnsafe(`CREATE FUNCTION fail_last_notification() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF (SELECT count(*) FROM notifications) = 1 THEN RAISE EXCEPTION '시험 실패'; END IF; RETURN OLD; END $$`);
+    await db.$executeRawUnsafe(`CREATE TRIGGER fail_last_notification BEFORE DELETE ON notifications FOR EACH ROW EXECUTE FUNCTION fail_last_notification()`);
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      await expect(pruneRetention(NOW, { batchSize: 1 })).rejects.toThrow("notifications");
+      expect(logged).toHaveBeenCalledOnce();
+    } finally {
+      logged.mockRestore();
+      await db.$executeRawUnsafe(`DROP FUNCTION fail_last_notification CASCADE`);
+    }
+    expect(await db.notification.count()).toBe(1);
+    expect(await db.aiThread.findUnique({ where: { id: t.id } })).toBeNull(); // 실패한 대상 뒤의 대상도 지운다
+    const rows = await pruneRows();
+    expect(rows).toHaveLength(1);
+    expect(rows[0].meta).toEqual({ audit: 1, notifications: 2, ai_messages: 0, ai_threads: 1 });
+  });
+
+  it("기본값: 한 문장 5,000행, 대상마다 최대 20회(ADR 0023 4절)", () => {
+    expect(RETENTION_BATCH_SIZE).toBe(5_000);
+    expect(RETENTION_MAX_BATCHES).toBe(20);
+  });
+
+  it("표·열 이름은 소문자와 밑줄뿐이다(SQL에 그대로 넣는 값이다)", () => {
+    for (const { table, column } of RETENTION_TARGETS) expect([table, column]).toEqual([expect.stringMatching(/^[a-z_]+$/), expect.stringMatching(/^[a-z_]+$/)]);
   });
 
   it("정리 대상 목록의 이름이 audit.prune meta의 키다", () => {

@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useRef, useState, type KeyboardEvent } from "react";
 import type { AuditPage as Page } from "@/modules/audit/read";
 import { getJson } from "@/lib/api-client";
 import { formatSeoulDateTime } from "@/lib/format";
@@ -55,8 +55,11 @@ export function AuditPanel({ courses, isOwner, initial }: { courses: { id: strin
       setItems((prev) => (cursor ? [...prev, ...result.data.items] : result.data.items));
       setNext(result.data.nextCursor);
     } else {
-      if (!cursor) setItems([]);
-      setNext(null);
+      // '더 보기' 실패는 다음 쪽 위치를 남겨 다시 누를 수 있게 한다
+      if (!cursor) {
+        setItems([]);
+        setNext(null);
+      }
       setMessage({ kind: "error", text: result.message ?? "기록을 불러오지 못했습니다. 다시 시도해 주세요." });
     }
     setLoading(false);
@@ -69,94 +72,107 @@ export function AuditPanel({ courses, isOwner, initial }: { courses: { id: strin
     void load(s, EMPTY, null);
   };
 
+  // 탭 키보드 조작: 화살표는 옆으로(끝에서 반대편), Home·End는 처음·끝. 옮기면 곧바로 고른다.
+  const onTabKey = (event: KeyboardEvent<HTMLDivElement>) => {
+    const at = scopes.indexOf(scope);
+    const to = { ArrowRight: at + 1, ArrowLeft: at - 1 + scopes.length, Home: 0, End: scopes.length - 1 }[event.key];
+    if (to === undefined) return;
+    event.preventDefault();
+    const s = scopes[to % scopes.length];
+    document.getElementById(`audit-tab-${s}`)?.focus();
+    if (s !== scope) pick(s);
+  };
+
   return (
     <>
       <h1 className="text-2xl font-semibold">감사 기록</h1>
       <p className="mt-1 text-fg-muted">{TAB_HELP[scope]}</p>
 
-      <div className="mt-4 flex flex-wrap items-center gap-2" role="tablist" aria-label="기록 범위">
+      <div className="mt-4 flex flex-wrap items-center gap-2" role="tablist" aria-label="기록 범위" onKeyDown={onTabKey}>
         {scopes.map((s) => (
-          <button key={s} type="button" role="tab" aria-selected={scope === s} onClick={() => pick(s)} className={`${BTN} ${scope === s ? "bg-accent-soft font-semibold" : ""}`}>
+          <button key={s} id={`audit-tab-${s}`} type="button" role="tab" aria-selected={scope === s} aria-controls="audit-panel" tabIndex={scope === s ? 0 : -1} onClick={() => pick(s)} className={`${BTN} ${scope === s ? "bg-accent-soft font-semibold" : ""}`}>
             {TAB_LABEL[s]}
           </button>
         ))}
       </div>
 
-      <form
-        aria-label="기록 거르기"
-        className="mt-4 flex flex-wrap items-end gap-3"
-        onSubmit={(event) => {
-          event.preventDefault();
-          setApplied(draft);
-          void load(scope, draft, null);
-        }}
-      >
-        {scope === "courses" && (
+      <div id="audit-panel" role="tabpanel" aria-labelledby={`audit-tab-${scope}`}>
+        <form
+          aria-label="기록 거르기"
+          className="mt-4 flex flex-wrap items-end gap-3"
+          onSubmit={(event) => {
+            event.preventDefault();
+            setApplied(draft);
+            void load(scope, draft, null);
+          }}
+        >
+          {scope === "courses" && (
+            <label className="flex flex-col gap-1">
+              <span className={LABEL}>강좌</span>
+              <select value={draft.courseId} onChange={(e) => setDraft({ ...draft, courseId: e.target.value })} className={`${SELECT} w-64`}>
+                <option value="">내 강좌 전체</option>
+                {courses.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
           <label className="flex flex-col gap-1">
-            <span className={LABEL}>강좌</span>
-            <select value={draft.courseId} onChange={(e) => setDraft({ ...draft, courseId: e.target.value })} className={`${SELECT} w-64`}>
-              <option value="">내 강좌 전체</option>
-              {courses.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.label}
-                </option>
-              ))}
-            </select>
+            <span className={LABEL}>행위 (앞부분)</span>
+            <input value={draft.action} maxLength={64} placeholder="예: sheet. 또는 student.login" onChange={(e) => setDraft({ ...draft, action: e.target.value.trim() })} className={`${INPUT} w-64`} />
           </label>
-        )}
-        <label className="flex flex-col gap-1">
-          <span className={LABEL}>행위 (앞부분)</span>
-          <input value={draft.action} maxLength={64} placeholder="예: sheet. 또는 student.login" onChange={(e) => setDraft({ ...draft, action: e.target.value.trim() })} className={`${INPUT} w-64`} />
-        </label>
-        <label className="flex flex-col gap-1">
-          <span className={LABEL}>시작 날짜</span>
-          <input type="date" value={draft.from} onChange={(e) => setDraft({ ...draft, from: e.target.value })} className={INPUT} />
-        </label>
-        <label className="flex flex-col gap-1">
-          <span className={LABEL}>끝 날짜</span>
-          <input type="date" value={draft.to} onChange={(e) => setDraft({ ...draft, to: e.target.value })} className={INPUT} />
-        </label>
-        <button type="submit" className={BTN}>
-          조회
-        </button>
-      </form>
+          <label className="flex flex-col gap-1">
+            <span className={LABEL}>시작 날짜</span>
+            <input type="date" value={draft.from} onChange={(e) => setDraft({ ...draft, from: e.target.value })} className={INPUT} />
+          </label>
+          <label className="flex flex-col gap-1">
+            <span className={LABEL}>끝 날짜</span>
+            <input type="date" value={draft.to} onChange={(e) => setDraft({ ...draft, to: e.target.value })} className={INPUT} />
+          </label>
+          <button type="submit" className={BTN}>
+            조회
+          </button>
+        </form>
 
-      <PanelMessage message={message} />
+        <PanelMessage message={message} />
 
-      <div className="mt-6 overflow-x-auto">
-        <table className="w-full border-collapse text-cell" aria-busy={loading}>
-          <caption className="sr-only">{TAB_LABEL[scope]} 감사 기록</caption>
-          <thead>
-            <tr>
-              <th scope="col" className={TH}>시각</th>
-              <th scope="col" className={TH}>행위자</th>
-              {scope === "courses" && (
-                <th scope="col" className={TH}>강좌</th>
-              )}
-              <th scope="col" className={TH}>행위</th>
-              <th scope="col" className={TH}>대상·내용</th>
-            </tr>
-          </thead>
-          <tbody>
-            {items.map((item) => (
-              <tr key={item.id} data-testid="audit-row">
-                <td className={`${TD} whitespace-nowrap`}>{formatSeoulDateTime(item.createdAt)}</td>
-                <td className={TD}>{item.actorLabel ?? "-"}</td>
-                {scope === "courses" && <td className={TD}>{(item.courseId && courseNames.get(item.courseId)) || "-"}</td>}
-                <td className={`${TD} font-mono`}>{item.action}</td>
-                <td className={`${TD} break-all text-fg-muted`}>{metaText(item) || "-"}</td>
+        <div className="mt-6 overflow-x-auto">
+          <table className="w-full border-collapse text-cell" aria-busy={loading}>
+            <caption className="sr-only">{TAB_LABEL[scope]} 감사 기록</caption>
+            <thead>
+              <tr>
+                <th scope="col" className={TH}>시각</th>
+                <th scope="col" className={TH}>행위자</th>
+                {scope === "courses" && (
+                  <th scope="col" className={TH}>강좌</th>
+                )}
+                <th scope="col" className={TH}>행위</th>
+                <th scope="col" className={TH}>대상·내용</th>
               </tr>
-            ))}
-          </tbody>
-        </table>
-        {!loading && items.length === 0 && !message && <p className="mt-4 text-fg-muted">조건에 맞는 기록이 없습니다.</p>}
-      </div>
+            </thead>
+            <tbody>
+              {items.map((item) => (
+                <tr key={item.id} data-testid="audit-row">
+                  <td className={`${TD} whitespace-nowrap`}>{formatSeoulDateTime(item.createdAt)}</td>
+                  <td className={TD}>{item.actorLabel ?? "-"}</td>
+                  {scope === "courses" && <td className={TD}>{(item.courseId && courseNames.get(item.courseId)) || "-"}</td>}
+                  <td className={`${TD} font-mono`}>{item.action}</td>
+                  <td className={`${TD} break-all text-fg-muted`}>{metaText(item) || "-"}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          {!loading && items.length === 0 && !message && <p className="mt-4 text-fg-muted">조건에 맞는 기록이 없습니다.</p>}
+        </div>
 
-      {next && (
-        <button type="button" disabled={loading} onClick={() => void load(scope, applied, next)} className={`${BTN} mt-4`}>
-          더 보기
-        </button>
-      )}
+        {next && (
+          <button type="button" disabled={loading} onClick={() => void load(scope, applied, next)} className={`${BTN} mt-4`}>
+            더 보기
+          </button>
+        )}
+      </div>
     </>
   );
 }

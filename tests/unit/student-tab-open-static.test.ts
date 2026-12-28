@@ -118,7 +118,8 @@ function unconditionalCalls(node: ts.Node, name: string, out: { call: ts.CallExp
 }
 
 const endsWithThrow = (s: ts.Statement): boolean => ts.isThrowStatement(s) || (ts.isBlock(s) && s.statements.length > 0 && ts.isThrowStatement(s.statements[s.statements.length - 1]));
-const endsWithReturn = (s: ts.Statement): boolean => ts.isReturnStatement(s) || (ts.isBlock(s) && s.statements.length > 0 && ts.isReturnStatement(s.statements[s.statements.length - 1]));
+/** 이 문장에서 핸들러를 빠져나가는 return이 있는가(안쪽 함수의 return은 제외). */
+const hasReturn = (node: ts.Node): boolean => ts.isReturnStatement(node) || (!ts.isFunctionLike(node) && (ts.forEachChild(node, (c) => (hasReturn(c) ? true : undefined)) ?? false));
 const importsFrom = (sf: ts.SourceFile, module: string, name: string) =>
   sf.statements.some(
     (s) =>
@@ -159,16 +160,14 @@ function checkBody(body: ts.Block, sf: ts.SourceFile, rule: Rule, guard: RegExp,
       ? call.arguments.length === 3 && g.courseTexts.has(call.arguments[0].getText()) && ts.isStringLiteral(call.arguments[1]) && call.arguments[1].text === "ai" && isNowArg(call.arguments[2], sf)
       : call.arguments.length === 2 && g.courseTexts.has(call.arguments[0].getText()) && isNowArg(call.arguments[1], sf);
   for (const stmt of after) {
-    // 판정 앞에서 최상위 return(조건 분기 속 return 포함)으로 빠져나가면 시간 밖 검사를 건너뛸 수 있다: 거기서 멈춘다(#144).
-    if (ts.isReturnStatement(stmt) || (ts.isIfStatement(stmt) && endsWithReturn(stmt.thenStatement) && unconditionalCalls(stmt.expression, fn).length === 0)) break;
     const hits = unconditionalCalls(stmt, fn).filter((h) => okArgs(h.call));
-    if (hits.length === 0) continue;
     if (need === "throw") {
       if (ts.isIfStatement(stmt) && unconditionalCalls(stmt.expression, fn).some((h) => okArgs(h.call)) && endsWithThrow(stmt.thenStatement) && !stmt.elseStatement) return [];
-      continue; // throw 모양이 아닌 문장은 인정하지 않고 다음 문장을 본다
+    } else if (ts.isVariableStatement(stmt) && stmt.declarationList.declarations.some((d) => ts.isIdentifier(d.name) && d.initializer && hits.some((h) => unwrap(d.initializer!) === h.awaited))) {
+      return []; // list: 결과를 변수로 받는다(버리는 호출은 인정하지 않는다)
     }
-    // list: 결과를 변수로 받는다(버리는 호출은 인정하지 않는다)
-    if (ts.isVariableStatement(stmt) && stmt.declarationList.declarations.some((d) => ts.isIdentifier(d.name) && d.initializer && hits.some((h) => unwrap(d.initializer!) === h.awaited))) return [];
+    // 판정 앞의 어느 깊이의 return이든 시간 밖 검사를 건너뛸 수 있다: 거기서 멈춘다(#144).
+    if (hasReturn(stmt)) break;
   }
   return [`${label}: 가드 뒤 최상위에 ${need === "throw" ? `'if (…await ${fn}(…)…) throw …'` : `'const x = await ${fn}(courseId, now())'`}가 없음 (${rule.kind === "ai-write" ? 'tab "ai"' : "수행평가 읽기"})`];
 }
@@ -300,7 +299,12 @@ describe("학생 API 라우트 검사 (고정 예제)", () => {
   it("판정 앞의 최상위 return(조건 분기 속 포함)은 우회로 보고 실패한다 (#144)", () => {
     const early = `const { courseId } = await requireStudent((await params).courseId);\n  return Response.json({});\n  if (!(await isOpen(courseId, "ai", now()))) throw new HttpError(423, "x", "closed");`;
     const earlyIf = `const { courseId } = await requireStudent((await params).courseId);\n  if (courseId === "x") { return Response.json({}); }\n  if (!(await isOpen(courseId, "ai", now()))) throw new HttpError(423, "x", "closed");\n  return Response.json({});`;
-    for (const body of [early, earlyIf]) expect(checkOne(route("POST", body), AI), body).not.toEqual([]);
+    const elseReturn = `const { courseId } = await requireStudent((await params).courseId);\n  if (courseId === "x") { log(); } else return Response.json({});\n  if (!(await isOpen(courseId, "ai", now()))) throw new HttpError(423, "x", "closed");\n  return Response.json({});`;
+    const nested = `const { courseId } = await requireStudent((await params).courseId);\n  if (courseId) { if (courseId === "x") return Response.json({}); }\n  if (!(await isOpen(courseId, "ai", now()))) throw new HttpError(423, "x", "closed");\n  return Response.json({});`;
+    const inTry = `const { courseId } = await requireStudent((await params).courseId);\n  try { return Response.json({}); } finally { log(); }\n  if (!(await isOpen(courseId, "ai", now()))) throw new HttpError(423, "x", "closed");\n  return Response.json({});`;
+    const inCallback = `const { courseId } = await requireStudent((await params).courseId);\n  const ids = [courseId].map((id) => { return id; });\n  if (!(await isOpen(courseId, "ai", now()))) throw new HttpError(423, "x", "closed");\n  return Response.json({ ids });`;
+    expect(checkOne(route("POST", inCallback), AI), "함수 안의 return은 상관없다").toEqual([]);
+    for (const body of [early, earlyIf, elseReturn, nested, inTry]) expect(checkOne(route("POST", body), AI), body).not.toEqual([]);
     expect(checkOne(route("POST", AI_OK), AI)).toEqual([]);
   });
 
@@ -438,7 +442,7 @@ describe("실제 파일 (src)", () => {
     expect(callers.flatMap((f) => checkReaderCalls(parse(f.text), f.path))).toEqual([]);
   });
 
-  it("교사 경로(api/admin·src/app/admin·교사 모듈)는 isOpen·closedSheetTabs를 쓰지 않는다 (채점은 마감 뒤에 한다)", () => {
+  it("교사 경로(api/admin·src/app/admin)는 isOpen·closedSheetTabs를 쓰지 않는다 (채점은 마감 뒤에 한다)", () => {
     const teacherFiles = sourceFiles(appDir).filter((p) => {
       const rel = relative(appDir, p).split(sep).slice(0, -1).join("/");
       return isAdminRoute(rel) || rel.split("/")[0] === "admin";

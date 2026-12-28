@@ -102,6 +102,28 @@ describe("GET /api/admin/audit 범위", () => {
     expect(labels).toEqual(["나", teacher.email, "나", "시스템"]);
   });
 
+  it("scope=system에서도 남의 강좌 학생의 이름은 채우지 않는다(actorLabel null)", async () => {
+    const other = await makeStudent({ course: courseT, number: 3, name: "나학생" });
+    const added = await row("scope.other_student", { actorType: "student", actorId: other.id });
+    const p = await page(tokenOwner, "?scope=system&action=scope.");
+    expect(p.items.map((i) => [i.id, i.actorLabel])).toEqual([[added.id, null]]);
+    expect(JSON.stringify(p)).not.toContain("나학생");
+    await db.auditLog.delete({ where: { id: added.id } });
+  });
+
+  it("scope=account에는 나를 대상으로 한 시스템 기록(teacher.login.trust_cap)이 없다", async () => {
+    const added = await row("teacher.login.trust_cap", { target: teacher.id });
+    expect(actions(await page(tokenTeacher, "?scope=account"))).toEqual(["teacher.login"]);
+    await db.auditLog.delete({ where: { id: added.id } });
+  });
+
+  it("scope를 두 번 보내면: system이 섞인 교사는 403, owner는 400", async () => {
+    expect((await get(tokenTeacher, "?scope=courses&scope=system")).status).toBe(403);
+    const res = await get(tokenOwner, "?scope=courses&scope=system");
+    expect(res.status).toBe(400);
+    expect(await errorCode(res)).toBe("invalid_request");
+  });
+
   it("actorLabel: 학생은 지금 번호·이름, 본인 교사는 나, 시스템 행위자는 시스템", async () => {
     const o = await page(tokenOwner);
     expect(o.items.map((i) => i.actorLabel)).toEqual(["나", "나", "7번 가학생"]);
@@ -176,6 +198,8 @@ describe("GET /api/admin/audit 400 표", () => {
     "?scope=account&courseId=" + "11111111-1111-4111-8111-111111111111",
     "?action=Sheet.",
     "?action=a b",
+    "?action=sheet%25",
+    "?action=sheet%5C",
     `?action=${"a".repeat(65)}`,
     "?from=2026-13-01",
     "?from=2026-02-30",

@@ -425,12 +425,18 @@ describe("교사 쓰기 (PATCH entries/:entryId)", () => {
     const t = await seedTemplate(cid());
     const e = await seedEntry(t.id, world.studentA1.id);
     expect((await write(sA, e.id, { cells: [cell("r1", "opinion", "비밀 의견")], score: 33.25 }, '"1"')).status).toBe(200);
+    // 응답의 ISO 시각(…:33.250Z)이 점수 33.25와 겹치는 경우를 늘 만든다: 글자 검색이 아니라 값으로 봐야 한다(#178).
+    await db.sheetEntry.update({ where: { id: e.id }, data: { lastSavedAt: new Date("2027-03-10T01:00:33.250Z") } });
     const stale = await studentWrite(st1, e.id, { cells: [cell("r1", "memo", "학생 수정")] }, '"1"');
     expect(stale.status).toBe(409);
     const body = await json<{ current: { version: number; teacher: unknown } }>(stale);
     expect(body.current.version).toBe(2);
     expect(body.current.teacher).toEqual({});
-    expect(JSON.stringify(body)).not.toMatch(/비밀 의견|33\.25/);
+    expect(JSON.stringify(body)).not.toContain("비밀 의견");
+    expect(body.current).not.toHaveProperty("score");
+    // 점수는 어느 필드에도 값으로 실리지 않는다(Decimal은 문자열 "33.25"로도 나갈 수 있다).
+    const leaves = (value: unknown): unknown[] => (value !== null && typeof value === "object" ? Object.values(value).flatMap(leaves) : [value]);
+    expect(leaves(body).filter((v) => v === 33.25 || v === "33.25")).toEqual([]);
     const ok = await studentWrite(st1, e.id, { cells: [cell("r1", "memo", "학생 수정")] }, '"2"');
     expect(ok.status).toBe(200);
     const saved = await row(e.id);

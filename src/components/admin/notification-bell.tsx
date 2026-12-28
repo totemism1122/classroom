@@ -1,6 +1,7 @@
 "use client";
 
 import { Bell } from "lucide-react";
+import { usePathname } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { BTN } from "@/components/admin/ui";
 import { getJson, postEmpty } from "@/lib/api-client";
@@ -22,19 +23,21 @@ export function NotificationBell() {
   const [error, setError] = useState<string | null>(null);
   const rootRef = useRef<HTMLDivElement>(null);
 
-  const refresh = useCallback(async (withList: boolean) => {
-    const res = await getJson<Page>(`/api/admin/notifications?limit=${withList ? LIST_LIMIT : 0}`);
+  const pathname = usePathname();
+
+  const refresh = useCallback(async () => {
+    const res = await getJson<Page>(`/api/admin/notifications?limit=${LIST_LIMIT}`);
     if (!res.ok) {
-      if (withList) setError("알림을 불러오지 못했습니다.");
+      setError("알림을 불러오지 못했습니다.");
       return;
     }
     setError(null);
     setCount(res.data.unreadCount);
-    if (withList) setItems(res.data.items);
+    setItems(res.data.items);
   }, []);
 
   useEffect(() => {
-    // 마운트 때 배지 수를 가져온다(외부 시스템 동기화).
+    // 마운트와 화면 이동 때 배지 수를 가져온다(외부 시스템 동기화). 머리글은 레이아웃에 있어 이동해도 다시 마운트되지 않는다.
     let alive = true;
     void getJson<Page>("/api/admin/notifications?limit=0").then((res) => {
       if (alive && res.ok) setCount(res.data.unreadCount);
@@ -42,7 +45,7 @@ export function NotificationBell() {
     return () => {
       alive = false;
     };
-  }, []);
+  }, [pathname]);
 
   useEffect(() => {
     if (!open) return;
@@ -59,7 +62,7 @@ export function NotificationBell() {
   const toggle = () => {
     const next = !open;
     setOpen(next);
-    if (next) void refresh(true);
+    if (next) void refresh();
   };
 
   const act = async (path: string) => {
@@ -68,7 +71,7 @@ export function NotificationBell() {
       setError("읽음 처리하지 못했습니다. 다시 시도해 주세요.");
       return;
     }
-    await refresh(true);
+    await refresh();
   };
 
   return (
@@ -78,7 +81,7 @@ export function NotificationBell() {
         onClick={toggle}
         disabled={!hydrated}
         aria-expanded={open}
-        aria-controls="notification-panel"
+        aria-controls={open ? "notification-panel" : undefined}
         aria-label={count > 0 ? `알림, 읽지 않은 알림 ${count}건` : "알림"}
         className="relative inline-flex min-h-touch min-w-touch items-center justify-center rounded text-fg hover:bg-accent-soft"
       >

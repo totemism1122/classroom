@@ -36,7 +36,10 @@ test("머리글 배지는 내 알림 수를 보여 주고, 읽음 처리하면 �
 
   const badge = page.getByTestId("notification-badge");
   await expect(badge).toHaveText("2");
-  await page.getByRole("button", { name: /^알림/ }).click();
+  const bell = page.getByRole("button", { name: /^알림/ });
+  await expect(bell).not.toHaveAttribute("aria-controls"); // 패널이 없을 때는 가리키지 않는다
+  await bell.click();
+  await expect(bell).toHaveAttribute("aria-controls", "notification-panel");
   const items = page.getByTestId("notification-item");
   await expect(items).toHaveCount(2);
   await expect(page.getByText("남의")).toHaveCount(0);
@@ -54,4 +57,16 @@ test("머리글 배지는 내 알림 수를 보여 주고, 읽음 처리하면 �
   await expect(page.getByTestId("notification-badge")).toHaveCount(0);
   await expect(page.getByRole("button", { name: "알림", exact: true })).toBeVisible();
   await expect(page.getByTestId("notification-item").filter({ has: page.getByRole("button", { name: "읽음", exact: true }) })).toHaveCount(0);
+
+  // 새로 온 알림은 다른 화면으로 옮기면(새로고침 없이) 배지에 나온다
+  await page.keyboard.press("Escape");
+  const db = createTestDb();
+  try {
+    await db.notification.create({ data: { teacherId: teacher.id, kind: "ai_budget", body: "뒤에 온 알림" } });
+  } finally {
+    await db.$disconnect();
+  }
+  await page.locator("#app-sidebar").getByRole("link", { name: "감사 기록", exact: true }).click();
+  await page.waitForURL(/\/admin\/audit$/);
+  await expect(page.getByTestId("notification-badge")).toHaveText("1");
 });
