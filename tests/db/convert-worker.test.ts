@@ -243,6 +243,18 @@ describe("큐 연결 (실제 pg-boss)", () => {
     expect(state.calls).toBe(1);
   });
 
+  // worker/src/index.ts는 간격을 넘기지 않는다. 다른 시험은 모두 간격을 넘기므로 이 경로만 따로 본다(이슈 182: undefined가 pg-boss 검사에 걸려 worker가 시작하지 못했다).
+  it("운영 진입점처럼 확인 간격 없이도 시작한다", async () => {
+    const boss = new PgBoss({ connectionString: process.env.DATABASE_URL!, max: 4 });
+    boss.on("error", (error) => console.error(error));
+    await boss.start();
+    try {
+      await expect(startWorker(boss, { converter: metered().converter })).resolves.toBeUndefined();
+    } finally {
+      await boss.stop({ graceful: true, timeout: 10_000 });
+    }
+  });
+
   it("동시 실행 수는 한 번에 CONVERT_CONCURRENCY건이다", async () => {
     expect(CONVERT_CONCURRENCY).toBe(1);
     const blobs = [await makeBlob(), await makeBlob(), await makeBlob()];
