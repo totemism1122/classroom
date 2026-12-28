@@ -8,6 +8,7 @@ import { closedSheetTabs } from "@/modules/sheets/closed-tabs";
 import { deleteAttachment, findStudentAttachment } from "@/modules/sheets/attachments";
 import { loadOwnEntry, ownedPathId } from "@/modules/sheets/entries";
 import { assertExpectedStudent, entryResponse } from "@/modules/sheets/entries-http";
+import { now } from "@/lib/time";
 
 type Context = { params: Promise<{ courseId: string; entryId: string; attachmentId: string }> };
 
@@ -17,7 +18,7 @@ export const GET = apiRoute(async (req: Request, { params }: Context) => {
   const { courseId, studentId } = await requireStudent((await params).courseId);
   const { entryId, attachmentId } = await params;
   const entry = await loadOwnEntry(studentId, courseId, ownedPathId(entryId));
-  if ((await closedSheetTabs(courseId, new Date())).includes(entry.template.mode)) throw new HttpError(423, "지금은 열려 있는 시간이 아닙니다.", "closed");
+  if ((await closedSheetTabs(courseId, now())).includes(entry.template.mode)) throw new HttpError(423, "지금은 열려 있는 시간이 아닙니다.", "closed");
   return fileResponse(req, await findStudentAttachment({ studentId, courseId }, entry.id, ownedPathId(attachmentId)));
 });
 
@@ -29,6 +30,6 @@ export const DELETE = apiRoute(async (req: Request, { params }: Context) => {
   const entryId = ownedPathId((await params).entryId);
   const attachmentId = ownedPathId((await params).attachmentId);
   const entry = await loadOwnEntry(studentId, courseId, entryId);
-  if (!(await isOpen((await params).courseId, entry.template.mode, new Date()))) throw new HttpError(423, "지금은 작성할 수 있는 시간이 아닙니다.", "closed");
+  if (!(await isOpen((await params).courseId, entry.template.mode, now()))) throw new HttpError(423, "지금은 작성할 수 있는 시간이 아닙니다.", "closed");
   return withApiCsp(entryResponse(await deleteAttachment({ studentId, courseId }, entryId, attachmentId)));
 });

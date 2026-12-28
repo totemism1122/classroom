@@ -11,6 +11,9 @@ if (!httpsPort) {
   throw new Error("E2E_HTTPS_PORT가 없습니다. E2E는 `pnpm e2e`로 실행하세요(포트·DB·서버는 scripts/e2e.ts가 준비합니다).");
 }
 
+// 서버 시계를 옮겨야 하는 spec은 이 이름으로 끝나고 시계 프로젝트에서만 돈다.
+const CLOCK_SPECS = /\.clock\.spec\.ts$/;
+
 const workerCount = Number(process.env.E2E_WORKERS ?? 2);
 if (!Number.isInteger(workerCount) || workerCount < 1) throw new Error(`E2E_WORKERS=${process.env.E2E_WORKERS}은(는) 1 이상의 정수여야 합니다.`);
 
@@ -37,12 +40,29 @@ export default defineConfig({
     {
       // 아이패드 Safari (가로 1024x768)
       name: "ipad",
+      testIgnore: CLOCK_SPECS,
       use: { ...devices["iPad (gen 7) landscape"], viewport: { width: 1024, height: 768 } },
     },
     {
       // 크롬북 (1366x768)
       name: "chromebook",
+      testIgnore: CLOCK_SPECS,
       use: { ...devices["Desktop Chrome"], viewport: { width: 1366, height: 768 } },
     },
+    // 시험 시계 프로젝트(ADR 0025 5절): *.clock.spec.ts만 돌고, 프로젝트마다 자기 시계 앱을 본다. 시계 앱을 띄우지 않은 실행(win32·E2E_NO_CLOCK·--project로 기본 프로젝트만 선택)에는 없다.
+    ...(process.env.E2E_CLOCK_DIR
+      ? [
+          {
+            name: "ipad-clock",
+            testMatch: CLOCK_SPECS,
+            use: { ...devices["iPad (gen 7) landscape"], viewport: { width: 1024, height: 768 }, baseURL: `https://localhost:${process.env.E2E_CLOCK_HTTPS_PORT_IPAD}` },
+          },
+          {
+            name: "chromebook-clock",
+            testMatch: CLOCK_SPECS,
+            use: { ...devices["Desktop Chrome"], viewport: { width: 1366, height: 768 }, baseURL: `https://localhost:${process.env.E2E_CLOCK_HTTPS_PORT_CHROMEBOOK}` },
+          },
+        ]
+      : []),
   ],
 });

@@ -12,6 +12,7 @@ import { applyPresets, fillProblemRefs, presentProblemCells, problemRefIds, load
 import { jsonbTextBytes } from "./schema";
 import { toStudentTemplate, type StudentTemplate } from "./templates";
 import type { EntryData, SheetMode, TemplateSchema } from "./types";
+import { now } from "@/lib/time";
 
 // 학생 엔트리 서비스(이슈 107, ADR 0022 2·3절)와 교사의 재작성 허용.
 // 학생 경로의 모든 조회에는 `studentId = session.studentId`와 `template.courseId`를 건다(절대 규칙 2). studentId 조건 없는 선조회는 금지다.
@@ -289,7 +290,7 @@ export async function commitDataChange(tx: Prisma.TransactionClient, scope: Scop
  * 내용이 바뀌지 않는 요청(같은 값 재전송)은 쓰지 않고 현재 상태를 돌려준다(version 불변). expected와 현재 version이 다르면 409(현재 상태 포함).
  * image 셀의 id는 이 엔트리·열·행의 첨부여야 하고(400 invalid_attachment), 셀에서 빠지거나 행과 함께 지워진 첨부는 같은 트랜잭션에서 행을 지우고 파일은 커밋 뒤에 지운다(이슈 109).
  */
-export async function saveEntryChanges(scope: Scope, entryId: string, expected: number, changes: EntryChanges, at: Date = new Date()): Promise<EntryView> {
+export async function saveEntryChanges(scope: Scope, entryId: string, expected: number, changes: EntryChanges, at: Date = now()): Promise<EntryView> {
   const dropped: string[] = [];
   const view = await db.$transaction(async (tx) => {
     await lockOwnEntry(tx, scope, entryId);
@@ -321,7 +322,7 @@ export async function saveEntryChanges(scope: Scope, entryId: string, expected: 
  * `mode`는 라우트가 isOpen에 쓴 값이다. 잠근 뒤의 mode가 다르면(엔트리가 없는 템플릿은 mode를 바꿀 수 있다) 시간대를 잘못 검사한 것이므로 409 template_stale로 다시 시도하게 한다.
  * 이미 엔트리가 있으면(같은 학생의 동시 첫 저장 포함) 유일 제약 위반 → 409 version_conflict와 현재 엔트리.
  */
-export async function createFirstEntry(scope: Scope, templateId: string, mode: SheetMode, changes: EntryChanges, at: Date = new Date()): Promise<EntryView> {
+export async function createFirstEntry(scope: Scope, templateId: string, mode: SheetMode, changes: EntryChanges, at: Date = now()): Promise<EntryView> {
   try {
     return await db.$transaction(async (tx) => {
       const lockedRows = await tx.$queryRaw<{ id: string }[]>`SELECT id FROM sheet_templates WHERE id = ${templateId}::uuid AND course_id = ${scope.courseId}::uuid FOR KEY SHARE`;
@@ -368,7 +369,7 @@ export async function createFirstEntry(scope: Scope, templateId: string, mode: S
  * 순서: portfolio 400 → 제출 뒤 403 → empty 400 → 필수 열 빠짐 400 → 읽기 전용 409 → (If-Match가 있으면) 버전 409.
  * If-Match는 선택이다: 제출은 서버가 가진 최신 내용을 확정하는 동작이라 없어도 되고, 보내면 그 버전과 같을 때만 제출한다.
  */
-export async function submitEntry(scope: Scope, entryId: string, expected: number | null, at: Date = new Date()): Promise<EntryView> {
+export async function submitEntry(scope: Scope, entryId: string, expected: number | null, at: Date = now()): Promise<EntryView> {
   return db.$transaction(async (tx) => {
     await lockOwnEntry(tx, scope, entryId);
     const row = await loadOwnEntry(scope.studentId, scope.courseId, entryId, tx);
@@ -407,7 +408,7 @@ export type ReopenedEntry = { id: string; templateId: string; status: SheetEntry
  * 학생 입력·교사 값·점수·메모는 그대로다. 소유 교사의 강좌 엔트리만(없거나 남의 것은 403), 읽기 전용 학년도는 409. 학생의 열람 시간대와 무관해 isOpen을 부르지 않는다.
  * 관찰기록 표(결정 H)의 '기록 완료'(graded)도 같은 규칙으로 draft로 돌아간다.
  */
-export async function reopenEntry(teacherId: string, courseId: string, entryId: string, at: Date = new Date()): Promise<ReopenedEntry> {
+export async function reopenEntry(teacherId: string, courseId: string, entryId: string, at: Date = now()): Promise<ReopenedEntry> {
   const owned = { id: entryId, template: { courseId, course: { teacherId } } } satisfies Prisma.SheetEntryWhereInput;
   return db.$transaction(async (tx) => {
     const lockedRows = await tx.$queryRaw<{ id: string }[]>`

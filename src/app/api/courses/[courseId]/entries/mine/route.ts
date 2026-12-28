@@ -4,6 +4,7 @@ import { jsonNoStore } from "@/modules/courses/http";
 import { closedSheetTabs } from "@/modules/sheets/closed-tabs";
 import { listMyEntries } from "@/modules/sheets/entries";
 import { assertExpectedStudent } from "@/modules/sheets/entries-http";
+import { now } from "@/lib/time";
 
 type Context = { params: Promise<{ courseId: string }> };
 
@@ -12,6 +13,6 @@ type Context = { params: Promise<{ courseId: string }> };
 export const GET = apiRoute(async (req: Request, { params }: Context) => {
   const { courseId, studentId } = await requireStudent((await params).courseId);
   assertExpectedStudent(req, studentId);
-  const closedTabs = await closedSheetTabs(courseId, new Date());
+  const closedTabs = await closedSheetTabs(courseId, now());
   return jsonNoStore({ entries: await listMyEntries(studentId, courseId, closedTabs), closedTabs });
 });

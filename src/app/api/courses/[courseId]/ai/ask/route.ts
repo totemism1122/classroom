@@ -4,6 +4,7 @@ import { AI_BODY_MAX_BYTES } from "@/modules/ai/constants";
 import { prepareAsk, parseAskInput, type AskEvent } from "@/modules/ai/service";
 import { readAuthJson } from "@/modules/auth/auth-request";
 import { requireStudent } from "@/modules/auth/guards";
+import { now } from "@/lib/time";
 
 type Context = { params: Promise<{ courseId: string }> };
 
@@ -12,7 +13,7 @@ type Context = { params: Promise<{ courseId: string }> };
 // 클라이언트가 끊어도 서버는 끝까지 받아 기록한다: API가 청구한 사용량을 예산(ai_usage_daily)에 넣어야 하기 때문이다.
 export const POST = apiRoute(async (req: Request, { params }: Context) => {
   const { courseId, studentId } = await requireStudent((await params).courseId);
-  if (!(await isOpen(courseId, "ai", new Date()))) throw new HttpError(423, "지금은 AI에게 질문할 수 있는 시간이 아닙니다.", "closed");
+  if (!(await isOpen(courseId, "ai", now()))) throw new HttpError(423, "지금은 AI에게 질문할 수 있는 시간이 아닙니다.", "closed");
   const input = parseAskInput(await readAuthJson(req, { maxBytes: AI_BODY_MAX_BYTES }));
   const prepared = await prepareAsk({ studentId, courseId }, input);
 

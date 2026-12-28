@@ -1,26 +1,29 @@
 import { expect, test, type Page } from "@playwright/test";
-import { today } from "@/lib/time";
-import { remainingSchoolDays } from "@/modules/ai/budget-calc";
 import { createTestDb } from "../db/helpers";
 import { currentSchoolYear, exclusiveAiGlobal } from "./support/ai-e2e";
+import { exclusiveClock, setServerClock } from "./support/clock";
 import { addStudentsTo, createCourseFor, createTeacherAccount, createUnitFor, ensureSchoolYear } from "./support/fixtures";
 
 // 이슈 #149: 문항 옆 AI 질문 창. 앱은 SDK로 가짜 Anthropic 서버(tests/e2e/support/fake-anthropic.ts, 하네스가 ANTHROPIC_BASE_URL을 돌려 둔다)를 부른다.
-// 가짜 서버는 답을 두 조각으로 보내고 사이에 1.5초를 둔다. iPad(1024×768)·크롬북(1366×768) 두 프로젝트 모두에서 돈다.
+// 가짜 서버는 답을 두 조각으로 보내고 사이에 1.5초를 둔다. iPad(1024×768)·크롬북(1366×768) 두 시계 프로젝트에서 돈다.
+// 서버 시계는 시험 시계(ADR 0025)로 고정한다: 일일 전체 상한이 이번 달 남은 수업일에 달려 있어(ADR 0024 4절) 실제 오늘이 월말 주말이면 AI가 꺼진다.
+// 그래서 평일 한낮(남은 수업일이 있다)과 월말 토요일(남은 수업일 0)을 시계로 정해 둔다. 날짜 때문에 건너뛰는 시험은 없다.
 
 test.describe.configure({ timeout: 120_000 });
-// 학교 전체 스위치·남은 수업일을 바꾸는 admin-ai.spec이 같은 DB를 쓰므로 잠금 안에서 돈다(이슈 #151).
+// 시계는 프로젝트마다 하나라 파일들이 나눠 쓰고, 학교 전체 스위치·남은 수업일을 바꾸는 admin-ai spec이 같은 DB를 쓰므로 잠금 안에서 돈다(이슈 #151). 시계 잠금을 먼저 잡는다.
+exclusiveClock(test);
 exclusiveAiGlobal(test);
 
 const FIRST = "맞는 부분은 양변에 같은 수를 더한 것입니다.";
 const SECOND = "이제 x만 남기려면 어떻게 하면 좋을까요?";
 
-// 일일 전체 상한이 오늘 속한 학년도와 이번 달 남은 수업일에 달려 있다(ADR 0024 4절): 오늘을 품은 학년도에 강좌를 둔다.
-// 월말 주말처럼 남은 수업일이 0이면 AI가 꺼지는 날이라 이 시험은 건너뛴다.
-const TODAY = today();
-const SCHOOL_YEAR = currentSchoolYear();
-const NO_SCHOOL_DAYS = remainingSchoolDays({ today: TODAY, yearStart: `${SCHOOL_YEAR}-03-02`, yearEnd: `${SCHOOL_YEAR + 1}-02-28`, closures: [] }) === 0;
-test.skip(NO_SCHOOL_DAYS, "오늘은 이번 달 남은 수업일이 0이라 AI 상한이 0이다");
+/** 수요일 한낮: 4월 남은 수업일이 있다(2027학년도, 3월 2일 시작). */
+const WEEKDAY = { at: "2027-04-14T10:00:00+09:00", date: "2027-04-14" };
+/** 7월 31일 토요일: 이번 달 남은 수업일이 0이라 일일 AI 상한이 0이다. */
+const MONTH_END_SATURDAY = { at: "2027-07-31T10:00:00+09:00", date: "2027-07-31" };
+const SCHOOL_YEAR = currentSchoolYear(WEEKDAY.date);
+
+test.beforeEach(async ({}, info) => setServerClock(info, WEEKDAY));
 
 type Seed = { courseId: string; code: string };
 
@@ -168,4 +171,17 @@ test("답을 받던 중 끊겼고 기록이 확인되지 않으면 기록에서 
   await expect(panel.getByRole("button", { name: "다시 보내기" })).toHaveCount(0);
   await expect(panel.getByText("보내지 못했습니다.")).toHaveCount(0);
   await expect(panel.locator('[data-role="assistant"]')).toContainText("맞는 부분은");
+});
+
+// 남은 수업일이 0인 날(월말 주말): 일일 전체 상한이 0이라 질문은 막히고 안내가 나온다. 예전에는 이런 날 이 파일 전체가 skip됐다.
+test("월말 주말처럼 이번 달 남은 수업일이 0이면 질문이 막히고 사용량 안내가 나온다", async ({ page }, info) => {
+  expect(currentSchoolYear(MONTH_END_SATURDAY.date)).toBe(SCHOOL_YEAR);
+  const s = await seed(true);
+  setServerClock(info, MONTH_END_SATURDAY);
+  await openProblems(page, s);
+  const panel = page.getByTestId("ai-panel");
+  await panel.getByLabel("질문", { exact: true }).fill("어디서 시작해요?");
+  await panel.getByRole("button", { name: "질문하기" }).click();
+  await expect(panel.getByRole("alert")).toContainText("오늘 학교 전체 AI 사용량을 모두 썼습니다");
+  await expect(panel.locator('[data-role="assistant"]')).toHaveCount(0);
 });

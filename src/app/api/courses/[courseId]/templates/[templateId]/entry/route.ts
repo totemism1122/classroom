@@ -6,6 +6,7 @@ import { isOpen } from "@/modules/access";
 import { createFirstEntry, loadWritableTemplate, ownedPathId } from "@/modules/sheets/entries";
 import { ENTRY_BODY_MAX_BYTES, assertExpectedStudent, entryResponse } from "@/modules/sheets/entries-http";
 import { parseEntryChanges } from "@/modules/sheets/entry-changes";
+import { now } from "@/lib/time";
 
 type Context = { params: Promise<{ courseId: string; templateId: string }> };
 
@@ -17,7 +18,7 @@ export const POST = apiRoute(async (req: Request, { params }: Context) => {
   assertExpectedStudent(req, studentId);
   const templateId = ownedPathId((await params).templateId);
   const template = await loadWritableTemplate(courseId, templateId);
-  if (!(await isOpen((await params).courseId, template.mode, new Date()))) throw new HttpError(423, "지금은 작성할 수 있는 시간이 아닙니다.", "closed");
+  if (!(await isOpen((await params).courseId, template.mode, now()))) throw new HttpError(423, "지금은 작성할 수 있는 시간이 아닙니다.", "closed");
   const changes = parseEntryChanges(await readAuthJson(req, { maxBytes: ENTRY_BODY_MAX_BYTES }));
   const entry = await createFirstEntry({ studentId, courseId }, templateId, template.mode, changes);
   return entryResponse(entry, entry.id === null ? 200 : 201); // 내용이 없으면 만들지 않는다(200, version 0의 empty)

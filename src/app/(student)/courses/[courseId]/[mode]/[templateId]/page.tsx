@@ -7,6 +7,7 @@ import { closedSheetTabs } from "@/modules/sheets/closed-tabs";
 import { listMyEntries } from "@/modules/sheets/entries";
 import { getStudentContext } from "../../student-context";
 import { SHEET_MODES } from "@/modules/sheets/types";
+import { now } from "@/lib/time";
 
 export const metadata: Metadata = { title: "표 작성" };
 
@@ -18,7 +19,7 @@ export default async function SheetPage({ params }: { params: Promise<{ courseId
   const { studentId } = await requireStudentPage(courseId);
   if (!SHEET_MODES.some((m) => m === mode)) notFound();
   const me = await getStudentContext(courseId);
-  const closedTabs = await closedSheetTabs(courseId, new Date());
+  const closedTabs = await closedSheetTabs(courseId, now());
   if (closedTabs.some((t) => t === mode)) return <ClosedTabNotice courseId={courseId} tab="assessment" title="수행평가" />;
   const found = (await listMyEntries(studentId, courseId, closedTabs)).find((e) => e.template.id === templateId && e.template.mode === mode);
   if (!found) notFound();

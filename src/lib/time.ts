@@ -28,9 +28,21 @@ const formatter = new Intl.DateTimeFormat("en-US", {
 
 const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 
+// 서버 "지금"의 단일 출처(ADR 0025). 서버 코드는 `new Date()`·`Date.now()` 대신 now()를 쓴다(정적 시험이 강제한다).
+// E2E 시험용 시계는 이 슬롯에 함수를 꽂아서만 켜진다. 꽂는 곳은 src/lib/test-clock-install.ts 하나뿐이고(정적 시험), 가드를 전부 통과해야 한다.
+const CLOCK_SLOT = Symbol.for("classroom.serverClock");
+type ClockSlot = { [CLOCK_SLOT]?: () => Date };
+
+/** 시험용 시계를 설치한다. 가드를 통과한 test-clock-install.ts만 부른다. 한 번만 설치할 수 있다. */
+export function installServerClock(read: () => Date): void {
+  const slots = globalThis as ClockSlot;
+  if (slots[CLOCK_SLOT]) throw new Error("서버 시계가 이미 설치돼 있다");
+  slots[CLOCK_SLOT] = read;
+}
+
 /** 현재 시각. Date는 순간(instant)이므로 시간대 정보를 갖지 않는다. 서울 기준 값은 seoulParts/today/weekday로 얻는다. */
 export function now(): Date {
-  return new Date();
+  return (globalThis as ClockSlot)[CLOCK_SLOT]?.() ?? new Date();
 }
 
 export function seoulParts(at: Date = now()): SeoulParts {
