@@ -2,6 +2,7 @@ import type { Prisma } from "@/generated/prisma/client";
 import { db } from "@/lib/db";
 import { fromDateColumn, toDateColumn, today } from "@/lib/time";
 import { record } from "@/modules/audit";
+import { AI_DEFAULT_MONTHLY_BUDGET_USD, AI_DEFAULT_STUDENT_DAILY_LIMIT } from "./constants";
 import { dailyCap, lastDayOfMonth, remainingSchoolDays } from "./budget-calc";
 import { monthStartOf } from "./state";
 
@@ -10,19 +11,17 @@ import { monthStartOf } from "./state";
 
 export const WARN_RATIO = 0.8;
 
-const DEFAULT_MONTHLY_BUDGET_USD = 90;
-const DEFAULT_STUDENT_DAILY_LIMIT = 30;
 
 /** 월 예산 B(USD). 환경변수 AI_MONTHLY_BUDGET_USD, 없거나 음수·숫자가 아니면 90. */
 export function monthlyBudgetUsd(env: Record<string, string | undefined> = process.env): number {
   const value = Number(env.AI_MONTHLY_BUDGET_USD ?? "");
-  return env.AI_MONTHLY_BUDGET_USD && Number.isFinite(value) && value >= 0 ? value : DEFAULT_MONTHLY_BUDGET_USD;
+  return env.AI_MONTHLY_BUDGET_USD && Number.isFinite(value) && value >= 0 ? value : AI_DEFAULT_MONTHLY_BUDGET_USD;
 }
 
 /** 학생당 일일 질문 횟수. 환경변수 AI_DAILY_LIMIT_PER_STUDENT, 없거나 양의 정수가 아니면 30. */
 export function studentDailyLimit(env: Record<string, string | undefined> = process.env): number {
   const value = Number(env.AI_DAILY_LIMIT_PER_STUDENT ?? "");
-  return Number.isInteger(value) && value > 0 ? value : DEFAULT_STUDENT_DAILY_LIMIT;
+  return Number.isInteger(value) && value > 0 ? value : AI_DEFAULT_STUDENT_DAILY_LIMIT;
 }
 
 export type BudgetSnapshot = {

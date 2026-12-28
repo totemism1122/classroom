@@ -19,6 +19,10 @@ export type AiPrices = {
  */
 export const AI_PRICES: AiPrices = { inputPerMTok: 0.1, outputPerMTok: 0.5, cacheWritePerMTok: 0.125, cacheReadPerMTok: 0.01 };
 
+/** 기본 월 예산(USD)과 학생당 일일 질문 수(ADR 0004). budget.ts가 환경변수로 덮어쓸 수 있고, 단가 측정 도구(scripts/ai-cost)도 같은 값을 쓴다. */
+export const AI_DEFAULT_MONTHLY_BUDGET_USD = 90;
+export const AI_DEFAULT_STUDENT_DAILY_LIMIT = 30;
+
 /** 답 한 번의 출력 상한(한국어 3~5문장이면 충분하다) */
 export const AI_MAX_OUTPUT_TOKENS = 600;
 /** 프롬프트에 넣는 최근 대화 턴 수(질문·답 한 쌍 = 1턴) */
