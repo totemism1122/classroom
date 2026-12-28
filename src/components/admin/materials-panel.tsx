@@ -4,6 +4,7 @@ import { Eye, EyeOff, Monitor, Pencil, Pin, PinOff, Plus, Trash2, TriangleAlert 
 import { useCallback, useState } from "react";
 import { deleteRequest, getJson, patchJson } from "@/lib/api-client";
 import { courseLabel, formatSeoulDateTime } from "@/lib/format";
+import { CATEGORY_LABELS } from "@/lib/material-kinds";
 import { useHydrated } from "@/lib/use-hydrated";
 import { useLeaveGuard } from "@/lib/use-leave-guard";
 import { GuardedLink } from "@/components/shell/guarded-link";
@@ -164,6 +165,7 @@ export function MaterialsPanel({ course, initialMaterials }: Props) {
           <thead>
             <tr>
               <th scope="col" className={TH}>제목</th>
+              <th scope="col" className={TH}>분류</th>
               <th scope="col" className={TH}>상태</th>
               <th scope="col" className={TH}>첨부</th>
               <th scope="col" className={TH}>고친 날</th>
@@ -173,7 +175,7 @@ export function MaterialsPanel({ course, initialMaterials }: Props) {
           <tbody>
             {materials.length === 0 && (
               <tr>
-                <td colSpan={5} className={`${TD} text-fg-muted`}>
+                <td colSpan={6} className={`${TD} text-fg-muted`}>
                   아직 자료가 없습니다. 「새 자료」로 첫 글을 올려 보세요.
                 </td>
               </tr>
@@ -186,6 +188,7 @@ export function MaterialsPanel({ course, initialMaterials }: Props) {
                     {material.pinned && <Pin aria-label="고정됨" className="mr-1 inline size-4 align-text-bottom text-accent" />}
                     {material.title}
                   </td>
+                  <td className={TD} data-testid="material-category">{CATEGORY_LABELS[material.category]}</td>
                   <td className={TD}>{material.published ? "공개" : "비공개"}</td>
                   <td className={TD}>
                     <span data-testid="material-files">{files.text}</span>

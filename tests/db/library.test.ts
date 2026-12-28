@@ -124,7 +124,7 @@ async function makeSourceMaterial() {
   const created = await call(materialsPost, "POST", `/api/admin/courses/${courseA}/materials`, {
     as: sA,
     params: { courseId: courseA },
-    body: { title: "A의 자료", bodyMd: "**굵게** 본문", pinned: true, published: true },
+    body: { category: "video", title: "A의 자료", bodyMd: "**굵게** 본문", pinned: true, published: true },
   });
   expect(created.status).toBe(201);
   const material = (await body(created)).material as Json;
@@ -236,7 +236,7 @@ describe("목록·상세 읽기", () => {
     expect(detail.bodyHtml).toContain("<strong>굵게</strong>");
     expect(detail.files.map((f: Json) => f.kind)).toEqual(["pdf", "video_link"]);
     expect(detail.files[0].blob).toMatchObject({ name: "sample.pdf" });
-    expect(Object.keys(detail).sort()).toEqual(["bodyHtml", "courseLabel", "files", "id", "kind", "ownerEmail", "title", "updatedAt"]);
+    expect(Object.keys(detail).sort()).toEqual(["bodyHtml", "category", "courseLabel", "files", "id", "kind", "ownerEmail", "title", "updatedAt"]);
     // 라이브러리에서 본 파일은 교사 파일 경로로 열린다(모든 교사)
     expect((await call(adminFileGet, "GET", `/api/admin/files/${detail.files[0].id}`, { as: sB, params: { fileId: detail.files[0].id } })).status).toBe(200);
   });
@@ -264,6 +264,16 @@ describe("목록·상세 읽기", () => {
 
 // ---- 복사 ----
 describe("자료 복사", () => {
+  it("분류를 그대로 복사하고 미리보기 응답에도 싣는다 (ADR 0026)", async () => {
+    const source = await makeSourceMaterial();
+    const detail = (await body(await materialDetail(sB, source.id))).material as Json;
+    expect(detail.category).toBe("video");
+    const res = await copy(sB, courseB, { kind: "material", id: source.id });
+    expect(res.status).toBe(201);
+    const copied = await db.material.findFirstOrThrow({ where: { courseId: courseB, copiedFromId: source.id } });
+    expect(copied.category).toBe("video");
+  });
+
   it("글·첨부를 내 강좌로 복사한다: 미공개·고정 해제, 출처 기록, 파일은 같은 blob을 가리킨다(파일 복제 없음)", async () => {
     const source = await makeSourceMaterial();
     const blobsBefore = await db.fileBlob.count();

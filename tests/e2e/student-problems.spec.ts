@@ -33,7 +33,7 @@ function solidPng(width: number, height: number, rgba: readonly number[]): Buffe
   return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), chunk("IHDR", header), chunk("IDAT", deflateSync(raw)), chunk("IEND", Buffer.alloc(0))]);
 }
 
-type Seed = { courseId: string; unitId: string; number: number; name: string; code: string; problemIds: string[] };
+type Seed = { courseId: string; unitId: string; number: number; name: string; code: string; };
 
 /**
  * 교사 API로 소단원·문항(그림 한 장, 수식, 해설 공개)을 만들고, 그 강좌의 학생 한 명을 DB에 넣는다. 문항 둘은 공개, 하나는 비공개.
@@ -65,13 +65,13 @@ async function seed(page: Page): Promise<Seed> {
   const patched = await page.request.patch(`/api/admin/courses/${course.id}/units/${unit.id}`, { data: { solutionVisibleLow: true }, headers: { origin } });
   expect(patched.status(), await patched.text()).toBe(200);
   const problems = `/api/admin/courses/${course.id}/units/${unit.id}/problems`;
-  const first = await post(problems, { difficulty: "low", bodyMd: `첫 번째 문항 $x^2+1$\n\n${markdown}`, answerMd: "정답은 $\\frac{1}{2}$", solutionMd: "해설 풀이", published: true });
-  const second = await post(problems, { difficulty: "low", bodyMd: `두 번째 문항\n\n${wideMarkdown}`, answerMd: "둘째 정답", solutionMd: "둘째 해설", published: true });
+  await post(problems, { difficulty: "low", bodyMd: `첫 번째 문항 $x^2+1$\n\n${markdown}`, answerMd: "정답은 $\\frac{1}{2}$", solutionMd: "해설 풀이", published: true });
+  await post(problems, { difficulty: "low", bodyMd: `두 번째 문항\n\n${wideMarkdown}`, answerMd: "둘째 정답", solutionMd: "둘째 해설", published: true });
   await post(problems, { difficulty: "low", bodyMd: "비공개 문항", published: false });
 
   const [student] = await addStudentsTo(course.id, [7]);
   await page.context().clearCookies();
-  return { courseId: course.id, unitId: unit.id, ...student, problemIds: [first.problem.id, second.problem.id] };
+  return { courseId: course.id, unitId: unit.id, ...student };
 }
 
 /** React가 문서에 hydration을 끝냈다. */

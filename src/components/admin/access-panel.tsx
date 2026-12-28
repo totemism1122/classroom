@@ -94,6 +94,7 @@ export function AccessPanel({ course, initial }: { course: CourseHeader; initial
       <p className="mt-1 text-fg-muted">
         {course.year}학년도 · 시간은 한국 시각 기준입니다. 시간표가 없는 탭은 항상 열려 있습니다.
       </p>
+      <p className="mt-1 text-fg-muted">수행평가가 시간표·날짜 예외·지금 열기로 열린 동안에는 이 강좌 학생의 AI 질문이 막힙니다(설정 없이 항상 열린 상태는 제외).</p>
       {readOnly && (
         <p role="status" data-testid="read-only-notice" className="mt-4 rounded border border-warning bg-bg-subtle p-3">
           읽기 전용 학년도입니다. 시간표를 바꿀 수 없습니다.

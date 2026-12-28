@@ -3,7 +3,7 @@
 import { ArrowDown, ArrowUp, FileText, Link2, RefreshCw, Trash2, TriangleAlert, Upload } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { deleteRequest, getJson, patchJson, postBytes, postEmpty, postJson, type ApiFailure } from "@/lib/api-client";
-import { KIND_LABELS } from "@/lib/material-kinds";
+import { CATEGORY_LABELS, KIND_LABELS, MATERIAL_CATEGORIES } from "@/lib/material-kinds";
 import { useHydrated } from "@/lib/use-hydrated";
 import { MAX_BODY_LENGTH, MAX_FILE_TITLE_LENGTH, MAX_TITLE_LENGTH } from "@/modules/materials/limits";
 import type { FileView, MaterialDetail } from "@/modules/materials/service";
@@ -69,6 +69,7 @@ type Props = {
 export function MaterialEditor({ courseId, readOnly, initial, onChanged, onDone, onCancel, onDirty }: Props) {
   const hydrated = useHydrated(); // 서버 렌더된 입력·버튼은 하이드레이션이 끝나야 쓸 수 있다(이슈 #24·#42)
   const [saved, setSaved] = useState<MaterialDetail | null>(initial);
+  const [category, setCategory] = useState(initial?.category ?? null); // 새 글은 미리 골라 두지 않는다(ADR 0026)
   const [title, setTitle] = useState(initial?.title ?? "");
   const [bodyMd, setBodyMd] = useState(initial?.bodyMd ?? "");
   const [pinned, setPinned] = useState(initial?.pinned ?? false);
@@ -90,7 +91,7 @@ export function MaterialEditor({ courseId, readOnly, initial, onChanged, onDone,
   const dirty =
     queue.length > 0 ||
     queuedLinks.length > 0 ||
-    (saved === null ? title !== "" || bodyMd !== "" : title !== saved.title || bodyMd !== saved.bodyMd || pinned !== saved.pinned || published !== saved.published);
+    (saved === null ? category !== null || title !== "" || bodyMd !== "" : category !== saved.category || title !== saved.title || bodyMd !== saved.bodyMd || pinned !== saved.pinned || published !== saved.published);
   useEffect(() => onDirty(dirty), [onDirty, dirty]);
 
   // hwp는 학생 기기에서 열리지 않을 수 있어 pdf를 함께 올리도록 안내한다.
@@ -230,13 +231,14 @@ export function MaterialEditor({ courseId, readOnly, initial, onChanged, onDone,
   // ---- 저장 ----
   const save = async (event: React.FormEvent) => {
     event.preventDefault();
+    if (category === null) return;
     setError(null);
     setBusy(true);
     const isNew = saved === null;
     let material = saved;
     if (!material) {
       // 새 자료는 늘 비공개로 만든다. 첨부가 모두 붙은 뒤에만 공개한다(첨부가 빠진 채 학생에게 보이지 않게).
-      const created = await postJson<{ material: MaterialDetail }>(base, { title, bodyMd, pinned, published: false });
+      const created = await postJson<{ material: MaterialDetail }>(base, { category, title, bodyMd, pinned, published: false });
       if (!created.ok) {
         setBusy(false);
         return setError(failureText(created, "저장하지 못했습니다. 다시 시도해 주세요."));
@@ -276,7 +278,7 @@ export function MaterialEditor({ courseId, readOnly, initial, onChanged, onDone,
     }
     // 첨부가 모두 붙은 뒤에 제목·본문·고정·공개를 저장한다(새 자료는 이미 만들 때 보냈으므로 공개만 바꾼다).
     if (!isNew || published) {
-      const result = await patchJson<{ material: MaterialDetail }>(`${base}/${material.id}`, { title, bodyMd, pinned, published });
+      const result = await patchJson<{ material: MaterialDetail }>(`${base}/${material.id}`, { category, title, bodyMd, pinned, published });
       if (!result.ok) {
         await refresh(material.id);
         setBusy(false);
@@ -301,6 +303,18 @@ export function MaterialEditor({ courseId, readOnly, initial, onChanged, onDone,
       </h2>
       <form onSubmit={save} className="mt-3 flex flex-col gap-4">
         <fieldset disabled={disabled} className="contents">
+          <fieldset>
+            <legend className={LABEL}>분류 (학생 화면에서 나뉘는 탭)</legend>
+            <div className="flex flex-wrap gap-x-6 gap-y-1">
+              {MATERIAL_CATEGORIES.map((value) => (
+                <label key={value} className="flex min-h-touch items-center gap-2">
+                  <input type="radio" name="category" value={value} required checked={category === value} onChange={() => setCategory(value)} className="size-5" />
+                  {CATEGORY_LABELS[value]}
+                </label>
+              ))}
+            </div>
+            {category === null && <p className="text-fg-muted">분류를 골라야 저장할 수 있습니다.</p>}
+          </fieldset>
           <label className="flex flex-col gap-1">
             <span className={LABEL}>제목</span>
             <input type="text" value={title} maxLength={MAX_TITLE_LENGTH} required onChange={(event) => setTitle(event.target.value)} className={INPUT} />
@@ -474,7 +488,7 @@ export function MaterialEditor({ courseId, readOnly, initial, onChanged, onDone,
         </p>
 
         <div className="flex flex-wrap gap-2">
-          <button type="submit" disabled={disabled || title.trim() === ""} className={BTN_PRIMARY}>
+          <button type="submit" disabled={disabled || category === null || title.trim() === ""} className={BTN_PRIMARY}>
             저장
           </button>
           <button type="button" disabled={busy || !hydrated} onClick={onCancel} className={BTN}>

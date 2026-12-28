@@ -46,6 +46,14 @@ enum MaterialFileKind {
   @@map("material_file_kind")
 }
 
+/// 수업자료 글의 분류(학생 하위 탭, ADR 0026)
+enum MaterialCategory {
+  video
+  document
+
+  @@map("material_category")
+}
+
 enum BlobStatus {
   none
   queued
@@ -315,6 +323,8 @@ model Material {
   id            String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   courseId      String   @map("course_id") @db.Uuid
   copiedFromId  String?  @map("copied_from_id") @db.Uuid
+  /// 교사가 글마다 직접 정한다(영상자료·문서자료). 기본값이 없다(ADR 0026).
+  category      MaterialCategory
   title         String
   bodyMd        String   @default("") @map("body_md")
   /// 저장 때 렌더해 둔 정화된 HTML(자료 본문은 그림을 쓸 수 없다). render_version이 현재 렌더러 버전일 때만 유효하다(ADR 0020).
