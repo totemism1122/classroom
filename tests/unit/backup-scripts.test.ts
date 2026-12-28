@@ -1,5 +1,5 @@
 import { spawn, spawnSync } from "node:child_process";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { findBash, msys, posix } from "../support/bash";
@@ -9,6 +9,28 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 // (실제 암호화·복원은 tests/db/backup-restore.test.ts가 CI에서 확인한다) 다음을 본다.
 // 실패 시 부분 파일 삭제와 종료 코드, 보관 개수, docker compose exec 형태, 확인 프롬프트, 복호화 실패 시 DB 미접촉.
 const root = join(import.meta.dirname, "..", "..");
+
+// pty에서 명령(argv[2:])을 돌려 "입력: " 프롬프트에 argv[1]을 답하고, 출력을 내보낸 뒤 같은 종료 코드로 끝난다.
+const PTY_ANSWER = `
+import os, pty, sys
+pid, fd = pty.fork()
+if pid == 0:
+    os.execvp(sys.argv[2], sys.argv[2:])
+out, sent = b"", False
+while True:
+    try:
+        chunk = os.read(fd, 1024)
+    except OSError:
+        break
+    if not chunk:
+        break
+    out += chunk
+    if not sent and "입력: ".encode() in out:
+        os.write(fd, (sys.argv[1] + "\\n").encode())
+        sent = True
+sys.stdout.buffer.write(out)
+sys.exit(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]))
+`;
 
 const bash = findBash();
 // Windows의 Git bash는 프로세스 생성이 느려 흐름 검사가 70초 넘게 걸리고 다른 테스트를 지연시킨다. 로컬 Windows에서는
@@ -77,7 +99,27 @@ echo "PGDMP-BODY"
 if [ "\${FAKE_DUMP_SLEEP:-0}" = 1 ]; then exec sleep 30; fi
 if [ "\${FAKE_DUMP_FAIL:-0}" = 1 ]; then echo "boom" >&2; exit 3; fi`,
     );
-    shim("pg_restore", `echo "pg_restore $*" >> "$SHIM_LOG"; cat > "$SHIM_OUT"`);
+    // `pg_restore -a -t _prisma_migrations -f -`는 덤프에 든 적용 목록을, psql은 대상 DB의 목록을 낸다(FAKE_DUMP_MIGRATIONS·FAKE_DB_MIGRATIONS).
+    shim(
+      "pg_restore",
+      `echo "pg_restore $*" >> "$SHIM_LOG"
+case "$*" in
+  *"-t _prisma_migrations"*)
+    cat > /dev/null
+    [ "\${FAKE_DUMP_NO_HEADER:-0}" = 1 ] && exit 0
+    printf 'COPY public._prisma_migrations (id, checksum, finished_at, migration_name, logs, rolled_back_at) FROM stdin;\\n'
+    for m in \${FAKE_DUMP_MIGRATIONS-m1}; do printf 'i\\tc\\t2026-01-01\\t%s\\t\\\\N\\t\\\\N\\n' "$m"; done
+    printf '\\\\.\\n' ;;
+  *) cat > "$SHIM_OUT" ;;
+esac`,
+    );
+    shim(
+      "psql",
+      `case "$*" in
+  *to_regclass*) echo t ;;
+  *) for m in \${FAKE_DB_MIGRATIONS-m1}; do echo "$m"; done ;;
+esac`,
+    );
     shim(
       "docker",
       `echo "docker $*" >> "$SHIM_LOG"
@@ -88,6 +130,9 @@ case "$*" in
   *"ps db --format"*) echo "\${FAKE_PROJECT:-classroom}" ;;
   *printf*) printf classroom ;;
   *pg_dump*) echo "PGDMP-BODY" ;;
+  *"-t _prisma_migrations"*) cat > /dev/null; printf 'COPY public._prisma_migrations (migration_name, finished_at, rolled_back_at) FROM stdin;\\nm1\\t2026-01-01\\t\\\\N\\n\\\\.\\n' ;;
+  *to_regclass*) echo t ;;
+  *_prisma_migrations*) echo m1 ;;
   *"tar -C /data/files -cf"*) echo "TAR-BODY" ;;
   *) cat > "$SHIM_OUT" ;;
 esac`,
@@ -444,6 +489,72 @@ esac`,
       const result = restore(["--yes", "--clean", "--identity", identity, dump]);
       expect(result.status, result.stderr).toBe(0);
       expect(logged()).toContain("--clean --if-exists");
+    });
+
+    // 이슈 183 리뷰: DB가 백업보다 새 스키마면 --clean은 중간에 실패하거나, 성공한 듯 끝나고 db:deploy가 "relation already exists"로 막힌다.
+    it("--clean에서 DB에만 있는 마이그레이션이 있으면 아무것도 바꾸기 전에 거부하고 순서를 안내한다", () => {
+      const result = restore(["--yes", "--clean", "--identity", identity, dump], { FAKE_DB_MIGRATIONS: "m1 m2_new" });
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain("m2_new");
+      expect(result.stderr).toContain("dropdb --force");
+      expect(result.stderr).toContain("db:deploy");
+      expect(logged()).not.toContain("--clean --if-exists");
+      expect(existsSync(out)).toBe(false);
+    });
+
+    it("--clean에서 덤프의 마이그레이션 목록을 읽지 못하면 거부한다", () => {
+      const result = restore(["--yes", "--clean", "--identity", identity, dump], { FAKE_DUMP_NO_HEADER: "1" });
+      expect(result.status).not.toBe(0);
+      expect(logged()).not.toContain("--clean --if-exists");
+    });
+
+    it("DB는 복원됐는데 파일 복원이 실패하면 DB가 이미 바뀌었음을 알린다", () => {
+      const filesDir = join(dir, "files");
+      mkdirSync(filesDir);
+      writeFileSync(join(filesDir, "a.txt"), "hello");
+      expect(backup({ BACKUP_FILES_DIR: posix(filesDir), BACKUP_DIR: posix(join(dir, "bk3")) }).status).toBe(0);
+      const filesBackup = posix(join(dir, "bk3", readdirSync(join(dir, "bk3")).find((n) => n.startsWith("files-"))!));
+      // 폴더 자리에 파일이 있으면 풀 수 없다.
+      const target = join(dir, "not-a-dir");
+      writeFileSync(target, "");
+      const result = restore(["--yes", "--identity", identity, "--files", filesBackup, dump], { RESTORE_FILES_DIR: posix(target) });
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain("DB는 이미 백업 시점으로 바뀌었고 파일은 일부만 풀렸을 수 있습니다");
+      expect(result.stderr).toContain("app·worker를 켜지 말고");
+      expect(result.stderr).toContain("--clean으로 다시 실행");
+    });
+
+    it.skipIf(process.platform === "win32")("age가 없으면 설치하라고 알리고 끝낸다", () => {
+      const bin = join(dir, "no-age");
+      mkdirSync(bin);
+      for (const tool of ["bash", "dirname"]) symlinkSync(spawnSync("which", [tool], { encoding: "utf8" }).stdout.trim(), join(bin, tool));
+      const result = restore(["--yes", "--identity", identity, dump], { PATH: bin });
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain("age가 설치되어 있지 않습니다");
+    });
+
+    // 같은 컴퓨터의 두 compose 프로젝트는 hostname으로 구분되지 않는다(이슈 183 리뷰). 터미널 입력이 필요해 pty를 붙인다.
+    it.skipIf(process.platform === "win32")("--clean의 확인 입력은 이 컴퓨터 이름과 compose 프로젝트 이름이다", () => {
+      const host = spawnSync("hostname", { encoding: "utf8" }).stdout.trim();
+      const answering = (answer: string) =>
+        spawnSync("python3", ["-c", PTY_ANSWER, answer, bash!, "scripts/restore.sh", "--clean", "--identity", identity, dump], {
+          cwd: scriptRoot,
+          encoding: "utf8",
+          timeout: 30_000,
+          env: {
+            ...process.env,
+            PATH: [posix(shims), process.env.PATH ?? ""].join(delimiter),
+            BACKUP_MODE: "docker",
+            FAKE_PROJECT: "classroom-restore",
+            SHIM_LOG: posix(log),
+            SHIM_OUT: posix(out),
+          },
+        });
+      const hostOnly = answering(host);
+      expect(hostOnly.status, hostOnly.stdout).not.toBe(0);
+      expect(hostOnly.stdout).toContain("취소했습니다");
+      const both = answering(`${host} classroom-restore`);
+      expect(both.status, both.stdout).toBe(0);
     });
 
     it("비밀키는 BACKUP_AGE_IDENTITY 환경변수로도 받는다", () => {

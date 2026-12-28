@@ -72,6 +72,7 @@ fi
 
 # pg-boss 큐 스키마는 담지 않는다. 날짜별 파티션 표가 있으면 pg_restore --clean이 "cannot drop inherited constraint"로 실패한다.
 # 큐는 없어도 된다: worker가 시작할 때 스키마와 예약을 다시 만들고, 대기 중인 변환은 주기 정리가 다시 넣는다.
+# 다만 올린 지 24시간이 지난 변환 대기 파일은 failed가 되니 다시 올린다.
 case "$BACKUP_MODE" in
   docker)
     # 컨테이너 안에는 compose environment로 넘긴 POSTGRES_USER·POSTGRES_DB가 이미 있다. 호스트 쪽에 비밀을 꺼내지 않는다.

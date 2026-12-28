@@ -15,3 +15,6 @@ src/generated
 /backups
 /public/pdfjs
 /scripts/ai-cost/results
+# 백업 파일과 age 비밀키
+*.age
+*backup-key*
