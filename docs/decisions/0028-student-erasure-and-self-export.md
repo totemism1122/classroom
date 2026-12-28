@@ -5,7 +5,7 @@
 
 담당 교사 실행, 감사 식별값만 삭제, 내려받기에 담는 것(작성한 표·AI 대화·사진)은 사용자 결정(2026-12-28, 이슈 189)이다. 학생 행 삭제, 비활성화 선행, 닫힌 수행평가 제외, 내려받기 과제 범위, 백업 재적용 방식은 조율 판단이다. 이슈 28의 "owner 전용"은 개인 삭제에 대해서는 쓰지 않는다(ADR 0014).
 
-ADR 0009·0022·0024의 "학생을 빼는 방법은 inactive뿐"은 명단 화면에 대해서는 그대로다. 삭제 요청 처리는 그와 별개의 절차다(이슈 28 본문).
+ADR 0009·0018(15행)·0022·0024의 "학생을 빼는 방법은 inactive뿐"은 명단 화면에 대해서는 그대로다. 삭제 요청 처리는 그와 별개의 절차다(이슈 28 본문).
 
 ## 1. 전제: 학생 행의 범위
 - `students`는 강좌마다 한 행이다. 같은 사람이 두 강좌를 들으면 행과 코드가 둘이고 서로 연결이 없다. 삭제 요청은 **강좌마다 따로** 처리한다.
@@ -13,7 +13,7 @@ ADR 0009·0022·0024의 "학생을 빼는 방법은 inactive뿐"은 명단 화�
 
 ## 2. 권한과 확인 절차
 - `GET`·`POST /api/admin/courses/:courseId/students/:id/erase`, 첫 줄 `requireTeacher(courseId)`. 학생이 그 강좌에 없으면 404(지금의 학생 라우트와 같다). owner도 자기 강좌만 한다(ADR 0014, 절대 규칙 2).
-- 담당 교사 계정이 비활성이면 운영자가 서버에서 6절의 스크립트로 처리한다.
+- 담당 교사 계정이 비활성이면 운영자가 서버에서 6절의 스크립트로 처리한다(첫 삭제, 6절).
 - 읽기 전용 학년도에서도 할 수 있다(삭제 요청은 학년도 상태와 무관하다).
 - 절차:
   1. 학생을 비활성화한다. 지금 있는 기능이고 세션·remember가 모두 폐기된다(`updateStudent`). `POST`는 학생 행을 잠근 **뒤에** 상태를 읽고 `active`이면 409 `student_active`다(다시 활성화하는 요청과 겹치지 않게).
@@ -37,15 +37,15 @@ ADR 0009·0022·0024의 "학생을 빼는 방법은 inactive뿐"은 명단 화�
 | 5 | `sheet_entry_versions` | RESTRICT | 엔트리 CASCADE |
 | 6 | `sheet_due_extensions`(ADR 0027) | RESTRICT | |
 | 7 | `sheet_entries` | RESTRICT | |
-| 8 | `problem_views` | RESTRICT | 지우는 함수는 `problems/views.ts`에 둔다(이 표를 만지는 파일 목록은 그대로) |
-| 9 | `notifications` | **SetNull** | 반드시 명시해 지운다(아래) |
-| 10 | `remember_tokens` | CASCADE | |
-| 11 | `sessions` | CASCADE | |
-| 12 | `students` | | |
+| 8 | `notifications` | **SetNull** | 반드시 명시해 지운다(아래) |
+| 9 | `remember_tokens` | CASCADE | |
+| 10 | `sessions` | CASCADE | |
+| 11 | `students` | | |
 
+- `problem_views`는 #197에서 표가 없어진다.
 - CASCADE에 맡길 수 있는 행도 명시해 지운다. 건수를 세고, 관계가 바뀌면 시험이 알게 하려는 것이다.
 - **알림**: 본문에 학생의 번호·이름이 들어 있다(`duplicate-session.ts`, `remember.ts`의 `studentLabel`). 조건은 강좌 소유가 아니라 `{ studentId, teacherId(받는 교사 = 세션 교사) }`다. 지운 강좌의 알림은 `course_id`가 NULL이라 `course: { teacherId }`에 걸리지 않고, 학생 삭제로 `student_id`까지 NULL이 되면 "개인 알림" 범위에 다시 들어와 이름이 든 본문이 보인다(`scopeOf`, 이슈 146 메모). 이동은 같은 교사 안이라 받는 사람은 늘 그 교사다.
-- `login_attempts`: 학생 id로 만든 키는 `student:trust-issue`, `student:attachment-upload`, `student:problem-view`(`problems/views.ts:23`)와 7절의 내려받기 한도다. 학생 키를 만드는 함수 하나를 두고 각 한도와 삭제가 함께 쓴다. IP·기기 키는 학생과 연결할 수 없어 둔다.
+- `login_attempts`: 학생 id로 만든 키는 `student:trust-issue`, `student:attachment-upload`와 7절의 내려받기 한도다. 학생 키를 만드는 함수 하나를 두고 각 한도와 삭제가 함께 쓴다. IP·기기 키는 학생과 연결할 수 없어 둔다.
 - 대상이 아닌 것: 업로드 `.tmp`는 무작위 이름이라 학생과 연결되지 않고 worker가 24시간 뒤 지운다. pg-boss 작업에는 `blobId`(교사 자료)만 있다(`convert-queue.ts`).
 - **컨테이너 로그**: Caddy 접근 로그는 켜 두지 않았다(`Caddyfile`). app·worker의 `console.error`에는 저장 키와, 500 오류라면 쿼리 값(학생 id나 입력)이 섞일 수 있다(`src/lib/errors.ts`). 이 절차는 로그를 지우지 못한다. 지금 `docker-compose.yml`에는 로그 크기 제한이 없으므로 서비스마다 `max-size 10m`·`max-file 5`를 둔다.
 - `ai_usage_daily`: 학생 열이 없다. 그대로 둔다. 삭제가 예산을 되살리지 않는다(절대 규칙 6, ADR 0024 1절).
@@ -72,7 +72,9 @@ ADR 0009·0022·0024의 "학생을 빼는 방법은 inactive뿐"은 명단 화�
   - 같은 트랜잭션에서 비활성이 아닌 owner에게 알림(`kind = student_erased`, `course_id`·`student_id` NULL, 본문은 uuid와 날짜뿐)을 만든다. owner가 노트에 옮겨 적는다. 읽은 알림은 90일 뒤 지워진다.
   - 노트에는 uuid와 날짜만 적는다. 이름·번호·강좌·담당 교사처럼 학생을 알아볼 수 있는 메모는 적지 않는다. 가장 오래된 백업이 지워지면 그 줄을 지운다.
   - **ADR 0014와의 관계**: 알림에는 더는 없는 행의 무작위 uuid와 날짜만 있다. owner는 이 값으로 남의 강좌 학생 자료를 읽을 수 없고, 누구였는지도 알 수 없다. 강좌·학생 없는 교사 개인 알림이라 받는 owner에게만 보인다(`scopeOf`).
-- **재적용**: `scripts/reapply-erasures.ts <uuid>...`가 3~5절의 삭제를 다시 한다. 비활성 검사와 확인 입력은 건너뛰고(복구된 행은 active일 수 있다), 없는 id는 건너뛰며, owner 알림은 만들지 않는다. 운영자가 서버 셸에서 세션 없이 실행하므로 조건은 학생 id다.
+- **재적용**: `scripts/reapply-erasures.ts <uuid>...`가 3~5절의 삭제를 다시 한다. 운영 노트에 있는 uuid의 재적용에서는 비활성 검사와 확인 입력은 건너뛰고(복구된 행은 active일 수 있다), 없는 id는 건너뛰며, owner 알림은 만들지 않는다. 운영자가 서버 셸에서 세션 없이 실행하므로 조건은 학생 id다.
+- **첫 삭제로 쓸 때**(비활성 교사의 학생 등, 노트에 아직 없는 uuid): 같은 스크립트를 첫 삭제 모드로 돌린다. 표별 건수를 보여 주고 "번호 이름"(이름이 없으면 번호) 확인 입력이 맞아야 지운다. 커밋 뒤 uuid와 날짜를 출력하고 운영자가 운영 노트에 적는다. 비활성 검사는 하지 않는다(비활성 교사의 학생은 화면에서 비활성화할 수 없고, 세션·remember는 삭제가 함께 지운다).
+  - uuid 찾기: 서버에서 `docker compose exec db psql`로 `students`를 `courses`·`teachers`와 이어 담당 교사 이메일·강좌·번호로 조회하고 `students.id`를 쓴다. 조회 결과(이름 등)는 노트에 옮기지 않는다. 같은 사람이 여러 강좌에 있으면 강좌마다 찾는다(1절).
   - app 이미지는 standalone이라 `scripts`와 `tsx`가 없고(`Dockerfile:46-48`), worker에는 `SESSION_SECRET`이 없다(`docker-compose.yml`). **빌드 단계 이미지**(`build`)를 compose의 기본 네트워크에 붙이고 파일 볼륨을 마운트해 `DATABASE_URL`·`FILES_DIR`·`SESSION_SECRET`(`login_attempts` 키 계산)을 주고 돌린다. 이 실행 방식은 이슈 182에서 확인 중이며 아직 검증되지 않았다.
 - 복구 순서: **복원 → 마이그레이션 → 재적용 → 앱 열기.** `docs/deploy-checklist.md` 5절에 넣고 `restore.sh`가 끝에 알린다.
 - 교사가 이미 내려받은 xlsx·zip과 AI 제공자에게 보낸 질문은 이 절차가 지우지 못한다. 전자는 처리 순서 문서에 적고, 후자는 개인정보 안내의 전송 범위에 따른다.
@@ -81,7 +83,7 @@ ADR 0009·0022·0024의 "학생을 빼는 방법은 inactive뿐"은 명단 화�
 - `GET /api/courses/:courseId/my-work.xlsx`, `GET /api/courses/:courseId/my-work-photos.zip`. 첫 줄 `requireStudent(courseId)`. 학생 id는 세션에서만 온다(파라미터 없음). 링크로 받으므로 `X-Student-Id`는 요구하지 않는다(첨부 읽기와 같다).
 - **담는 것**: 작성한 표(과제별 시트: 내가 쓴 열, 보이는 셀 메모, 상태, 마지막 저장·제출 시각, 사진 파일 이름), AI 대화(내 질문과 답), 사진(zip, xlsx에 이름이 적힌 원본). 파일을 알아보도록 번호·이름·강좌를 적는다.
 - **이름**: 버튼은 "내 작성 자료 내려받기", 파일 이름은 "내작성자료"로 시작한다. "내 모든 자료"처럼 저장된 것 전부라는 말은 쓰지 않는다.
-- 문항 열람 기록은 담지 않는다. 학생에게 열람 기록을 어떻게 안내할지는 이 ADR에서 정하지 않고 #185로 넘긴다.
+- 문항 열람 기록(`problem_views`)은 #197에서 표가 없어진다.
 - **담지 않는 것**: 총점, 교사 전용 열의 값과 정의, 숨긴 열, 관찰기록 표, 제출 이력(`sheet_entry_versions`, 학생 화면에 없다. 지금 내용만 담는다), AI 비용·토큰, 코드·세션, 감사 기록, 알림.
 - **화면 범위를 넘지 않는다**: 지금 학생 응답에는 점수가 없고 `teacher`는 늘 `{}`이며 교사 전용 열은 정의도 주지 않는다(`entries.ts`의 `EntryView`, `templates.ts`의 `toStudentTemplate`). 셀 메모는 portfolio는 항상, assessment는 `graded`일 때만 보인다. 같은 함수(`studentColumns`, `notesVisible`, `presentProblemCells`)를 써서 모은다.
 - **과제 범위**: 보관한 과제와 이동 전 강좌의 과제는 내가 쓴 내용이므로 넣는다. 게시를 내린 과제는 뺀다(제목·열 이름이 교사 내용이다). 빠진 수를 첫 시트에 적는다.
@@ -94,7 +96,7 @@ ADR 0009·0022·0024의 "학생을 빼는 방법은 inactive뿐"은 명단 화�
 
 ## 8. 시험
 - db: 이동 뒤 옛 강좌를 지운 학생의 알림·감사 기록, 연장 감사(`target` 학생 id)도 남지 않는다. 학생 삭제 직전 잔여 확인 실패 때 롤백. 모든 대상 표에 행을 만든 뒤(이동 전 강좌 자료 포함) 삭제 → 잔여 0건, 파일 0개, 다른 학생의 행·파일 불변, `ai_usage_daily` 불변. 스키마 외래키 대조. 지운 강좌의 알림이 다시 보이지 않는다. 감사 익명화와 `student.erase`에 식별값 없음. 확인 문구 불일치 400, `active` 409, 남의 교사·owner·학생 403, 두 번째 요청 404. 파일 삭제 실패 주입 → 고아 정리가 지운다. owner 알림에 uuid·날짜만 있다. 재적용(active로 복구된 학생 포함, 두 번 실행해도 같다).
-- db(내려받기): 다른 학생 행 0건, 점수·교사 열·숨긴 열 없음, `graded` 전 메모 없음, 닫힌 시간의 수행평가 제외(이동 전 강좌 포함), 열람 기록 없음, 제출 이력 없음, 전체 동시 상한, 수식 문자, 429, 413.
+- db(내려받기): 다른 학생 행 0건, 점수·교사 열·숨긴 열 없음, `graded` 전 메모 없음, 닫힌 시간의 수행평가 제외(이동 전 강좌 포함), 제출 이력 없음, 전체 동시 상한, 수식 문자, 429, 413.
 - e2e(iPad·크롬북): 학생 내려받기, 교사의 비활성화 → 확인 입력 → 삭제 → 로그인 불가.
 
 ## 이유
@@ -111,4 +113,4 @@ ADR 0009·0022·0024의 "학생을 빼는 방법은 inactive뿐"은 명단 화�
 - 3절: 학생 삭제 순서와 "inactive가 기본, 삭제 요청만 파기".
 - 5절 API: erase 라우트 둘, `my-work.xlsx`·`my-work-photos.zip`.
 - 7절: 감사 익명화 예외, 백업 잔존 기간, 운영 노트와 복구 순서, 로그 크기 제한.
-- #189 구현 PR에서 ADR 0009·0022·0024의 "학생을 빼는 방법은 inactive뿐"과 ADR 0023의 불변 설명에 이 ADR을 가리키는 말을 넣는다.
+- #189 구현 PR에서 ADR 0009·0018(15행)·0022·0024의 "학생을 빼는 방법은 inactive뿐", ADR 0009 14행과 `prisma/schema.prisma:298` 주석의 감사 기록 불변 설명에 이 ADR을 가리키는 말을 넣고, ADR 0023 3절의 개인 알림 설명에 `student_erased`를 더한다.
