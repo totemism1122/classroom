@@ -2,6 +2,7 @@
 
 import {
   BookOpen,
+  Bot,
   ClipboardCheck,
   GraduationCap,
   House,
@@ -42,6 +43,7 @@ const ICONS = {
   teachers: Users,
   audit: ScrollText,
   library: Library,
+  ai: Bot,
 } satisfies Record<string, LucideIcon>;
 
 export type NavIcon = keyof typeof ICONS;

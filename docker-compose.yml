@@ -6,6 +6,7 @@ services:
     depends_on: [app]
     restart: unless-stopped
   app:
+    # 앱 프로세스 1개 고정. 늘리면 AI 예약이 프로세스별로 갈라지므로 예약 표 ADR 먼저(ADR 0024 이력 이슈 150).
     build: .
     env_file: .env
     # Argon2id(@node-rs/argon2)가 libuv 스레드 풀을 쓴다: 학생·교사 해시 게이트 합 8개 + 여유 (ADR 0012)

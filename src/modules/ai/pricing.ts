@@ -32,8 +32,11 @@ export const totalInputTokens = (usage: AiUsage) => usage.inputTokens + usage.ca
 const TOKENS_PER_CHAR_UPPER = 2;
 
 /**
- * 호출 한 건의 최악 비용(USD): 입력은 캐시 없는 단가·글자당 2토큰, 출력은 max_tokens 전부. 한도 예약(limits.ts)에 쓰고, 응답 뒤 실제 비용으로 정산한다.
+ * 호출 한 건의 최악 비용(USD): 입력은 글자당 2토큰에 max(입력, 캐시 쓰기) 단가, 출력은 max_tokens 전부. 한도 예약(limits.ts)에 쓰고, 응답 뒤 실제 비용으로 정산한다.
+ * 시스템 프롬프트에 캐시 표시를 붙이므로 처음 보내는 입력은 캐시 쓰기 단가(입력보다 비쌈)로 청구된다. 입력 단가만 쓰면 최악이 과소 추정된다.
  */
-export function estimateMaxCostUsd(inputChars: number): number {
-  return costUsd({ ...EMPTY_USAGE, inputTokens: Math.ceil(inputChars * TOKENS_PER_CHAR_UPPER), outputTokens: AI_MAX_OUTPUT_TOKENS });
+export function estimateMaxCostUsd(inputChars: number, prices: AiPrices = AI_PRICES): number {
+  const worstInputPerMTok = Math.max(prices.inputPerMTok, prices.cacheWritePerMTok);
+  const micro = Math.ceil(inputChars * TOKENS_PER_CHAR_UPPER) * worstInputPerMTok + AI_MAX_OUTPUT_TOKENS * prices.outputPerMTok;
+  return Math.round(micro) / 1_000_000;
 }

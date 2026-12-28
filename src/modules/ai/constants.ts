@@ -25,6 +25,10 @@ export const AI_MAX_OUTPUT_TOKENS = 600;
 export const AI_HISTORY_TURNS = 4;
 export const AI_QUESTION_MAX_CHARS = 1000;
 export const AI_WORK_MAX_CHARS = 2000;
+/** 교사 추가 지침(ai_settings.extra_prompt) 상한. DB CHECK ai_settings_extra_prompt_length와 같다. */
+export const AI_EXTRA_PROMPT_MAX_CHARS = 2000;
+/** 설정 저장 요청 본문 상한: 지침 2000자가 모두 4바이트 글자여도 들어가는 크기(기본 4KB로는 한글 2000자도 넘는다) */
+export const AI_SETTINGS_BODY_MAX_BYTES = 12 * 1024;
 /** 요청 본문 상한(질문 + 풀이 + JSON 여유) */
 export const AI_BODY_MAX_BYTES = 16 * 1024;
 

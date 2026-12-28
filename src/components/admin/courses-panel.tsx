@@ -1,6 +1,6 @@
 "use client";
 
-import { BookOpen, CalendarClock, ListChecks, Lock, Pencil, Table2, Users } from "lucide-react";
+import { BookOpen, Bot, CalendarClock, ListChecks, Lock, Pencil, Table2, Users } from "lucide-react";
 import Link from "next/link";
 import { useState } from "react";
 import { getJson, patchJson, postJson } from "@/lib/api-client";
@@ -10,6 +10,7 @@ import type { CourseView } from "@/modules/courses/courses";
 import type { SchoolYearView } from "@/modules/courses/school-years";
 import { ConfirmDialog } from "./confirm-dialog";
 import { PanelMessage, type PanelMessageValue } from "./panel-message";
+import { SchoolClosuresPanel } from "./school-closures-panel";
 import { BTN, BTN_PRIMARY, CARD, INPUT, SELECT, LABEL, TD, TH } from "./ui";
 
 // 강좌 목록(이슈 #9, ADR 0016): 내 강좌만 보인다(서버가 teacherId 조건으로 내려준다). 생성·수정은 기존 /api/admin/courses를 부른다.
@@ -282,6 +283,10 @@ export function CoursesPanel({ initialCourses, initialYears, isOwner }: Props) {
                                 자동 로그인 끄기
                               </button>
                             )}
+                            <Link href={`/admin/courses/${course.id}/ai/settings`} aria-label={`${courseLabel(course)} AI 설정·기록`} className={BTN}>
+                              <Bot aria-hidden className="size-5" />
+                              AI
+                            </Link>
                           </div>
                         </td>
                       </tr>
@@ -290,6 +295,7 @@ export function CoursesPanel({ initialCourses, initialYears, isOwner }: Props) {
                 </tbody>
               </table>
             </div>
+            {isOwner && <SchoolClosuresPanel year={year} />}
           </section>
         );
       })}

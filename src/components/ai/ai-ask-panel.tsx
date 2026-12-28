@@ -1,16 +1,23 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { getJson } from "@/lib/api-client";
+import { getJson, type ApiResult } from "@/lib/api-client";
 import { createSseParser, threadIdOf } from "./sse";
 
 // 문항 옆 AI 질문 창(이슈 149). 문항을 바꾸면 key로 새로 만든다(문항마다 따로 이어 가는 질답).
 // 학교·강좌의 AI가 꺼져 있으면(GET threads/mine의 available=false) 아무것도 그리지 않는다. 시간 밖·한도 초과는 질문을 보낼 때 서버 메시지로 알린다.
 // 답은 SSE로 한 조각씩 받아 화면에 붙인다. 화면을 닫아도 서버는 끝까지 받아 기록한다.
 // 연결이 끊기면 서버가 기록했을 수 있으므로(이슈 150) "다시 보내기"를 내기 전에 내 기록(threads/mine)을 다시 읽어 확인한다. 저장됐으면 그대로 보여 주고 다시 보내기는 없다.
+// 끊긴 시점이 첫 글자 전이든 뒤든(이슈 151) 서버가 아직 받는 중일 수 있어, 몇 초 간격으로 기록을 몇 번 다시 읽어 저장되면 반영한다(그동안 보내기 버튼은 막혀 있다). 다시 확인해도 기록이 없을 때만
+// 첫 글자 전이면 "다시 보내기"를 내고(서버에 닿지 못한 것), 글자를 받은 뒤면 중복 질문·비용을 피하려고 다시 보내기 없이 "기록에서 확인"만 안내한다.
 
 type Message = { id: string; role: "user" | "assistant"; content: string; failed?: boolean };
 type Mine = { available: boolean; threads: { id: string; messages: Message[] }[] };
+
+/** 답이 끊긴 뒤 기록을 다시 읽는 간격과 횟수(서버는 끊긴 뒤에도 끝까지 받아 기록한다) */
+const RECHECK_MS = 3000;
+const RECHECK_TRIES = 5;
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 const FIELD = "w-full rounded border border-line-strong bg-bg px-3 py-2";
 const BTN_RETRY = "inline-flex min-h-touch items-center justify-center rounded border border-line-strong bg-bg px-4 hover:bg-accent-soft disabled:cursor-not-allowed disabled:text-fg-muted";
@@ -26,6 +33,14 @@ export function AiAskPanel({ courseId, problemId }: { courseId: string; problemI
   const [notice, setNotice] = useState<string | null>(null);
   const serial = useRef(0);
   const savedUsers = useRef(0); // 서버에 저장된 내 질문 수(연결이 끊겼을 때 저장 여부 비교 기준)
+  const alive = useRef(true);
+
+  useEffect(() => {
+    alive.current = true;
+    return () => {
+      alive.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -59,6 +74,7 @@ export function AiAskPanel({ courseId, problemId }: { courseId: string; problemI
     let failed: string | null = null;
     let disconnected = false;
     let recorded = false; // 서버가 이 질문을 기록했다고 알렸는가(done, 또는 일부 답이 기록된 error)
+    let gotText = false; // 답을 한 조각이라도 받았는가
     try {
       const res = await fetch(`/api/courses/${courseId}/ai/ask`, {
         method: "POST",
@@ -82,11 +98,17 @@ export function AiAskPanel({ courseId, problemId }: { courseId: string; problemI
               setThreadId(id);
               recorded = true;
             }
-            if (event.type === "text") setMessages((all) => all.map((m) => (m.id === `a${mark}` ? { ...m, content: m.content + event.text } : m)));
-            else if (event.type === "error") failed = event.message;
+            if (event.type === "text") {
+              gotText = true;
+              setMessages((all) => all.map((m) => (m.id === `a${mark}` ? { ...m, content: m.content + event.text } : m)));
+            } else if (event.type === "error") failed = event.message;
           }
         }
-        if (failed === null && !recorded) failed = "답을 받지 못했습니다. 잠시 후 다시 시도해 주세요.";
+        // 끝 표시(done·error) 없이 스트림이 닫혔다: 받은 글자가 있으면 끊긴 것이고, 없으면 답을 못 받은 것이다.
+        if (failed === null && !recorded) {
+          if (gotText) disconnected = true;
+          else failed = "답을 받지 못했습니다. 잠시 후 다시 시도해 주세요.";
+        }
       }
     } catch {
       disconnected = true;
@@ -94,18 +116,30 @@ export function AiAskPanel({ courseId, problemId }: { courseId: string; problemI
     if (recorded) savedUsers.current += 1;
     if (disconnected) {
       // 끊긴 연결: 서버는 끝까지 받아 기록한다. 저장됐으면 그 기록을 보여 주고 다시 보내기를 내지 않는다.
-      const check = await getJson<Mine>(`/api/courses/${courseId}/ai/threads/mine?problemId=${problemId}`);
-      const thread = check.ok ? (threadId ? check.data.threads.find((t) => t.id === threadId) : check.data.threads[0]) : undefined;
-      const count = thread?.messages.filter((m) => m.role === "user").length ?? 0;
-      if (thread && count > savedUsers.current) {
-        savedUsers.current = count;
-        setThreadId(thread.id);
-        setMessages(thread.messages);
-        setNotice("연결이 끊겼지만 질문과 답은 저장되었습니다.");
+      // 서버가 아직 받는 중일 수 있으므로 간격을 두고 몇 번 더 확인한다(첫 확인은 바로).
+      let check: ApiResult<Mine> | null = null;
+      for (let attempt = 0; attempt < RECHECK_TRIES; attempt++) {
+        if (attempt > 0) await sleep(RECHECK_MS);
+        if (!alive.current) return;
+        check = await getJson<Mine>(`/api/courses/${courseId}/ai/threads/mine?problemId=${problemId}`);
+        const thread = check.ok ? (threadId ? check.data.threads.find((t) => t.id === threadId) : check.data.threads[0]) : undefined;
+        const count = thread?.messages.filter((m) => m.role === "user").length ?? 0;
+        if (thread && count > savedUsers.current) {
+          savedUsers.current = count;
+          setThreadId(thread.id);
+          setMessages(thread.messages);
+          setNotice("연결이 끊겼지만 질문과 답은 저장되었습니다.");
+          setSending(false);
+          return;
+        }
+      }
+      if (gotText) {
+        // 저장 여부를 아직 모른다: 다시 보내면 중복 질문·비용이 되므로 보내지 못했다고 하지 않는다. 받은 글자는 그대로 둔다.
+        setNotice("답이 끊겼습니다. 잠시 뒤 기록에서 확인하세요.");
         setSending(false);
         return;
       }
-      if (!check.ok) {
+      if (check && !check.ok) {
         // 저장 여부를 알 수 없으면 다시 보내지 않는다(중복 질문·비용). 기록을 열어 확인하게 한다.
         setNotice("연결이 끊겼고 저장 여부를 확인하지 못했습니다. 잠시 뒤 화면을 다시 열어 확인해 주세요.");
         setMessages((all) => all.filter((m) => !(m.id === `a${mark}` && m.content === "")));
