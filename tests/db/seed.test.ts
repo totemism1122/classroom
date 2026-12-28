@@ -10,6 +10,8 @@ import { limitKey } from "@/modules/auth/rate-limit";
 import { listMyEntries } from "@/modules/sheets/entries";
 import { parseTemplateSchema } from "@/modules/sheets/schema";
 import { listTemplateEntries } from "@/modules/sheets/teacher-entries";
+import { tabStatuses } from "@/modules/access";
+import { listMyThreads } from "@/modules/ai/service";
 import { listPublishedMaterials } from "@/modules/materials/service";
 import { getStudentAnswer, listStudentProblems } from "@/modules/problems/problems";
 import { listStudentUnits } from "@/modules/problems/units";
@@ -63,7 +65,22 @@ async function counts() {
     db.sheetEntry.count(),
     db.entryAttachment.count(),
   ]);
-  return { teachers, years, courses, students, materials, materialFiles, units, problems, blobs, sheetTemplates, sheetEntries, entryAttachments };
+  return { teachers, years, courses, students, materials, materialFiles, units, problems, blobs, sheetTemplates, sheetEntries, entryAttachments, ...(await stage4Counts()) };
+}
+
+/** 4단계 시나리오 행 수. 감사 기록은 시드가 직접 넣는 것만 센다(서비스가 남기는 것은 불변 기록이라 쌓인다). */
+async function stage4Counts() {
+  const [accessWindows, accessOverrides, schoolClosures, aiSettings, aiThreads, aiMessages, notifications, seedAudit] = await Promise.all([
+    db.accessWindow.count(),
+    db.accessOverride.count(),
+    db.schoolClosure.count(),
+    db.aiSettings.count(),
+    db.aiThread.count(),
+    db.aiMessage.count(),
+    db.notification.count(),
+    db.auditLog.count({ where: { target: { startsWith: "seed:" } } }),
+  ]);
+  return { accessWindows, accessOverrides, schoolClosures, aiSettings, aiThreads, aiMessages, notifications, seedAudit };
 }
 
 /** 저장 볼륨에 놓인 파일(.tmp 제외)의 상대 경로 */
@@ -378,9 +395,62 @@ describe("시드", () => {
     expect((await answerOf(2)).solutionHtml).toBeUndefined(); // 모두 비공개
   });
 
+  describe("4단계 시나리오(시간표·휴업일·AI·알림·감사 기록)", () => {
+    const courseNo2 = () => db.course.findFirstOrThrow({ where: { teacher: { email: "teacher@example.test" }, classNo: 2, schoolYear: { year: 2027 } } });
+
+    it("시간표·날짜 예외는 교사 1의 2반에만 있어 1반(화면 점검용)은 언제나 열려 있고, 2반은 수업 시간 밖에 닫힌다", async () => {
+      const [one, two] = [await courseOf("owner"), await courseNo2()];
+      for (const model of [db.accessWindow, db.accessOverride] as const) {
+        expect(await (model.count as (a: object) => Promise<number>)({ where: { courseId: { not: two.id } } })).toBe(0);
+      }
+      const sunday = new Date("2027-03-14T12:00:00+09:00");
+      expect(Object.values(await tabStatuses(one.id, sunday)).map((t) => t.open)).toEqual([true, true, true, true, true]);
+      const closed = await tabStatuses(two.id, sunday);
+      expect([closed.assessment.open, closed.ai.open, closed.materials.open]).toEqual([false, false, true]);
+      expect((await tabStatuses(two.id, new Date("2027-03-08T09:10:00+09:00"))).assessment.open).toBe(true); // 월 1교시
+      expect((await tabStatuses(two.id, new Date("2027-03-15T09:10:00+09:00"))).assessment.open).toBe(false); // 날짜 예외
+    });
+
+    it("휴업일은 시드 학년도 안이고, AI는 교사 1의 1반만 켜져 있으며 학교 전체 설정·일일 사용량은 건드리지 않는다", async () => {
+      const year = await db.schoolYear.findUniqueOrThrow({ where: { year: 2027 }, include: { closures: true } });
+      expect(year.closures.length).toBeGreaterThanOrEqual(2);
+      for (const c of year.closures) {
+        expect(c.startsOn >= year.startsOn && c.endsOn <= year.endsOn).toBe(true);
+      }
+      expect((await db.aiSettings.findMany()).map((s) => [s.courseId, s.enabled])).toEqual([[(await courseOf("owner")).id, true]]);
+      expect(await db.aiGlobal.count()).toBe(0);
+      expect(await db.aiUsageDaily.count()).toBe(0);
+    });
+
+    it("AI 대화 예시는 두 학생의 것이고 각자 자기 것만 보이며, 지난 날짜라 오늘의 질문 횟수를 쓰지 않는다", async () => {
+      const course = await courseOf("owner");
+      const students = await db.student.findMany({ where: { courseId: course.id, number: { in: [1, 2] } }, orderBy: { number: "asc" } });
+      for (const student of students) {
+        const threads = await listMyThreads({ studentId: student.id, courseId: course.id }, null);
+        expect(threads).toHaveLength(1);
+        expect(threads[0].messages.map((m) => m.role)).toEqual(["user", "assistant"]);
+      }
+      expect(await db.aiMessage.count({ where: { createdAt: { gte: new Date(Date.now() - 24 * 3600_000) } } })).toBe(0);
+    });
+
+    it("알림과 감사 기록은 두 교사의 것이 따로 있고 가상 번호·이름만 담는다", async () => {
+      const teachers = await db.teacher.findMany({ include: { notifications: { include: { course: true } } } });
+      for (const teacher of teachers) {
+        expect(teacher.notifications.length, teacher.email).toBeGreaterThan(0);
+        for (const n of teacher.notifications) {
+          if (n.course) expect(n.course.teacherId).toBe(teacher.id);
+        }
+      }
+      expect(new Set(teachers.flatMap((t) => t.notifications.map((n) => n.kind)))).toEqual(new Set(["duplicate_session", "ai_budget"]));
+      const logs = await db.auditLog.findMany({ where: { target: { startsWith: "seed:" } } });
+      expect(new Set(logs.map((l) => l.action))).toEqual(new Set(["access.windows", "access.override", "ai.settings", "school_closure.create", "teacher.login"]));
+      for (const teacher of teachers) expect(logs.some((l) => l.actorId === teacher.id)).toBe(true);
+    });
+  });
+
   it("다시 실행하면 중복 없이 같은 행 수로 다시 만들어지고, 이전 파일은 지워지며 코드는 새로 발급된다", async () => {
     const before = await counts();
-    expect(before).toEqual({ teachers: 2, years: 1, courses: 4, students: 100, materials: 8, materialFiles: 13, units: 4, problems: 18, blobs: 10, sheetTemplates: 4, sheetEntries: 35, entryAttachments: 31 });
+    expect(before).toEqual({ teachers: 2, years: 1, courses: 4, students: 100, materials: 8, materialFiles: 13, units: 4, problems: 18, blobs: 10, sheetTemplates: 4, sheetEntries: 35, entryAttachments: 31, accessWindows: 4, accessOverrides: 2, schoolClosures: 2, aiSettings: 1, aiThreads: 2, aiMessages: 4, notifications: 4, seedAudit: 6 });
     const filesBefore = storedFiles();
     const secondFile = join(workDir, "second.json");
     const result = runSeed({ NODE_ENV: "development" }, secondFile);

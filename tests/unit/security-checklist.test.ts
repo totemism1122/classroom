@@ -59,11 +59,27 @@ const main = tableRows(checklist, "## 1. 7절 점검표");
 const isolation = tableRows(checklist, "## 2. 교사 간 격리 대응표");
 const later = tableRows(checklist, "## 3. 뒤 단계에서 검증하는 교사 간 격리 항목");
 
-/** 관문 판정을 마친 마지막 단계. 이 단계 이하의 [n] 표시는 판정에서 `통과`로 넘어가고, 더 큰 n만 `[n]단계에서 검증`으로 남는다. 단계 관문을 판정하는 PR이 올린다(2단계: 이슈 #57, 3단계: 이슈 #115). */
-const PASSED_STAGE = 3;
+/** 관문 판정을 마친 마지막 단계. 이 단계 이하의 [n] 표시는 판정에서 `통과`로 넘어가고, 더 큰 n만 `[n]단계에서 검증`으로 남는다. 단계 관문을 판정하는 PR이 올린다(2단계: 이슈 #57, 3단계: 이슈 #115, 4단계: 이슈 #154). */
+const PASSED_STAGE = 4;
 
 const STATUS = /^(통과|\[\d\](·\[\d\])*단계에서 검증|통과 \/ \[\d\](·\[\d\])*단계에서 검증)$/;
 const stagesOf = (text: string) => [...new Set([...text.matchAll(/\[(\d)\]/g)].map((m) => m[1]))].sort();
+
+/** `[n]단계에서 검증` 행의 PLAN.md 근거 위반 목록. */
+function planViolations(rows: { label: string; status: string; where: string }[], plan: string): string[] {
+  const stageRow = (stage: string) => plan.split("\n").find((line) => line.startsWith(`| ${stage} |`));
+  return rows
+    .filter((row) => row.status.includes("단계에서 검증"))
+    .flatMap(({ label, status, where }) => {
+      const stages = stagesOf(status);
+      const names = [...where.matchAll(/`docs\/PLAN\.md::([^`]+)`/g)].map((m) => m[1]);
+      const found: string[] = [];
+      if (names.length === 0) found.push(`${label}: PLAN.md 근거`);
+      for (const stage of stages) if (!names.some((name) => stageRow(stage)?.includes(name))) found.push(`${label}: PLAN.md ${stage}단계 행에 근거 문구가 없다`);
+      for (const name of names) if (!stages.some((stage) => stageRow(stage)?.includes(name))) found.push(`${label}: "${name}"이(가) 표시한 단계의 PLAN.md 행에 없다`);
+      return found;
+    });
+}
 
 describe("보안 점검표 대응표 (docs/security-checklist.md)", () => {
   it("7절에서 항목을 읽는다 (규칙이 빈 집합에 걸리지 않는다)", () => {
@@ -162,7 +178,6 @@ describe("보안 점검표 대응표 (docs/security-checklist.md)", () => {
   });
 
   it("뒤 단계에서 검증하는 교사 간 격리 항목은 3절에 [n]단계 표시로 있다", () => {
-    expect(later.length).toBeGreaterThanOrEqual(2);
     for (const row of later) expect(row[1], row[0]).toMatch(/^\[\d\]단계에서 검증$/);
   });
 
@@ -176,26 +191,21 @@ describe("보안 점검표 대응표 (docs/security-checklist.md)", () => {
   });
 
   it("[n]단계에서 검증으로 표시한 모든 행(1~3절)은 표시한 단계마다 PLAN.md 그 단계 행에 근거 문구가 있다", () => {
-    const plan = read("docs/PLAN.md");
-    const stageRow = (stage: string) => plan.split("\n").find((line) => line.startsWith(`| ${stage} |`));
     const all = [
       ...main.map((row) => ({ label: row[1], status: row[2], where: row[3] })),
       ...isolation.map((row) => ({ label: row[0], status: row[1], where: row[2] })),
       ...later.map((row) => ({ label: row[0], status: row[1], where: row[2] })),
     ];
-    const deferred = all.filter((row) => row.status.includes("단계에서 검증"));
-    expect(deferred.length).toBeGreaterThanOrEqual(5);
-    for (const { label, status, where } of deferred) {
-      const stages = stagesOf(status);
-      const names = [...where.matchAll(/`docs\/PLAN\.md::([^`]+)`/g)].map((m) => m[1]);
-      expect(names.length, `${label}: PLAN.md 근거`).toBeGreaterThan(0);
-      for (const stage of stages) {
-        expect(stageRow(stage), `PLAN.md의 ${stage}단계 행`).toBeDefined();
-        expect(names.some((name) => stageRow(stage)!.includes(name)), `${label}: PLAN.md ${stage}단계 행에 근거 문구가 없다`).toBe(true);
-      }
-      for (const name of names) {
-        expect(stages.some((stage) => stageRow(stage)!.includes(name)), `${label}: "${name}"이(가) 표시한 단계(${stages.join("·")})의 PLAN.md 행에 없다`).toBe(true);
-      }
-    }
+    expect(planViolations(all, read("docs/PLAN.md"))).toEqual([]);
+  });
+
+  it("PLAN.md 근거 검사기 자체: 지금은 뒤 단계 행이 없을 수 있으므로 예제로 위반을 잡는지 본다", () => {
+    const plan = "| 5 | 테스트 | 산출물 | 개학 전 개통 |";
+    const row = (status: string, where: string) => [{ label: "예", status, where }];
+    expect(planViolations(row("[5]단계에서 검증", "`docs/PLAN.md::개학 전 개통`"), plan)).toEqual([]);
+    expect(planViolations(row("[5]단계에서 검증", "`tests/a.test.ts::x`"), plan)).toHaveLength(2); // 근거 없음
+    expect(planViolations(row("[6]단계에서 검증", "`docs/PLAN.md::개학 전 개통`"), plan)).not.toEqual([]); // 없는 단계 행
+    expect(planViolations(row("[5]단계에서 검증", "`docs/PLAN.md::없는 문구`"), plan)).not.toEqual([]);
+    expect(planViolations(row("통과", ""), plan)).toEqual([]);
   });
 });

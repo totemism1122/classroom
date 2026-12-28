@@ -1,8 +1,10 @@
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
+import { addDays, toDateColumn, toTimeColumn, today } from "@/lib/time";
 import { createTestDb } from "../db/helpers";
 import { loginAsTeacher, newGuestContext, workerClientIp } from "./support/admin";
+import { exclusiveAiGlobal } from "./support/ai-e2e";
 import { hydrated, watchViolations } from "./support/csp-watch";
 import { addStudentsTo, createCourseFor, createStudent, createTeacherAccount, createUnitFor, ensureSchoolYear } from "./support/fixtures";
 import { pageFetch } from "./support/page-fetch";
@@ -914,6 +916,262 @@ test("[3] 학생 간 403(엔트리·첨부): 같은 강좌의 다른 학생도 �
     );
     expect(own).toBe(200);
   } finally {
+    await Promise.all(contexts.map((context) => context.close()));
+  }
+});
+
+// =============================================================================================
+// 4단계 관문(이슈 #154): ARCHITECTURE.md 7절 [4] 항목을 브라우저로 확인한다. 판정 순서·경계 시각·범위의 세부는 db 시험이 맡고(docs/security-checklist.md),
+// 종료 경고·종료 순간처럼 시각을 움직여야 하는 화면은 student-access.clock.spec·admin-access.clock.spec이 맡는다.
+// 여기의 "시간 밖"은 날짜 예외(closed)로 만든다: 실행 시각과 상관없이 닫힌다(자정에 걸쳐도 닫혀 있게 오늘과 내일 둘 다).
+
+const PORTFOLIO_PHOTO_SCHEMA = {
+  version: 1,
+  mode: "portfolio",
+  layout: "rows",
+  rowMode: "growable",
+  columns: [
+    { key: "memo", label: "활동", type: "long_text" },
+    { key: "photo", label: "사진", type: "image" },
+  ],
+};
+const CLOSED_MESSAGE_AI = "지금은 AI에게 질문할 수 있는 시간이 아닙니다.";
+
+/** 화면 클라이언트처럼 기대 학생 헤더와 If-Match를 실어 페이지 안에서 fetch한다. */
+async function studentSend(page: Page, studentId: string, method: string, path: string, body?: string) {
+  const res = await page.evaluate(
+    async ({ studentId, method, path, body }) => {
+      const headers: Record<string, string> = { "x-student-id": studentId, "if-match": '"1"' };
+      if (body?.startsWith("{")) headers["content-type"] = "application/json";
+      const response = await fetch(path, { method, headers, body });
+      return { status: response.status, text: await response.text() };
+    },
+    { studentId, method, path, body },
+  );
+  return { status: res.status, text: res.text, code: res.status >= 400 ? errorCodeOf(JSON.parse(res.text)) : null };
+}
+
+test.describe("[4] 시간 외 423", () => {
+  exclusiveAiGlobal(test); // AI 질문 창은 학교 전체 스위치가 켜져 있어야 보인다. 다른 AI spec이 끄는 동안 돌지 않게 한다.
+
+  test("닫힌 시간에는 수행평가 읽기·모든 쓰기·AI 질문이 423이고 DB가 그대로이며, 화면은 시간 외 안내를 보인다 (열면 같은 쓰기가 200)", async ({ page }) => {
+    const teacher = await createTeacherAccount("active");
+    const course = await createCourseFor(teacher.id, await ensureSchoolYear(YEAR));
+    const unit = await createUnitFor(course.id);
+    const [student] = await addStudentsTo(course.id, [1]);
+    const sheet = await seedSheetFixture(course.id, teacher.id, student.number, "draft");
+    const studentId = await studentIdOf(course.id, student.number);
+    const db = createTestDb();
+    const closed = ["assessment", "portfolio", "ai"] as const;
+    try {
+      const portfolio = await db.sheetTemplate.create({ data: { courseId: course.id, title: "시간 외 일지", mode: "portfolio", schemaJson: PORTFOLIO_PHOTO_SCHEMA, published: true } });
+      const problem = await db.problem.create({ data: { unitId: unit.id, difficulty: "low", bodyMd: "x + 1 = 3일 때 x를 구하시오.", published: true } });
+      await db.aiSettings.create({ data: { courseId: course.id, enabled: true } });
+      await db.accessOverride.createMany({
+        data: closed.flatMap((tab) => [today(), addDays(today(), 1)].map((date) => ({ courseId: course.id, tab, onDate: toDateColumn(date), mode: "closed" as const }))),
+      });
+      const before = await sheetSnapshot(course.id);
+
+      await page.goto("/");
+      expect((await loginStudent(page, student.code)).status).toBe(200);
+      const base = `/api/courses/${course.id}`;
+      const entry = `${base}/entries/${sheet.entryId}`;
+      const slot = "columnKey=photo&rowId=r1&name=a.png";
+      const writes = [
+        { method: "PATCH", path: entry, body: JSON.stringify({ cells: [{ rowId: "r1", key: "memo", value: "시간 밖" }] }) },
+        { method: "POST", path: `${entry}/submit` },
+        { method: "POST", path: `${entry}/attachments?${slot}`, body: "x" },
+        { method: "DELETE", path: `${entry}/attachments/${sheet.attachmentId}` },
+        { method: "POST", path: `${base}/templates/${portfolio.id}/entry`, body: JSON.stringify({ cells: [] }) },
+        { method: "POST", path: `${base}/templates/${portfolio.id}/entry/attachments?${slot}`, body: "x" },
+        { method: "POST", path: `${base}/ai/ask`, body: JSON.stringify({ message: "어디서 시작해요?", problemId: problem.id }) },
+      ];
+      // 새 학생 쓰기 라우트가 생기면 여기서 실패한다(막을지 정해 목록에 넣는다). 열람 기록만 시간 밖에도 받는다(ADR 0024 2절).
+      const writeRoutes = routesUnder(["api/courses"], () => "ID").filter((route) => route.method !== "GET" && !/\/problems\/ID\/view$/.test(route.path));
+      expect(writes.length, writeRoutes.map((r) => `${r.method} ${r.path}`).join("\n")).toBe(writeRoutes.length);
+      for (const write of writes) {
+        const res = await studentSend(page, studentId, write.method, write.path, write.body);
+        expect([res.status, res.code], `${write.method} ${write.path}`).toEqual([423, "closed"]);
+      }
+      // 수행평가 읽기: 첨부는 423, 목록에서는 빠진다(포트폴리오와 AI 기록 읽기는 시간과 무관하다)
+      const read = await studentSend(page, studentId, "GET", `${entry}/attachments/${sheet.attachmentId}`);
+      expect([read.status, read.code]).toEqual([423, "closed"]);
+      for (const path of [`${base}/templates`, `${base}/entries/mine`]) {
+        const res = await studentSend(page, studentId, "GET", path);
+        expect(res.status, path).toBe(200);
+        expect(JSON.parse(res.text).closedTabs, path).toContain("assessment");
+        expect(res.text, path).not.toContain(SECRET);
+        expect(res.text, path).not.toContain(sheet.templateId);
+      }
+      expect((await studentSend(page, studentId, "GET", `${base}/ai/threads/mine`)).status).toBe(200);
+      expect(await sheetSnapshot(course.id)).toBe(before);
+      expect(await db.aiThread.count({ where: { courseId: course.id } })).toBe(0);
+
+      // 화면: 수행평가는 안내만, 포트폴리오는 읽고 입력만 닫힘, AI는 보낸 질문에 시간 외 안내
+      for (const path of [`/courses/${course.id}/assessment`, `/courses/${course.id}/assessment/${sheet.templateId}`]) {
+        await page.goto(path);
+        await expect(page.getByTestId("closed-tab-notice")).toContainText("수행평가");
+        await expect(page.locator("body")).not.toContainText(SECRET);
+      }
+      await page.goto(`/courses/${course.id}/portfolio/${portfolio.id}`);
+      await expect(page.getByTestId("closed-banner")).toBeVisible();
+      await expect(page.getByRole("button", { name: "행 추가" })).toBeDisabled();
+      await page.goto(`/courses/${course.id}/problems`);
+      await hydrated(page);
+      const panel = page.getByTestId("ai-panel");
+      await panel.getByLabel("질문", { exact: true }).fill("어디서 시작해요?");
+      await panel.getByRole("button", { name: "질문하기" }).click();
+      await expect(panel.getByRole("alert")).toContainText(CLOSED_MESSAGE_AI);
+
+      // 양성 대조: 예외를 지우면 같은 엔트리 쓰기가 200이다(423이 요청 모양 때문이 아님을 보인다)
+      await db.accessOverride.deleteMany({ where: { courseId: course.id } });
+      expect((await studentSend(page, studentId, writes[0].method, writes[0].path, writes[0].body)).status).toBe(200);
+    } finally {
+      await db.$disconnect();
+    }
+  });
+});
+
+/** 교사 한 명의 4단계 데이터: 시간표·AI 설정·질답, 감사 기록(강좌·계정·강좌 없음), 알림(강좌·개인). 감사 action은 marker로 시작해 다른 시험의 기록과 섞이지 않는다. */
+async function seedStage4Fixture(role: "owner" | "teacher", marker: string) {
+  const teacher = await createTeacherAccount("active", role);
+  const course = await createCourseFor(teacher.id, await ensureSchoolYear(YEAR));
+  const [student] = await addStudentsTo(course.id, [1]);
+  const studentId = await studentIdOf(course.id, student.number);
+  const db = createTestDb();
+  try {
+    await db.accessWindow.create({ data: { courseId: course.id, tab: "assessment", weekday: 1, startTime: toTimeColumn(9 * 3600), endTime: toTimeColumn(10 * 3600) } });
+    await db.aiSettings.create({ data: { courseId: course.id, enabled: true, extraPrompt: `지침 ${marker}` } });
+    const thread = await db.aiThread.create({ data: { courseId: course.id, studentId } });
+    await db.aiMessage.create({ data: { threadId: thread.id, courseId: course.id, studentId, role: "user", content: `질문 ${marker}` } });
+    const log = (action: string, courseId: string | null, actorType: "teacher" | "system") =>
+      db.auditLog.create({ data: { action: `${marker}.${action}`, courseId, actorType, actorId: actorType === "teacher" ? teacher.id : null } });
+    await log("course", course.id, "teacher");
+    await log("account", null, "teacher");
+    await log("system", null, "system");
+    const notice = await db.notification.create({ data: { teacherId: teacher.id, courseId: course.id, studentId, kind: "duplicate_session", body: `알림 ${marker}` } });
+    const personal = await db.notification.create({ data: { teacherId: teacher.id, kind: "ai_budget", body: `개인 알림 ${marker}` } });
+    return { teacher, courseId: course.id, threadId: thread.id, noticeIds: [notice.id, personal.id], marker };
+  } finally {
+    await db.$disconnect();
+  }
+}
+
+async function stage4Snapshot(courseId: string, teacherId: string): Promise<string> {
+  const db = createTestDb();
+  try {
+    return JSON.stringify({
+      windows: await db.accessWindow.findMany({ where: { courseId } }),
+      overrides: await db.accessOverride.findMany({ where: { courseId } }),
+      manual: await db.manualOpen.findMany({ where: { courseId } }),
+      settings: await db.aiSettings.findMany({ where: { courseId } }),
+      threads: await db.aiThread.findMany({ where: { courseId } }),
+      notifications: await db.notification.findMany({ where: { teacherId }, orderBy: { id: "asc" } }),
+    });
+  } finally {
+    await db.$disconnect();
+  }
+}
+
+test("[4] 교사 간 시간표·AI·감사·알림: 서로의 강좌 라우트와 화면은 403이고 목록이 섞이지 않는다 (owner도 같고, 강좌 없는 기록은 owner만)", async ({ page }) => {
+  const id = suffix();
+  const a = await seedStage4Fixture("owner", `gatea${id}`);
+  const b = await seedStage4Fixture("teacher", `gateb${id}`);
+  const items = async (path: string) => {
+    const res = await pageFetch(page, path);
+    expect(res.status, path).toBe(200);
+    return JSON.stringify((res.body as { items: unknown[] }).items);
+  };
+
+  for (const [me, other] of [[b, a], [a, b]] as const) {
+    const who = me === a ? "owner → 교사" : "교사 → owner";
+    await page.context().clearCookies();
+    await loginAsTeacher(page, me.teacher);
+    const before = await stage4Snapshot(other.courseId, other.teacher.id);
+
+    const values: Record<string, string> = { courseId: other.courseId, threadId: other.threadId, tab: "assessment" };
+    const routes = routesUnder(["api/admin"], (param) => values[param] ?? crypto.randomUUID()).filter((route) => new RegExp(`^/api/admin/courses/${other.courseId}/(access|ai)(/|$)`).test(route.path));
+    for (const required of [/\/access$/, /\/access\/windows\/assessment$/, /\/access\/overrides$/, /\/access\/manual-open$/, /\/ai\/settings$/, /\/ai\/threads$/, /\/ai\/threads\/[^/]+$/]) {
+      expect(routes.some((route) => required.test(route.path)), `${required} 라우트가 목록에 있어야 한다`).toBe(true);
+    }
+    for (const route of routes) {
+      const res = await pageFetch(page, route.path, { method: route.method, body: route.method === "GET" || route.method === "DELETE" ? undefined : {} });
+      expect([res.status, errorCodeOf(res.body)], `${who} ${route.method} ${route.path}`).toEqual([403, "forbidden"]);
+      expect(JSON.stringify(res.body)).not.toContain(other.marker);
+    }
+    // 양성 대조: 내 강좌의 같은 주소는 열린다
+    expect((await pageFetch(page, `/api/admin/courses/${me.courseId}/access`)).status).toBe(200);
+    expect((await pageFetch(page, `/api/admin/courses/${me.courseId}/ai/threads/${me.threadId}`)).status).toBe(200);
+    for (const path of ["access", "ai/settings", "ai/threads"]) {
+      const screen = await page.goto(`/admin/courses/${other.courseId}/${path}`);
+      expect(screen!.status(), `${who} 화면 ${path}`).toBe(403);
+      await expect(page.locator("body")).not.toContainText(other.marker);
+    }
+
+    // 감사 기록: 상대 강좌 지정은 403, 어느 scope에도 상대 강좌 기록이 없다
+    expect((await pageFetch(page, `/api/admin/audit?courseId=${other.courseId}`)).status).toBe(403);
+    const mine = await items(`/api/admin/audit?action=${me.marker}.`);
+    expect(mine).toContain(`${me.marker}.course`);
+    expect(await items(`/api/admin/audit?action=${other.marker}.`)).toBe("[]");
+    const account = await items(`/api/admin/audit?scope=account&action=${me.marker}.`);
+    expect(account).toContain(`${me.marker}.account`);
+    expect(await items(`/api/admin/audit?scope=account&action=${other.marker}.`)).toBe("[]");
+
+    // 알림: 목록에 섞이지 않고, 상대 알림의 읽음 처리는 403, 모두 읽음은 내 것만
+    const list = await items("/api/admin/notifications");
+    expect(list).toContain(`알림 ${me.marker}`);
+    expect(list).not.toContain(other.marker);
+    for (const noticeId of other.noticeIds) {
+      expect((await pageFetch(page, `/api/admin/notifications/${noticeId}/read`, { method: "POST" })).status, `${who} 알림 읽음`).toBe(403);
+    }
+    expect((await pageFetch(page, "/api/admin/notifications/read-all", { method: "POST" })).status).toBe(200);
+    expect(await stage4Snapshot(other.courseId, other.teacher.id), who).toBe(before);
+  }
+
+  // 강좌 없는 기록(scope=system): 마지막으로 로그인한 owner는 강좌 없는 기록 전부를 보고(강좌 기록은 없다), 일반 교사는 403이다
+  const system = await items(`/api/admin/audit?scope=system&action=${b.marker}.`);
+  expect(system).toContain(`${b.marker}.system`);
+  expect(system).toContain(`${b.marker}.account`);
+  expect(system).not.toContain(`${b.marker}.course`);
+  await page.context().clearCookies();
+  await loginAsTeacher(page, b.teacher);
+  expect((await pageFetch(page, "/api/admin/audit?scope=system")).status).toBe(403);
+});
+
+test("[4] 학생 간 403(AI 질답): 내 질답 목록에는 내 것만 있고, 같은 강좌의 다른 학생도 다른 강좌 학생도 남의 스레드를 이어 물을 수 없다", async ({ browser, baseURL }, testInfo) => {
+  const teacher = await createTeacherAccount("active");
+  const course = await createCourseFor(teacher.id, await ensureSchoolYear(YEAR));
+  const [owner, peer] = await addStudentsTo(course.id, [1, 2]);
+  const outsider = await createStudent();
+  const ownerId = await studentIdOf(course.id, owner.number);
+  const db = createTestDb();
+  const contexts = await Promise.all([1, 2, 3].map((slot) => newGuestContext(browser, baseURL!, testInfo, workerClientIp(testInfo, slot))));
+  try {
+    const thread = await db.aiThread.create({ data: { courseId: course.id, studentId: ownerId } });
+    await db.aiMessage.create({ data: { threadId: thread.id, courseId: course.id, studentId: ownerId, role: "user", content: SECRET } });
+    const [ownerPage, peerPage, outPage] = await Promise.all(contexts.map((context) => context.newPage()));
+    await Promise.all([ownerPage.goto("/"), peerPage.goto("/"), outPage.goto("/")]);
+    expect((await loginStudent(ownerPage, owner.code)).status).toBe(200);
+    expect((await loginStudent(peerPage, peer.code)).status).toBe(200);
+    expect((await loginStudent(outPage, outsider.code)).status).toBe(200);
+
+    const mineOf = (page: Page, courseId: string) => pageFetch(page, `/api/courses/${courseId}/ai/threads/mine`);
+    expect(JSON.stringify((await mineOf(ownerPage, course.id)).body)).toContain(thread.id); // 양성 대조
+    const peerMine = await mineOf(peerPage, course.id);
+    expect(peerMine.status).toBe(200);
+    expect((peerMine.body as { threads: unknown[] }).threads).toEqual([]);
+    expect((await mineOf(outPage, course.id)).status).toBe(403);
+    expect(JSON.stringify((await mineOf(outPage, outsider.courseId)).body)).not.toContain(thread.id);
+
+    // 남의 스레드 id로 이어 묻기: 같은 강좌 학생(자기 강좌 주소), 다른 강좌 학생(자기 주소와 남의 주소) 모두 403 forbidden이고 메시지는 늘지 않는다
+    for (const [who, page, courseId] of [["같은 강좌", peerPage, course.id], ["다른 강좌·자기 주소", outPage, outsider.courseId], ["다른 강좌·남의 주소", outPage, course.id]] as const) {
+      const res = await pageFetch(page, `/api/courses/${courseId}/ai/ask`, { method: "POST", body: { threadId: thread.id, message: "이어서" } });
+      expect([res.status, errorCodeOf(res.body)], who).toEqual([403, "forbidden"]);
+      expect(JSON.stringify(res.body), who).not.toContain(SECRET);
+    }
+    expect(await db.aiMessage.count({ where: { threadId: thread.id } })).toBe(1);
+  } finally {
+    await db.$disconnect();
     await Promise.all(contexts.map((context) => context.close()));
   }
 });
