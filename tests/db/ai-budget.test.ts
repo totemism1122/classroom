@@ -340,3 +340,34 @@ describe("80%·100% 알림과 자동 OFF", () => {
     expect(today(new Date("2094-12-31T15:00:00Z"))).toBe("2095-01-01");
   });
 });
+
+// 4단계 관문(이슈 154): 선과 정확히 같은 값. 80% = $72, 100% = $90(월 예산 기본값), 일일 상한 = 남은 예산 ÷ 남은 수업일(휴업일 반영).
+describe("경계값", () => {
+  const settle = (cost: number) => db.$transaction((tx) => settleUsage(tx, NOW, cost));
+  const flags = async () => {
+    const { budgetWarnedMonth, budgetStoppedMonth } = await getBudgetSnapshot(NOW);
+    return [budgetWarnedMonth, budgetStoppedMonth];
+  };
+
+  it.each([
+    ["80%에 1마이크로달러 모자람: 알림 없음", 71.999998, [null, null]],
+    ["정확히 80%: 경고", 71.999999, [MONTH, null]],
+    ["100%에 1마이크로달러 모자람: 경고만", 89.999998, [MONTH, null]],
+    ["정확히 100%: 차단", 89.999999, [MONTH, MONTH]],
+  ] as const)("%s", async (_name, before, expected) => {
+    await seedUsage("2094-12-01", before);
+    await settle(0.000001);
+    expect(await flags()).toEqual(expected);
+  });
+
+  it("휴업일을 뺀 남은 수업일로 오늘 상한을 나누고, 상한과 같은 호출까지만 통과한다", async () => {
+    await seedUsage("2094-12-01", 21);
+    await db.schoolClosure.create({ data: { schoolYearId: world.year.id, startsOn: toDateColumn("2094-12-27"), endsOn: toDateColumn("2094-12-31"), title: "방학" } });
+    const snapshot = await getBudgetSnapshot(NOW);
+    expect(snapshot.remainingSchoolDays).toBe(DAYS - 5);
+    expect(snapshot.todayCapUsd).toBeCloseTo((90 - 21) / (DAYS - 5), 9);
+    const context = { studentId: world.studentA1.id, courseId: courseA, now: NOW };
+    await expect(reserveAiCall({ ...context, estimatedCostUsd: snapshot.todayCapUsd + 0.000001 })).rejects.toMatchObject({ status: 429, code: "ai_daily_cap" });
+    (await reserveAiCall({ ...context, estimatedCostUsd: snapshot.todayCapUsd })).release();
+  });
+});
