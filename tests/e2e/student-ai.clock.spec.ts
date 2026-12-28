@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { toTimeColumn } from "../../src/lib/time";
 import { createTestDb } from "../db/helpers";
 import { currentSchoolYear, exclusiveAiGlobal } from "./support/ai-e2e";
 import { exclusiveClock, setServerClock } from "./support/clock";
@@ -171,6 +172,79 @@ test("답을 받던 중 끊겼고 기록이 확인되지 않으면 기록에서 
   await expect(panel.getByRole("button", { name: "다시 보내기" })).toHaveCount(0);
   await expect(panel.getByText("보내지 못했습니다.")).toHaveCount(0);
   await expect(panel.locator('[data-role="assistant"]')).toContainText("맞는 부분은");
+});
+
+// 이슈 #193: 수행평가가 진행 중이면 AI에게 물을 수 없다. 화면을 열어 둔 채 평가가 시작되고 끝나도 서버 시계를 따라 바뀐다.
+test("수행평가가 시작되면 질문이 잠기고 이유가 보이며, 끝나면 다시 질문할 수 있다", async ({ page }, info) => {
+  const s = await seed(true);
+  const db = createTestDb();
+  try {
+    // 수요일 10:00~11:00. 시계를 평가 직전·직후로 옮겨 가며 본다.
+    await db.accessWindow.create({ data: { courseId: s.courseId, tab: "assessment", weekday: 3, startTime: toTimeColumn(10 * 3600), endTime: toTimeColumn(11 * 3600) } });
+  } finally {
+    await db.$disconnect();
+  }
+  setServerClock(info, { at: "2027-04-14T09:59:30+09:00" });
+  await openProblems(page, s);
+
+  const panel = page.getByTestId("ai-panel");
+  const submit = panel.getByRole("button", { name: "질문하기" });
+  await panel.getByLabel("질문", { exact: true }).fill("어디서 시작해요?");
+  await expect(submit).toBeEnabled();
+
+  const blocked = panel.getByTestId("ai-assessment-blocked");
+  await expect(blocked).toContainText("수행평가 시간에는 AI에게 질문할 수 없습니다.", { timeout: 45_000 });
+  await expect(submit).toBeDisabled();
+
+  setServerClock(info, { at: "2027-04-14T10:59:50+09:00" });
+  await page.evaluate(() => window.dispatchEvent(new Event("online"))); // 바로 다시 묻게 한다
+  await expect(blocked).toHaveCount(0, { timeout: 45_000 });
+  await expect(submit).toBeEnabled();
+  await submit.click();
+  await expect(panel.locator('[data-role="assistant"]')).toContainText(SECOND);
+});
+
+test("평가 때문에 거부된 안내는 한 번만 보이고 평가가 끝나면 지워지며, 다른 안내는 남는다", async ({ page }) => {
+  const s = await seed(true);
+  await openProblems(page, s);
+  const panel = page.getByTestId("ai-panel");
+  const message = panel.getByText("수행평가 시간에는 AI에게 질문할 수 없습니다.");
+  const blocked = panel.getByTestId("ai-assessment-blocked");
+  const db = createTestDb();
+  const startAssessment = () =>
+    db.manualOpen.create({ data: { courseId: s.courseId, tab: "assessment", createdAt: new Date("2027-04-14T09:00:00+09:00"), untilAt: new Date("2027-04-14T11:00:00+09:00") } });
+  const askAgainNow = () => page.evaluate(() => window.dispatchEvent(new Event("online")));
+  const ask = async () => {
+    await panel.getByLabel("질문", { exact: true }).fill("어디서 시작해요?");
+    await panel.getByRole("button", { name: "질문하기" }).click();
+  };
+  try {
+    // 화면이 평가 시작을 알기 전에 보낸 질문: 서버의 423 안내가 먼저 나오고, 화면이 따라온 뒤에도 문구는 한 번이다.
+    await startAssessment();
+    await ask();
+    await expect(message).toHaveCount(1);
+    await askAgainNow();
+    await expect(blocked).toBeVisible();
+    await expect(message).toHaveCount(1);
+    await db.manualOpen.deleteMany({ where: { courseId: s.courseId } });
+    await askAgainNow();
+    await expect(blocked).toHaveCount(0);
+    await expect(message).toHaveCount(0);
+
+    // 평가와 무관한 안내는 평가가 시작되고 끝나도 남는다.
+    await page.route("**/ai/ask", (route) => route.fulfill({ status: 429, json: { error: { code: "x", message: "다른 안내입니다." } } }));
+    await ask();
+    await expect(panel.getByRole("alert")).toContainText("다른 안내입니다.");
+    await startAssessment();
+    await askAgainNow();
+    await expect(blocked).toBeVisible();
+    await db.manualOpen.deleteMany({ where: { courseId: s.courseId } });
+    await askAgainNow();
+    await expect(blocked).toHaveCount(0);
+    await expect(panel.getByRole("alert")).toContainText("다른 안내입니다.");
+  } finally {
+    await db.$disconnect();
+  }
 });
 
 // 남은 수업일이 0인 날(월말 주말): 일일 전체 상한이 0이라 질문은 막히고 안내가 나온다. 예전에는 이런 날 이 파일 전체가 skip됐다.

@@ -1,11 +1,14 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { useTabAccess } from "@/components/access/use-tab-access";
 import { getJson, type ApiResult } from "@/lib/api-client";
+import { AI_ASSESSMENT_BLOCK_MESSAGE } from "@/modules/ai/constants";
 import { createSseParser, threadIdOf } from "./sse";
 
 // 문항 옆 AI 질문 창(이슈 149). 문항을 바꾸면 key로 새로 만든다(문항마다 따로 이어 가는 질답).
 // 학교·강좌의 AI가 꺼져 있으면(GET threads/mine의 available=false) 아무것도 그리지 않는다. 시간 밖·한도 초과는 질문을 보낼 때 서버 메시지로 알린다.
+// 수행평가가 진행 중이면(이슈 193) 서버 시계 기준 상태(access의 assessmentSession)를 따라가 보내기를 잠그고 이유를 보인다. 막는 것은 서버의 423이다.
 // 답은 SSE로 한 조각씩 받아 화면에 붙인다. 화면을 닫아도 서버는 끝까지 받아 기록한다.
 // 연결이 끊기면 서버가 기록했을 수 있으므로(이슈 150) "다시 보내기"를 내기 전에 내 기록(threads/mine)을 다시 읽어 확인한다. 저장됐으면 그대로 보여 주고 다시 보내기는 없다.
 // 끊긴 시점이 첫 글자 전이든 뒤든(이슈 151) 서버가 아직 받는 중일 수 있어, 몇 초 간격으로 기록을 몇 번 다시 읽어 저장되면 반영한다(그동안 보내기 버튼은 막혀 있다). 다시 확인해도 기록이 없을 때만
@@ -35,6 +38,15 @@ export function AiAskPanel({ courseId, problemId }: { courseId: string; problemI
   const savedUsers = useRef(0); // 서버에 저장된 내 질문 수(연결이 끊겼을 때 저장 여부 비교 기준)
   const alive = useRef(true);
 
+  const session = useTabAccess(courseId, available ? "assessmentSession" : null);
+  const blocked = session.phase === "open" || session.phase === "closing";
+  // 평가가 끝나면 그동안 받은 평가 거부 안내를 지운다(다른 안내는 남긴다).
+  const [wasBlocked, setWasBlocked] = useState(false);
+  if (blocked !== wasBlocked) {
+    setWasBlocked(blocked);
+    if (!blocked && notice === AI_ASSESSMENT_BLOCK_MESSAGE) setNotice(null);
+  }
+
   useEffect(() => {
     alive.current = true;
     return () => {
@@ -63,7 +75,7 @@ export function AiAskPanel({ courseId, problemId }: { courseId: string; problemI
 
   const send = async (given?: string) => {
     const text = (given ?? question).trim();
-    if (text === "" || sending) return;
+    if (text === "" || sending || blocked) return;
     setSending(true);
     setNotice(null);
     const mark = ++serial.current;
@@ -172,7 +184,7 @@ export function AiAskPanel({ courseId, problemId }: { courseId: string; problemI
               {m.failed && (
                 <div className="mt-1 flex flex-wrap items-center gap-2">
                   <span className="text-cell text-danger">보내지 못했습니다.</span>
-                  <button type="button" className={BTN_RETRY} disabled={sending} onClick={() => void send(m.content)}>
+                  <button type="button" className={BTN_RETRY} disabled={sending || blocked} onClick={() => void send(m.content)}>
                     다시 보내기
                   </button>
                 </div>
@@ -182,9 +194,16 @@ export function AiAskPanel({ courseId, problemId }: { courseId: string; problemI
         </ol>
       )}
 
-      {notice && (
+      {/* 평가 안내가 아래에 있으면 서버의 같은 문구는 겹쳐 보이지 않는다 */}
+      {notice && !(blocked && notice === AI_ASSESSMENT_BLOCK_MESSAGE) && (
         <p role="alert" className="mt-3 rounded border border-danger p-3 text-danger">
           {notice}
+        </p>
+      )}
+
+      {blocked && (
+        <p role="status" data-testid="ai-assessment-blocked" className="mt-3 rounded border border-warning p-3 text-warning">
+          {AI_ASSESSMENT_BLOCK_MESSAGE}
         </p>
       )}
 
@@ -204,7 +223,7 @@ export function AiAskPanel({ courseId, problemId }: { courseId: string; problemI
           <textarea aria-label="내 풀이" className={FIELD} rows={3} maxLength={2000} value={work} onChange={(e) => setWork(e.target.value)} />
         </details>
         <div>
-          <button type="submit" className={BTN_PRIMARY} disabled={sending || question.trim() === ""}>
+          <button type="submit" className={BTN_PRIMARY} disabled={sending || blocked || question.trim() === ""}>
             {sending ? "답하는 중…" : "질문하기"}
           </button>
         </div>

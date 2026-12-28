@@ -153,6 +153,12 @@ describe("proxy", () => {
   const UPLOADS = [...EXCLUDED.slice(0, 3), EXCLUDED[7], EXCLUDED[10]];
   const READS = [...EXCLUDED.slice(3, 7), EXCLUDED[8], EXCLUDED[9]];
 
+  // 이슈 193: proxy를 거치는 요청은 본문을 다 받은 뒤에 라우트가 돈다. 빠지면 본문을 늦게 보내 시간 검사를 먼저 통과해 두고 평가 중에 질문을 보낼 수 있다.
+  it("AI 질문 경로(ai/ask)는 proxy를 거친다", () => {
+    const regexps = getMiddlewareMatchers(config.matcher, {}).map((m) => new RegExp(m.regexp));
+    expect(regexps.some((re) => re.test("/api/courses/11111111-1111-1111-1111-111111111111/ai/ask"))).toBe(true);
+  });
+
   it("matcher는 라우트가 있는 파일 경로만 proxy에서 뺀다", () => {
     for (const path of EXCLUDED) expect(matched(path), path).toBe(false);
   });
