@@ -23,7 +23,7 @@ export default async function MaterialPage({ params }: { params: Promise<{ cours
   return (
     <>
       <p>
-        <Link href={`/courses/${courseId}/materials`} className="inline-flex min-h-touch items-center gap-1 text-accent underline">
+        <Link href={`/courses/${courseId}/materials?tab=${material.category}`} className="inline-flex min-h-touch items-center gap-1 text-accent underline">
           <ArrowLeft aria-hidden className="size-4" />
           수업자료 목록
         </Link>
