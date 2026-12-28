@@ -53,7 +53,7 @@ export function fillImageUrls(html: string, urlOf: (blobId: string) => string): 
   return html.replace(PLACEHOLDER_IMG, (_match, blobId: string) => `<img src="${urlOf(blobId)}"`);
 }
 
-/** `blob:<id>`의 id를 이 문항 화면에서 열 주소로 바꾼다. 허용하지 않는 그림(그 문항이 참조하지 않는 blob 등)이면 null → 이미지를 지운다. */
+/** `blob:<id>`의 id를 이 문항 화면에서 열 주소(`/`로 시작하는 이 사이트의 경로. 다른 모양은 정화가 지운다)로 바꾼다. 허용하지 않는 그림(그 문항이 참조하지 않는 blob 등)이면 null → 이미지를 지운다. */
 export type ImageResolver = (blobId: string) => string | null;
 
 // ---- 트리 순회 (mdast·hast 공용) ----
@@ -117,17 +117,25 @@ function rehypeBlobImages(options: { resolve: ImageResolver }) {
   };
 }
 
-const SANITIZE_SCHEMA: SanitizeOptions = {
+/**
+ * img src로 남는 모양: 이 사이트의 `/`로 시작하는 경로뿐이다(#89). 스킴(`https:`·`data:`·`javascript:`)과 `//host`는 걸리고,
+ * 브라우저가 `\`를 `/`로 읽고 탭·줄바꿈을 지우므로 `\`·공백·제어 문자도 받지 않는다(`/\host`, `/<탭>/host`).
+ * protocols로는 못 막는다: hast-util-sanitize는 빈 목록을 "제한 없음"으로 보고, 목록이 있어도 스킴 없는 `//host`는 통과시킨다.
+ */
+const SITE_PATH = /^\/(?!\/)[^\\\u0000-\u0020]*$/;
+
+/** 시험이 정화 단계만 따로 돌려 보려고 내보낸다. */
+export const SANITIZE_SCHEMA: SanitizeOptions = {
   tagNames: ["p", "br", "hr", "strong", "em", "del", "code", "pre", "blockquote", "ul", "ol", "li", "h2", "h3", "h4", "h5", "h6", "table", "thead", "tbody", "tr", "th", "td", "a", "img"],
   attributes: {
     a: ["href"],
-    img: ["src", "alt"],
+    img: [["src", SITE_PATH], "alt"],
     th: [["align", "left", "right", "center"]],
     td: [["align", "left", "right", "center"]],
     // remark-math가 수식 자리에 만드는 class만 남긴다(rehype-katex가 이것으로 수식 요소를 찾는다). 코드 블록의 language-* class는 지운다.
     code: [["className", "language-math", "math-inline", "math-display"]],
   },
-  protocols: { href: ["http", "https"], src: [] },
+  protocols: { href: ["http", "https"] },
   strip: ["script", "style"],
   clobber: [],
   clobberPrefix: "",
