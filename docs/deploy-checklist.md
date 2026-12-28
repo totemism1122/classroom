@@ -125,9 +125,9 @@ docx·xlsx는 worker가 LibreOffice로 pdf 변환본을 만든다. `file_blobs.s
 
 ## 10. 저장소를 비공개로 되돌리기
 CI 무료 한도 때문에 저장소는 제작 기간(2026-12-28부터)에만 공개한다. 실제 학생 자료를 다루거나 운영 서버에 배포하기 전에 비공개로 되돌린다.
-- [ ] 되돌리기 전에 포크가 있는지 본다: `gh repo view --json forkCount`. 비공개로 바꿔도 공개 기간에 만들어진 포크와 복제본은 회수되지 않으므로, 0이 아니면 그 사실을 기록하고 필요한 조치를 정한다.
-- [ ] 공개 기간의 커밋·이슈·PR·Actions 로그에 키, 실제 학생 자료, 서버 주소가 올라가지 않았는지 확인한다. 키가 올라갔으면 지우는 것으로 끝내지 말고 **폐기하고 새로 만든다**(Anthropic Console과 `.env`의 값을 함께 교체).
-- [ ] 비공개로 전환한다: `gh repo edit --visibility private --accept-visibility-change-consequences`. 그 뒤 `gh repo view --json visibility`가 `PRIVATE`인지 본다.
+- [ ] 되돌리기 전에 포크가 있는지 본다: `gh repo view totemism1122/classroom --json forkCount`. 비공개로 바꿔도 공개 기간에 만들어진 포크와 복제본은 회수되지 않으므로, 0이 아니면 그 사실을 기록하고 필요한 조치를 정한다.
+- [ ] 공개 기간의 커밋·이슈·PR·Actions 로그에 키, 실제 학생 자료, 서버 주소가 올라가지 않았는지 확인한다. 키가 올라갔으면 지우는 것으로 끝내지 말고 **폐기하고 새로 만든다**(Anthropic Console과 `.env`의 값을 함께 교체). `CODE_PEPPER`·`SESSION_SECRET`이 올라갔으면 학생 코드를 발급하기 전에 새 값으로 바꾼다. 발급 뒤에 `CODE_PEPPER`를 바꾸면 코드를 모두 다시 발급해야 한다(4절).
+- [ ] 비공개로 전환한다: `gh repo edit totemism1122/classroom --visibility private --accept-visibility-change-consequences`. 그 뒤 `gh repo view totemism1122/classroom --json visibility`가 `PRIVATE`인지 본다.
 - [ ] 비공개가 되면 Actions 무료 한도가 다시 적용된다. 한도가 바닥나면 CI가 몇 초 만에 결제 오류로 실패하므로, 배포 전에 한도 상태를 확인하고 필요하면 결제 한도를 정한 뒤 진행한다.
 
 ## 11. 운영용 AI 키 준비 (ADR 0004)
