@@ -118,7 +118,7 @@ const listProblems = (unitId: string) => call(adminProblemsGet, "GET", `/api/adm
 const studentProblems = (unitId: string) => call(studentProblemsGet, "GET", `/api/courses/${courseA}/units/${unitId}/problems`, { as: stA, params: { courseId: courseA, unitId } });
 const studentAnswer = (problemId: string) => call(studentAnswerGet, "GET", `/api/courses/${courseA}/problems/${problemId}/answer`, { as: stA, params: { courseId: courseA, problemId } });
 const preview = (data: unknown) => call(previewPost, "POST", `/api/admin/courses/${courseA}/problems/preview`, { as: sA, params: { courseId: courseA }, body: data });
-const postMaterial = (data: unknown) => call(materialsPost, "POST", `/api/admin/courses/${courseA}/materials`, { as: sA, params: { courseId: courseA }, body: data });
+const postMaterial = (data: unknown) => call(materialsPost, "POST", `/api/admin/courses/${courseA}/materials`, { as: sA, params: { courseId: courseA }, body: { category: "document", ...(data as object) } });
 const patchMaterial = (materialId: string, data: unknown) =>
   call(materialPatch, "PATCH", `/api/admin/courses/${courseA}/materials/${materialId}`, { as: sA, params: { courseId: courseA, materialId }, body: data });
 const studentMaterial = (materialId: string) => call(studentMaterialGet, "GET", `/api/courses/${courseA}/materials/${materialId}`, { as: stA, params: { courseId: courseA, materialId } });
@@ -349,19 +349,19 @@ describe("기존 데이터(render_version 0)는 읽을 때 한 번 채워진다"
   });
 
   it("자료 읽기도 같다", async () => {
-    const material = await db.material.create({ data: { courseId: courseA, title: "옛 자료", bodyMd: "**옛** 본문", published: true } });
+    const material = await db.material.create({ data: { courseId: courseA, category: "document", title: "옛 자료", bodyMd: "**옛** 본문", published: true } });
     expect((await body(await studentMaterial(material.id))).material.bodyHtml).toBe("<p><strong>옛</strong> 본문</p>");
     expect((await db.material.findUniqueOrThrow({ where: { id: material.id } })).renderVersion).toBe(RENDER_VERSION);
     await withoutRendering(() => studentMaterial(material.id));
   });
 
   it("옛 렌더러 버전의 행도 다시 렌더한다(렌더러 규칙이 바뀌었을 때)", async () => {
-    const material = await db.material.create({ data: { courseId: courseA, title: "x", bodyMd: "새 **규칙**", bodyHtml: "<p>옛 출력</p>", renderVersion: RENDER_VERSION - 1, published: true } });
+    const material = await db.material.create({ data: { courseId: courseA, category: "document", title: "x", bodyMd: "새 **규칙**", bodyHtml: "<p>옛 출력</p>", renderVersion: RENDER_VERSION - 1, published: true } });
     expect((await body(await studentMaterial(material.id))).material.bodyHtml).toBe("<p>새 <strong>규칙</strong></p>");
   });
 
   it("자료의 지연 채움은 렌더하는 동안 저장된 글을 덮어쓰지 않는다(마크다운이 읽은 값 그대로일 때만 쓴다)", async () => {
-    const material = await db.material.create({ data: { courseId: courseA, title: "x", bodyMd: "옛 본문", published: true } });
+    const material = await db.material.create({ data: { courseId: courseA, category: "document", title: "x", bodyMd: "옛 본문", published: true } });
     const gate = deferred();
     const entered = deferred();
     hooks.render = async () => {
@@ -405,7 +405,7 @@ describe("기존 데이터(render_version 0)는 읽을 때 한 번 채워진다"
   it("백필 전에 학생 30명이 같은 문항·자료를 동시에 열어도 모두 200이고 렌더는 한 번만 한다(같은 행의 채움을 합친다)", async () => {
     const unit = await makeUnit();
     const problem = await db.problem.create({ data: { unitId: unit.id, difficulty: "low", bodyMd: "본문", answerMd: "정답", solutionMd: "해설", published: true } });
-    const material = await db.material.create({ data: { courseId: courseA, title: "x", bodyMd: "**자료**", published: true } });
+    const material = await db.material.create({ data: { courseId: courseA, category: "document", title: "x", bodyMd: "**자료**", published: true } });
     const before = runs();
     const responses = await Promise.all([
       ...Array.from({ length: 30 }, () => studentAnswer(problem.id)),
@@ -464,7 +464,7 @@ describe("백필", () => {
     const created = await body(await postProblem(unit.id, { difficulty: "low", bodyMd: `![그림](blob:${blobId})`, answerMd: "$x$", solutionMd: "해설" }));
     await db.problem.update({ where: { id: created.problem.id }, data: { bodyHtml: "", answerHtml: "", solutionHtml: "", renderVersion: 0 } });
     const plain = await db.problem.create({ data: { unitId: unit.id, difficulty: "mid", bodyMd: "바로 만든 문항", sort: 2 } }); // API를 거치지 않은 옛 모양
-    const material = await db.material.create({ data: { courseId: courseA, title: "옛 자료", bodyMd: "## 옛" } });
+    const material = await db.material.create({ data: { courseId: courseA, category: "document", title: "옛 자료", bodyMd: "## 옛" } });
 
     expect(await backfillRenders()).toEqual({ problems: 2, materials: 1, failed: 0 });
 

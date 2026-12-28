@@ -42,7 +42,7 @@ describe("본문 길이 상한", () => {
 
 describe("입력 단계의 줄바꿈 통일: 자료 본문과 문항 필드는 \\r\\n·\\r을 \\n으로 바꿔 저장한다", () => {
   it("자료 본문", () => {
-    expect(parseMaterialCreate({ title: "x", bodyMd: "가\r\n나\r다\n라\r\r마" }).bodyMd).toBe("가\n나\n다\n라\n\n마");
+    expect(parseMaterialCreate({ category: "document", title: "x", bodyMd: "가\r\n나\r다\n라\r\r마" }).bodyMd).toBe("가\n나\n다\n라\n\n마");
     expect(parseMaterialPatch({ bodyMd: "a\r\nb" }).bodyMd).toBe("a\nb");
   });
 

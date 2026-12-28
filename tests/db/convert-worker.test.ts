@@ -243,6 +243,18 @@ describe("큐 연결 (실제 pg-boss)", () => {
     expect(state.calls).toBe(1);
   });
 
+  // worker/src/index.ts는 간격을 넘기지 않는다. 다른 시험은 모두 간격을 넘기므로 이 경로만 따로 본다(이슈 182: undefined가 pg-boss 검사에 걸려 worker가 시작하지 못했다).
+  it("운영 진입점처럼 확인 간격 없이도 시작한다", async () => {
+    const boss = new PgBoss({ connectionString: process.env.DATABASE_URL!, max: 4 });
+    boss.on("error", (error) => console.error(error));
+    await boss.start();
+    try {
+      await expect(startWorker(boss, { converter: metered().converter })).resolves.toBeUndefined();
+    } finally {
+      await boss.stop({ graceful: true, timeout: 10_000 });
+    }
+  });
+
   it("동시 실행 수는 한 번에 CONVERT_CONCURRENCY건이다", async () => {
     expect(CONVERT_CONCURRENCY).toBe(1);
     const blobs = [await makeBlob(), await makeBlob(), await makeBlob()];
@@ -302,7 +314,7 @@ describe("큐 연결 (실제 pg-boss)", () => {
 
 describe("고아 blob 정리", () => {
   const refBy = async (blobId: string) => {
-    const material = await db.material.create({ data: { courseId: world.courseA.id, title: "자료" } });
+    const material = await db.material.create({ data: { courseId: world.courseA.id, category: "document", title: "자료" } });
     return db.materialFile.create({ data: { materialId: material.id, kind: "pdf", title: "첨부", blobId } });
   };
   const old = () => new Date(Date.now() - 25 * HOUR);
@@ -326,7 +338,7 @@ describe("고아 blob 정리", () => {
 
   it("다른 트랜잭션이 잠근 행(새 참조를 추가하는 중)은 건너뛴다", async () => {
     const blob = await makeBlob({ createdAt: old() });
-    const material = await db.material.create({ data: { courseId: world.courseA.id, title: "자료" } });
+    const material = await db.material.create({ data: { courseId: world.courseA.id, category: "document", title: "자료" } });
     await db.$transaction(async (tx) => {
       await tx.materialFile.create({ data: { materialId: material.id, kind: "pdf", title: "첨부", blobId: blob.id } }); // FK 검사가 blob 행에 KEY SHARE를 건다(미커밋)
       expect(await deleteOrphanBlobs(db)).toEqual([]);
@@ -452,7 +464,7 @@ describe("변환 대기 점검", () => {
 
   it("runMaintenance는 한 단계가 실패해도 나머지를 계속한다", async () => {
     const stuck = await makeBlob({ createdAt: at(25 * HOUR) });
-    const material = await db.material.create({ data: { courseId: world.courseA.id, title: "자료" } });
+    const material = await db.material.create({ data: { courseId: world.courseA.id, category: "document", title: "자료" } });
     await db.materialFile.create({ data: { materialId: material.id, kind: "docx", title: "첨부", blobId: stuck.id } }); // 참조 중이라 고아 정리 대상이 아니다
     const lost = await makeBlob({ createdAt: at(10 * 60_000) });
     const send = vi.fn().mockRejectedValue(new Error("큐 연결 끊김"));

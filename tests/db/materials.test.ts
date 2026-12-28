@@ -128,8 +128,8 @@ const material = async (res: Response) => (await json<{ material: MaterialDetail
 const fileOf = async (res: Response) => (await json<{ file: FileView }>(res)).file;
 
 /** DB에 바로 자료를 만든다(API를 거치지 않는 준비). */
-const seedMaterial = (courseId: string, data: { title?: string; published?: boolean; pinned?: boolean; createdAt?: Date; bodyMd?: string } = {}) =>
-  db.material.create({ data: { courseId, title: data.title ?? "자료", ...data } });
+const seedMaterial = (courseId: string, data: { title?: string; published?: boolean; pinned?: boolean; createdAt?: Date; bodyMd?: string; category?: "video" | "document" } = {}) =>
+  db.material.create({ data: { courseId, category: "document", ...data, title: data.title ?? "자료" } });
 
 /** blob 행과 디스크 파일을 만든다. */
 async function seedBlob(teacherId: string, name = "a.pdf", mime = "application/pdf") {
@@ -161,11 +161,11 @@ const noLeftovers = async () => {
 
 describe("자료 CRUD", () => {
   it("만들기: 201, 비공개·고정 아님이 기본이고 본문은 비어 있다", async () => {
-    const res = await createReq(sA, world.courseA.id, { title: "  1단원 안내  " });
+    const res = await createReq(sA, world.courseA.id, { category: "document", title: "  1단원 안내  " });
     expect(res.status).toBe(201);
     expect(res.headers.get("cache-control")).toBe("no-store");
     const created = await material(res);
-    expect(created).toMatchObject({ title: "1단원 안내", bodyMd: "", pinned: false, published: false, copiedFromId: null, files: [] });
+    expect(created).toMatchObject({ category: "document", title: "1단원 안내", bodyMd: "", pinned: false, published: false, copiedFromId: null, files: [] });
     const row = await db.material.findUniqueOrThrow({ where: { id: created.id } });
     expect(row.courseId).toBe(world.courseA.id);
   });
@@ -228,6 +228,33 @@ describe("자료 CRUD", () => {
     expect(new Date(patched.updatedAt).getTime()).toBeGreaterThan(before.getTime());
   });
 
+  it("분류: 만들 때 고른 값을 저장하고, 수정으로 바꿀 수 있으며, 교사·학생의 목록과 한 건에 실린다", async () => {
+    const created = await material(await createReq(sA, world.courseA.id, { category: "video", title: "영상 글", published: true }));
+    expect(created.category).toBe("video");
+    const list = await json<{ materials: MaterialSummary[] }>(await listReq(sA, world.courseA.id));
+    expect(list.materials.map((m) => m.category)).toEqual(["video"]);
+    const student = await json<{ materials: { category: string }[] }>(await studentList(stA, world.courseA.id));
+    expect(student.materials.map((m) => m.category)).toEqual(["video"]);
+    expect((await material(await patchReq(sA, world.courseA.id, created.id, { category: "document" }))).category).toBe("document");
+    expect((await json<{ material: StudentMaterialDetail }>(await studentDetail(stA, world.courseA.id, created.id))).material.category).toBe("document");
+    // 분류를 보내지 않은 수정은 분류를 바꾸지 않는다
+    expect((await material(await patchReq(sA, world.courseA.id, created.id, { pinned: true }))).category).toBe("document");
+  });
+
+  it("분류: 만들 때 빠졌거나 모르는 값이면 400이고 글이 생기지 않으며, 수정의 모르는 값·null도 400이다", async () => {
+    for (const category of [undefined, null, "", "audio", "VIDEO", 1, ["video"]]) {
+      const res = await createReq(sA, world.courseA.id, { title: "x", category });
+      expect(res.status, JSON.stringify(category)).toBe(400);
+      expect((await json<{ error: { code: string } }>(res)).error.code).toBe("invalid_request");
+    }
+    expect(await db.material.count({ where: { courseId: world.courseA.id } })).toBe(0);
+    const m = await seedMaterial(world.courseA.id, { category: "video" });
+    for (const category of [null, "", "audio", 1]) {
+      expect((await patchReq(sA, world.courseA.id, m.id, { category, title: "바뀌면 안 됨" })).status, JSON.stringify(category)).toBe(400);
+    }
+    expect(await db.material.findUniqueOrThrow({ where: { id: m.id } })).toMatchObject({ category: "video", title: "자료" });
+  });
+
   it("삭제: 자료와 첨부 행이 사라진다", async () => {
     const m = await seedMaterial(world.courseA.id);
     await seedLinkFile(m.id);
@@ -242,24 +269,24 @@ describe("자료 CRUD", () => {
   it("입력 검사: 제목·본문·불리언·알 수 없는 키는 400, 본문 5만 자는 통과하고 5만 1자는 400", async () => {
     for (const body of [
       {},
-      { title: "" },
-      { title: "   " },
-      { title: "가".repeat(101) },
-      { title: "줄\n바꿈" },
-      { title: 5 },
-      { title: "ok", bodyMd: 5 },
-      { title: "ok", bodyMd: "가".repeat(50_001) },
-      { title: "ok", bodyMd: "NUL\u0000" },
-      { title: "ok", pinned: "yes" },
-      { title: "ok", published: 1 },
-      { title: "ok", extra: true },
+      { category: "document", title: "" },
+      { category: "document", title: "   " },
+      { category: "document", title: "가".repeat(101) },
+      { category: "document", title: "줄\n바꿈" },
+      { category: "document", title: 5 },
+      { category: "document", title: "ok", bodyMd: 5 },
+      { category: "document", title: "ok", bodyMd: "가".repeat(50_001) },
+      { category: "document", title: "ok", bodyMd: "NUL\u0000" },
+      { category: "document", title: "ok", pinned: "yes" },
+      { category: "document", title: "ok", published: 1 },
+      { category: "document", title: "ok", extra: true },
     ]) {
       const res = await createReq(sA, world.courseA.id, body);
       expect(res.status, JSON.stringify(body).slice(0, 80)).toBe(400);
       expect(await errorCode(res)).toBe("invalid_request");
     }
     expect(await db.material.count()).toBe(0);
-    expect((await createReq(sA, world.courseA.id, { title: "가".repeat(100), bodyMd: "가".repeat(50_000) })).status).toBe(201);
+    expect((await createReq(sA, world.courseA.id, { category: "document", title: "가".repeat(100), bodyMd: "가".repeat(50_000) })).status).toBe(201);
 
     const m = await seedMaterial(world.courseA.id);
     for (const body of [{}, { extra: 1 }, { title: "" }, { bodyMd: "가".repeat(50_001) }, { published: "true" }]) {
@@ -280,7 +307,7 @@ describe("자료 CRUD", () => {
       ["markdown_math_macro", "$\\def\\a{x}\\a$"],
     ];
     for (const [code, bodyMd] of cases) {
-      const created = await createReq(sA, world.courseA.id, { title: "x", bodyMd });
+      const created = await createReq(sA, world.courseA.id, { category: "document", title: "x", bodyMd });
       expect(created.status, code).toBe(400);
       const error = (await json<{ error: { code: string; message: string } }>(created)).error;
       expect(error.code).toBe(code);
@@ -294,8 +321,8 @@ describe("자료 CRUD", () => {
   });
 
   it("JSON이 아닌 본문은 415, 다른 사이트에서 온 요청은 403이다", async () => {
-    expect((await createReq(sA, world.courseA.id, { title: "x" }, { type: "text/plain" })).status).toBe(415);
-    expect((await createReq(sA, world.courseA.id, { title: "x" }, { origin: "https://evil.example" })).status).toBe(403);
+    expect((await createReq(sA, world.courseA.id, { category: "document", title: "x" }, { type: "text/plain" })).status).toBe(415);
+    expect((await createReq(sA, world.courseA.id, { category: "document", title: "x" }, { origin: "https://evil.example" })).status).toBe(403);
     const m = await seedMaterial(world.courseA.id);
     expect((await call(materialDelete, "DELETE", `${base(world.courseA.id)}/${m.id}`, { as: sA, params: { courseId: world.courseA.id, materialId: m.id }, origin: "https://evil.example" })).status).toBe(403);
     expect(await db.material.count()).toBe(1);
@@ -319,7 +346,7 @@ describe("권한", () => {
     await expectOtherTeacherForbidden(
       [
         { name: "GET materials", handler: materialsGet, method: "GET", path: dir, params: { courseId } },
-        { name: "POST materials", handler: materialsPost, method: "POST", path: dir, params: { courseId }, body: { title: "x" } },
+        { name: "POST materials", handler: materialsPost, method: "POST", path: dir, params: { courseId }, body: { category: "document", title: "x" } },
         { name: "GET material", handler: materialGet, method: "GET", path: `${dir}/${m.id}`, params },
         { name: "PATCH material", handler: materialPatch, method: "PATCH", path: `${dir}/${m.id}`, params, body: { title: "x" } },
         { name: "POST files(링크)", handler: attachPost, method: "POST", path: `${dir}/${m.id}/files`, params, body: { url: YT_URL } },
@@ -348,7 +375,7 @@ describe("권한", () => {
       for (const as of [undefined, stA, sA]) {
         const status = as === undefined ? 401 : 403;
         expect((await listReq(as, world.courseA.id)).status).toBe(status);
-        expect((await createReq(as, world.courseA.id, { title: "x" })).status).toBe(status);
+        expect((await createReq(as, world.courseA.id, { category: "document", title: "x" })).status).toBe(status);
         expect((await patchReq(as, world.courseA.id, m.id, { title: "x" })).status).toBe(status);
         expect((await deleteReq(as, world.courseA.id, m.id)).status).toBe(status);
         expect((await attachReq(as, world.courseA.id, m.id, { url: YT_URL })).status).toBe(status);
@@ -420,7 +447,7 @@ describe("학생: 공개된 자료만", () => {
     expect(res.status).toBe(200);
     const detail = (await json<{ material: StudentMaterialDetail }>(res)).material;
     expect(detail).toMatchObject({ id: m.id, bodyHtml: "<p>안내 글</p>", pinned: false });
-    expect(Object.keys(detail).sort()).toEqual(["bodyHtml", "createdAt", "files", "id", "pinned", "title", "updatedAt"]); // 원문·공개 여부·복사 원본은 학생 응답에 없다
+    expect(Object.keys(detail).sort()).toEqual(["bodyHtml", "category", "createdAt", "files", "id", "pinned", "title", "updatedAt"]); // 원문·공개 여부·복사 원본은 학생 응답에 없다
     expect(detail.files.map((f) => f.kind)).toEqual(["pdf", "gdoc_link", "video_link"]);
     expect(detail.files[0].blob).toMatchObject({ name: "수업.pdf", status: "none", preview: false });
     expect(detail.files[2].link).toEqual({
@@ -837,7 +864,7 @@ describe("읽기 전용 학년도: 쓰기는 409, 읽기는 된다", () => {
     const files = storedFiles().sort();
     const id = courseRO.id;
     const writes: [string, Response][] = [
-      ["자료 만들기", await createReq(sA, id, { title: "x" })],
+      ["자료 만들기", await createReq(sA, id, { category: "document", title: "x" })],
       ["자료 수정", await patchReq(sA, id, m.id, { published: false })],
       ["자료 삭제", await deleteReq(sA, id, m.id)],
       ["링크 첨부", await attachReq(sA, id, m.id, { url: YT_URL })],
@@ -871,7 +898,7 @@ describe("읽기 전용 학년도: 쓰기는 409, 읽기는 된다", () => {
 
 describe("audit", () => {
   it("성공한 쓰기는 audit에 남고, meta에는 id·종류·개수만 있다 (제목·파일 이름·주소 없음)", async () => {
-    const created = await material(await createReq(sA, world.courseA.id, { title: "비밀 제목 가나다" }));
+    const created = await material(await createReq(sA, world.courseA.id, { category: "document", title: "비밀 제목 가나다" }));
     await patchReq(sA, world.courseA.id, created.id, { published: true, bodyMd: "본문" });
     const link = await fileOf(await attachReq(sA, world.courseA.id, created.id, { url: GDOC_URL }));
     await uploadReq(sA, world.courseA.id, created.id, "개인정보 학습지.pdf", fixture("sample.pdf"));
@@ -893,7 +920,7 @@ describe("audit", () => {
   });
 
   it("거절된 요청(권한·검증)은 audit을 남기지 않는다", async () => {
-    await createReq(sB, world.courseA.id, { title: "x" });
+    await createReq(sB, world.courseA.id, { category: "document", title: "x" });
     await createReq(sA, world.courseA.id, {});
     expect(await db.auditLog.count({ where: { action: { startsWith: "material." } } })).toBe(0);
   });
