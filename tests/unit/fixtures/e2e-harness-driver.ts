@@ -25,6 +25,8 @@ try {
     if (!Number.isInteger(grandchild)) throw new Error(`손자 pid를 읽지 못했습니다: ${service.output()}`);
     console.log(`INFO ${JSON.stringify({ driver: process.pid, service: service.child.pid, grandchild, port, runDir: harness.runDir })}`);
     if (scenario === "finish") {
+      // 시험이 프로세스 생존을 확인하기 전에 정리하면 경합한다(#174). stdin에 신호가 오거나, 시험이 죽어 stdin이 닫힐 때까지 기다린다.
+      await process.stdin[Symbol.asyncIterator]().next();
       await harness.shutdown();
       process.exit(0);
     }
