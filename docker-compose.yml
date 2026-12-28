@@ -2,6 +2,9 @@ services:
   caddy:
     image: caddy:2
     ports: ["80:80", "443:443"]
+    # Caddyfile의 {$SITE_DOMAIN}이 읽는 값. 비면 사이트 블록이 전역 옵션으로 읽혀 caddy가 시작하지 못한다. .env 전체는 주지 않는다.
+    environment:
+      SITE_DOMAIN: ${SITE_DOMAIN:?SITE_DOMAIN이 필요합니다}
     volumes: ["./Caddyfile:/etc/caddy/Caddyfile:ro", "caddy_data:/data", "caddy_config:/config"]
     depends_on: [app]
     restart: unless-stopped

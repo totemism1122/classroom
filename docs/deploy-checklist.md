@@ -2,25 +2,60 @@
 
 운영 서버(VPS)에 올릴 때와 학기마다 확인하는 절차. 보안 점검표는 ARCHITECTURE.md 7절, 운영 원칙은 기획서 탭 4("백업은 자동, 복구는 학기마다 한 번 연습").
 
+## 0. 첫 배포 (빈 서버에서 교사 로그인까지)
+아래 명령은 2026-12-28 로컬 연습(Docker Desktop, arm64, `SITE_DOMAIN=classroom.localhost`, 빈 볼륨)에서 1~6단계를 실제로 돌려 교사 로그인까지 확인했다. **실제 서버(amd64, 공인 도메인·인증서, 방화벽)에서는 아직 실행해 보지 않았다.** 모두 저장소 폴더에서 실행한다.
+
+미리 준비할 것(서버에서만 가능, 미확인): Docker Engine과 compose 플러그인, 도메인의 A 레코드를 서버 IP로, 방화벽 22·80·443(1절), 저장소 받기.
+
+1. `.env`를 만든다: `cp .env.example .env && chmod 600 .env`. 다음 값을 채운다.
+   - `SITE_DOMAIN`: 실제 도메인. 비어 있으면 `docker compose`가 거부한다.
+   - `POSTGRES_PASSWORD`: `openssl rand -hex 24`. 같은 값을 `DATABASE_URL`의 비밀번호 자리에도 넣는다(URL에 들어가므로 hex처럼 특수문자 없는 값).
+   - `SESSION_SECRET`, `CODE_PEPPER`: 각각 `openssl rand -base64 48`. 4절의 8번처럼 사본을 보관한다.
+   - `ANTHROPIC_API_KEY`: 11절. 비워 두면 AI 질답만 쓸 수 없다(연습은 비워 두고 했다).
+   - **값을 따옴표로 감싸지 않는다.** 3·6단계의 `docker run --env-file`은 따옴표를 값의 일부로 읽는다(compose와 다르다).
+2. 이미지를 만든다: `docker compose build`. 소요와 메모리는 12절.
+3. DB만 올리고 준비될 때까지 기다린 뒤 마이그레이션을 적용한다. 네트워크 이름은 `<프로젝트이름>_default`이고 프로젝트 이름은 기본이 폴더 이름이다(`docker network ls`로 확인).
+   ```
+   docker compose up -d db
+   until docker compose exec db sh -c 'pg_isready -q -h 127.0.0.1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"'; do sleep 1; done
+   docker build --target build -t classroom-migrate .
+   docker run --rm --network <프로젝트이름>_default --env-file .env classroom-migrate pnpm db:deploy
+   ```
+   마지막 줄에 `All migrations have been successfully applied.`가 나와야 한다.
+4. 전체를 올린다: `docker compose up -d`. `docker compose ps`에서 네 서비스가 모두 `Up`이고(`Restarting`이 없다), `docker compose logs worker`에 `worker ready`와 `렌더 백필: ... 실패 0`이 보여야 한다.
+   - 마이그레이션보다 먼저 올리면: caddy·app·worker는 뜨고 `/api/health`와 첫 화면도 200이지만(health는 DB 연결만 본다) 교사 로그인은 500이고 worker 로그에 `렌더 백필 실패`(테이블 없음)가 남는다. 마이그레이션을 적용한 뒤 `docker compose restart app worker`로 다시 띄운다(이 재시작은 연습하지 않았고, 연습은 볼륨을 비우고 위 순서로 다시 했다).
+5. 첫 owner 교사를 만든다. **`-it`로 실행하고 `--password` 인자를 쓰지 않는다**(셸 기록에 남는다). 이메일을 묻고, 비밀번호(12자 이상)를 두 번 묻는데 입력은 화면에 보이지 않는다.
+   ```
+   docker run --rm -it --network <프로젝트이름>_default --env-file .env classroom-migrate pnpm teacher:create
+   ```
+   `.env not found. Continuing without it.`는 정상이다(값은 `--env-file`로 이미 넘어갔다). `owner 교사를 만들었습니다`가 나오면 된다. owner 복구(`--recover <이메일>`)도 같은 이미지에서 `pnpm teacher:create --recover <이메일>`로 한다(복구는 연습하지 않았다).
+6. `https://<도메인>/`에서 교사 로그인(이메일·비밀번호)을 확인한다. 연습에서는 로그인 API(`/api/auth/teacher`)가 200이었고, `docker compose down` 뒤 `docker compose up -d` 한 번으로 다시 떠서 같은 계정으로 로그인됐다(서버 재부팅은 미확인).
+
+**로컬에서 다시 연습할 때**: `.env`에 `SITE_DOMAIN=classroom.localhost`, `COMPOSE_PROJECT_NAME`(개발 환경과 다른 이름)을 두고, 커밋하지 않는 override 파일에 `caddy.ports: !override ["127.0.0.1:80:80", "127.0.0.1:443:443"]`를 넣어 `COMPOSE_FILE`로 함께 읽는다. 인증서는 Caddy 내부 CA라서 `docker compose cp caddy:/data/caddy/pki/authorities/local/root.crt .` 뒤 `curl --cacert root.crt`를 쓴다. 볼륨을 지우면 CA가 새로 만들어지므로 다시 복사한다.
+
 ## 1. 외부에 열린 것 확인 (DB 포트 비노출)
 compose에서 호스트로 포트를 여는 서비스는 caddy(80, 443)뿐이다. `tests/unit/compose-ports.test.ts`가 이를 지킨다. 서버에서는 실제로도 확인한다.
 - 서버에서: `docker compose ps` 의 PORTS 열에 caddy 외에는 `0.0.0.0:`이 없어야 한다. `ss -ltnp` 에 5432·3000이 없어야 한다.
 - 서버 밖(교사 PC)에서: `nc -zv <서버 IP> 5432` 와 `nc -zv <서버 IP> 3000` 이 모두 실패해야 한다.
 - 방화벽(ufw 등)은 22, 80, 443만 연다. 이것은 compose 설정과 별개의 두 번째 방어선이다.
+- 확인함(날짜 2026-12-28, 로컬 연습): `docker compose ps`에서 호스트에 게시한 것은 caddy의 80·443뿐이고(연습용 override로 127.0.0.1), app 3000·db 5432는 게시되지 않았다. `ss`·서버 밖 `nc`·방화벽은 **미확인**(서버에서만 가능).
 
 ## 2. 보안 헤더 확인
-Caddyfile의 `(security_headers)` snippet이 두 `handle` 블록(`/api/auth/*`, 그 밖)에 걸려 있다. 헤더 정의는 `tests/unit/caddyfile.test.ts`가, 문법은 CI의 `caddy validate`가 확인한다. 서버에서는 실제 응답을 본다.
+Caddyfile의 `(security_headers)` snippet이 모든 `handle` 블록과 Caddy 오류 응답(`handle_errors`)에 걸려 있다. 헤더 정의는 `tests/unit/caddyfile.test.ts`가, 문법은 CI의 `caddy validate`가 확인한다. 서버에서는 실제 응답을 본다.
 ```
 curl -sI https://<도메인>/ | grep -iE 'strict-transport|x-content-type|referrer-policy|content-security|permissions-policy|^server'
 curl -si -X POST https://<도메인>/api/auth/student -H 'content-type: application/json' -d '{}' | grep -iE 'strict-transport|x-content-type|referrer-policy|content-security|permissions-policy|^server'
 ```
 둘 다 HSTS(`max-age=86400; includeSubDomains`), `nosniff`, `strict-origin-when-cross-origin`, Content-Security-Policy, Permissions-Policy가 한 번씩 보이고, `Server` 헤더는 없어야 한다.
 CSP는 Caddy가 아니라 Next(`src/proxy.ts`, ADR 0019)가 내보내므로 두 명령 모두 한 줄씩 보여야 한다. 둘째(`/api/`)는 nonce 없는 `default-src 'none'; frame-ancestors 'none'...` 고정 정책이다. 첫 명령의 CSP는 `script-src`에 `nonce-`와 `strict-dynamic`, `frame-ancestors 'none'`가 있어야 하며, 두 번 실행하면 nonce가 달라야 한다. `unsafe-eval`이 보이면 개발 서버 설정이 운영에 섞인 것이다.
-- [ ] Caddy가 직접 만든 오류 응답에도 헤더가 붙는지 본다. 앱을 잠깐 멈추고(`docker compose stop app`) 같은 `curl -sI https://<도메인>/`로 502 응답의 헤더(CSP는 앱이 내보내므로 없는 것이 정상)를 확인한 뒤 `docker compose start app`. 본문이 한도(8KB)를 넘는 로그인 요청의 413 응답도 같은 방식으로 본다. 붙지 않으면 알려서 Caddyfile 구조를 고친다.
+확인함(날짜 2026-12-28, 로컬 연습): 위 두 응답에 다섯 헤더가 보이고 `Server`가 없었으며, `/`의 CSP는 nonce가 요청마다 달랐고 `unsafe-eval`이 없었다. `-d '{}'` 요청의 상태는 400이다. 실제 도메인에서는 **미확인**.
+- [ ] Caddy가 직접 만든 오류 응답에도 헤더가 붙는지 본다. 앱을 잠깐 멈추고(`docker compose stop app`) 같은 `curl -sI https://<도메인>/`로 502 응답의 헤더(CSP는 앱이 내보내므로 없는 것이 정상)를 확인한 뒤 `docker compose start app`. 본문이 한도(8KB)를 넘는 로그인 요청의 413 응답도 같은 방식으로 본다. `server`가 없고 CSP를 뺀 네 헤더가 있어야 한다. 확인함(날짜 2026-12-28, 로컬 연습): 처음에는 502·413 모두 보안 헤더가 없고 `server: Caddy`가 나가서 `handle_errors`를 더했고(이슈 182), 고친 뒤 둘 다 정상이었다. 실제 서버에서는 **미확인**.
 - [ ] **HSTS를 1년으로 올린다.** HSTS는 한 번 받으면 브라우저가 그 기간 동안 HTTPS만 쓴다. 개통 초기에는 하루(`max-age=86400`)로 두고, 인증서 갱신과 두 학급의 실제 접속까지 문제가 없는 것을 확인한 뒤(1~2주) Caddyfile의 값을 `max-age=31536000; includeSubDomains`로 올리고 `tests/unit/caddyfile.test.ts`의 기대값도 맞춘다. 도메인이 바뀔 가능성이 있으면 올리지 않는다.
 
 ## 3. Caddy가 실제 접속 IP를 보는지 확인 (ADR 0012)
 학생 로그인의 IP 상한(15분 200회)은 Caddy가 붙인 `X-Forwarded-For` 맨 오른쪽 값으로 센다. Docker 경로에서 모든 접속이 브리지 게이트웨이 주소(예: 172.18.0.1) 하나로 보이면 IP 상한이 사이트 전체 상한이 되어, 한 반이 오타를 내는 것만으로 전교가 15분 잠길 수 있다. 서버를 처음 올릴 때와 Docker·OS를 업그레이드한 뒤, IPv6를 켜거나 끌 때마다 확인한다.
+
+로컬 연습(2026-12-28)에서는 확인하지 않았다(Docker Desktop의 접속 경로는 서버와 달라 결과가 의미 없다). **미확인**.
 
 **절차** (학교 와이파이와 LTE에서 각각)
 1. 비교 기준: 서버에서 `docker compose exec db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "select left(key,10) as key, fail_count, window_started_at from login_attempts order by window_started_at desc"'` 를 실행해 행 수와 fail_count를 적어 둔다. 키는 HMAC이라 IP를 알아볼 수 없다. 행 하나가 키 하나다.
@@ -95,14 +130,15 @@ CSP는 Caddy가 아니라 Next(`src/proxy.ts`, ADR 0019)가 내보내므로 두 
 
 ## 6. 문서 변환 worker 운영 (ADR 0018 3절)
 docx·xlsx는 worker가 LibreOffice로 pdf 변환본을 만든다. `file_blobs.status`가 queued(대기)·ready(완료)·failed(실패)다.
-- [ ] 배포 때: `docker compose exec worker sh -c 'echo $SESSION_SECRET$ANTHROPIC_API_KEY'`가 비어 있어야 한다(worker에는 `DATABASE_URL`·`FILES_DIR`·`TZ`만 준다). worker가 외부로 나가지 못하는지도 본다: `docker compose exec worker node -e "fetch('https://example.com').then(()=>console.log('열려 있음'),()=>console.log('막힘'))"`가 `막힘`이어야 한다(`worker_net`은 internal 네트워크).
+- [ ] 배포 때: `docker compose exec worker sh -c 'echo $SESSION_SECRET$ANTHROPIC_API_KEY'`가 비어 있어야 한다(worker에는 `DATABASE_URL`·`FILES_DIR`·`TZ`만 준다). worker가 외부로 나가지 못하는지도 본다: `docker compose exec worker node -e "fetch('https://example.com').then(()=>console.log('열려 있음'),()=>console.log('막힘'))"`가 `막힘`이어야 한다(`worker_net`은 internal 네트워크). 확인함(날짜 2026-12-28, 로컬 연습): 환경변수는 비어 있었고(`CODE_PEPPER`도) 결과는 `막힘`이었다.
+- 변환 확인: 교사 화면에서 docx·xlsx를 하나씩 올려 `ready`가 되는지 본다(`docker compose exec db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "select original_name, status from file_blobs"'`). 확인함(날짜 2026-12-28, 로컬 연습): `scripts/fixtures`의 `lesson-notes.docx`·`score-table.xlsx`를 업로드 API로 올려 둘 다 `ready`. 변환본의 한글 모양은 눈으로 보지 않았다(**미확인**).
 - **실패 처리**: 변환이 실패(failed)하면 학생에게는 원본 다운로드만 제공되고, 교사 화면에 실패가 표시된다. 재변환 경로는 없다. 교사가 파일을 다시 올린다.
 - **worker 장기 중단**: worker가 24시간 넘게 멈춰 있으면, 그동안 올라온 docx·xlsx 중 한 번도 변환을 시도하지 못한 파일도 worker가 다시 뜬 뒤 첫 정리(10분 안)에서 failed가 된다(기준이 `created_at`이다). 장기 중단 뒤에는 최근 올린 자료의 변환 상태를 교사에게 확인해 달라고 알리고, 필요하면 다시 올리게 한다.
 - 변환·정리 로그는 `docker compose logs worker`에 `[worker]`로 남는다. 변환 실패는 이유가 한 줄로, 정리는 지운 수가 10분 주기로(0이면 생략) 찍힌다.
 
 ## 7. 마크다운 렌더 결과 캐시 (ADR 0020)
 문항·자료의 렌더 결과(`body_html` 등)는 저장할 때 만들어 두고, 학생·교사의 읽기는 렌더하지 않는다. 열은 마이그레이션이 더하고 값은 worker가 채운다.
-- [ ] 이 마이그레이션(`20261106090000_render_cache`)을 처음 올린 배포 뒤, 그리고 렌더러 규칙을 바꿔 `render.ts`의 `RENDER_VERSION`을 올린 배포 뒤에는 **worker를 재시작**한다(`docker compose up -d --build` 가 이미 새 worker를 띄운다). worker는 시작할 때 캐시가 없는 문항·자료를 모두 렌더해 쓴다. 확인: `docker compose logs worker | grep "렌더 백필"`에 `실패 0`이 한 줄 보여야 한다. **백필 로그를 확인한 뒤에 수업(학생 접속)을 열어 둔다.**
+- [ ] 이 마이그레이션(`20261106090000_render_cache`)을 처음 올린 배포 뒤, 그리고 렌더러 규칙을 바꿔 `render.ts`의 `RENDER_VERSION`을 올린 배포 뒤에는 **worker를 재시작**한다(`docker compose up -d --build` 가 이미 새 worker를 띄운다). worker는 시작할 때 캐시가 없는 문항·자료를 모두 렌더해 쓴다. 확인: `docker compose logs worker | grep "렌더 백필"`에 `실패 0`이 한 줄 보여야 한다. **백필 로그를 확인한 뒤에 수업(학생 접속)을 열어 둔다.** 확인함(날짜 2026-12-28, 로컬 연습): 빈 DB에서 `문항 0·자료 0개, 실패 0`. 문항·자료가 있는 상태의 백필은 **미확인**.
 - 백필을 건너뛰어도 서비스는 동작한다: 캐시가 없는 행은 처음 읽을 때 한 번 렌더해 저장한다(그 요청이 첫 렌더 비용을 치른다, 풀 안에서 1.5초 이하). 다만 첫 읽기가 느리므로 수업 시간 전에 백필을 끝내 둔다.
 - 확인 SQL: `SELECT count(*) FROM problems WHERE render_version <> <RENDER_VERSION>;` 와 `materials`가 0이어야 한다.
 - 서버 로그에 `render_busy`(503)가 반복되면 렌더 대기열(8)이 찬 것이다. 한 교사가 아주 복잡한 글을 연달아 저장하고 있는지 본다(시간 제한 1.5초가 지나면 그 글은 400 `markdown_too_expensive`로 거절된다).
@@ -112,16 +148,16 @@ docx·xlsx는 worker가 LibreOffice로 pdf 변환본을 만든다. `file_blobs.s
 1. 백업을 먼저 받는다(4절). 이 마이그레이션은 되돌릴 수 없다(저장된 TOTP 비밀이 삭제된다).
 2. 새 이미지를 만든다: `docker compose build`.
 3. 옛 앱과 worker를 멈춘다(db·caddy는 둔다. 이 동안 caddy는 502를 낸다): `docker compose stop app worker`.
-4. 마이그레이션을 적용한다. app 이미지에는 Prisma CLI가 없고(standalone) DB 포트는 호스트에 열려 있지 않으므로, 빌드 단계 이미지를 compose 네트워크에서 돌린다(저장소에 마이그레이션 적용 절차가 따로 없어 이 명령을 적었다. **아직 실행해 보지 않은 명령이다. 첫 배포 전에 복구 리허설 환경(5절)에서 먼저 돌려 본다.** 네트워크 이름은 `docker network ls`로 확인한다):
+4. 마이그레이션을 적용한다. app 이미지에는 Prisma CLI가 없고(standalone) DB 포트는 호스트에 열려 있지 않으므로, 빌드 단계 이미지를 compose 네트워크에서 돌린다(네트워크 이름은 `docker network ls`로 확인한다). 이미지에는 그때의 마이그레이션 파일이 들어 있으므로 **배포마다 다시 빌드한다.** 확인함(날짜 2026-12-28, 로컬 연습): 빈 DB에 전체 적용, app·worker를 멈춘 상태의 재실행(`No pending migrations`)까지 정상. 옛 버전 데이터가 있는 DB를 올리는 것은 **미확인**:
    ```
    docker build --target build -t classroom-migrate .
    docker run --rm --network <프로젝트이름>_default --env-file .env classroom-migrate pnpm db:deploy
    ```
-5. 새 이미지를 기동한다: `docker compose up -d`.
+5. 새 이미지를 기동한다: `docker compose up -d`. **`Caddyfile`이 바뀐 배포는 이어서 `docker compose up -d --force-recreate caddy`를 실행한다.** 파일만 바뀌면 `up -d`는 caddy를 다시 띄우지 않아 옛 설정이 계속 적용된다(2026-12-28 로컬 연습에서 확인).
 6. 확인한다: `docker compose exec db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "\d teachers"'`에 `totp_` 열이 없고 `password_changed_at`이 있어야 한다. 교사 로그인(이메일·비밀번호)이 되는지 본다.
 
 ## 9. AI 응답 SSE와 Caddy 압축 (ADR 0024)
-- [ ] 운영 배포 뒤 학생 질문 하나로 확인한다. Caddy의 `encode zstd gzip`이 AI 응답(`text/event-stream`, `Cache-Control: no-transform`)을 버퍼링하지 않아야 한다. 글자가 조금씩 나오면 정상이고, 한 번에 나오면 Caddyfile에서 event-stream을 encode 대상에서 뺀다.
+- [ ] 운영 배포 뒤 학생 질문 하나로 확인한다. Caddy의 `encode zstd gzip`이 AI 응답(`text/event-stream`, `Cache-Control: no-transform`)을 버퍼링하지 않아야 한다. 글자가 조금씩 나오면 정상이고, 한 번에 나오면 Caddyfile에서 event-stream을 encode 대상에서 뺀다. 로컬 연습(2026-12-28)은 API 키 없이 해서 **미확인**.
 
 ## 10. 저장소를 비공개로 되돌리기
 CI 무료 한도 때문에 저장소는 제작 기간(2026-12-28부터)에만 공개한다. 실제 학생 자료를 다루거나 운영 서버에 배포하기 전에 비공개로 되돌린다.
@@ -133,3 +169,16 @@ CI 무료 한도 때문에 저장소는 제작 기간(2026-12-28부터)에만 �
 ## 11. 운영용 AI 키 준비 (ADR 0004)
 - [ ] 운영 전용 Anthropic API 키를 새로 만들어 서버 환경변수에만 넣는다. 개발·측정용 키를 다시 쓰지 않는다.
 - [ ] 그 키를 만든 Console 조직이 claude.ai 결제 설정에서 구독의 월 API 크레딧에 연결됐는지 확인한다. ADR 0004의 월 예산 $90은 이 크레딧 안에서 쓰는 것을 전제로 하며, 연결하지 않으면 별도로 결제된다.
+
+## 12. 자원 (로컬 측정, 2026-12-28)
+Apple Silicon(arm64) 맥의 Docker Desktop에서 잰 값이다. **amd64 서버와 이미지 크기·속도·메모리가 다를 수 있고 서버에서는 미확인이다.**
+
+| 항목 | 값 |
+|---|---|
+| 이미지(`docker images`) | app 472MB, worker 2.38GB, migrate(빌드 단계) 2.5GB, postgres 692MB, caddy 88MB |
+| 빌드 캐시(`docker system df`, 빌드 몇 번 뒤) | 약 7GB. 디스크가 차면 `docker builder prune` |
+| 2 vCPU·4GB(스왑 없음) 빌더에서 처음 `docker compose build` | 267초, 최대 약 3.1GB(2초 간격 `docker stats`), OOM 없음 |
+| 기동 직후 메모리 | app 54MB, caddy 14MB, db 43MB, worker 141MB |
+| docx·xlsx 변환을 포함한 최대(cgroup `memory.peak`, 파일 캐시 포함) | app 204MB, caddy 40MB, db 93MB, worker 546MB(상한 1.5GB). 작은 예시 파일 기준이라 큰 문서는 더 쓴다 |
+
+4GB 서버에서 직접 빌드: 빈 서버의 첫 빌드는 위 조건에서 성공했다. **서비스가 떠 있는 상태의 업데이트 빌드는 재지 않았다.** 빌드 최대(약 3.1GB)에 실행 중인 컨테이너(위 값)와 OS를 더하면 4GB에 거의 차므로, 서버에 스왑 2GB를 두고 수업이 없는 시간에 빌드한다.

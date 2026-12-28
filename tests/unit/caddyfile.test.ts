@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { parse } from "yaml";
 import { describe, expect, it } from "vitest";
 
 // ADR 0012 보강: /api/auth/*는 8KB, 그 밖은 업로드를 위해 2GB. 로그인 경로가 2GB 한도를 받으면 app이 메모리로 읽다가 죽을 수 있다.
@@ -28,7 +29,8 @@ function handleBlocks(text: string) {
 describe("Caddyfile 문법 형태", () => {
   it("한 줄 블록(`name { ... }`)이 없다: Caddyfile은 `{` 뒤에 같은 줄 내용을 허용하지 않는다", () => {
     const code = caddyfile.split("\n").filter((line) => !line.trim().startsWith("#"));
-    const oneLiners = code.filter((line) => /\{\s*\S/.test(line.replace(/\{\$\w+\}/g, "")));
+    // 자리표시자(`{$이름}`, `{err.status_code}`)는 블록이 아니다.
+    const oneLiners = code.filter((line) => /\{\s*\S/.test(line.replace(/\{(\$\w+|\w+(\.\w+)+)\}/g, "")));
     expect(oneLiners).toEqual([]);
   });
 });
@@ -117,7 +119,33 @@ describe("Caddyfile 보안 헤더", () => {
     for (const block of blocks) expect(block.body, `handle ${block.matcher}`).toMatch(/^\s*import security_headers\s*$/m);
   });
 
+  // 502(앱 정지)·413(본문 초과)은 Caddy가 오류 경로로 직접 만든다. 이 경로는 handle의 `>`(지연) 헤더를 거치지 않아
+  // handle_errors에서 다시 가져와야 한다(이슈 182, 실제 응답으로 확인).
+  it("Caddy가 만드는 오류 응답에도 snippet을 걸고 상태 코드를 그대로 돌려준다", () => {
+    const block = /^ {2}handle_errors \{\n([\s\S]*?)\n {2}\}$/m.exec(caddyfile)?.[1];
+    expect(block, "handle_errors 블록").toBeDefined();
+    expect(block).toMatch(/^\s*import security_headers\s*$/m);
+    expect(block).toMatch(/^\s*respond \{err\.status_code\}\s*$/m);
+  });
+
   it("snippet은 사이트 블록 밖에 한 번만 정의된다", () => {
     expect(caddyfile.match(/^\(security_headers\)/gm)).toHaveLength(1);
+  });
+});
+
+// Caddyfile의 {$이름}은 caddy 컨테이너의 환경변수다. compose가 넘기지 않으면 빈 값이 되어 사이트 블록이 전역 옵션으로 읽히고
+// caddy가 시작하지 못한다(이슈 182). CI의 `caddy validate`는 -e로 값을 직접 주므로 이것을 잡지 못한다.
+describe("Caddyfile 환경변수", () => {
+  const compose = parse(readFileSync(join(import.meta.dirname, "..", "..", "docker-compose.yml"), "utf8")) as {
+    services: { caddy: { environment?: Record<string, string> } };
+  };
+  const used = [...new Set([...caddyfile.matchAll(/\{\$(\w+)\}/g)].map((m) => m[1]))];
+
+  it("쓰는 변수는 SITE_DOMAIN이다", () => {
+    expect(used).toEqual(["SITE_DOMAIN"]);
+  });
+
+  it.each(used)("compose가 caddy에 %s를 넘기고, 값이 없으면 기동을 막는다", (name) => {
+    expect(compose.services.caddy.environment?.[name]).toMatch(new RegExp(`^\\$\\{${name}:\\?[^}]+\\}$`));
   });
 });

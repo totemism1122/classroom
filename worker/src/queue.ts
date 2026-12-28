@@ -25,7 +25,7 @@ export type WorkerOptions = {
   pollingIntervalSeconds?: number;
 };
 
-export async function startWorker(boss: PgBoss, { converter, concurrency = CONVERT_CONCURRENCY, pollingIntervalSeconds }: WorkerOptions): Promise<void> {
+export async function startWorker(boss: PgBoss, { converter, concurrency = CONVERT_CONCURRENCY, pollingIntervalSeconds = 2 }: WorkerOptions): Promise<void> {
   await boss.createQueue(CONVERT_QUEUE, CONVERT_QUEUE_OPTIONS);
   await boss.createQueue(MAINTENANCE_QUEUE, { policy: "exclusive", retryLimit: 0, expireInSeconds: 600 });
 
