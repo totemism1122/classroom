@@ -35,6 +35,14 @@ describe("Caddyfile 문법 형태", () => {
   });
 });
 
+// compose는 UDP 443을 열지 않는다. Caddy 기본값은 HTTP/3을 켜고 alt-svc로 알리므로 전역 설정에서 끈다(이슈 182).
+describe("Caddyfile 전역 설정", () => {
+  it("맨 앞의 전역 블록에서 HTTP/1.1·2만 켠다", () => {
+    const code = caddyfile.split("\n").filter((line) => line.trim() !== "" && !line.trim().startsWith("#"));
+    expect(code.slice(0, 5)).toEqual(["{", "  servers {", "    protocols h1 h2", "  }", "}"]);
+  });
+});
+
 describe("Caddyfile 본문 크기 한도", () => {
   const blocks = handleBlocks(caddyfile);
 
@@ -125,7 +133,8 @@ describe("Caddyfile 보안 헤더", () => {
     const block = /^ {2}handle_errors \{\n([\s\S]*?)\n {2}\}$/m.exec(caddyfile)?.[1];
     expect(block, "handle_errors 블록").toBeDefined();
     expect(block).toMatch(/^\s*import security_headers\s*$/m);
-    expect(block).toMatch(/^\s*respond \{err\.status_code\}\s*$/m);
+    // 인자 하나짜리 respond는 그 값을 본문으로 내보낸다. 본문은 비우고 상태 코드만 돌려준다.
+    expect(block).toMatch(/^\s*respond "" \{err\.status_code\}\s*$/m);
   });
 
   it("snippet은 사이트 블록 밖에 한 번만 정의된다", () => {
