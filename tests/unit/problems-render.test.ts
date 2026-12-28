@@ -177,6 +177,16 @@ describe("KaTeX", () => {
     expect(urls.length).toBeGreaterThan(0);
     for (const url of urls) expect(url).toMatch(/^fonts\/KaTeX_[\w-]+\.(woff2|woff|ttf)$/);
   });
+
+  // rehype-katex는 KaTeX가 만든 문자열을 parse5(hast-util-from-html)로 다시 읽어 트리에 넣는다. parse5 버전이 바뀌어도 SVG·MathML·보조 평면 글자가 그대로여야 한다.
+  it("KaTeX 출력을 다시 읽어도 SVG·MathML·보조 평면 글자가 그대로다", async () => {
+    const html = await render("$\\sqrt{2} + \\text{넓이 😀𝑨} < 3$");
+    expect(html).toContain('<svg xmlns="http://www.w3.org/2000/svg"');
+    expect(html).toContain('viewBox="0 0 400000 1080"');
+    expect(html).toContain('<math xmlns="http://www.w3.org/1998/Math/MathML">');
+    expect(html).toContain('<annotation encoding="application/x-tex">\\sqrt{2} + \\text{넓이 😀𝑨} &#x3C; 3</annotation>');
+    expect(html).toContain("<mtext>넓이\u00a0😀𝑨</mtext>");
+  });
 });
 
 describe("그림 참조 변환", () => {
