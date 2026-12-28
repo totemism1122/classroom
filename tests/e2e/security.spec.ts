@@ -376,7 +376,7 @@ function teacherApi(page: Page) {
 /** 자료 하나를 교사 API로 만든다. pdf를 붙이고 published면 공개한다. */
 async function seedPdfMaterial(page: Page, courseId: string, title: string, published: boolean, bodyMd = ""): Promise<{ materialId: string; fileId: string }> {
   const api = teacherApi(page);
-  const created = await api.send("POST", `/api/admin/courses/${courseId}/materials`, { title, bodyMd, pinned: false, published: false });
+  const created = await api.send("POST", `/api/admin/courses/${courseId}/materials`, { category: "document", title, bodyMd, pinned: false, published: false });
   expect(created.status(), await created.text()).toBe(201);
   const materialId = ((await created.json()) as { material: { id: string } }).material.id;
   const attached = await api.upload(`/api/admin/courses/${courseId}/materials/${materialId}/files`, "자료.pdf", samplePdf());
@@ -556,7 +556,7 @@ test("[2] 마크다운 sanitize: 스크립트·이벤트 속성·javascript:·da
   const { materialId } = await seedPdfMaterial(page, course.id, "악성 본문 시험", true, evil);
 
   // 렌더 비용 상한: 인용 중첩 40단계는 저장 자체가 400(markdown_too_deep)이다
-  const tooDeep = await teacherApi(page).send("POST", `/api/admin/courses/${course.id}/materials`, { title: "깊은 중첩", bodyMd: `${">".repeat(40)} x`, pinned: false, published: false });
+  const tooDeep = await teacherApi(page).send("POST", `/api/admin/courses/${course.id}/materials`, { category: "document", title: "깊은 중첩", bodyMd: `${">".repeat(40)} x`, pinned: false, published: false });
   expect(tooDeep.status()).toBe(400);
   expect(((await tooDeep.json()) as { error: { code: string } }).error.code).toBe("markdown_too_deep");
 

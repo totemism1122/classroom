@@ -5,7 +5,7 @@ import Link from "next/link";
 import { RenderedHtml } from "@/components/problems/rendered-html";
 import { DIFFICULTY_LABEL } from "@/lib/difficulty";
 import { formatSeoulDateTime } from "@/lib/format";
-import { KIND_LABELS } from "@/lib/material-kinds";
+import { CATEGORY_LABELS, KIND_LABELS } from "@/lib/material-kinds";
 import type { LibraryMaterialDetail } from "@/modules/materials/library";
 import type { LibraryUnitDetail } from "@/modules/problems/library";
 import type { LibraryTemplateDetail } from "@/modules/sheets/library";
@@ -40,12 +40,13 @@ export function LibraryMaterialView({ material, courses }: { material: LibraryMa
       <Back kind="materials" />
       <h1 className="mt-1 text-2xl font-semibold">{material.title}</h1>
       <Origin detail={material} />
+      <p className="mt-1 text-fg-muted">분류 {CATEGORY_LABELS[material.category]}</p>
 
       <section aria-labelledby="copy-heading" className={`${CARD} mt-6`}>
         <h2 id="copy-heading" className="text-xl font-semibold">
           내 강좌로 복사
         </h2>
-        <p className="mt-1 text-fg-muted">글과 첨부를 복사합니다. 파일은 새로 올리지 않고 같은 파일을 함께 씁니다. 사본은 미공개로 시작합니다.</p>
+        <p className="mt-1 text-fg-muted">글과 첨부를 분류 그대로 복사합니다. 파일은 새로 올리지 않고 같은 파일을 함께 씁니다. 사본은 미공개로 시작합니다.</p>
         <div className="mt-3">
           <LibraryCopyForm kind="material" id={material.id} courses={courses} name="자료" />
         </div>
