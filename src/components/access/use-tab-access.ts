@@ -17,13 +17,17 @@ const POLL_OPEN_MS = 30_000;
 const POLL_CLOSED_KNOWN_MS = 30_000;
 const POLL_CLOSED_UNKNOWN_MS = 15_000;
 
+/** 화면이 따라갈 수 있는 것: 탭 다섯 개와 수행평가 진행 상태(ADR 0024 2절) */
+export type AccessKey = AccessTab | "assessmentSession";
+const statusOf = (data: StudentAccess, key: AccessKey) => (key === "assessmentSession" ? data.assessmentSession : data.tabs[key]);
+
 export type AccessPoll = { data: StudentAccess | null; receivedAtMs: number };
 
 /** 다음에 서버에 묻기까지의 시간: 보는 탭 중 가장 가까운 것 기준 */
-function delayFor(data: StudentAccess, tabs: readonly AccessTab[], receivedAtMs: number): number {
+function delayFor(data: StudentAccess, tabs: readonly AccessKey[], receivedAtMs: number): number {
   return Math.min(
     ...tabs.map((tab) => {
-      const sample = toSample(data.now, data.tabs[tab], receivedAtMs);
+      const sample = toSample(data.now, statusOf(data, tab), receivedAtMs);
       if (!sample) return POLL_CLOSED_UNKNOWN_MS;
       const poll = sample.open ? POLL_OPEN_MS : sample.opensAtMs !== null ? POLL_CLOSED_KNOWN_MS : POLL_CLOSED_UNKNOWN_MS;
       return nextCheckDelayMs(sample, receivedAtMs, poll);
@@ -31,13 +35,14 @@ function delayFor(data: StudentAccess, tabs: readonly AccessTab[], receivedAtMs:
   );
 }
 
-/** 이 강좌의 access 응답을 따라간다. `tabs`는 경계 직후 다시 묻는 시점을 정할 탭들이다. */
-export function useAccessPoll(courseId: string, tabs: readonly AccessTab[]): AccessPoll {
+/** 이 강좌의 access 응답을 따라간다. `tabs`는 경계 직후 다시 묻는 시점을 정할 탭들이다(비어 있으면 묻지 않는다). */
+export function useAccessPoll(courseId: string, tabs: readonly AccessKey[]): AccessPoll {
   const [poll, setPoll] = useState<AccessPoll>({ data: null, receivedAtMs: 0 });
   const tabKey = tabs.join(",");
 
   useEffect(() => {
-    const watched = tabKey.split(",") as AccessTab[];
+    if (tabKey === "") return;
+    const watched = tabKey.split(",") as AccessKey[];
     const poller = new AccessPoller<AccessPoll>({
       load: async () => {
         const result = await getJson<StudentAccess>(`/api/courses/${courseId}/access`);
@@ -70,11 +75,11 @@ export type TabAccess = {
   opensAtMs: number | null;
 };
 
-/** 한 탭의 서버 기준 상태. phase는 경계 순간에만 바뀌어(초마다 다시 그리지 않는다) 표 화면이 그때만 다시 그려진다. */
-export function useTabAccess(courseId: string, tab: AccessTab): TabAccess {
-  const tabs = useMemo(() => [tab], [tab]);
+/** 한 탭(또는 수행평가 진행 상태)의 서버 기준 상태. tab이 null이면 묻지 않고 unknown이다. phase는 경계 순간에만 바뀌어(초마다 다시 그리지 않는다) 표 화면이 그때만 다시 그려진다. */
+export function useTabAccess(courseId: string, tab: AccessKey | null): TabAccess {
+  const tabs = useMemo(() => (tab === null ? [] : [tab]), [tab]);
   const { data, receivedAtMs } = useAccessPoll(courseId, tabs);
-  const sample = useMemo(() => (data ? toSample(data.now, data.tabs[tab], receivedAtMs) : null), [data, receivedAtMs, tab]);
+  const sample = useMemo(() => (data && tab !== null ? toSample(data.now, statusOf(data, tab), receivedAtMs) : null), [data, receivedAtMs, tab]);
   const [view, setView] = useState<TabView | null>(null);
 
   useEffect(() => {

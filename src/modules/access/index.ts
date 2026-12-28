@@ -6,7 +6,7 @@
 
 import { db } from "@/lib/db";
 import { addDays, fromDateColumn, fromTimeColumn, seoulParts, toDateColumn } from "@/lib/time";
-import { BOUNDARY_HORIZON_DAYS, isOpenAt, nextChange, type AccessData, type OverrideMode, type WindowRule } from "./rules";
+import { BOUNDARY_HORIZON_DAYS, isOpenAt, isScheduledOpenAt, nextChange, type AccessData, type OverrideMode, type WindowRule } from "./rules";
 
 /** 시간대 검사가 걸리는 학생 탭. 엔트리는 템플릿의 mode가 탭을 정한다(assessment → assessment, portfolio → portfolio). */
 export type AccessTab = "materials" | "problems" | "portfolio" | "assessment" | "ai";
@@ -19,6 +19,15 @@ export async function isOpen(courseId: string, tab: AccessTab, now: Date): Promi
   return isOpenAt(data, now);
 }
 
+/**
+ * 이 강좌의 수행평가가 `now`에 진행 중인가: 시간표 창·날짜 예외·지금 열기로 열려 있다(ADR 0024 2절). 진행 중이면 AI 질문을 막는다.
+ * 시간표도 예외도 없어 항상 열린 탭은 진행 중이 아니다.
+ */
+export async function isAssessmentSession(courseId: string, now: Date): Promise<boolean> {
+  const data = (await loadAccessData(courseId, ["assessment"], now, 0)).get("assessment")!;
+  return isScheduledOpenAt(data, now);
+}
+
 export type TabStatus = {
   open: boolean;
   /** 열려 있을 때 닫히는 다음 순간(ISO). 닫혀 있거나 8일 안에 닫히지 않으면 null. */
@@ -27,16 +36,23 @@ export type TabStatus = {
   opensAt: string | null;
 };
 
-/** 이 강좌의 탭별 지금 상태와 다음 경계 시각. 학생 `GET courses/:courseId/access`와 교사 화면이 쓴다. */
-export async function tabStatuses(courseId: string, now: Date): Promise<Record<AccessTab, TabStatus>> {
+export type AccessStatuses = {
+  tabs: Record<AccessTab, TabStatus>;
+  /** 수행평가 진행 상태(isAssessmentSession). open은 진행 중, closesAt은 끝나는 순간, opensAt은 다음 시작이다. */
+  assessmentSession: TabStatus;
+};
+
+function statusOf(data: AccessData, now: Date, openAt: typeof isOpenAt): TabStatus {
+  const open = openAt(data, now);
+  const change = nextChange(data, now, BOUNDARY_HORIZON_DAYS, openAt)?.toISOString() ?? null;
+  return { open, closesAt: open ? change : null, opensAt: open ? null : change };
+}
+
+/** 이 강좌의 탭별·수행평가 진행의 지금 상태와 다음 경계 시각. 학생 `GET courses/:courseId/access`와 교사 화면이 쓴다. */
+export async function accessStatuses(courseId: string, now: Date): Promise<AccessStatuses> {
   const all = await loadAccessData(courseId, ACCESS_TABS, now, BOUNDARY_HORIZON_DAYS);
-  const entries = ACCESS_TABS.map((tab) => {
-    const data = all.get(tab)!;
-    const open = isOpenAt(data, now);
-    const change = nextChange(data, now)?.toISOString() ?? null;
-    return [tab, { open, closesAt: open ? change : null, opensAt: open ? null : change }] as const;
-  });
-  return Object.fromEntries(entries) as Record<AccessTab, TabStatus>;
+  const tabs = Object.fromEntries(ACCESS_TABS.map((tab) => [tab, statusOf(all.get(tab)!, now, isOpenAt)])) as Record<AccessTab, TabStatus>;
+  return { tabs, assessmentSession: statusOf(all.get("assessment")!, now, isScheduledOpenAt) };
 }
 
 /**
