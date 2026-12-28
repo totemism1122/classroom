@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, wr
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PrismaPg } from "@prisma/adapter-pg";
+import { PgBoss } from "pg-boss";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { PrismaClient } from "@/generated/prisma/client";
 import { findBash, posix } from "../support/bash";
@@ -57,6 +58,13 @@ describe.skipIf(unavailable.length > 0)("backup.sh · restore.sh (age, pg_dump �
     clients.push(client);
     return client;
   };
+  // 운영 DB에는 worker가 만든 pg-boss 스키마(날짜별 파티션 표 포함)가 있다.
+  async function startQueue(url: string) {
+    const boss = new PgBoss({ connectionString: url, max: 2 });
+    await boss.start();
+    await boss.createQueue("backup-test");
+    await boss.stop({ graceful: true });
+  }
   // public 스키마 모든 테이블의 행 수. 복원본과 원본을 이 맵으로 비교한다.
   async function rowCounts(client: PrismaClient) {
     const tables = await client.$queryRawUnsafe<{ tablename: string }[]>(`SELECT tablename FROM pg_tables WHERE schemaname = 'public' ORDER BY tablename`);
@@ -104,6 +112,8 @@ describe.skipIf(unavailable.length > 0)("backup.sh · restore.sh (age, pg_dump �
       },
     });
     expect(seed.status, seed.stderr + seed.stdout).toBe(0);
+
+    await startQueue(srcUrl);
 
     const keygen = spawnSync("age-keygen", ["-o", identity], { encoding: "utf8" });
     expect(keygen.status, keygen.stderr).toBe(0);
@@ -203,7 +213,9 @@ describe.skipIf(unavailable.length > 0)("backup.sh · restore.sh (age, pg_dump �
     expect(await rowCounts(clientFor(dstUrl))).toEqual(before);
   });
 
-  it("--clean으로 다시 복원할 수 있고 행 수가 그대로다", async () => {
+  // 이슈 183: 파티션 표가 든 백업은 pg_restore --clean이 "cannot drop inherited constraint"로 실패했다(실제 장애 복구 경로).
+  it("pg-boss를 쓰던 DB에 --clean으로 다시 복원할 수 있고 행 수가 그대로다", async () => {
+    await startQueue(dstUrl);
     const before = await rowCounts(clientFor(dstUrl));
     const emails = async () => (await clientFor(dstUrl).$queryRawUnsafe<{ email: string }[]>(`SELECT email FROM teachers ORDER BY email`)).map((r) => r.email);
     const original = await emails();

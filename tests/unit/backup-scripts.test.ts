@@ -135,7 +135,7 @@ esac`,
       expect(names[0]).toMatch(/^db-\d{8}-\d{6}\.dump\.age$/);
       const body = readFileSync(join(dir, "bk", names[0]), "utf8");
       expect(body).toBe(`FAKE-AGE ${recipient}\nPGDMP-BODY\n`);
-      expect(logged()).toContain("pg_dump -Fc --dbname postgresql://x/y");
+      expect(logged()).toContain("pg_dump -Fc --exclude-schema=pgboss --dbname postgresql://x/y");
     });
 
     it("BACKUP_FILES_DIR가 있으면 같은 시각의 files-*.tar.age도 만든다", () => {
@@ -183,6 +183,7 @@ esac`,
       expect(result.status, result.stderr).toBe(0);
       const calls = logged();
       expect(calls).toMatch(/docker compose exec -T db sh -c exec pg_dump .*-Fc/);
+      expect(calls).toContain("--exclude-schema=pgboss"); // 큐 표는 담지 않는다: 파티션 표 때문에 --clean 복원이 실패한다(이슈 183)
       expect(calls).toContain("docker compose run --rm -T --no-deps app tar -C /data/files -cf - .");
       expect(backups().map((n) => n.split("-")[0])).toEqual(["db", "files"]);
     });
