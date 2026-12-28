@@ -1,5 +1,5 @@
 # 0027 수행평가 과제별 마감: 서버가 판정한다 (2026-12-28)
-상태: **제안**. 남은 확인은 끝의 "사용자 확인 필요" 한 건(CLAUDE.md 문구)이다. 정해지면 "유효"로 바꾼다. 그 전에는 구현하지 않는다.
+상태: 유효
 
 결정: 수행평가 템플릿에 마감 시각을 둘 수 있다(선택). 마감이 지나면 서버가 학생의 쓰기·사진·제출을 423 `deadline_passed`로 거부한다. 자동 제출은 없고 초안은 그대로 남는다. 학생별 연장은 새 표에 둔다. 학생별 연장 시각은 사용자 결정(2026-12-28, 이슈 166)이고, 기기 보관분 유지와 채점 규칙 현행은 조율 판단이다.
 
@@ -42,7 +42,7 @@
 
 - `createFirstEntry`는 `lockOwnEntry`를 지나지 않으므로 템플릿 잠금 뒤에 따로 마감을 읽어 판정한다. `addFirstAttachment`는 같은 트랜잭션의 `placeAttachment`가 거부하면 만든 엔트리까지 되돌아간다.
 - `addAttachment`·`addFirstAttachment`는 본문을 받기 전에도 한 번 검사한다(5MB를 받고 거부하거나 분당 한도를 쓰지 않게). 확정 판정은 트랜잭션 안이다.
-- 교사 쓰기(채점·메모·재작성 허용)와 worker 정리는 마감을 보지 않는다. AI 질문은 마감과 무관하다(과제 단위가 아니다).
+- 교사 쓰기(채점·메모·재작성 허용)와 worker 정리는 마감을 보지 않는다. AI 질문은 마감과 무관하다(과제 단위가 아니다). 수행평가 중 AI 차단은 이슈 #193 참고.
 - **정적 시험**: 함수별 AST 검사는 두지 않는다. 판정 위치가 `lockOwnEntry` 주변 한 곳이라 db 시험이 여섯 경로를 직접 막는다. 지금의 `entry-write-open-static.test.ts`(라우트의 `isOpen`)는 그대로이고, `access-time-static.test.ts`의 access 전용 표에 `sheet_due_extensions`를 더한다.
 
 ## 5. 동시성
@@ -62,7 +62,7 @@
   - 보관 기록(`PendingRecord`, `offline-store.ts:9-17`)에 `baseVersion`(그 변경이 올라타 있는 서버 버전. 엔트리가 없으면 0)과 `deadlineRejected` 표시를 더한다. `baseVersion`은 처음 보관할 때 정하고, 자기 저장이 성공했을 때만 올린다. 화면을 다시 열어 최신 버전을 읽어도 바꾸지 않는다. 거부 당시의 서버 버전으로 잡으면, 거부 전에 다른 기기가 저장한 내용을 덮을 수 있다.
   - 표시가 있는 보관분은 다시 시도하지 않는다(새로 고친 뒤에도). 서버가 `entries/mine`의 그 과제에 `duePassed: false`를 줄 때만 본다. 시각 비교는 서버가 한다.
   - 그때 서버 버전이 `baseVersion`과 같으면 자동으로 보낸다. 다르면 보내지 않고 학생이 **올리기**(최신 내용 위에 내 변경을 얹는다)와 **버리기** 중에 고른다.
-  - **이는 ADR 0022 결정 J("다시 들어오면 전송")와 O("다시 열리면 보낸다")를 마감 거부분에 한해 바꾼다.** 시간표로 닫힌 경우는 지금대로다. 확정할 때 ADR 0022 본문을 고친다.
+  - **이는 ADR 0022 결정 J("다시 들어오면 전송")와 O("다시 열리면 보낸다")를 마감 거부분에 한해 바꾼다.** 시간표로 닫힌 경우는 지금대로다. #166 구현 PR에서 ADR 0022 본문을 고친다.
   - 저장 상태는 새로 만들지 않고 기존 `closed`에 문구만 달리한다: "마감이 지나 서버에 저장되지 않았습니다. 이 기기에만 남아 있습니다." 화면 없는 전송(`PendingSync`)과 로그아웃도 남은 수에 넣는다.
   - 내용이 그대로면 `updatedAt`을 바꾸지 않는다. 지금은 거부될 때마다 `persist()`가 새로 써서(`autosave.ts:465` → `:304`, `sync-runner.tsx:27-36`) 7일이 끝나지 않는다. 실제 삭제는 마지막 변경에서 7일이 지난 뒤 **그 기기에서 학생 화면을 열 때** 일어난다(`purgeExpired`는 `sync-runner.tsx:32`에서만 부른다).
   - 사진은 기기에 보관하지 않는다. 올렸지만 셀에 붙지 못한 사진은 24시간 뒤 지워지므로, 그 id를 담은 보관분은 연장 뒤 `invalid_attachment`로 빠지고 다시 올리라고 알린다.
@@ -95,13 +95,11 @@
 ## 결과
 - 마이그레이션 하나: `sheet_templates.due_at`, CHECK, `sheet_due_extensions`.
 - 학생 삭제(ADR 0028)의 대상 표가 하나 늘어난다.
+- CLAUDE.md 절대 규칙 2의 학생 데이터 표 목록에 `sheet_due_extensions`를 더하고, 규칙 3을 "access 모듈의 판정 함수만 사용"으로 넓힌다(사용자 승인 2026-12-28). 실제 수정은 #166 구현 PR에서 한다.
 - ADR 0022 결정 J·O를 마감 거부분에 한해 바꾸고, 보관 기록에 열 두 개가 늘어난다.
 - 학생 쓰기마다 템플릿 행 `KEY SHARE` 잠금이 하나 늘어난다. 같은 템플릿의 학생끼리는 서로 막지 않는다.
 
-## 사용자 확인 필요
-1. **CLAUDE.md 절대 규칙 문구.** 규칙 2의 학생 데이터 표 목록에 `sheet_due_extensions`를 더하고, 규칙 3("시간대 검사는 `access.isOpen`만")에 과제 마감 판정 `isBeforeDeadline`을 더할지(지금 사용자에게 묻는 중). (가) 두 문구를 고친다. (나) 그대로 두고 ADR·ARCHITECTURE에만 적는다. **추천 (가)**: 규칙만 읽고 작업하는 사람이 새 표와 두 번째 판정 함수를 놓치지 않는다.
-
-## ARCHITECTURE에 반영할 내용 (확정 뒤)
+## ARCHITECTURE에 반영할 내용 (#166 구현 PR)
 - 3절: `sheet_templates.due_at`, `sheet_due_extensions`와 삭제 정책.
-- 4절 access: `isBeforeDeadline`·`loadDeadline`. "시간표는 `isOpen`, 과제 마감은 `isBeforeDeadline`, 둘 다 access 모듈"로 규칙 3의 설명을 넓힌다. CLAUDE.md 문구는 위 확인 항목.
+- 4절 access: `isBeforeDeadline`·`loadDeadline`. "시간표는 `isOpen`, 과제 마감은 `isBeforeDeadline`, 둘 다 access 모듈"로 규칙 3의 설명을 넓힌다.
 - 5절 API: 템플릿 PATCH의 `dueAt`, 연장 라우트, 재작성 허용의 `extendUntil`, 학생 쓰기의 423 `deadline_passed`, access 응답의 `deadlines`, `entries/mine` 과제의 `duePassed`.
