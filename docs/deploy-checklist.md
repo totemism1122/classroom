@@ -242,7 +242,8 @@ Apple Silicon(arm64) 맥의 Docker Desktop에서 잰 값이다. **amd64 서버�
 docker compose logs caddy | grep http.log.error
 docker compose logs --since 2027-03-02T10:00:00 --until 2027-03-02T11:00:00 caddy | grep http.log.error
 ```
-- `status`가 상태 코드, `msg`가 원인, `err_id`가 오류 하나를 가리키는 값, `ts`가 시각(Unix 초)이다. 요청 주소의 문항 id·그림 id는 `-`로 가려져 있다(ADR 0029).
+- `status`가 상태 코드, `msg`가 원인, `err_id`가 오류 하나를 가리키는 값, `ts`가 시각(Unix 초)이다. 요청 주소의 문항·그림·학생·엔트리·첨부·스레드 id와 파일 이름은 `-`로 가려져 있고 학생 식별 헤더는 없다(ADR 0029).
+- 로그는 서비스마다 20MB 10개까지 남고 오래된 것부터 지워진다(`docker-compose.yml`의 `logging`).
 - 앱 쪽 원인은 같은 시각의 `docker compose logs app`에서 본다.
 - 컨테이너를 새로 만들면(`--force-recreate`, `down`) 그 전 로그는 사라진다. 원인을 보기 전에는 다시 만들지 않는다.
 - 자동 알림은 없다. 외부 감시 서비스를 둘지는 서버를 준비할 때 정한다.

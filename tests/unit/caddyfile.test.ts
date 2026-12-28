@@ -42,19 +42,34 @@ describe("Caddyfile 전역 설정", () => {
     expect(code.slice(0, 4)).toEqual(["{", "  servers {", "    protocols h1 h2", "  }"]);
   });
 
-  // ADR 0029: 접근 로그를 켜지 않아도 Caddy 로그(그림 중단 warn, 오류)에는 요청 주소가 남는다. 문항을 알 수 있는 값만 가린다:
-  // 문항 id(경로와 AI 질답 조회의 ?problemId=)와, 문항으로 거꾸로 찾을 수 있는 그림 id.
-  const PATTERN = "(/problems/|/images/|[?&]problemId=)[^/?&]+";
-  const FILTER = ["    format filter {", `      request>uri regexp "${PATTERN}" "$1-"`, "    }"];
+  // ADR 0029: 접근 로그를 켜지 않아도 Caddy 로그(그림 중단 warn, 오류)에는 요청 주소·헤더가 남는다. 장애 추적에 필요 없는 식별값은 가린다:
+  // 문항 id·그림 id(문항 열람 흔적), 학생·엔트리·첨부·스레드·메모 id와 첨부 파일 이름·목록 cursor(학생을 지운 뒤에도 IP와 이어진다, ADR 0028).
+  const PATTERN = "(/problems/|/images/|[?&](?:problemId|name|cursor)=)[^/?&]+|(/(?:students|entries|attachments|threads|notes)/)[0-9a-fA-F]+-[0-9a-fA-F-]+";
+  const FILTER = [
+    "    format filter {",
+    `      request>uri regexp "${PATTERN}" "$1$2-"`,
+    `      request>headers>Referer regexp "${PATTERN}" "$1$2-"`,
+    "      request>headers>X-Student-Id delete",
+    "    }",
+  ];
   const global = /^\{\n([\s\S]*?)\n\}$/m.exec(caddyfile)?.[1] ?? "";
 
-  it("기본 로그가 요청 주소의 문항 id·그림 id를 가린다", () => {
+  it("기본 로그가 요청 주소·Referer의 식별값을 가리고 X-Student-Id를 지운다", () => {
     expect(global).toContain(["  log default {", ...FILTER, "  }"].join("\n"));
-    const masked = (uri: string) => uri.replace(new RegExp(PATTERN, "g"), "$1-");
+    const masked = (uri: string) => uri.replace(new RegExp(PATTERN, "g"), "$1$2-");
+    const id = "44444444-4444-4444-8444-444444444444";
     expect(masked("/api/courses/c1/problems/p1/images/b1?x=1")).toBe("/api/courses/c1/problems/-/images/-?x=1");
-    expect(masked("/api/courses/c1/problems/p1/answer")).toBe("/api/courses/c1/problems/-/answer");
     expect(masked("/api/courses/c1/ai/threads/mine?problemId=p1&x=1")).toBe("/api/courses/c1/ai/threads/mine?problemId=-&x=1");
-    expect(masked("/api/courses/c1/units/u1/problems?difficulty=low")).toBe("/api/courses/c1/units/u1/problems?difficulty=low");
+    expect(masked(`/api/admin/courses/c1/students/${id}/reissue`)).toBe("/api/admin/courses/c1/students/-/reissue");
+    expect(masked(`/api/courses/c1/entries/${id}/attachments/${id}`)).toBe("/api/courses/c1/entries/-/attachments/-");
+    expect(masked(`/api/courses/c1/entries/${id}/attachments?column=c&name=1%EB%B2%88.jpg`)).toBe("/api/courses/c1/entries/-/attachments?column=c&name=-");
+    expect(masked(`/api/admin/courses/c1/ai/threads/${id}`)).toBe("/api/admin/courses/c1/ai/threads/-");
+    expect(masked(`/api/admin/courses/c1/entries/${id}/notes/${id}`)).toBe("/api/admin/courses/c1/entries/-/notes/-");
+    expect(masked("/api/admin/courses/c1/ai/threads?cursor=abc&limit=2")).toBe("/api/admin/courses/c1/ai/threads?cursor=-&limit=2");
+    // 식별값이 아닌 경로 조각은 남긴다(어느 기능의 장애인지 알아야 한다)
+    for (const uri of ["/api/admin/courses/c1/students/roster?mode=commit", "/api/courses/c1/entries/mine", "/api/courses/c1/units/u1/problems?difficulty=low"]) {
+      expect(masked(uri)).toBe(uri);
+    }
   });
 
   // 이슈 204: handle_errors가 있으면 Caddy는 502·413 오류를 debug로 낮춰 적어 기본 로그에서 빠진다. 그 로거만 debug까지 받는다.
