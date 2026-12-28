@@ -119,3 +119,6 @@ docx·xlsx는 worker가 LibreOffice로 pdf 변환본을 만든다. `file_blobs.s
    ```
 5. 새 이미지를 기동한다: `docker compose up -d`.
 6. 확인한다: `docker compose exec db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "\d teachers"'`에 `totp_` 열이 없고 `password_changed_at`이 있어야 한다. 교사 로그인(이메일·비밀번호)이 되는지 본다.
+
+## 9. AI 응답 SSE와 Caddy 압축 (ADR 0024)
+- [ ] 운영 배포 뒤 학생 질문 하나로 확인한다. Caddy의 `encode zstd gzip`이 AI 응답(`text/event-stream`, `Cache-Control: no-transform`)을 버퍼링하지 않아야 한다. 글자가 조금씩 나오면 정상이고, 한 번에 나오면 Caddyfile에서 event-stream을 encode 대상에서 뺀다.
