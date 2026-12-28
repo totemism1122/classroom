@@ -70,3 +70,36 @@ test("머리글 배지는 내 알림 수를 보여 주고, 읽음 처리하면 �
   await page.waitForURL(/\/admin\/audit$/);
   await expect(page.getByTestId("notification-badge")).toHaveText("1");
 });
+
+test("화면 이동 때 보낸 조회가 늦게 도착해도 '모두 읽음' 뒤의 배지를 되살리지 않는다", async ({ page }) => {
+  const teacher = await createTeacherAccount("active");
+  const other = await createTeacherAccount("active");
+  await seedNotifications(teacher.id, other.id);
+  await loginAsTeacher(page, teacher);
+  const badge = page.getByTestId("notification-badge");
+  await expect(badge).toHaveText("2");
+
+  // 이동 때의 배지 조회(limit=0)는 읽기 전의 응답을 받아 둔 채 붙잡는다
+  let release = () => {};
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  let held = false;
+  await page.route(/\/api\/admin\/notifications\?limit=0$/, async (route) => {
+    const response = await route.fetch();
+    held = true;
+    await gate;
+    await route.fulfill({ response });
+  });
+  await page.locator("#app-sidebar").getByRole("link", { name: "감사 기록", exact: true }).click();
+  await page.waitForURL(/\/admin\/audit$/);
+  await expect.poll(() => held).toBe(true);
+
+  await page.getByRole("button", { name: /^알림/ }).click();
+  await page.getByRole("button", { name: "모두 읽음" }).click();
+  await expect(badge).toHaveCount(0);
+
+  const late = page.waitForResponse(/\/api\/admin\/notifications\?limit=0$/);
+  release();
+  await (await late).finished();
+  await page.waitForTimeout(500); // 늦은 응답이 화면에 반영될 틈
+  await expect(badge).toHaveCount(0);
+});

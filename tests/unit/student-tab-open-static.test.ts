@@ -162,7 +162,7 @@ function checkBody(body: ts.Block, sf: ts.SourceFile, rule: Rule, guard: RegExp,
   for (const stmt of after) {
     const hits = unconditionalCalls(stmt, fn).filter((h) => okArgs(h.call));
     if (need === "throw") {
-      if (ts.isIfStatement(stmt) && unconditionalCalls(stmt.expression, fn).some((h) => okArgs(h.call)) && endsWithThrow(stmt.thenStatement) && !stmt.elseStatement) return [];
+      if (ts.isIfStatement(stmt) && unconditionalCalls(stmt.expression, fn).some((h) => okArgs(h.call)) && endsWithThrow(stmt.thenStatement) && !hasReturn(stmt.thenStatement) && !stmt.elseStatement) return [];
     } else if (ts.isVariableStatement(stmt) && stmt.declarationList.declarations.some((d) => ts.isIdentifier(d.name) && d.initializer && hits.some((h) => unwrap(d.initializer!) === h.awaited))) {
       return []; // list: 결과를 변수로 받는다(버리는 호출은 인정하지 않는다)
     }
@@ -332,6 +332,11 @@ describe("학생 API 라우트 검사 (고정 예제)", () => {
     const afterWork = `const { courseId } = await requireStudent((await params).courseId);\n  if (courseId) { if ((await closedSheetTabs(courseId, now())).length) throw new HttpError(423, "x", "closed"); }\n  return Response.json({});`;
     const notIf = `const { courseId } = await requireStudent((await params).courseId);\n  const closed = (await closedSheetTabs(courseId, now())).length;\n  return Response.json({ closed });`;
     for (const body of [noThrow, afterWork, notIf]) expect(checkOne(route("GET", body), ITEM), body).not.toEqual([]);
+  });
+
+  it("닫힘 분기 안에 return이 있으면 throw로 끝나도 실패한다", () => {
+    const bypass = AI_OK.replace('throw new HttpError(423, "x", "closed");', '{ if (courseId === "x") return Response.json({}); throw new HttpError(423, "x", "closed"); }');
+    expect(checkOne(route("POST", bypass), AI)).not.toEqual([]);
   });
 
   it("표에 없는 학생 라우트·핸들러는 실패한다 (새 경로는 규칙을 정해야 한다)", () => {

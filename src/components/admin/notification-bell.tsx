@@ -24,9 +24,12 @@ export function NotificationBell() {
   const rootRef = useRef<HTMLDivElement>(null);
 
   const pathname = usePathname();
+  const request = useRef(0); // refresh(열기·읽음 처리 뒤)의 번호. 그보다 먼저 보낸 조회의 늦은 응답은 버린다
 
   const refresh = useCallback(async () => {
+    const mine = ++request.current;
     const res = await getJson<Page>(`/api/admin/notifications?limit=${LIST_LIMIT}`);
+    if (mine !== request.current) return;
     if (!res.ok) {
       setError("알림을 불러오지 못했습니다.");
       return;
@@ -38,9 +41,11 @@ export function NotificationBell() {
 
   useEffect(() => {
     // 마운트와 화면 이동 때 배지 수를 가져온다(외부 시스템 동기화). 머리글은 레이아웃에 있어 이동해도 다시 마운트되지 않는다.
+    // 번호는 올리지 않는다: 진행 중인 목록 조회를 버리면 패널이 '불러오는 중'에 남는다. 앞선 이동의 조회는 alive로 버린다.
     let alive = true;
+    const seen = request.current;
     void getJson<Page>("/api/admin/notifications?limit=0").then((res) => {
-      if (alive && res.ok) setCount(res.data.unreadCount);
+      if (alive && seen === request.current && res.ok) setCount(res.data.unreadCount);
     });
     return () => {
       alive = false;

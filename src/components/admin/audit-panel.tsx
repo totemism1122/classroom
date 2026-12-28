@@ -74,6 +74,7 @@ export function AuditPanel({ courses, isOwner, initial }: { courses: { id: strin
 
   // 탭 키보드 조작: 화살표는 옆으로(끝에서 반대편), Home·End는 처음·끝. 옮기면 곧바로 고른다.
   const onTabKey = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return; // 조합키는 브라우저 몫(Alt+←는 '뒤로')
     const at = scopes.indexOf(scope);
     const to = { ArrowRight: at + 1, ArrowLeft: at - 1 + scopes.length, Home: 0, End: scopes.length - 1 }[event.key];
     if (to === undefined) return;

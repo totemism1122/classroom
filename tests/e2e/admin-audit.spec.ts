@@ -104,6 +104,12 @@ test("'더 보기'가 실패해도 다시 누를 수 있고, 범위 탭은 화�
   await expect(page.getByRole("tabpanel", { name: "내 강좌" })).toBeVisible();
   await expect(tab(page, "내 계정")).toHaveAttribute("tabindex", "-1");
   await tab(page, "내 강좌").focus();
+  // 조합키가 눌린 화살표는 브라우저 몫이다(Alt+←는 '뒤로')
+  for (const key of ["Alt+ArrowRight", "Control+ArrowRight", "Meta+ArrowRight", "Shift+ArrowRight"]) {
+    await page.keyboard.press(key);
+    await expect(tab(page, "내 강좌"), key).toHaveAttribute("aria-selected", "true");
+    await expect(tab(page, "내 강좌"), key).toBeFocused();
+  }
   await page.keyboard.press("ArrowRight");
   await expect(tab(page, "내 계정")).toBeFocused();
   await expect(tab(page, "내 계정")).toHaveAttribute("aria-selected", "true");
