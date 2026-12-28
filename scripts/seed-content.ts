@@ -1,6 +1,6 @@
 // 시드의 수업 내용: 수업자료 글, 소단원, 문항. 모두 기존 서비스 함수(교사 쪽: 소유 강좌 확인·렌더·blob 참조 규칙을 거친다)로 만든다.
 // 서비스는 teacherId·courseId만 받으므로 세션 없이 부른다. 파일 등록(seedBlob)과 링크(seed-links.ts)만 이 스크립트 쪽 부품이다.
-import type { ProblemDifficulty } from "@/generated/prisma/enums";
+import type { MaterialCategory, ProblemDifficulty } from "@/generated/prisma/enums";
 import { attachBlob, attachLink, createMaterial } from "@/modules/materials/service";
 import { createProblem } from "@/modules/problems/problems";
 import { createUnit, updateUnit } from "@/modules/problems/units";
@@ -17,10 +17,11 @@ export type SeedContentCounts = { materials: number; files: number; units: numbe
 type FileSeed =
   | { fixture: string; name: string; preview?: string } // 샘플 파일. preview는 변환본(pdf)으로 붙일 미리 만든 pdf
   | { link: keyof SeedLinks; title: string };
-type MaterialSeed = { title: string; bodyMd: string; pinned?: boolean; published?: boolean; files: FileSeed[] };
+type MaterialSeed = { category: MaterialCategory; title: string; bodyMd: string; pinned?: boolean; published?: boolean; files: FileSeed[] };
 
 const OWNER_MATERIALS: MaterialSeed[] = [
   {
+    category: "document",
     title: "수업 안내와 사용법",
     pinned: true,
     bodyMd: tex`## 수업 안내
@@ -34,6 +35,7 @@ const OWNER_MATERIALS: MaterialSeed[] = [
     files: [{ fixture: "hangul-check.pdf", name: "한글 표시 확인.pdf" }],
   },
   {
+    category: "document",
     title: "함수와 그래프 학습지",
     bodyMd: tex`이차함수 $y=a(x-p)^2+q$ 의 꼭짓점은 $(p,\,q)$ 입니다.
 
@@ -44,11 +46,13 @@ const OWNER_MATERIALS: MaterialSeed[] = [
     ],
   },
   {
+    category: "document",
     title: "수행평가 성적 산출표",
     bodyMd: "수행평가 점수를 합산하는 방법을 정리한 표입니다.",
     files: [{ fixture: "score-table.xlsx", name: "수행평가 성적 산출표.xlsx", preview: "score-table.pdf" }],
   },
   {
+    category: "document",
     title: "도형의 방정식 단원 계획안",
     bodyMd: "한글 파일(hwp)과 같은 내용의 pdf를 함께 올렸습니다. hwp는 내려받아 한글에서 열고, pdf는 바로 볼 수 있습니다.",
     files: [
@@ -57,6 +61,7 @@ const OWNER_MATERIALS: MaterialSeed[] = [
     ],
   },
   {
+    category: "video",
     title: "수업 영상",
     bodyMd: "수업 때 함께 보는 영상입니다. 유튜브는 광고 없는 임베드(youtube-nocookie)로, Vimeo는 플레이어로 재생됩니다.",
     files: [
@@ -65,6 +70,7 @@ const OWNER_MATERIALS: MaterialSeed[] = [
     ],
   },
   {
+    category: "document",
     title: "구글 문서·시트·슬라이드",
     bodyMd: "구글 문서, 시트, 슬라이드 링크입니다. 학생 화면에서 바로 열립니다.",
     files: [
@@ -74,6 +80,7 @@ const OWNER_MATERIALS: MaterialSeed[] = [
     ],
   },
   {
+    category: "document",
     title: "다음 주 수업 예고 (작성 중)",
     published: false,
     bodyMd: "아직 공개하지 않은 글입니다. 교사 화면에만 보이고 학생에게는 보이지 않습니다.",
@@ -84,6 +91,7 @@ const OWNER_MATERIALS: MaterialSeed[] = [
 /** 교사 2: 라이브러리 복사 시연용. 교사 1이 이 글을 복사해 갈 수 있다. */
 const OTHER_MATERIALS: MaterialSeed[] = [
   {
+    category: "video",
     title: "집합 개념 정리 (복사 시연용)",
     bodyMd: tex`집합 $A$, $B$의 합집합 $A\cup B$와 교집합 $A\cap B$를 정리한 자료입니다.
 
@@ -284,6 +292,7 @@ async function seedMaterials(owner: Owner, links: SeedLinks, seeds: MaterialSeed
   let files = 0;
   for (const seed of seeds) {
     const material = await createMaterial(owner.teacherId, owner.courseId, {
+      category: seed.category,
       title: seed.title,
       bodyMd: seed.bodyMd,
       pinned: seed.pinned ?? false,

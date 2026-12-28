@@ -54,7 +54,7 @@ test("49MiB 업로드가 proxy에서 잘리지 않고 저장되며, 올린 파�
   const db = createTestDb();
   let fileId: string;
   try {
-    const material = await db.material.create({ data: { courseId: course.id, title: "큰 자료", published: true } });
+    const material = await db.material.create({ data: { courseId: course.id, category: "document", title: "큰 자료", published: true } });
     fileId = (await db.materialFile.create({ data: { materialId: material.id, kind: "pdf", title: "pdf", blobId: blob.id } })).id;
   } finally {
     await db.$disconnect();
