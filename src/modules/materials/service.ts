@@ -365,10 +365,10 @@ const STUDENT_DETAIL_SELECT = {
 // 공개 검사 결과는 교사 화면용이다(학생 응답에 싣지 않는다).
 const toStudentFile = (file: FileView): StudentFileView => ({ id: file.id, kind: file.kind, title: file.title, sort: file.sort, blob: file.blob, link: file.link });
 
-/** courseId는 requireStudent가 세션의 강좌와 맞다고 확인한 값이다. 공개(published) 자료만, 고정 글이 먼저. category를 주면 그 분류(하위 탭, ADR 0026)만. */
-export async function listPublishedMaterials(courseId: string, category?: MaterialCategory): Promise<StudentMaterialSummary[]> {
+/** courseId는 requireStudent가 세션의 강좌와 맞다고 확인한 값이다. 공개(published) 자료만, 고정 글이 먼저. */
+export async function listPublishedMaterials(courseId: string): Promise<StudentMaterialSummary[]> {
   const rows = await db.material.findMany({
-    where: { courseId, published: true, category },
+    where: { courseId, published: true },
     select: { id: true, category: true, title: true, pinned: true, createdAt: true, updatedAt: true, _count: { select: { files: true } } },
     orderBy: MATERIAL_ORDER,
   });

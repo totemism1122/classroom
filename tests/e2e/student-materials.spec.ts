@@ -570,6 +570,42 @@ test("학생 목록은 공개된 글만 고정 먼저 보여 주고, 미공개·
   await guest.close();
 });
 
+test("빈 탭은 공개 글이 있는 다른 탭으로 가는 링크를 두고, 다른 탭에 비공개 글만 있으면 두지 않으며, 제목은 탭마다 다르다", async ({ browser, baseURL }, testInfo) => {
+  const teacher = await createTeacherAccount("active");
+  const course = await createCourseFor(teacher.id, await ensureSchoolYear(YEAR));
+  const [student] = await addStudentsTo(course.id, [1]);
+  const db = createTestDb();
+  try {
+    const published = await db.material.create({ data: { courseId: course.id, category: "document", title: "문서 글", published: true } });
+    await db.material.create({ data: { courseId: course.id, category: "video", title: "공개 전 영상 글", published: false } });
+
+    const login = await tryStudentLogin(browser, baseURL!, student.code, testInfo);
+    expect(login.ok).toBe(true);
+    const sp = login.page;
+    await settle(sp);
+
+    await sp.goto(`/courses/${course.id}/materials`);
+    await expect(sp).toHaveTitle(/영상자료 - 수업자료/);
+    const link = sp.getByRole("link", { name: "문서자료 1개 보기" });
+    expect((await link.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+    await link.click();
+    await sp.waitForURL(`**/courses/${course.id}/materials?tab=document`);
+    await expect(sp).toHaveTitle(/문서자료 - 수업자료/);
+    await expect(sp.getByTestId("material-item")).toContainText("문서 글");
+
+    // 비공개 글만 있는 탭은 세지 않는다
+    await db.material.update({ where: { id: published.id }, data: { published: false } });
+    for (const tab of ["video", "document"]) {
+      await sp.goto(`/courses/${course.id}/materials?tab=${tab}`);
+      await expect(sp.getByText(/아직 올라온 .*자료가 없습니다/)).toBeVisible();
+      await expect(sp.getByRole("link", { name: /개 보기$/ })).toHaveCount(0);
+    }
+    await login.close();
+  } finally {
+    await db.$disconnect();
+  }
+});
+
 test("교사 미리보기: 학생 화면과 같은 뷰어로 공개 전 글을 보고(pdf canvas·영상), 영상 이어보기는 하지 않으며, 다른 교사에게는 403이다", async ({ page, browser, baseURL }, testInfo) => {
   const teacher = await createTeacherAccount("active");
   const course = await createCourseFor(teacher.id, await ensureSchoolYear(YEAR));

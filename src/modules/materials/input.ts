@@ -1,9 +1,9 @@
+import { formatNumber } from "@/lib/format-number";
+import { isMaterialCategory } from "@/lib/material-kinds";
 import { bodyId, invalid, onlyKeys, optionalBoolField, optionalTextField, textField } from "@/modules/courses/input";
 import { normalizeNewlines } from "@/modules/problems/render";
 import { MAX_BODY_LENGTH, MAX_FILE_TITLE_LENGTH, MAX_TITLE_LENGTH } from "./limits";
-import { isMaterialCategory } from "@/lib/material-kinds";
 import type { MaterialInput } from "./service";
-import { formatNumber } from "@/lib/format-number";
 
 // 자료 API의 요청 본문 검사. 알 수 없는 키는 조용히 무시하지 않고 400이다.
 
