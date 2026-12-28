@@ -327,7 +327,7 @@ describe("코드 해시 충돌 판정", () => {
 describe("명단 반영 (미리보기 → 확정)", () => {
   const post = (mode: string | null, body: unknown, opts: Partial<RouteCall> = {}, courseId = cA1.id, as = sA) =>
     call(rosterRoute, "POST", `${base(courseId)}/roster`, { as, body, params: { courseId }, query: mode === null ? "" : `?mode=${mode}`, ...opts });
-  type Preview = { mode: string; issues: { line: number; message: string }[]; canApply: boolean; renamed: { number: number; from: string | null; to: string }[]; added: { number: number; name: string }[]; unchanged: number; missing: { number: number; name: string | null }[] };
+  type Preview = { mode: string; issues: { line: number; message: string }[]; canApply: boolean; renamed: { number: number; from: string | null; to: string; inactive: boolean }[]; added: { number: number; name: string }[]; unchanged: number; missing: { number: number; name: string | null }[] };
   type Applied = { mode: string; renamed: Preview["renamed"]; added: { number: number; name: string; code: string }[]; unchanged: number; missing: Preview["missing"] };
 
   it("미리보기는 아무것도 쓰지 않고, 확정은 기존 번호에 이름만 붙이고 새 번호에 행+코드를 만들며 없는 번호는 보고만 한다", async () => {
@@ -374,11 +374,20 @@ describe("명단 반영 (미리보기 → 확정)", () => {
     await post("apply", { text: "1\t김하늘\n2\t이도윤" });
     const before = await studentRow(cA1.id, 1);
     const a = await json<Applied>(await post("apply", { text: "1\t김하나\n2\t이도윤" }));
-    expect(a.renamed).toEqual([{ number: 1, from: "김하늘", to: "김하나" }]);
+    expect(a.renamed).toEqual([{ number: 1, from: "김하늘", to: "김하나", inactive: false }]);
     expect(a.unchanged).toBe(1);
     const after = await studentRow(cA1.id, 1);
     expect(after).toMatchObject({ name: "김하나", codeHash: before.codeHash });
     expect(after.codeIssuedAt.getTime()).toBe(before.codeIssuedAt.getTime());
+  });
+
+  it("미리보기는 비활성 번호의 이름 변경을 표시해 주고 쓰지 않는다(이슈 192)", async () => {
+    await post("apply", { text: "1\t김하늘" });
+    await db.student.updateMany({ where: { courseId: cA1.id, number: 1 }, data: { status: "inactive" } });
+    const p = await json<Preview>(await post("preview", { text: "1\t전학생" }));
+    expect(p.renamed).toEqual([{ number: 1, from: "김하늘", to: "전학생", inactive: true }]);
+    expect(p.canApply).toBe(true); // 막지 않는다. 확인은 화면이 받는다
+    expect((await studentRow(cA1.id, 1)).name).toBe("김하늘");
   });
 
   it("audit에는 번호와 개수만 있고 이름·코드는 없다", async () => {
