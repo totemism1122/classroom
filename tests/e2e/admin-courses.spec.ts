@@ -156,7 +156,10 @@ test("개학 첫 주: 슬롯 발급 → 명단 붙여넣기로 이름 매칭(코
   await expect(page.getByRole("button", { name: "이 명단으로 확정" })).toBeDisabled();
   await paste.fill("번호\t이름\n1\t김하늘\n2\t이도윤\n3\t박서연\n4\t최지우\n5\t정민준\n6\t강하준\n7\t윤서아\n8\t임도현\n9\t한지민\n11\t오세훈");
   await page.getByRole("button", { name: "미리보기" }).click();
-  await expect(page.getByTestId("roster-summary")).toHaveText("새 번호 1명 · 이름 붙임·변경 9명 · 변경 없음 0명 · 명단에 없는 번호 1개");
+  await expect(page.getByTestId("roster-summary")).toHaveText("새 번호 1명 · 이름 붙임 9명 · 이름 변경 0명 · 변경 없음 0명 · 명단에 없는 번호 1개");
+  // 번호만 있는 빈 자리에 이름을 붙이는 것은 경고도 추가 확인도 없다(이슈 192)
+  await expect(page.getByText("이미 있는 학생의 이름이 바뀝니다")).toHaveCount(0);
+  await expect(page.getByRole("checkbox")).toHaveCount(0);
   await expect(page.getByText("명단에 없는 번호 (보고만 합니다")).toBeVisible();
   await page.getByRole("button", { name: "이 명단으로 확정" }).click();
   await expect(page.getByTestId("panel-message")).toContainText("명단을 반영했습니다");
@@ -396,4 +399,87 @@ test("owner는 학년도를 만들고 읽기 전용으로 바꾸고 풀 수 있�
   await expect(section.getByText("읽기 전용", { exact: true })).toHaveCount(0);
   await expect(page.getByRole("region", { name: "강좌 만들기" }).getByLabel("학년도").locator("option", { hasText: `${year}학년도` })).toHaveCount(1);
   await expect.poll(() => page.evaluate(() => document.activeElement !== document.body)).toBe(true);
+});
+
+test("명단 올리기: 이미 있는 학생(비활성 포함)의 이름이 바뀌면 경고하고 확인을 받아야 확정된다", async ({ page }) => {
+  const teacher = await createTeacherAccount("active");
+  const yearId = await ensureSchoolYear(YEAR);
+  const course = await createCourseFor(teacher.id, yearId, { subject: `국어${suffix()}`, classNo: 1 });
+  await loginAsTeacher(page, teacher);
+  await page.goto(`/admin/courses/${course.id}/students`);
+  const paste = page.getByLabel(/붙여넣기/);
+  const preview = page.getByRole("button", { name: "미리보기" });
+  const apply = page.getByRole("button", { name: "이 명단으로 확정" });
+  page.on("dialog", (dialog) => void dialog.accept());
+
+  await paste.fill("1\t김하늘\n2\t이도윤");
+  await preview.click();
+  await apply.click();
+  await expect(page.getByTestId("student-row")).toHaveCount(2);
+  await page.getByRole("button", { name: "2번 비활성화", exact: true }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "비활성화" }).click();
+  await expect(page.getByRole("row", { name: /^2 이도윤 비활성/ })).toBeVisible();
+
+  await paste.fill("1\t전학생\n2\t새학생");
+  await preview.click();
+  const warning = page.getByRole("alert").filter({ hasText: "이미 있는 학생의 이름이 바뀝니다" });
+  await expect(warning).toContainText("기록과 코드는 이전 학생의 것이 그대로 남습니다");
+  const changedTable = page.getByRole("table", { name: "이름이 바뀌는 학생" });
+  await expect(changedTable.getByRole("row", { name: /^1 김하늘 전학생/ })).not.toContainText("비활성");
+  await expect(changedTable.getByRole("row", { name: /^2 이도윤.*새학생/ })).toContainText("비활성");
+  const confirm = page.getByRole("checkbox", { name: /이름이 바뀌는 것이 맞습니다/ });
+  await expect(apply).toBeDisabled();
+  await confirm.check();
+  await expect(apply).toBeEnabled();
+  // 다시 미리보기하면 확인도 다시 받는다
+  await preview.click();
+  await expect(confirm).not.toBeChecked();
+  await expect(apply).toBeDisabled();
+  // 체크한 뒤 입력을 바꾸면 처음부터: 번호를 맞바꿔도 경고한다
+  await confirm.check();
+  await paste.fill("1\t이도윤\n2\t김하늘");
+  await expect(confirm).toHaveCount(0);
+  await preview.click();
+  await expect(changedTable.getByRole("row", { name: /^1 김하늘 이도윤/ })).toBeVisible();
+  await expect(changedTable.getByRole("row", { name: /^2 이도윤.*김하늘/ })).toBeVisible();
+  await expect(confirm).not.toBeChecked();
+  await expect(apply).toBeDisabled();
+  // 고칠 줄이 있으면 확인 상자를 내지 않는다
+  await paste.fill("1\t전학생\nx\t오류줄");
+  await preview.click();
+  await expect(warning).toBeVisible();
+  await expect(confirm).toHaveCount(0);
+  await paste.fill("1\t전학생\n2\t새학생");
+  await preview.click();
+  await confirm.check();
+  await apply.click();
+  await expect(page.getByTestId("panel-message")).toContainText("이름 붙임 0명 · 이름 변경 2명");
+  await expect(page.getByTestId("panel-message")).not.toContainText("미리보기에 없던");
+  await expect(page.getByRole("row", { name: /^2 새학생 비활성/ })).toBeVisible();
+});
+
+test("명단 올리기: 빈 비활성 번호 안내, 미리보기 뒤에 생긴 이름 변경은 확정 뒤에 알린다", async ({ page }) => {
+  const teacher = await createTeacherAccount("active");
+  const yearId = await ensureSchoolYear(YEAR);
+  const course = await createCourseFor(teacher.id, yearId, { subject: `영어${suffix()}`, classNo: 1 });
+  await loginAsTeacher(page, teacher);
+  page.on("dialog", (dialog) => void dialog.accept());
+  await page.goto(`/admin/courses/${course.id}/students`);
+  await page.getByLabel("인원 수", { exact: true }).fill("1");
+  await page.getByRole("button", { name: "코드 발급" }).click();
+  await page.getByRole("button", { name: "1번 비활성화", exact: true }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "비활성화" }).click();
+  await expect(page.getByRole("row", { name: /^1 \(이름 없음\) 비활성/ })).toBeVisible();
+
+  await page.getByLabel(/붙여넣기/).fill("1\t김하늘\n3\t박서연");
+  await page.getByRole("button", { name: "미리보기" }).click();
+  await expect(page.getByText("비활성 번호는 로그인할 수 없습니다. 활성화하거나 다른 번호를 쓰세요.")).toBeVisible();
+  await expect(page.getByTestId("roster-summary")).toContainText("새 번호 1명");
+  // 그사이 3번에 다른 학생이 생겼다(다른 탭에서 옮겨 온 경우)
+  await addStudentsTo(course.id, [3]);
+  await page.getByRole("button", { name: "이 명단으로 확정" }).click();
+  const message = page.getByTestId("panel-message");
+  await expect(message).toContainText("이름 붙임 1명 · 이름 변경 1명");
+  await expect(message).toContainText("미리보기에 없던 이름 변경이 있습니다: 3번(이전 이름 학생3)");
+  await expect(message).toHaveAttribute("role", "alert");
 });
