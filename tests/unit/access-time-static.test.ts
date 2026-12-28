@@ -3,7 +3,7 @@ import { join, relative, sep } from "node:path";
 import { describe, expect, it } from "vitest";
 
 // 절대 규칙 3: 시간표 판정은 access.isOpen만 한다(ADR 0024). 이 정적 시험이 두 가지를 막는다.
-//  1) 시간표 표(access_windows·access_overrides·manual_opens)는 src/modules/access/ 밖에서 읽지 않는다. 다른 곳이 표를 읽어 열림을 따로 계산할 수 없다.
+//  1) 시간표 표(access_windows·access_overrides·manual_opens)와 학생별 연장 표(sheet_due_extensions, ADR 0027)는 src/modules/access/ 밖에서 읽지 않는다. 다른 곳이 표를 읽어 열림을 따로 계산할 수 없다.
 //  2) 서버 코드(src/app/api·src/modules)는 시각·요일을 로컬 getter(getHours·getDay 등)로 읽지 않는다. 한국 시각·요일은 src/lib/time.ts로만 구한다.
 // 화면(src/components)의 표시용 시계는 대상이 아니다.
 
@@ -26,7 +26,7 @@ const LOCAL_FORMAT = /\.(toLocaleString|toLocaleDateString|toLocaleTimeString|to
 const usesLocalTime = (text: string) =>
   stripComments(text).split("\n").some((line) => LOCAL_GETTER.test(line) || (LOCAL_FORMAT.test(line) && !/timeZone/.test(line)));
 // 시간표 표 접근: 델리게이트(점·괄호 접근)와 표 이름 문자열
-const TABLE_ACCESS = /\.(accessWindow|accessOverride|manualOpen)\b|\[\s*["'`](accessWindow|accessOverride|manualOpen)["'`]\s*\]|\b(access_windows|access_overrides|manual_opens)\b/;
+const TABLE_ACCESS = /\.(accessWindow|accessOverride|manualOpen|sheetDueExtension)\b|\[\s*["'`](accessWindow|accessOverride|manualOpen|sheetDueExtension)["'`]\s*\]|\b(access_windows|access_overrides|manual_opens|sheet_due_extensions)\b/;
 
 const files = [...sourceFiles(SRC), ...sourceFiles(join(process.cwd(), "worker", "src"))].map((path) => ({ path: relative(process.cwd(), path), text: readFileSync(path, "utf8") }));
 
@@ -58,7 +58,7 @@ describe("시간표 판정은 access 모듈 한 곳 (절대 규칙 3)", () => {
     for (const good of ["t.getUTCDate()", "t.getUTCMonth()", "t.getUTCFullYear()", "new Date(x).toLocaleString('ko-KR', { timeZone: 'Asia/Seoul' })", "formatNumber(n)"]) {
       expect(usesLocalTime(good), good).toBe(false);
     }
-    for (const bad of ["db.accessWindow.findMany()", "db['accessWindow'].count()", "FROM access_windows", "JOIN manual_opens", "tx.accessOverride.delete()"]) {
+    for (const bad of ["db.accessWindow.findMany()", "db['accessWindow'].count()", "FROM access_windows", "JOIN manual_opens", "tx.sheetDueExtension.findMany()", "DELETE FROM sheet_due_extensions", "tx.accessOverride.delete()"]) {
       expect(TABLE_ACCESS.test(bad), bad).toBe(true);
     }
     expect(TABLE_ACCESS.test("const accessWindowRule = 1")).toBe(false);

@@ -34,7 +34,7 @@ export function toSendResult(result: ApiResult<{ entry: EntryView }>): SendResul
     if (result.code === "template_stale") return { kind: "template_stale" };
     if (result.code === "read_only") return { kind: "closed", message };
   }
-  if (result.status === 423) return { kind: "closed", message: MESSAGES.closed };
+  if (result.status === 423) return result.code === "deadline_passed" ? { kind: "deadline", message: MESSAGES.deadline } : { kind: "closed", message: MESSAGES.closed };
   if (result.status === 403) {
     if (result.code === "entry_locked") return { kind: "locked", message };
     if (result.code === "teacher_only_column") return { kind: "invalid_cells", message };

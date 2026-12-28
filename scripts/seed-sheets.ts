@@ -4,6 +4,8 @@
 // 다시 실행할 때 지우는 쪽은 clearSheetSeed다: 외래 키가 RESTRICT라 첨부(행) → 엔트리(버전·메모는 CASCADE) → 템플릿 순서다(ADR 0022 1절).
 import type { Prisma } from "@/generated/prisma/client";
 import { db } from "@/lib/db";
+import { addDays, seoulInstant, today } from "@/lib/time";
+import { setExtension } from "@/modules/access/deadlines";
 import { limitKey } from "@/modules/auth/rate-limit";
 import { addAttachment, addFirstAttachment, deleteAttachment } from "@/modules/sheets/attachments";
 import { saveNote } from "@/modules/sheets/cell-notes";
@@ -288,6 +290,10 @@ export async function seedSheets(owner: Owner): Promise<SheetSeedReport> {
     images: await seedImages(owner, scopeOf, images),
     observation: await seedObservation(owner, scopeOf, observation),
   };
+  // 과제 마감(ADR 0027): 수행평가는 2주 뒤 17:00, 임시저장 중인 9번은 하루 연장.
+  const due = seoulInstant(addDays(today(), 14), 17 * 3600);
+  await updateTemplate(owner.teacherId, owner.courseId, assessment.id, { dueAt: due });
+  await setExtension(owner.teacherId, owner.courseId, assessment.id, scopeOf(9).studentId, seoulInstant(addDays(today(), 15), 17 * 3600));
   const all = [assessment, portfolio, images, observation];
   return {
     templates: all.map((t) => ({ key: t.key, id: t.id, title: TEMPLATE_TITLES[t.key], mode: t.mode, studentVisible: !t.observation })),

@@ -2,6 +2,8 @@ import { Prisma } from "@/generated/prisma/client";
 import type { SheetEntryStatus } from "@/generated/prisma/enums";
 import { db } from "@/lib/db";
 import { HttpError } from "@/lib/errors";
+import { listExtensions } from "@/modules/access/deadlines";
+import { effectiveDeadline } from "@/modules/access/rules";
 import { assertWritable, loadOwnCourse } from "@/modules/courses/scope";
 import { preservedAttachmentIds, referencedAttachmentIds } from "./attachment-cells";
 import { isObservationSheet, studentColumns, teacherColumns } from "./cells";
@@ -208,17 +210,20 @@ export type EntryListItem = {
   movedAway: boolean;
   /** 같은 강좌에서 비활성이다 */
   inactive: boolean;
+  /** 이 학생의 연장 시각(없으면 null)과 연장을 반영한 실제 마감(마감 없는 과제는 null) */
+  extendedUntil: string | null;
+  dueAt: string | null;
 };
 
 /**
  * 템플릿별 엔트리 목록: 강좌의 현재 명단(활성 학생, 번호 순)에 엔트리를 붙이고, 엔트리 기준으로 명단에 없는 학생(이동·비활성)의 엔트리를 뒤에 더한다(결정 B).
  * 비활성 학생은 엔트리가 없으면 목록에 없다.
  */
-export async function listTemplateEntries(teacherId: string, courseId: string, templateId: string): Promise<{ template: Pick<TeacherTemplateInfo, "id" | "title" | "mode" | "observation" | "published" | "archivedAt" | "readOnly">; entries: EntryListItem[] }> {
+export async function listTemplateEntries(teacherId: string, courseId: string, templateId: string): Promise<{ template: Pick<TeacherTemplateInfo, "id" | "title" | "mode" | "observation" | "published" | "archivedAt" | "readOnly"> & { dueAt: string | null }; entries: EntryListItem[] }> {
   const course = await loadOwnCourse(teacherId, courseId);
   const template = await db.sheetTemplate.findFirst({
     where: { id: templateId, courseId, course: { teacherId } },
-    select: { id: true, title: true, mode: true, schemaJson: true, published: true, archivedAt: true },
+    select: { id: true, title: true, mode: true, schemaJson: true, published: true, archivedAt: true, dueAt: true },
   });
   if (!template) throw templateNotFound();
   const observation = isObservationSheet(schemaOf(template));
@@ -230,6 +235,7 @@ export async function listTemplateEntries(teacherId: string, courseId: string, t
     }),
   ]);
   const byStudent = new Map(entries.map((e) => [e.studentId, e]));
+  const extensions = await listExtensions(teacherId, courseId, templateId);
   const item = (s: { id: string; number: number; name: string | null }, e: (typeof entries)[number] | undefined, extra: { movedAway: boolean; inactive: boolean }): EntryListItem => {
     const status = e?.status ?? "empty";
     return {
@@ -245,6 +251,8 @@ export async function listTemplateEntries(teacherId: string, courseId: string, t
       submittedAt: iso(e?.submittedAt ?? null),
       gradedAt: iso(e?.gradedAt ?? null),
       ...extra,
+      extendedUntil: iso(extensions.get(s.id) ?? null),
+      dueAt: iso(effectiveDeadline({ dueAt: template.dueAt, extendedUntil: extensions.get(s.id) ?? null })),
     };
   };
   const roster = students.map((s) => item(s, byStudent.get(s.id), { movedAway: false, inactive: false }));
@@ -253,7 +261,7 @@ export async function listTemplateEntries(teacherId: string, courseId: string, t
     .filter((e) => !onRoster.has(e.studentId))
     .sort((a, b) => a.student.number - b.student.number)
     .map((e) => item({ id: e.studentId, number: e.student.number, name: e.student.name }, e, { movedAway: e.student.courseId !== courseId, inactive: e.student.courseId === courseId }));
-  return { template: { id: template.id, title: template.title, mode: template.mode, observation, published: template.published, archivedAt: iso(template.archivedAt), readOnly: course.schoolYear.readOnly }, entries: [...roster, ...others] };
+  return { template: { id: template.id, title: template.title, mode: template.mode, observation, published: template.published, archivedAt: iso(template.archivedAt), readOnly: course.schoolYear.readOnly, dueAt: iso(template.dueAt) }, entries: [...roster, ...others] };
 }
 
 // ---- 엔트리 만들기 ----

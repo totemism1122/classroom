@@ -1,7 +1,7 @@
 "use client";
 
 import { AlertTriangle, CheckCircle2, CloudOff, Loader2, Lock } from "lucide-react";
-import type { SaveSnapshot, SaveState } from "@/modules/sheets/client/autosave";
+import { MESSAGES, type SaveSnapshot, type SaveState } from "@/modules/sheets/client/autosave";
 
 // 저장 상태 표시(저장됨·저장 중·오프라인·충돌 …). 상태가 바뀌면 스크린리더에도 읽힌다(role=status).
 
@@ -22,14 +22,16 @@ export function SaveStatus({ snapshot, onRetry }: { snapshot: SaveSnapshot; onRe
   const bad = state === "conflict" || state === "rejected" || state === "closed" || state === "session_changed";
   const tone = bad ? "text-danger" : state === "offline" ? "text-warning" : "text-fg-muted";
   const Icon = state === "saved" ? CheckCircle2 : state === "saving" || state === "dirty" ? Loader2 : state === "offline" ? CloudOff : state === "locked" ? Lock : AlertTriangle;
-  const canRetry = state === "conflict" || state === "rejected" || state === "closed" || state === "offline";
+  // 마감에 거부된 것은 closed의 문구만 달리한다(ADR 0027 6절). 「다시 시도」는 서버가 마감 전이라고 할 때만 보내므로 두지 않는다.
+  const deadline = message === MESSAGES.deadline;
+  const canRetry = !deadline && !snapshot.choice && state === "conflict" || state === "rejected" || state === "closed" || state === "offline";
   return (
     <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
       <p role="status" data-testid="save-status" data-state={state} className={`inline-flex items-center gap-2 text-head ${tone}`}>
         <Icon aria-hidden className={`size-4 shrink-0 ${state === "saving" ? "animate-spin motion-reduce:animate-none" : ""}`} />
-        {LABEL[state]}
+        {deadline ? message : LABEL[state]}
       </p>
-      {message && state !== "saved" && <p className={`text-head font-normal ${tone}`}>{message}</p>}
+      {message && !deadline && !snapshot.choice && state !== "saved" && <p className={`text-head font-normal ${tone}`}>{message}</p>}
       {canRetry && (
         <button type="button" onClick={onRetry} className="inline-flex min-h-touch items-center rounded border border-line-strong bg-bg px-4 text-head hover:bg-accent-soft">
           다시 시도

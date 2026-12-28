@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
-import Link from "next/link";
 import { notFound } from "next/navigation";
 import { ClosedTabNotice } from "@/components/sheets/closed-tab-notice";
+import { SheetList } from "@/components/sheets/sheet-list";
 import { requireStudentPage } from "@/modules/auth/page-guards";
 import { closedSheetTabs } from "@/modules/sheets/closed-tabs";
 import { listMyEntries } from "@/modules/sheets/entries";
@@ -39,16 +39,12 @@ export default async function SheetListPage({ params }: { params: Promise<{ cour
       ) : items.length === 0 ? (
         <p className="mt-6 rounded border border-line bg-bg-subtle p-4 text-fg-muted">아직 열린 {TITLE[sheetMode]}이(가) 없습니다.</p>
       ) : (
-        <ul className="mt-6 flex flex-col gap-2" aria-label={`${TITLE[sheetMode]} 목록`}>
-          {items.map(({ template, entry }) => (
-            <li key={template.id}>
-              <Link href={`/courses/${courseId}/${sheetMode}/${template.id}`} data-testid="sheet-item" className="flex min-h-touch flex-col gap-1 rounded border border-line bg-bg p-4 hover:bg-accent-soft">
-                <span className="min-w-0 break-words font-semibold">{template.title}</span>
-                <span className="text-head font-normal text-fg-muted">{STATUS[sheetMode][entry.status]}</span>
-              </Link>
-            </li>
-          ))}
-        </ul>
+        <SheetList
+          courseId={courseId}
+          mode={sheetMode}
+          label={`${TITLE[sheetMode]} 목록`}
+          items={items.map(({ template, entry, dueAt, duePassed }) => ({ id: template.id, title: template.title, status: STATUS[sheetMode][entry.status], dueAt, duePassed }))}
+        />
       )}
     </>
   );

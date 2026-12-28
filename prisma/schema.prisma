@@ -213,6 +213,7 @@ model Student {
   cellNotes      CellNote[]
   aiThreads      AiThread[]
   aiMessages     AiMessage[]
+  dueExtensions  SheetDueExtension[]
 
   @@unique([courseId, number])
   @@map("students")
@@ -498,6 +499,8 @@ model SheetTemplate {
   published    Boolean   @default(false)
   /// 값이 있으면 학생에게 숨는다(엔트리가 있는 템플릿은 지우지 못하고 보관한다).
   archivedAt   DateTime? @map("archived_at") @db.Timestamptz(3)
+  /// 수행평가 과제별 마감(ADR 0027). 수행평가에만 둔다(CHECK sheet_templates_due_assessment_only). null이면 마감 없음.
+  dueAt        DateTime? @map("due_at") @db.Timestamptz(3)
   createdAt    DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt    DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
 
@@ -505,10 +508,27 @@ model SheetTemplate {
   copiedFrom SheetTemplate?  @relation("SheetTemplateCopies", fields: [copiedFromId], references: [id], onDelete: SetNull)
   copies     SheetTemplate[] @relation("SheetTemplateCopies")
   entries    SheetEntry[]
+  extensions SheetDueExtension[]
 
   @@index([courseId, createdAt])
   @@index([copiedFromId])
   @@map("sheet_templates")
+}
+
+// 학생별 마감 연장(ADR 0027 2절). 학생 데이터다(절대 규칙 2). access 모듈만 읽고 쓴다.
+model SheetDueExtension {
+  id         String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  templateId String   @map("template_id") @db.Uuid
+  studentId  String   @map("student_id") @db.Uuid
+  untilAt    DateTime @map("until_at") @db.Timestamptz(3)
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  template SheetTemplate @relation(fields: [templateId], references: [id], onDelete: Cascade)
+  student  Student       @relation(fields: [studentId], references: [id], onDelete: Restrict)
+
+  @@unique([templateId, studentId])
+  @@index([studentId])
+  @@map("sheet_due_extensions")
 }
 
 // 학생당 템플릿당 한 행. 가변 행은 data_json 안의 행 배열이다.

@@ -2,6 +2,7 @@
 
 import { ChevronLeft, ChevronRight, CircleCheck, RotateCcw, Save } from "lucide-react";
 import { useMemo, useState } from "react";
+import { seoulMinuteToIso } from "@/lib/time";
 import { GuardedLink } from "@/components/shell/guarded-link";
 import { LongTextDialog } from "@/components/sheets/long-text-dialog";
 import { NoteDialog } from "@/components/sheets/note-dialog";
@@ -57,6 +58,8 @@ export function EntryReview({ course, template, initial, prevHref, nextHref, pos
   const [busy, setBusy] = useState(false);
   const [rejected, setRejected] = useState<ReadonlySet<string>>(new Set());
   const [reopening, setReopening] = useState(false);
+  /** 마감이 지난 학생이라 연장 시각을 함께 받아야 한다(서버가 409 extension_required로 알린다) */
+  const [extendUntil, setExtendUntil] = useState<string | null>(null);
   const [openLong, setOpenLong] = useState<{ rowId: string; key: string } | null>(null);
   const [openImage, setOpenImage] = useState<{ rowId: string; key: string } | null>(null);
   const [openNote, setOpenNote] = useState<{ rowId: string; key: string } | null>(null);
@@ -146,9 +149,13 @@ export function EntryReview({ course, template, initial, prevHref, nextHref, pos
 
   const reopen = async () => {
     setBusy(true);
-    const res = await postEmpty(`${entryUrl}/reopen`);
+    const res = extendUntil ? await postJson(`${entryUrl}/reopen`, { extendUntil: seoulMinuteToIso(extendUntil) }) : await postEmpty(`${entryUrl}/reopen`);
     if (!res.ok) {
       setBusy(false);
+      if (res.code === "extension_required") {
+        if (extendUntil) fail("아직 오지 않은 시각으로 정해 주세요.");
+        return setExtendUntil(extendUntil ?? "");
+      }
       setReopening(false);
       return fail(res.message ?? "재작성을 허용하지 못했습니다. 다시 시도해 주세요.");
     }
@@ -313,15 +320,24 @@ export function EntryReview({ course, template, initial, prevHref, nextHref, pos
           <CircleCheck aria-hidden className="size-5" />
           {gradeLabel}
         </button>
-        <button type="button" disabled={disabled || !canReopen} onClick={() => setReopening(true)} className={BTN}>
+        <button type="button" disabled={disabled || !canReopen} onClick={() => {
+            setExtendUntil(null);
+            setReopening(true);
+          }} className={BTN}>
           <RotateCcw aria-hidden className="size-5" />
           재작성 허용
         </button>
         {dirty && <span className="text-fg-muted">저장하지 않은 변경이 있습니다.</span>}
       </div>
 
-      <ConfirmDialog open={reopening} title="재작성을 허용할까요?" confirmLabel="재작성 허용" pending={busy} onConfirm={() => void reopen()} onCancel={() => setReopening(false)}>
+      <ConfirmDialog open={reopening} title="재작성을 허용할까요?" confirmLabel="재작성 허용" pending={busy} confirmDisabled={extendUntil === ""} onConfirm={() => void reopen()} onCancel={() => setReopening(false)}>
         <p>학생이 다시 고치고 제출할 수 있게 됩니다. 학생이 쓴 내용·총점·교사 의견은 그대로 남고, 다시 {gradeLabel}이 되기 전까지 학생에게 메모가 보이지 않습니다.</p>
+        {extendUntil !== null && (
+          <label className="flex flex-col gap-1">
+            <span>이 학생은 마감이 지났습니다. 언제까지 다시 쓸 수 있게 할까요?(한국 시각)</span>
+            <input type="datetime-local" aria-label="연장 시각" value={extendUntil} onChange={(e) => setExtendUntil(e.target.value)} className={INPUT} />
+          </label>
+        )}
         {dirty && <p className="text-danger">저장하지 않은 변경은 재작성을 허용해도 그대로 남아 있으니 저장해 주세요.</p>}
       </ConfirmDialog>
 

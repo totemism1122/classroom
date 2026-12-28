@@ -3,10 +3,11 @@
 import { useRouter } from "next/navigation";
 import { useRef, useState, type MouseEvent } from "react";
 import { GuardedLink } from "@/components/shell/guarded-link";
-import { getJson, postJson } from "@/lib/api-client";
+import { deleteRequest, getJson, postJson, putJson } from "@/lib/api-client";
 import { courseLabel, formatSeoulDateTime } from "@/lib/format";
 import { useHydrated } from "@/lib/use-hydrated";
 import type { EntryListItem, TeacherEntry } from "@/modules/sheets/teacher-entries";
+import { ExtensionCell } from "./extension-cell";
 import { PanelMessage, type PanelMessageValue } from "./panel-message";
 import type { CourseHeader } from "./students-panel";
 import { BTN, BTN_PRIMARY, CARD, SELECT, TD, TH } from "./ui";
@@ -17,7 +18,7 @@ import { BTN, BTN_PRIMARY, CARD, SELECT, TD, TH } from "./ui";
 
 type Props = {
   course: CourseHeader;
-  template: { id: string; title: string; mode: "assessment" | "portfolio"; observation: boolean; published: boolean; archivedAt: string | null; readOnly: boolean };
+  template: { id: string; title: string; mode: "assessment" | "portfolio"; observation: boolean; published: boolean; archivedAt: string | null; readOnly: boolean; dueAt: string | null };
   entries: EntryListItem[];
   /** 학생이 올린 사진 수(0이면 zip 버튼을 잠근다) */
   photoCount: number;
@@ -51,6 +52,16 @@ export function EntriesPanel({ course, template, entries, photoCount }: Props) {
     draft: entries.filter((e) => e.status === "draft").length,
     // 상태가 empty인 학생(엔트리가 없거나 교사가 만든 빈 엔트리): 일반 표는 '미작성', 관찰기록 표는 '기록 없음'
     none: entries.filter((e) => e.status === "empty").length,
+  };
+
+  const changeExtension = async (e: EntryListItem, until: string | null) => {
+    const url = `/api/admin/courses/${course.id}/templates/${template.id}/extensions/${e.studentId}`;
+    setBusy(e.studentId);
+    const res = until === null ? await deleteRequest(url) : await putJson(url, { until });
+    setBusy(null);
+    if (!res.ok) return setMessage({ kind: "error", text: res.message ?? "연장을 바꾸지 못했습니다. 다시 시도해 주세요." });
+    setMessage({ kind: "ok", text: until === null ? `${e.number}번 연장을 취소했습니다.` : `${e.number}번 마감을 연장했습니다.` });
+    router.refresh();
   };
 
   const start = async (e: EntryListItem) => {
@@ -92,6 +103,11 @@ export function EntriesPanel({ course, template, entries, photoCount }: Props) {
         </p>
       )}
       <PanelMessage message={message} />
+      {template.dueAt && (
+        <p className="mt-4 rounded border border-line bg-bg-subtle p-3" data-testid="extension-help">
+          과제 마감 {formatSeoulDateTime(template.dueAt)}. 연장은 그 학생의 마감만 늦춥니다. 시간표가 닫혀 있으면 「지금 열기」가 따로 필요합니다. 지금 열기를 누르면 반 전체가 열리고, 그동안 반 전체의 AI 질문이 막힙니다.
+        </p>
+      )}
 
       <section aria-labelledby="export-heading" className={`${CARD} mt-6`} data-testid="export-section">
         <h2 id="export-heading" className="text-lg font-semibold">
@@ -146,13 +162,14 @@ export function EntriesPanel({ course, template, entries, photoCount }: Props) {
               <th scope="col" className={TH}>상태</th>
               <th scope="col" className={TH}>마지막 저장</th>
               <th scope="col" className={TH}>총점</th>
+              {template.dueAt && <th scope="col" className={TH}>마감</th>}
               <th scope="col" className={TH}>작업</th>
             </tr>
           </thead>
           <tbody>
             {entries.length === 0 && (
               <tr>
-                <td colSpan={6} className={`${TD} text-fg-muted`}>
+                <td colSpan={template.dueAt ? 7 : 6} className={`${TD} text-fg-muted`}>
                   학생이 없습니다. 명단을 먼저 만들어 주세요.
                 </td>
               </tr>
@@ -170,6 +187,11 @@ export function EntriesPanel({ course, template, entries, photoCount }: Props) {
                 </td>
                 <td className={TD}>{formatSeoulDateTime(e.lastSavedAt)}</td>
                 <td className={TD}>{e.score === null ? "-" : e.score}</td>
+                {template.dueAt && (
+                  <td className={TD}>
+                    <ExtensionCell who={`${e.number}번 ${e.name ?? ""}`} dueAt={e.dueAt} extendedUntil={e.extendedUntil} disabled={template.readOnly || !hydrated || busy !== null} onChange={(until) => void changeExtension(e, until)} />
+                  </td>
+                )}
                 <td className={TD}>
                   {e.entryId !== null ? (
                     <GuardedLink href={`${base}/${e.entryId}`} className={BTN} aria-label={`${e.number}번 ${e.name ?? ""} 기록 열기`}>

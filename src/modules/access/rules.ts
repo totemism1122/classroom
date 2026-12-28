@@ -69,3 +69,18 @@ export function nextChange(data: AccessData, at: Date, horizonDays: number = BOU
   }
   return null;
 }
+
+/** 과제 하나의 마감 자료(ADR 0027). extendedUntil은 그 학생의 연장 시각이다. */
+export type Deadline = { dueAt: Date | null; extendedUntil: Date | null };
+
+/** 그 학생의 실제 마감: 원래 마감과 연장 중 늦은 쪽. 마감이 없으면 연장도 뜻이 없다. */
+export function effectiveDeadline({ dueAt, extendedUntil }: Deadline): Date | null {
+  if (dueAt === null) return null;
+  return extendedUntil !== null && extendedUntil.getTime() > dueAt.getTime() ? extendedUntil : dueAt;
+}
+
+/** `지금 < 마감`이면 쓸 수 있다. 마감 정각부터 닫힌다. */
+export function isBeforeDeadline(deadline: Deadline, at: Date): boolean {
+  const until = effectiveDeadline(deadline);
+  return until === null || at.getTime() < until.getTime();
+}

@@ -129,6 +129,12 @@ export class PendingSync {
                 templateId: record.templateId,
                 confirmed: confirmedOf(found.entry),
                 pending: record.changes,
+                stored: record,
+                checkDeadline: async () => {
+                  const latest = await this.deps.fetchEntries(courseId, studentId, signal);
+                  const mine = latest.kind === "ok" ? latest.entries.find((e) => e.template.id === record.templateId) : undefined;
+                  return mine ? { entry: confirmedOf(mine.entry), duePassed: mine.duePassed } : null;
+                },
                 transport: this.deps.transportFor(courseId, studentId),
                 store,
                 now: this.deps.now,
