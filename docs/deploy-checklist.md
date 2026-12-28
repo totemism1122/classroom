@@ -21,7 +21,7 @@
    - `ANTHROPIC_API_KEY`: 11절. 비워 두면 AI 질답만 쓸 수 없다(연습은 비워 두고 했다).
    - **값을 따옴표로 감싸지 않는다.** 3·5단계의 `docker run --env-file`은 따옴표를 값의 일부로 읽는다(compose와 다르다).
 2. 이미지를 만든다: `docker compose build`. 소요와 메모리는 12절.
-   - DB 볼륨이 한 번 만들어진 뒤에는 `.env`의 `POSTGRES_PASSWORD`만 바꿔도 DB의 비밀번호는 바뀌지 않는다(처음 초기화할 때만 읽는다). 바꾸려면 DB에서 `ALTER USER`로 먼저 바꾸고 `POSTGRES_PASSWORD`·`DATABASE_URL`을 맞춘다.
+   - DB 볼륨이 한 번 만들어진 뒤에는 `.env`의 `POSTGRES_PASSWORD`만 바꿔도 DB의 비밀번호는 바뀌지 않는다(처음 초기화할 때만 읽는다). 바꾸려면 psql 안에서 `\password <사용자>`로 먼저 바꾸고(명령줄에 비밀번호를 적으면 셸 기록에 남는다) `POSTGRES_PASSWORD`·`DATABASE_URL`을 맞춘다.
 3. DB만 올리고 준비될 때까지 기다린 뒤 마이그레이션을 적용한다. 네트워크 이름은 `<프로젝트이름>_default`이고 프로젝트 이름은 기본이 폴더 이름이다(`docker network ls`로 확인).
    ```
    docker compose up -d db
@@ -116,15 +116,36 @@ CSP는 Caddy가 아니라 Next(`src/proxy.ts`, ADR 0019)가 내보내므로 두 
    - [ ] 실제로 복사됐는지 확인한다. 첫 실행 후 외부 저장소에 오늘 날짜의 `db-*.dump.age`와 `files-*.tar.age`가 있고 크기가 서버의 파일과 같은지 본다. 훅이 실패하면 cron 로그에 `서버 밖 복사 훅 실패`가 남는다.
 8. **`.env`도 별도로 보관한다.** 백업에는 `.env`가 들어 있지 않다. `CODE_PEPPER`를 잃으면 DB를 복원해도 학생 코드 로그인이 동작하지 않고, `SESSION_SECRET`을 잃으면 신뢰 기기 표시와 로그인 잠금 기록이 모두 무효가 된다. 비밀 관리 방식(교사 PC의 비밀번호 관리자)으로 `.env` 사본을 비밀키와 같은 수준으로 보관한다.
 
+DB 백업에는 pg-boss 큐 스키마(`pgboss`)를 담지 않는다(이슈 183). 날짜별 파티션 표가 있으면 `pg_restore --clean`이 `cannot drop inherited constraint`로 실패했기 때문이다. 큐는 worker가 시작할 때 다시 만들고, 대기 중이던 변환은 주기 정리가 다시 넣는다. 다만 올린 지 24시간이 지난 변환 대기 파일은 failed가 되니 교사가 다시 올린다.
+
+**백업 실패와 디스크 부족 알아차리기** (아직 정하지 않았고 설치하지 않았다. 월별 점검만으로는 늦게 안다)
+| 선택지 | 잡는 것 | 필요한 것 |
+|---|---|---|
+| A. 성공 신호 감시(dead man's switch): backup.sh가 성공하고 디스크 여유가 15% 이상일 때만 감시 서비스에 신호를 보내고, 신호가 없으면 메일이 온다 | cron 실패, 훅 실패, 디스크 부족, 서버 정지 | 외부 서비스 가입(healthchecks.io 같은 것), cron 한 줄 |
+| B. 서버에서 직접 메일 | cron 실패, 디스크 부족. 서버가 멈추면 못 잡는다 | 메일 발송 계정(SMTP)과 그 비밀값을 서버에 보관 |
+| C. 사이트 안 owner 알림 | 디스크 부족. 앱이 멈추면 못 잡는다 | 코드 변경(ADR 필요) |
+| D. VPS 업체의 디스크 경보 | 디스크 부족만 | 업체가 제공하는지에 달렸다 |
+
+추천은 **A**다. 서버가 통째로 멈춘 경우까지 잡고 서버에 둘 비밀이 신호 주소 하나뿐이다. 신호에는 백업 파일이나 학생 정보를 싣지 않는다.
+- 비용(healthchecks.io를 쓸 때): 무료 요금제 월 0달러, 작업 20개까지(2026-12-28 요금 페이지 기준). 가입하지 않았다.
+- 업체에 가는 정보: 서버 IP와 실행 시각.
+- 한계: `BACKUP_OFFSITE_HOOK`이 없으면 backup.sh는 경고만 내고 성공하므로, 서버 밖 복사가 빠진 상태는 잡지 못한다.
+
 보존 기간과 백업(ADR 0023): 정리 잡이 지운 감사 기록(1년)·읽은 알림(90일)·AI 기록(1년, 추가 예정)은 백업 보관 기간 동안 백업에만 남는다. 백업을 복구하면 지운 행이 되살아나지만 다음 날 03:30 KST 정리 잡이 다시 지운다.
 
 월별 점검: 외부 저장소에 어제 날짜 백업이 있는지, 서버의 `backups/` 크기가 보관 개수에 맞게 유지되는지(정리가 멈추지 않았는지) 본다. 이 점검이 빠지면 실패한 cron을 모른 채 지나간다.
 
 ## 5. 복구 리허설 (학기 1회, 30분)
 복구해 보지 않은 백업은 없는 것과 같다. 빈 환경(교사 PC의 Docker 또는 임시 VPS)에서 한다. 운영 서버를 건드리지 않는다.
-1. 저장소를 받고 `.env`를 준비한다(운영 `.env` 사본. 4절의 8번). `docker compose build`.
+1. age를 설치한다(`apt install age`, macOS는 `brew install age`). 저장소를 받고 `.env`를 준비한다(운영 `.env` 사본. 4절의 8번). `docker compose build`.
+   - **리허설용 사본에서는 `SITE_DOMAIN`을 바꾼다**(교사 PC면 `classroom.localhost`, 0절의 "로컬에서 다시 연습할 때"). 운영 도메인을 그대로 두면 인증서를 받지 못해 로그인을 확인할 수 없다. `BACKUP_OFFSITE_HOOK` 줄은 지우고 **`ANTHROPIC_API_KEY`는 비운다**(리허설에서 유료 호출이 나가지 않게). 실제 장애 복구에서는 도메인을 그대로 두고 DNS를 새 서버로 옮긴다.
+   - 원본 환경과 같은 컴퓨터라면 `COMPOSE_PROJECT_NAME`을 다르게 두고, 80·443이 겹치므로 원본을 `docker compose stop`으로 내린다.
 2. 외부 저장소에서 가장 최근의 `db-*.dump.age`, `files-*.tar.age`와 같은 시각의 쌍을 가져온다. 비밀키 파일도 가져온다.
-3. `docker compose up -d db` 로 DB만 올린다.
+3. `docker compose up -d db` 로 DB만 올리고 준비될 때까지 기다린다.
+   ```
+   docker compose up -d db
+   until docker compose exec db sh -c 'pg_isready -q -h 127.0.0.1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"'; do sleep 1; done
+   ```
 4. 복원한다. 리허설은 새 환경의 빈 DB에 하므로 **`--clean`을 쓰지 않는다**. 운영 서버 터미널에 잘못 붙여 넣어도 이미 데이터가 있는 DB에서는 "객체가 이미 있다"는 오류로 안전하게 실패한다. 화면에 이 컴퓨터 이름, 복원 대상, 실제 DB 이름이 나오니 맞는지 읽고 `restore`를 입력한다.
    ```
    ./scripts/restore.sh --identity ~/classroom-backup-key.txt \
@@ -132,12 +153,35 @@ CSP는 Caddy가 아니라 Next(`src/proxy.ts`, ADR 0019)가 내보내므로 두 
    ```
    - 비대화 실행은 `--yes`를 붙인다.
    - docker 모드에서 app 또는 worker가 실행 중이거나 재시작 중(restarting)이면 스크립트가 거부한다. 먼저 `docker compose stop app worker`.
-   - **실제 장애 복구처럼 이미 객체가 있는 DB에 덮어써야 할 때만** `--clean`을 붙인다. 이때는 `restore` 대신 화면에 보인 이 컴퓨터 이름(`hostname`)을 직접 입력해야 한다. 운영과 리허설이 같은 `.env`(같은 DB 이름)를 쓸 수 있어 DB 이름으로는 구분이 되지 않기 때문이다.
-5. **앱을 열기 전에** 마이그레이션(8절 4번)을 적용하고 운영 노트의 삭제 목록을 다시 적용한다(13절 "복구 뒤 재적용"). 복원은 지웠던 학생을 되살린다.
-6. `docker compose up -d` 로 전체를 올리고 확인한다: 학생 코드 로그인, 교사 로그인(이메일·비밀번호), 강좌·명단 열람, 파일이 있으면 내려받기.
-7. 소요 시간과 막힌 곳을 운영 노트에 적는다. 새 서버로 옮기는 실제 장애 복구 목표는 DNS 변경 포함 1시간이다.
+   - **실제 장애 복구처럼 이미 객체가 있는 DB에 덮어써야 할 때만** `--clean`을 붙인다. 이때는 `restore` 대신 화면에 보인 값(이 컴퓨터 이름과 compose 프로젝트 이름, 예: `server1 classroom`)을 직접 입력해야 한다. 운영과 리허설이 같은 `.env`(같은 DB 이름)를 쓸 수 있어 DB 이름으로는 구분이 되지 않기 때문이다.
+  - **`--clean`은 백업과 DB의 스키마 버전이 같을 때만 쓴다.** DB에만 있는 마이그레이션이 있으면 스크립트가 아무것도 바꾸기 전에 거부한다. 버전이 다르면 다음 순서로 DB를 새로 만들어 복원한다.
+    1. 지금 상태를 먼저 백업한다. 고르려던 옛 백업이 보관 개수 정리에 지워지지 않게 다른 폴더에 받는다: `BACKUP_DIR="$PWD/backups/before-restore" ./scripts/backup.sh`
+    2. `docker compose ls`와 `hostname`으로 프로젝트와 서버를 확인하고 `docker compose stop app worker`.
+    3. DB를 새로 만든다(**지금 DB가 지워진다**).
+       ```
+       docker compose exec -T db sh -c 'dropdb --force -U "$POSTGRES_USER" --maintenance-db=postgres "$POSTGRES_DB" && createdb -U "$POSTGRES_USER" --maintenance-db=postgres "$POSTGRES_DB"'
+       ```
+    4. 위의 복원 명령을 `--clean` 없이 실행한다.
+    5. 5번의 `db:deploy`와 6번의 재적용을 한 뒤 앱을 올린다.
+  - **옛 백업으로 되돌리면 그 뒤에 올라온 파일은 DB에 기록이 없어 worker 정리가 지운다.** worker를 켜기 전에 현재 볼륨을 백업해 둔다(위 1번의 백업에 파일 볼륨이 들어 있다).
+5. 저장소의 코드가 백업한 때보다 새것이면 앱을 올리기 전에 0절 3번의 `docker build --target build`와 `pnpm db:deploy`를 실행한다(같은 버전이면 `No pending migrations`).
+6. **앱을 열기 전에** 운영 노트의 삭제 목록을 다시 적용한다(13절 "복구 뒤 재적용", 5번의 마이그레이션 뒤). 복원은 지웠던 학생을 되살린다. 리허설은 운영 노트에 줄이 있을 때만 한다.
+7. `docker compose up -d` 로 전체를 올리고 확인한다: 학생 코드 로그인, 교사 로그인(이메일·비밀번호), 강좌·명단 열람, 파일이 있으면 내려받기, `docker compose logs worker`의 `worker ready`, 교사 화면에서 docx 하나를 올려 변환되는지.
+8. 소요 시간과 막힌 곳을 운영 노트에 적는다. 새 서버로 옮기는 실제 장애 복구 목표는 DNS 변경 포함 1시간이다.
 
-복원에 실패하면: DB 복원은 한 트랜잭션이라 DB는 복원 전 상태로 남는다. 복호화 오류면 비밀키 파일과 백업 파일을 확인하고, `age -d -i 키 파일 > /dev/null` 로 따로 시험한다. 비밀키가 맞는데 열리지 않으면 같은 날짜의 다른 백업으로 시도한다.
+확인함(날짜 2026-12-28, 로컬 연습, arm64 맥, 가상 학생 3명·파일 10개의 작은 자료):
+- 훅(로컬 폴더로 복사하는 시험 스크립트)이 받은 쌍을 다른 compose 프로젝트의 빈 볼륨에 복원했다. public 표 31개의 행 수와 파일 해시가 원본과 같았고, 교사·학생 코드 로그인, 명단, 엔트리 내용, 첨부 내려받기가 정상이었다.
+- 복원 뒤 worker: 새 docx 변환 `ready`, 주기 정리와 보존 정리 작업 `completed`, 예약 두 건이 다시 생겼다.
+- 실패 경로: app이 떠 있으면 거부, 틀린 비밀키와 `--clean` 없는 재복원은 실패하고 DB가 바뀌지 않았다. `--clean`(호스트 이름 입력)은 성공했다.
+- 소요: 백업 2초, `build` 112초, DB 기동과 복원까지 4초, 전체 기동과 확인까지 약 2분 10초. 빈 서버의 첫 빌드는 더 걸리고(12절), 실제 자료 크기의 복원 시간과 서버 이전·DNS 변경은 **미확인**.
+
+9. **뒷정리를 한다.** 받아 온 비밀키 사본을 지운다(원본 보관처 두 곳은 그대로 둔다).
+   - 리허설이면 `docker compose ls`로 프로젝트 이름을 확인하고, **리허설 폴더에서만** `docker compose down -v`를 실행한다. 이어서 그 폴더의 `.env` 사본과 받은 백업 파일을 지운다.
+   - **운영 서버에서는 `docker compose down -v`를 실행하지 않는다**(DB와 업로드 파일이 모두 지워진다). 장애 복구 뒤에는 `.env`를 두고, 따로 받아 온 비밀키와 백업 사본만 지운다.
+
+DB 복원에 실패하면: DB 복원은 한 트랜잭션이라 DB는 복원 전 상태로 남는다. 복호화 오류면 비밀키 파일과 백업 파일을 확인하고, `age -d -i 키 파일 > /dev/null` 로 따로 시험한다. 비밀키가 맞는데 열리지 않으면 같은 날짜의 다른 백업으로 시도한다.
+
+파일 복원에 실패하면(`파일 복원 실패`): **DB는 이미 백업 시점으로 바뀌었고** 파일은 일부만 풀렸을 수 있다. app·worker를 켜지 말고(worker 정리가 기록과 맞지 않는 파일을 지운다) 원인(디스크 여유, 권한)을 고친 뒤 같은 명령을 `--clean`으로 다시 실행한다.
 
 ## 6. 문서 변환 worker 운영 (ADR 0018 3절)
 docx·xlsx는 worker가 LibreOffice로 pdf 변환본을 만든다. `file_blobs.status`가 queued(대기)·ready(완료)·failed(실패)다.
@@ -198,10 +242,10 @@ Apple Silicon(arm64) 맥의 Docker Desktop에서 잰 값이다. **amd64 서버�
 교사가 화면에서 처리한다. 명단에서 ① 학생이 원하면 먼저 '내 작성 자료 내려받기'를 안내하고 ② 비활성화한 뒤 ③ '삭제'에서 건수를 보고 "번호 이름"을 입력한다. 되돌릴 수 없다.
 - **운영 노트**(서버와 백업 밖): 삭제가 끝나면 화면과 owner 알림에 학생 uuid와 날짜가 나온다. 노트에는 **그 둘만** 적는다(이름·번호·강좌·담당 교사는 적지 않는다). 가장 오래된 백업이 지워지면 그 줄을 지운다.
 - **남는 것**: 지운 자료는 그동안의 암호화 백업(서버 DB 30개·파일 7개, 서버 밖은 저장소의 수명 규칙)에만 남는다. 서버 밖 수명 규칙 기간을 정해 개인정보 안내에 적는다. 교사가 이미 받은 xlsx·zip과 AI 제공자에게 보낸 질문은 지워지지 않는다. 파일은 늦어도 24시간 안에 지워진다. 컨테이너 로그는 지우지 못하며 크기 제한(10MB·5개)으로 밀려난다.
-- **스크립트 실행**: app 이미지에는 `scripts`와 `tsx`가 없으므로 빌드 단계 이미지(8절 4번의 `classroom-migrate`, 배포마다 다시 빌드)를 compose 네트워크에 붙이고 파일 볼륨을 마운트해 돌린다. `.env`의 `DATABASE_URL`·`FILES_DIR`·`SESSION_SECRET`이 필요하다. 같은 방식의 스크립트 실행은 이슈 182의 연습에서 확인했고, 이 스크립트를 이미지에서 돌려 본 적은 없다(**미확인**). 볼륨 이름은 `docker volume ls`로 확인한다.
+- **스크립트 실행**: app 이미지에는 `scripts`와 `tsx`가 없으므로 빌드 단계 이미지(0절 3번의 `classroom-migrate`, 배포마다 다시 빌드)를 compose 네트워크에 붙이고 파일 볼륨을 마운트해 돌린다. `.env`의 `DATABASE_URL`·`FILES_DIR`·`SESSION_SECRET`이 필요하다. 같은 방식의 스크립트 실행은 이슈 182의 연습에서 확인했고, 이 스크립트를 이미지에서 돌려 본 적은 없다(**미확인**). 볼륨 이름은 `docker volume ls`로 확인한다.
   ```
   docker build --target build -t classroom-migrate .
   docker run --rm -i --network <프로젝트이름>_default --env-file .env -v <프로젝트이름>_files:/data/files classroom-migrate node --import tsx scripts/reapply-erasures.ts <학생 uuid>...
   ```
-- **복구 뒤 재적용**: 순서는 복원 → 마이그레이션 → 재적용 → 앱 열기. 운영 노트의 uuid를 모두 넘긴다. 없는 학생은 건너뛰므로 여러 번 돌려도 같다. `restore.sh`가 끝에 이 절차를 알린다.
+- **복구 뒤 재적용**: 5절의 순서(복원 → 마이그레이션 → 재적용 → 앱 열기)를 따른다. 운영 노트의 uuid를 모두 넘긴다. 없는 학생은 건너뛰므로 여러 번 돌려도 같다. `restore.sh`가 끝에 이 절차를 알린다.
 - **첫 삭제**(화면에서 할 수 없을 때, 예: 담당 교사 계정이 비활성): 위 명령의 끝을 `scripts/reapply-erasures.ts --first <학생 uuid>`로 바꾸고 `-it`로 돌린다. 건수를 보고 "번호 이름"을 입력하면 지우고 uuid와 날짜를 출력한다. 그 값을 노트에 적는다. uuid는 `docker compose exec db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'`에서 `students`를 `courses`·`teachers`와 이어 담당 교사 이메일·강좌·번호로 찾는다(조회한 이름 등은 노트에 옮기지 않는다. 같은 사람이 여러 강좌에 있으면 강좌마다 찾는다).

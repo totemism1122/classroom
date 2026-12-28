@@ -22,3 +22,10 @@ docker-compose.yml
 .dockerignore
 .seed-codes.json
 /backups
+# 저장소 폴더에 놓일 수 있는 비밀키·백업·인증서·로그
+**/*.age
+**/*backup-key*
+**/*.crt
+**/.DS_Store
+e2e-logs
+scripts/ai-cost/results
