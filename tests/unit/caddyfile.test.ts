@@ -42,19 +42,28 @@ describe("Caddyfile 전역 설정", () => {
     expect(code.slice(0, 4)).toEqual(["{", "  servers {", "    protocols h1 h2", "  }"]);
   });
 
-  // ADR 0029: 접근 로그를 켜지 않아도 Caddy 기본 로그(그림 중단 warn, 오류 error)에는 요청 주소가 남는다. 문항 id만 가린다.
-  it("전역 기본 로그가 요청 주소의 문항 id를 가린다", () => {
-    const global = /^\{\n([\s\S]*?)\n\}$/m.exec(caddyfile)?.[1];
-    expect(global).toContain(
-      ['  log default {', '    format filter {', '      request>uri regexp "/problems/[^/?]+" "/problems/-"', '    }', '  }'].join("\n"),
-    );
-    const masked = (uri: string) => uri.replace(/\/problems\/[^/?]+/g, "/problems/-");
-    expect(masked("/api/courses/c1/problems/p1/images/b1?x=1")).toBe("/api/courses/c1/problems/-/images/b1?x=1");
+  // ADR 0029: 접근 로그를 켜지 않아도 Caddy 로그(그림 중단 warn, 오류)에는 요청 주소가 남는다. 문항을 알 수 있는 값만 가린다:
+  // 문항 id(경로와 AI 질답 조회의 ?problemId=)와, 문항으로 거꾸로 찾을 수 있는 그림 id.
+  const PATTERN = "(/problems/|/images/|[?&]problemId=)[^/?&]+";
+  const FILTER = ["    format filter {", `      request>uri regexp "${PATTERN}" "$1-"`, "    }"];
+  const global = /^\{\n([\s\S]*?)\n\}$/m.exec(caddyfile)?.[1] ?? "";
+
+  it("기본 로그가 요청 주소의 문항 id·그림 id를 가린다", () => {
+    expect(global).toContain(["  log default {", ...FILTER, "  }"].join("\n"));
+    const masked = (uri: string) => uri.replace(new RegExp(PATTERN, "g"), "$1-");
+    expect(masked("/api/courses/c1/problems/p1/images/b1?x=1")).toBe("/api/courses/c1/problems/-/images/-?x=1");
     expect(masked("/api/courses/c1/problems/p1/answer")).toBe("/api/courses/c1/problems/-/answer");
+    expect(masked("/api/courses/c1/ai/threads/mine?problemId=p1&x=1")).toBe("/api/courses/c1/ai/threads/mine?problemId=-&x=1");
+    expect(masked("/api/courses/c1/units/u1/problems?difficulty=low")).toBe("/api/courses/c1/units/u1/problems?difficulty=low");
   });
 
-  it("접근 로그를 켜지 않는다: log 지시문은 전역 기본 로그 하나뿐이다", () => {
-    expect(caddyfile.split("\n").filter((line) => /^\s*log(\s|$)/.test(line))).toEqual(["  log default {"]);
+  // 이슈 204: handle_errors가 있으면 Caddy는 502·413 오류를 debug로 낮춰 적어 기본 로그에서 빠진다. 그 로거만 debug까지 받는다.
+  it("오류 로거가 http.log.error를 debug까지 남기고 같은 필터를 쓴다", () => {
+    expect(global).toContain(["  log errors {", "    level DEBUG", "    include http.log.error", ...FILTER, "  }"].join("\n"));
+  });
+
+  it("접근 로그를 켜지 않는다: log 지시문은 전역 블록의 둘뿐이다", () => {
+    expect(caddyfile.split("\n").filter((line) => /^\s*log(\s|$)/.test(line))).toEqual(["  log default {", "  log errors {"]);
   });
 });
 
