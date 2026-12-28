@@ -1,6 +1,5 @@
 import { crc32, deflateSync } from "node:zlib";
 import { expect, test, type Page } from "@playwright/test";
-import { createTestDb } from "../db/helpers";
 import { loginAsTeacher } from "./support/admin";
 import { addStudentsTo, createCourseFor, createTeacherAccount, ensureSchoolYear } from "./support/fixtures";
 
@@ -34,7 +33,7 @@ function solidPng(width: number, height: number, rgba: readonly number[]): Buffe
   return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), chunk("IHDR", header), chunk("IDAT", deflateSync(raw)), chunk("IEND", Buffer.alloc(0))]);
 }
 
-type Seed = { courseId: string; unitId: string; studentId: string; number: number; name: string; code: string; problemIds: string[] };
+type Seed = { courseId: string; unitId: string; number: number; name: string; code: string; problemIds: string[] };
 
 /**
  * 교사 API로 소단원·문항(그림 한 장, 수식, 해설 공개)을 만들고, 그 강좌의 학생 한 명을 DB에 넣는다. 문항 둘은 공개, 하나는 비공개.
@@ -71,14 +70,8 @@ async function seed(page: Page): Promise<Seed> {
   await post(problems, { difficulty: "low", bodyMd: "비공개 문항", published: false });
 
   const [student] = await addStudentsTo(course.id, [7]);
-  const db = createTestDb();
-  try {
-    const row = await db.student.findFirstOrThrow({ where: { courseId: course.id, number: student.number }, select: { id: true } });
-    await page.context().clearCookies();
-    return { courseId: course.id, unitId: unit.id, studentId: row.id, ...student, problemIds: [first.problem.id, second.problem.id] };
-  } finally {
-    await db.$disconnect();
-  }
+  await page.context().clearCookies();
+  return { courseId: course.id, unitId: unit.id, ...student, problemIds: [first.problem.id, second.problem.id] };
 }
 
 /** React가 문서에 hydration을 끝냈다. */

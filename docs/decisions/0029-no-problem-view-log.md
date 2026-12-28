@@ -3,10 +3,10 @@
 - `problem_views` 표를 새 마이그레이션(`20261228090000_drop_problem_views`)으로 지운다. 이미 있는 마이그레이션 파일은 고치지 않는다.
 - `POST /api/courses/:courseId/problems/:problemId/view` 라우트, 열람 기록 쓰기 서비스(`src/modules/problems/views.ts`), 화면의 전송 코드(`postJsonKeepalive`)를 지운다. 문항 삭제의 audit(`problem.delete`)은 문항 id만 남긴다.
 - 워터마크·흐림·캡처 억제(ADR 0018 6절)는 그대로 둔다. **유출 때 출처 확인은 워터마크로만 한다.**
-- 접근 로그로도 남기지 않는다: Caddy에 접근 로그(`log`)를 켜지 않는다. 문항 정답·그림의 주소에는 문항 id가 들어 있어, 접근 로그를 켜려면 이 결정을 먼저 다시 본다.
+- 로그에도 남기지 않는다: Caddy에 접근 로그(사이트 블록의 `log`)를 켜지 않는다. 켜지 않아도 Caddy 기본 로그에는 응답 중 끊김(`warn`)과 오류(`error`) 때 요청 주소·IP·브라우저·시각이 남으므로(지금은 `handle_errors`가 있어 502의 `error` 줄은 나오지 않지만 그 블록이 없으면 나온다), `Caddyfile` 전역 `log default`의 필터가 요청 주소의 문항 id(`/problems/<id>`)를 `/problems/-`로 가린다. 상태 코드·`err_id`·원인·IP는 장애 추적용으로 둔다. 접근 로그를 켜거나 이 필터를 빼려면 이 결정을 먼저 다시 본다.
 - 학생이 스스로 남긴 값은 열람 기록이 아니다: 표의 문항 참조 셀(ADR 0022), 문항을 골라 물은 AI 질답의 문항 id(ADR 0024).
 
 이유: 저장만 하고 보여 주는 화면이 없는 학생 데이터다. 개인정보는 쓰는 것만 모은다.
 
-결과: ADR 0018의 열람 기록 표·경로·삭제 정책, ADR 0022·0024의 관련 문장, ARCHITECTURE.md 1·3·4·5·7절, 보안 점검표, CLAUDE.md 규칙 2의 표 목록에서 열람 기록을 뺐다. 다시 생기지 않는 것은 `tests/unit/problem-views-static.test.ts`가 본다. 열람 이상 패턴 알림과 열람 집계는 만들지 않는다. 운영 배포 전이라 지워지는 실제 자료는 없다.
+결과: ADR 0018의 열람 기록 표·경로·삭제 정책, ADR 0022·0024의 관련 문장, ARCHITECTURE.md 2·3·4·5·7절, 보안 점검표, CLAUDE.md 규칙 2의 표 목록에서 열람 기록을 뺐다. 다시 생기지 않는 것은 `tests/unit/problem-views-static.test.ts`가 본다. 열람 이상 패턴 알림과 열람 집계는 만들지 않는다. 운영 배포 전이라 지워지는 실제 자료는 없다.
 이력: 2026-12-28 최초(#197).

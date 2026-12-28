@@ -23,7 +23,7 @@ export type ApiResult<T> = ApiSuccess<T> | ApiFailure;
 
 type Method = "GET" | "POST" | "PATCH" | "PUT" | "DELETE";
 
-async function send<T>(method: Method, path: string, init: { body?: BodyInit; contentType?: string; headers?: Record<string, string>; signal?: AbortSignal; keepalive?: boolean }): Promise<ApiResult<T>> {
+async function send<T>(method: Method, path: string, init: { body?: BodyInit; contentType?: string; headers?: Record<string, string>; signal?: AbortSignal }): Promise<ApiResult<T>> {
   let res: Response;
   try {
     res = await fetch(path, {
@@ -32,7 +32,6 @@ async function send<T>(method: Method, path: string, init: { body?: BodyInit; co
       body: init.body,
       cache: "no-store",
       signal: init.signal,
-      ...(init.keepalive ? { keepalive: true } : {}),
     });
   } catch {
     return { ok: false, status: 0, code: "network", message: null, retryAfter: null };

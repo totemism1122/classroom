@@ -405,7 +405,7 @@ describe("경합: blob 잠금 순서", () => {
 });
 
 describe("소단원 복사", () => {
-  it("소속 문항을 모두 복사한다: 미공개, 출처·순서·난이도·원문·렌더 결과를 그대로, 그림은 같은 blob을 가리키고", async () => {
+  it("소속 문항을 모두 복사한다: 미공개, 출처·순서·난이도·원문·렌더 결과를 그대로, 그림은 같은 blob을 가리킨다", async () => {
     const source = await makeSourceUnit();
     await db.unit.create({ data: { courseId: courseB, chapter: "기존", section: "0", title: "B의 기존 소단원", sort: 4 } });
     const blobsBefore = await db.fileBlob.count();

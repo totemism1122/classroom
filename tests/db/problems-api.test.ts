@@ -24,7 +24,7 @@ import { getProblem, listProblemSummaries, previewProblem } from "@/modules/prob
 import { MARKDOWN_LIMITS } from "@/modules/problems/render";
 import { errorCode, json, routeCaller } from "./support/auth-http";
 import { makeWorld, whilePasswordChangePending, type World } from "./support/builders";
-import { expectOtherTeacherForbidden } from "./support/isolation";
+import { dbSnapshot, expectOtherTeacherForbidden } from "./support/isolation";
 import { resetDb, resetRuntime } from "./support/reset";
 
 // 소단원·문항 API와 마크다운 렌더(ADR 0018, #51). 라우트 핸들러를 실제 DB·실제 디스크(임시 폴더)로 부른다.
@@ -511,6 +511,21 @@ describe("학생: 소단원·문항 목록은 공개분의 본문만", () => {
     const inactive = (await createSession({ studentId: world.inactiveA.id })).token;
     expect((await studentProblems(inactive, courseA, mine.id)).status).toBe(403);
     expect((await studentUnits(undefined, courseA)).status).toBe(401);
+  });
+});
+
+describe("학생: 문항 읽기는 아무것도 남기지 않는다 (ADR 0029)", () => {
+  // 세션의 last_seen_at만 읽기에도 갱신된다(dbSnapshot이 그 열을 뺀다). 그 밖의 어떤 표·행도 늘거나 바뀌면 안 된다.
+  it("소단원·문항·정답·그림 GET 앞뒤의 DB가 같다", async () => {
+    const unit = await makeUnit();
+    const img = await uploadOk();
+    const p = (await body(await postProblem(sA, courseA, unit.id, { difficulty: "low", bodyMd: img.markdown, answerMd: "정답", published: true }))).problem;
+    const before = await dbSnapshot();
+    expect((await studentUnits(stA, courseA)).status).toBe(200);
+    expect((await studentProblems(stA, courseA, unit.id)).status).toBe(200);
+    expect((await studentAnswer(stA, courseA, p.id)).status).toBe(200);
+    expect((await studentImage(stA, courseA, p.id, img.blobId)).status).toBe(200);
+    expect(await dbSnapshot()).toBe(before);
   });
 });
 
