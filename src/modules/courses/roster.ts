@@ -1,3 +1,4 @@
+import type { StudentStatus } from "@/generated/prisma/client";
 import { db } from "@/lib/db";
 import { HttpError } from "@/lib/errors";
 import { readLimitedBytes } from "@/lib/body";
@@ -20,21 +21,23 @@ import { staleRoster } from "./students";
 const XLSX_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
 
 export type RosterPlan = {
-  renamed: { number: number; from: string | null; to: string }[];
+  /** from이 null이면 빈 자리에 이름 붙이기, 아니면 기존 학생의 이름 변경(화면이 확인을 받는다, 이슈 192) */
+  renamed: { number: number; from: string | null; to: string; inactive: boolean }[];
   added: RosterRow[];
   unchanged: number;
   missing: { number: number; name: string | null }[];
 };
 
 /** 순수 계산: 현재 명단(existing)에 새 명단(rows)을 반영하면 무엇이 바뀌는가. */
-export function planRoster(existing: { number: number; name: string | null }[], rows: RosterRow[]): RosterPlan {
-  const byNumber = new Map(existing.map((s) => [s.number, s.name]));
+export function planRoster(existing: { number: number; name: string | null; status: StudentStatus }[], rows: RosterRow[]): RosterPlan {
+  const byNumber = new Map(existing.map((s) => [s.number, s]));
   const listed = new Set(rows.map((r) => r.number));
   const plan: RosterPlan = { renamed: [], added: [], unchanged: 0, missing: [] };
   for (const row of rows) {
-    if (!byNumber.has(row.number)) plan.added.push(row);
-    else if (byNumber.get(row.number) === row.name) plan.unchanged++;
-    else plan.renamed.push({ number: row.number, from: byNumber.get(row.number) ?? null, to: row.name });
+    const current = byNumber.get(row.number);
+    if (!current) plan.added.push(row);
+    else if (current.name === row.name) plan.unchanged++;
+    else plan.renamed.push({ number: row.number, from: current.name, to: row.name, inactive: current.status === "inactive" });
   }
   plan.missing = existing.filter((s) => !listed.has(s.number)).map((s) => ({ number: s.number, name: s.name })).sort((a, b) => a.number - b.number);
   return plan;
@@ -54,7 +57,7 @@ export type RosterPreview = { issues: RosterIssue[]; canApply: boolean } & Roste
 
 export async function previewRoster(teacherId: string, courseId: string, parsed: ParsedRoster): Promise<RosterPreview> {
   assertWritable(await loadOwnCourse(teacherId, courseId));
-  const existing = await db.student.findMany({ where: { courseId }, select: { number: true, name: true } });
+  const existing = await db.student.findMany({ where: { courseId }, select: { number: true, name: true, status: true } });
   return { issues: parsed.issues, canApply: parsed.issues.length === 0 && parsed.rows.length > 0, ...planRoster(existing, parsed.rows) };
 }
 
@@ -73,13 +76,13 @@ export async function applyRoster(teacherId: string, courseId: string, parsed: P
   }
   if (parsed.rows.length === 0) throw invalid("반영할 학생이 없습니다.");
 
-  const current = () => db.student.findMany({ where: { courseId }, select: { number: true, name: true } });
+  const current = () => db.student.findMany({ where: { courseId }, select: { number: true, name: true, status: true } });
   // 코드는 트랜잭션 밖에서 먼저 만든다. 안에서 다시 세운 계획이 더 많은 코드를 요구하면(그 사이 명단이 바뀜) 409.
   const planned = planRoster(await current(), parsed.rows).added.length;
   return withNewCodes(planned, (codes) =>
     db.$transaction(async (tx) => {
       await lockCourse(tx, courseId);
-      const existing = await tx.student.findMany({ where: { courseId }, select: { id: true, number: true, name: true } });
+      const existing = await tx.student.findMany({ where: { courseId }, select: { id: true, number: true, name: true, status: true } });
       const plan = planRoster(existing, parsed.rows);
       if (plan.added.length > codes.length) throw staleRoster();
 
