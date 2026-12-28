@@ -3,7 +3,7 @@ import { db } from "@/lib/db";
 import { formatClock, fromDateColumn, fromTimeColumn, seoulParts, toDateColumn, toTimeColumn } from "@/lib/time";
 import { record } from "@/modules/audit";
 import { assertWritable, loadOwnCourse, lockCourse } from "@/modules/courses/scope";
-import { ACCESS_TABS, tabStatuses, type AccessTab, type TabStatus } from "./index";
+import { ACCESS_TABS, accessStatuses, type AccessStatuses, type AccessTab } from "./index";
 import type { WindowInput } from "./input";
 import type { OverrideMode } from "./rules";
 
@@ -28,12 +28,12 @@ async function windowsByTab(courseId: string): Promise<Record<AccessTab, ClockWi
   return result;
 }
 
-export type StudentAccess = { now: string; tabs: Record<AccessTab, TabStatus>; windows: Record<AccessTab, ClockWindow[]> };
+export type StudentAccess = AccessStatuses & { now: string; windows: Record<AccessTab, ClockWindow[]> };
 
-/** 학생 `GET courses/:courseId/access`: 탭별 지금 열림 여부·다음 경계 시각과 시간표 요약. 호출부가 requireStudent(courseId)를 통과한 courseId만 넘긴다. */
+/** 학생 `GET courses/:courseId/access`: 탭별 지금 열림 여부·다음 경계 시각, 수행평가 진행 상태와 시간표 요약. 호출부가 requireStudent(courseId)를 통과한 courseId만 넘긴다. */
 export async function studentAccess(courseId: string, now: Date): Promise<StudentAccess> {
-  const [tabs, windows] = await Promise.all([tabStatuses(courseId, now), windowsByTab(courseId)]);
-  return { now: now.toISOString(), tabs, windows };
+  const [statuses, windows] = await Promise.all([accessStatuses(courseId, now), windowsByTab(courseId)]);
+  return { now: now.toISOString(), ...statuses, windows };
 }
 
 export type TeacherAccess = StudentAccess & { overrides: OverrideView[]; manualOpens: ManualOpenView[] };

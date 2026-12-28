@@ -10,7 +10,7 @@ import { limitKey } from "@/modules/auth/rate-limit";
 import { listMyEntries } from "@/modules/sheets/entries";
 import { parseTemplateSchema } from "@/modules/sheets/schema";
 import { listTemplateEntries } from "@/modules/sheets/teacher-entries";
-import { tabStatuses } from "@/modules/access";
+import { accessStatuses } from "@/modules/access";
 import { listMyThreads } from "@/modules/ai/service";
 import { listPublishedMaterials } from "@/modules/materials/service";
 import { getStudentAnswer, listStudentProblems } from "@/modules/problems/problems";
@@ -404,11 +404,11 @@ describe("시드", () => {
         expect(await (model.count as (a: object) => Promise<number>)({ where: { courseId: { not: two.id } } })).toBe(0);
       }
       const sunday = new Date("2027-03-14T12:00:00+09:00");
-      expect(Object.values(await tabStatuses(one.id, sunday)).map((t) => t.open)).toEqual([true, true, true, true, true]);
-      const closed = await tabStatuses(two.id, sunday);
+      expect(Object.values((await accessStatuses(one.id, sunday)).tabs).map((t) => t.open)).toEqual([true, true, true, true, true]);
+      const { tabs: closed } = await accessStatuses(two.id, sunday);
       expect([closed.assessment.open, closed.ai.open, closed.materials.open]).toEqual([false, false, true]);
-      expect((await tabStatuses(two.id, new Date("2027-03-08T09:10:00+09:00"))).assessment.open).toBe(true); // 월 1교시
-      expect((await tabStatuses(two.id, new Date("2027-03-15T09:10:00+09:00"))).assessment.open).toBe(false); // 날짜 예외
+      expect((await accessStatuses(two.id, new Date("2027-03-08T09:10:00+09:00"))).tabs.assessment.open).toBe(true); // 월 1교시
+      expect((await accessStatuses(two.id, new Date("2027-03-15T09:10:00+09:00"))).tabs.assessment.open).toBe(false); // 날짜 예외
     });
 
     it("휴업일은 시드 학년도 안이고, AI는 교사 1의 1반만 켜져 있으며 학교 전체 설정·일일 사용량은 건드리지 않는다", async () => {

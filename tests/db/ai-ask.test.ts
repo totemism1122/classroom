@@ -252,6 +252,19 @@ describe("꺼짐·시간·한도", () => {
     expect((await mine()).status).toBe(200);
   });
 
+  it("수행평가가 진행 중이면 423 assessment_open이고 API를 부르지 않는다. 내 기록 읽기는 되고, 다른 강좌의 평가는 영향이 없다(이슈 193)", async () => {
+    await (await ask(q())).text();
+    const open = (courseId: string) => db.accessOverride.create({ data: { courseId, tab: "assessment", onDate: toDateColumn(today(new Date())), mode: "open" } });
+    await open(world.courseB.id);
+    expect((await ask(q())).status).toBe(200);
+    await open(courseA);
+    const res = await ask(q());
+    expect(res.status).toBe(423);
+    expect((await res.json()).error).toEqual({ code: "assessment_open", message: "수행평가 시간에는 AI에게 질문할 수 없습니다." });
+    expect(requests).toHaveLength(2);
+    expect((await mine()).status).toBe(200);
+  });
+
   it("학생 일일 한도를 넘으면 429 ai_student_limit이고 API를 부르지 않는다(검사는 isOpen 뒤, 호출 앞)", async () => {
     vi.stubEnv("AI_DAILY_LIMIT_PER_STUDENT", "1");
     try {

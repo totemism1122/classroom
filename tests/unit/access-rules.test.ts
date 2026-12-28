@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isOpenAt, nextChange, type AccessData, type OverrideMode, type WindowRule } from "@/modules/access/rules";
+import { isOpenAt, isScheduledOpenAt, nextChange, type AccessData, type OverrideMode, type WindowRule } from "@/modules/access/rules";
 
 // ADR 0024 2절의 판정 표. 2027-03-08은 월요일, 03-09 화, 03-13 토, 03-14 일. 시각은 모두 KST 벽시계다.
 
@@ -155,5 +155,22 @@ describe("nextChange: 다음 경계 시각", () => {
     expect(nextChange(openLeap, kst("2028-02-29T12:00:00"))).toEqual(kst("2028-03-01T00:00:00"));
     const newYear = data({ windows: [win(6, hm(9), hm(10))] }); // 2028-01-01은 토요일
     expect(nextChange(newYear, kst("2027-12-31T23:59:59"))).toEqual(kst("2028-01-01T09:00:00"));
+  });
+});
+
+describe("isScheduledOpenAt: 설정으로 연 것만(수행평가 중 AI 차단, ADR 0024 2절)", () => {
+  it("설정이 없으면 항상 열림이어도 false, 설정으로 열렸으면 true", () => {
+    const at = kst("2027-03-08T09:30:00");
+    expect(isScheduledOpenAt(data(), at)).toBe(false);
+    expect(isScheduledOpenAt(data({ manualUntil: kst("2027-03-08T09:00:00") }), at)).toBe(false); // 지난 수동 열기는 설정이 아니다
+    expect(isScheduledOpenAt(data({ windows: MON_9_TO_10 }), at)).toBe(true);
+    expect(isScheduledOpenAt(data({ overrides: { "2027-03-08": "open" } }), at)).toBe(true);
+    expect(isScheduledOpenAt(data({ overrides: { "2027-03-08": "closed" }, windows: MON_9_TO_10 }), at)).toBe(false);
+  });
+
+  it("nextChange에 넘기면 날짜 예외의 시작·끝(자정)을 경계로 잡는다", () => {
+    const d = data({ overrides: { "2027-03-10": "open" } });
+    expect(nextChange(d, kst("2027-03-08T09:30:00"), 8, isScheduledOpenAt)).toEqual(kst("2027-03-10T00:00:00"));
+    expect(nextChange(d, kst("2027-03-10T09:30:00"), 8, isScheduledOpenAt)).toEqual(kst("2027-03-11T00:00:00"));
   });
 });
