@@ -79,7 +79,7 @@ ARCHITECTURE 1절의 "외부 호출은 Claude API뿐"을 "Claude API(서버 전�
 ## 6. 캡처 억제 (기획서 탭 1의 3.4절)
 웹에서 캡처를 막을 수는 없다. 목표는 "대량 유출을 번거롭게 하고 유출 시 출처를 식별"이다. 계층별 수단과 한계:
 - 복사 차단: 문항 영역에 `user-select: none`·`-webkit-touch-callout: none`, `contextmenu`·`copy`·`cut`·`dragstart` 차단, `@media print`로 빈 페이지, Ctrl+P·S 차단. 한계: 개발자 도구로 해제할 수 있다.
-- 렌더링: 문항은 한 번에 1문항만 DOM에 둔다. 그림은 `<img>`가 아니라 `<canvas>`에 그린다(이미지를 `fetch`로 받아 그린 뒤 객체 URL을 해제; 길게 눌러 저장·우클릭 저장 방지). 한계: 스크린샷은 못 막는다. 수식 텍스트는 KaTeX DOM이므로 복사는 위 차단에만 기댄다.
+- 렌더링: 문항은 한 번에 1문항만 DOM에 둔다. 그림은 `<img>`가 아니라 `<canvas>`에 그린다(이미지를 `fetch`로 받아 `createImageBitmap`으로 그린다; 길게 눌러 저장·우클릭 저장 방지). 한계: 스크린샷은 못 막는다. 수식 텍스트는 KaTeX DOM이므로 복사는 위 차단에만 기댄다.
 - 노출 제한: `visibilitychange`·`blur`로 탭 이탈·창 비활성 때 내용을 흐리게 한다. 한계: 1문항씩은 찍힌다. (이슈 #85) 숨겨지는 순간(`visibilitychange`·`pagehide`)은 `flushSync`로 DOM에 바로 반영하고, 돌아와도(`visibilitychange`·`pageshow`·`focus`) 약 1초(`HOLD_AFTER_RETURN_MS`) 흐림을 유지한 뒤 푼다(유지 중 다시 숨겨지면 취소). 돌아온 순간 곧바로 풀면 코드상 사용자가 흐림을 볼 수 없었기 때문이다. 돌아왔는데 문서에 초점이 있으면 `focus`가 오지 않아도 `blur` 상태를 푼다(흐림이 영영 안 풀리는 경우를 막는다). 앱 전환 미리보기·화면 분할이 흐려진다는 보장은 없다.
 - 워터마크(가장 실효적): 문항 위에 반투명 대각선 반복 문구를 겹친다. 문구는 **`번호 이름 MM-DD HH:mm`**(이름이 없으면 번호만, 예 `07 홍길동 10-21 10:52`), 불투명도 **10%**, `pointer-events: none`. 시각은 서버 응답 시각(Asia/Seoul)이다. 지워지면 `MutationObserver`가 되살린다. 한계: 편집으로 지울 수 있으나 번거롭다.
 - 로그: `problem_views`에 열람 시각·체류 시간을 남긴다(1절). 이상 패턴 알림은 4단계. 한계: 사후 확인이다.
@@ -90,7 +90,7 @@ ARCHITECTURE 1절의 "외부 호출은 Claude API뿐"을 "Claude API(서버 전�
 - **서버에서 렌더하고 정화한 HTML만 클라이언트에 준다.** 해설 공개 조건(`solution_visible_*`)이 서버에서 걸러지므로 비공개 마크다운이 응답에 없고, 클라이언트에 마크다운 파서·정화기를 싣지 않는다. 교사 편집기 미리보기도 `POST`로 서버가 렌더한 결과를 쓴다(같은 파이프라인). **렌더가 어디서 언제 실행되는지**(worker 풀·시간 제한, 저장 때 렌더해 저장한 결과)는 ADR 0020이 정한다: 학생·교사의 읽기는 저장된 HTML을 주고, 이 절의 규칙(허용 목록·KaTeX 옵션·비용 상한)은 그대로다.
 - 라이브러리(이 이슈에서는 설치하지 않고 문서만, 설치할 때 정확한 버전을 고정하고 `npm audit`를 본다): **unified**, `remark-parse`, `remark-gfm`(표·취소선만, 각주·태스크 목록은 끈다), `remark-math`, `remark-rehype`(`allowDangerousHtml: false`), 자체 `rehype` 플러그인(blob 이미지 변환), **`rehype-sanitize`**, **`rehype-katex`**(KaTeX), `rehype-stringify`. 순서는 **sanitize를 KaTeX보다 앞**에 둔다: KaTeX가 만드는 마크업(class·style)은 정화 대상이 아니라 신뢰하는 출력이므로 허용 목록을 넓히지 않아도 된다.
 - 원시 HTML은 허용하지 않는다(`<script>`·`<iframe>`·`on*`·`style`은 모두 문자 그대로 이스케이프되거나 버려진다).
-- KaTeX는 0.16.21 이상으로 고정한다(그 아래 버전의 알려진 취약점). CSP `img-src`는 `'self'`만 두고 `data:`·`blob:`을 허용하지 않으며, 외부 이미지 호스트는 ADR 0019의 영상 썸네일 두 곳(`i.ytimg.com`·`i.vimeocdn.com`, #83)만 허용한다. 마크다운 이미지는 렌더러가 지운다(ADR 0019 "정책" 절의 `img-src` 항목).
+- KaTeX는 0.16.21 이상으로 고정한다(그 아래 버전의 알려진 취약점). CSP `img-src`는 `'self'`만 두고 `data:`·`blob:`을 허용하지 않으며, 외부 이미지 호스트는 ADR 0019의 영상 썸네일 두 곳(`i.ytimg.com`·`i.vimeocdn.com`, #83)만 허용한다. 렌더러는 마크다운의 외부·`data:` 이미지를 지우고 문항의 `blob:<id>` 그림은 남긴다(ADR 0019 "정책" 절의 `img-src` 항목).
 - sanitize 허용 목록(allowlist, 이것 밖은 모두 제거):
   - 태그: `p br hr strong em del code pre blockquote ul ol li h2 h3 h4 h5 h6 table thead tbody tr th td a img`와 수식을 위해 remark-math가 만드는 `code`(class `language-math math-inline`·`math-display`만)·`div`·`span`(같은 class만).
   - 속성: `a[href]`(프로토콜 `http`·`https`만, 렌더 때 `rel="noopener noreferrer"`·`target="_blank"` 강제), `img[src, alt]`(src는 아래 blob 변환 결과인 이 사이트의 상대 경로만), `th·td[align]`, 수식 요소의 `className`. `id`·`name`(DOM 덮어쓰기)·`style`·`class`(수식 외)·`on*`·`srcset`은 허용하지 않는다. `data:`·`javascript:`·`blob:` 프로토콜 거부.
