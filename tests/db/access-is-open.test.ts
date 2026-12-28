@@ -150,4 +150,14 @@ describe("isAssessmentSession: 수행평가 진행 중인가", () => {
     expect(await at("2027-03-08T08:00:00")).toEqual({ open: false, closesAt: null, opensAt: kst("2027-03-08T09:00:00").toISOString() });
     expect(await at("2027-03-08T09:30:00")).toEqual({ open: true, closesAt: kst("2027-03-08T10:00:00").toISOString(), opensAt: null });
   });
+
+  // 시간표가 없으면 평가 탭 자체는 항상 열림이라, 경계를 "탭 열림"이 아니라 "진행 중"으로 찾아야만 나온다.
+  it("accessStatuses의 assessmentSession: 시간표 없이 지금 열기는 만료가 closesAt, 내일 open 예외는 내일 0시가 opensAt", async () => {
+    const at = async (time: string) => (await accessStatuses(courseA.id, kst(time))).assessmentSession;
+    await addManual(courseA.id, "assessment", kst("2027-03-08T14:30:00"), kst("2027-03-08T14:00:00"));
+    expect(await at("2027-03-08T14:10:00")).toEqual({ open: true, closesAt: kst("2027-03-08T14:30:00").toISOString(), opensAt: null });
+    await db.manualOpen.deleteMany();
+    await addOverride(courseA.id, "assessment", "2027-03-09", "open");
+    expect(await at("2027-03-08T14:10:00")).toEqual({ open: false, closesAt: null, opensAt: kst("2027-03-09T00:00:00").toISOString() });
+  });
 });

@@ -40,11 +40,11 @@ export function AiAskPanel({ courseId, problemId }: { courseId: string; problemI
 
   const session = useTabAccess(courseId, available ? "assessmentSession" : null);
   const blocked = session.phase === "open" || session.phase === "closing";
-  // 평가가 끝나면 그동안 받은 거부 안내를 지운다.
+  // 평가가 끝나면 그동안 받은 평가 거부 안내를 지운다(다른 안내는 남긴다).
   const [wasBlocked, setWasBlocked] = useState(false);
   if (blocked !== wasBlocked) {
     setWasBlocked(blocked);
-    if (!blocked) setNotice(null);
+    if (!blocked && notice === AI_ASSESSMENT_BLOCK_MESSAGE) setNotice(null);
   }
 
   useEffect(() => {
@@ -194,7 +194,8 @@ export function AiAskPanel({ courseId, problemId }: { courseId: string; problemI
         </ol>
       )}
 
-      {notice && (
+      {/* 평가 안내가 아래에 있으면 서버의 같은 문구는 겹쳐 보이지 않는다 */}
+      {notice && !(blocked && notice === AI_ASSESSMENT_BLOCK_MESSAGE) && (
         <p role="alert" className="mt-3 rounded border border-danger p-3 text-danger">
           {notice}
         </p>

@@ -24,12 +24,14 @@ const statusOf = (data: StudentAccess, key: AccessKey) => (key === "assessmentSe
 export type AccessPoll = { data: StudentAccess | null; receivedAtMs: number };
 
 /** 다음에 서버에 묻기까지의 시간: 보는 탭 중 가장 가까운 것 기준 */
-function delayFor(data: StudentAccess, tabs: readonly AccessKey[], receivedAtMs: number): number {
+export function delayFor(data: StudentAccess, tabs: readonly AccessKey[], receivedAtMs: number): number {
   return Math.min(
     ...tabs.map((tab) => {
       const sample = toSample(data.now, statusOf(data, tab), receivedAtMs);
-      if (!sample) return POLL_CLOSED_UNKNOWN_MS;
-      const poll = sample.open ? POLL_OPEN_MS : sample.opensAtMs !== null ? POLL_CLOSED_KNOWN_MS : POLL_CLOSED_UNKNOWN_MS;
+      // 수행평가 진행 상태는 "진행 아님"이 평상시라 시작을 몰라도 느리게 묻는다(늦게 알아도 서버의 423이 막는다).
+      const unknownPoll = tab === "assessmentSession" ? POLL_CLOSED_KNOWN_MS : POLL_CLOSED_UNKNOWN_MS;
+      if (!sample) return unknownPoll;
+      const poll = sample.open ? POLL_OPEN_MS : sample.opensAtMs !== null ? POLL_CLOSED_KNOWN_MS : unknownPoll;
       return nextCheckDelayMs(sample, receivedAtMs, poll);
     }),
   );

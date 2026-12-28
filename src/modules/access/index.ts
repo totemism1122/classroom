@@ -1,4 +1,4 @@
-// 시간대 검사(절대 규칙 3): 열림·닫힘 판정은 isOpen 하나로만 한다. 직접 시각 비교 금지, 서버 시각은 Asia/Seoul(src/lib/time.ts).
+// 시간대 검사(절대 규칙 3): 열림·닫힘 판정은 access 모듈의 판정 함수로만 한다. 직접 시각 비교 금지, 서버 시각은 Asia/Seoul(src/lib/time.ts).
 //
 // 판정 순서(ADR 0024 2절): manual_opens 유효 → 그날 access_overrides → 그 탭의 access_windows가 없으면 열림 → 오늘 요일 구간. 순서·경계는 rules.ts의 순수 함수가 정한다.
 // 학생이 엔트리를 쓰는 모든 라우트가 이 함수를 부르고(tests/unit/entry-write-open-static.test.ts가 연결 누락을 막는다),
