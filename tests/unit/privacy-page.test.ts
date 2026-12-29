@@ -93,7 +93,6 @@ describe("개인정보 처리 안내 (이슈 185)", () => {
       `읽은 알림은 읽은 지 ${kept.notifications}일이 지나면 저절로 지웁니다.`,
       `읽지 않은 알림은 만든 지 ${kept.unread_notifications}일이 지나면 저절로 지웁니다.`,
       `서버의 기록은 그때부터 ${kept.sessions}일이 지나면 저절로 지웁니다.`,
-      `서버의 기록은 그때부터 ${kept.remember_tokens}일이 지나면 저절로 지웁니다.`,
       `그 밖에는 횟수를 세기 시작한 지 ${kept.login_attempts}일이 지나면 저절로 지웁니다(잠겨 있으면 풀린 뒤).`,
       `질문과 답은 ${kept.ai_messages}일이 지나면 저절로 지웁니다.`,
       `데이터베이스 백업은 최근 ${keep("BACKUP_KEEP")}개, 사진·파일 백업은 최근 ${keep("BACKUP_KEEP_FILES")}개를 서버에 둡니다.`,
