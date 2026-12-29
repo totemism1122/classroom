@@ -22,7 +22,7 @@ import { pendingKey, type PendingRecord, type PendingStore } from "./offline-sto
 export type EntryStatus = "empty" | "draft" | "submitted" | "graded";
 
 /** 서버가 확인한 엔트리. id가 null이면 아직 저장한 적 없다(version 0의 empty). */
-export type Confirmed = { id: string | null; version: number; status: EntryStatus; rows: RowData[] };
+export type Confirmed = { id: string | null; version: number; status: EntryStatus; submittedAt?: string | null; rows: RowData[] };
 
 export type SendResult =
   | { kind: "ok"; entry: Confirmed }
@@ -55,7 +55,7 @@ export type SaveSnapshot = {
   state: SaveState;
   /** 사용자에게 보일 안내(없으면 null) */
   message: string | null;
-  entry: { id: string | null; version: number; status: EntryStatus };
+  entry: Pick<Confirmed, "id" | "version" | "status" | "submittedAt">;
   /** 서버가 확인한 행 위에 아직 보내지 않은 변경을 올린 화면용 행들 */
   rows: RowData[];
   /** 서버가 아직 확인하지 않은 변경 수 */
@@ -214,7 +214,7 @@ export class Autosaver {
     return {
       state: this.state,
       message: this.message,
-      entry: { id: this.confirmed.id, version: this.confirmed.version, status: this.confirmed.status },
+      entry: { id: this.confirmed.id, version: this.confirmed.version, status: this.confirmed.status, submittedAt: this.confirmed.submittedAt },
       rows: applyChanges(this.confirmed.rows, this.unconfirmed()),
       unsaved: !isEmptyChanges(this.unconfirmed()),
       readOnly: this.state === "locked" || this.state === "session_changed" || this.choice,

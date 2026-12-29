@@ -262,7 +262,7 @@ test("제출: 필수가 빠지면 그 칸이 강조되고, 채우면 제출되�
   await cell(page, 2, "이름").fill("김철수");
   await expect(cell(page, 2, "이름")).not.toHaveAttribute("aria-invalid", "true"); // 고치면 강조가 사라진다
   await page.getByRole("button", { name: "제출" }).click();
-  await expect(page.getByTestId("sheet-locked")).toContainText("제출했습니다");
+  await expect(page.getByTestId("sheet-locked")).toContainText(/제출 완료 \d\d-\d\d \d\d:\d\d/);
   await expect(saveState(page)).toHaveAttribute("data-state", "locked");
   await expect(cell(page, 1, "이름")).toBeDisabled();
   await expect(cell(page, 1, "확인")).toBeDisabled();
@@ -270,7 +270,7 @@ test("제출: 필수가 빠지면 그 칸이 강조되고, 채우면 제출되�
   expect((await readEntry(seed.assessmentId, student.id))!.status).toBe("submitted");
 
   await page.reload();
-  await expect(page.getByTestId("sheet-locked")).toContainText("제출했습니다");
+  await expect(page.getByTestId("sheet-locked")).toContainText(/제출 완료 \d\d-\d\d \d\d:\d\d/);
   await expect(cell(page, 1, "이름")).toBeDisabled();
   await expect(cell(page, 1, "이름")).toHaveValue("홍길동");
 

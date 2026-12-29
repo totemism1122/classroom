@@ -117,7 +117,7 @@ test("시나리오 1 수행평가 고정 행: 교사가 행별 지정 문항이 
     await expect(studentPage.getByTestId("submit-message")).toContainText("2번째 행");
     await cell(studentPage, 2, "풀이").fill("두 번째 풀이");
     await studentPage.getByRole("button", { name: "제출" }).click();
-    await expect(studentPage.getByTestId("sheet-locked")).toContainText("제출했습니다");
+    await expect(studentPage.getByTestId("sheet-locked")).toContainText(/제출 완료 \d\d-\d\d \d\d:\d\d/);
     await expect(cell(studentPage, 1, "풀이")).toBeDisabled();
     expect((await readEntry(templateId, (await studentIdOf(course.id, student.number))))!.status).toBe("submitted");
   } finally {
@@ -246,7 +246,7 @@ test("시나리오 3 이미지 제출: 사진 열을 필수로 만들면 올리�
     await photoDialog.getByRole("button", { name: "완료" }).click();
     await expectSaved(studentPage);
     await studentPage.getByRole("button", { name: "제출" }).click();
-    await expect(studentPage.getByTestId("sheet-locked")).toContainText("제출했습니다");
+    await expect(studentPage.getByTestId("sheet-locked")).toContainText(/제출 완료 \d\d-\d\d \d\d:\d\d/);
     const entry = (await readEntry(templateId, studentId))!;
     expect(entry.status).toBe("submitted");
     expect(await readAttachments(entry.id)).toHaveLength(1);

@@ -94,7 +94,7 @@ test("교사가 pdf 업로드와 유튜브 링크로 글을 작성하면 목록�
   expect(detail.material).not.toHaveProperty("bodyMd");
   expect(detail.material.bodyHtml).toBe("<h2>안내</h2>\n<p>학습지를 풀어 오세요.</p>");
   expect(detail.material.files.map((f) => f.kind)).toEqual(["pdf", "video_link"]);
-  expect(detail.material.files[1].link!.embedUrl).toBe("https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ?rel=0&enablejsapi=1");
+  expect(detail.material.files[1].link!.embedUrl).toBe("https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ?rel=0&enablejsapi=1&playsinline=1");
   // 공개된 자료의 pdf는 학생이 받을 수 있다
   const pdf = await studentLogin.page.request.get(`/api/courses/${course.id}/files/${detail.material.files[0].id}`);
   expect(pdf.status()).toBe(200);

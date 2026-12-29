@@ -23,9 +23,9 @@ export function BottomNotices({ children }: { children: React.ReactNode }) {
     };
     const reveal = () =>
       requestAnimationFrame(() => {
-        // 눌러서 생긴 초점(표를 감싼 상자, 버튼)은 따라가지 않는다: 표가 튀고 첫 누름이 사라진다. 창(dialog) 안의 초점은 화면을 따라 움직이지 않으니 뺀다
+        // 눌러서 생긴 초점(표를 감싼 상자, 버튼, 확인란)은 따라가지 않는다: 표가 튀고 첫 누름이 사라진다. 날짜 칸은 iPad에서 눌러도 :focus-visible이 아니라 따로 적는다. 창(dialog) 안의 초점은 화면을 따라 움직이지 않으니 뺀다
         const focused = document.activeElement;
-        if (!focused?.matches(":focus-visible") || !anchor.parentElement?.contains(focused) || focused.closest('[role="dialog"]') || box.offsetHeight === 0) return;
+        if (!focused?.matches(':focus-visible, input[type="date"]') || !anchor.parentElement?.contains(focused) || focused.closest('[role="dialog"]') || box.offsetHeight === 0) return;
         const covered = (focused.closest("td") ?? focused).getBoundingClientRect().bottom - box.getBoundingClientRect().top;
         if (covered > 0) window.scrollBy({ top: covered + 8 });
       });
@@ -35,13 +35,14 @@ export function BottomNotices({ children }: { children: React.ReactNode }) {
     };
     const observer = new ResizeObserver(refit);
     observer.observe(box);
-    document.addEventListener("focusin", reveal);
+    // WebKit은 날짜 칸을 눌렀을 때 focusin을 내지 않는다. focus를 잡는 단계에서 듣는다.
+    document.addEventListener("focus", reveal, true);
     vv?.addEventListener("resize", refit);
     vv?.addEventListener("scroll", place);
     place();
     return () => {
       observer.disconnect();
-      document.removeEventListener("focusin", reveal);
+      document.removeEventListener("focus", reveal, true);
       vv?.removeEventListener("resize", refit);
       vv?.removeEventListener("scroll", place);
     };

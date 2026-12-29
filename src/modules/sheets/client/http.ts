@@ -6,14 +6,14 @@ import type { EntryView, MyEntry, NoteView } from "../entries";
 import type { ChangeBody, RowData } from "./changes";
 import { MESSAGES, type Confirmed, type DeadlineCheck, type SaveTransport, type SendResult } from "./autosave";
 
-export const confirmedOf = (view: EntryView): Confirmed => ({ id: view.id, version: view.version, status: view.status, rows: view.data.rows });
+export const confirmedOf = (view: EntryView): Confirmed => ({ id: view.id, version: view.version, status: view.status, submittedAt: view.submittedAt, rows: view.data.rows });
 
 const studentHeader = (studentId: string) => ({ "X-Student-Id": studentId });
 
 function currentOf(failure: ApiFailure): Confirmed | null {
   const current = failure.extra?.current as Partial<EntryView> | undefined;
   if (!current || typeof current.version !== "number" || !current.data?.rows) return null;
-  return { id: current.id ?? null, version: current.version, status: current.status ?? "draft", rows: current.data.rows };
+  return { id: current.id ?? null, version: current.version, status: current.status ?? "draft", submittedAt: current.submittedAt, rows: current.data.rows };
 }
 
 /**

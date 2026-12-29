@@ -79,10 +79,10 @@ describe("유튜브", () => {
     expect(link.url).toBe(`https://www.youtube.com/watch?v=${YT}`);
   });
 
-  it("임베드는 youtube-nocookie, rel=0, enablejsapi=1 (이어보기 API용)", () => {
+  it("임베드는 youtube-nocookie, rel=0, enablejsapi=1 (이어보기 API용), playsinline=1 (아이폰·아이패드 제자리 재생)", () => {
     expect(linkEmbed(parseLink(`https://youtu.be/${YT}`))).toEqual({
       provider: "youtube",
-      embedUrl: `https://www.youtube-nocookie.com/embed/${YT}?rel=0&enablejsapi=1`,
+      embedUrl: `https://www.youtube-nocookie.com/embed/${YT}?rel=0&enablejsapi=1&playsinline=1`,
       openUrl: `https://www.youtube.com/watch?v=${YT}`,
     });
   });

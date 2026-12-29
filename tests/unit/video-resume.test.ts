@@ -135,8 +135,8 @@ describe("embedUrlAt: 서버가 만든 임베드 주소에 이어볼 위치만 �
   const youtube = linkEmbed(parseLink(`https://youtu.be/${YT}`)).embedUrl;
   const vimeo = linkEmbed(parseLink("https://vimeo.com/123456789/abcdef1234")).embedUrl;
 
-  it("서버의 임베드 주소: 유튜브는 nocookie·rel=0·enablejsapi=1, Vimeo는 player 호스트·dnt=1", () => {
-    expect(youtube).toBe(`https://www.youtube-nocookie.com/embed/${YT}?rel=0&enablejsapi=1`);
+  it("서버의 임베드 주소: 유튜브는 nocookie·rel=0·enablejsapi=1·playsinline=1, Vimeo는 player 호스트·dnt=1", () => {
+    expect(youtube).toBe(`https://www.youtube-nocookie.com/embed/${YT}?rel=0&enablejsapi=1&playsinline=1`);
     expect(vimeo).toBe("https://player.vimeo.com/video/123456789?h=abcdef1234&dnt=1");
   });
 
