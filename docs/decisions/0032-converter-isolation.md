@@ -1,5 +1,5 @@
 # 0032 문서 변환기(LibreOffice)를 파일 볼륨·비밀값이 없는 별도 컨테이너로 (2026-12-29)
-상태: 제안 (이슈 211, 리뷰와 사용자 확인 뒤 구현)
+상태: 채택(2026-12-29) (이슈 211)
 
 ## 문제
 soffice는 worker의 자식이고 같은 uid(1001)다. 악성 문서가 LibreOffice를 뚫으면 `/data/files` 전체(학생 사진 `entry/`, 교사 자료)를 읽고 지우고, `/proc/<pid>/environ`에서 `classroom_worker` 비밀번호를 읽어 db에 접속하고(권한은 ADR 0030 범위), 프로세스를 남겨 뒤의 문서를 엿볼 수 있다. 문서는 교사만 올리고, 매크로·링크를 끈 프로필과 120초 제한·`mem_limit`이 있다. worker는 `internal: true` 네트워크에만 붙지만 internal 네트워크에서도 게이트웨이 주소의 호스트 서비스에는 닿는다. compose에는 `cap_drop`·`no-new-privileges`·`read_only`가 없다.
@@ -8,14 +8,14 @@ soffice는 worker의 자식이고 같은 uid(1001)다. 악성 문서가 LibreOff
 | 안 | 판단 |
 |---|---|
 | (가) 같은 컨테이너에서 다른 uid | 컨테이너를 root로 시작해 worker를 1001, soffice를 1003으로 내려 띄우면 된다(setuid 도우미 불필요). 그러나 root 프로세스가 DB 비밀번호·파일 볼륨과 한 컨테이너에 있고, db로 가는 네트워크가 남고, 파일 볼륨 권한을 조여야 한다. 아끼는 것은 서비스 하나뿐이다. 기각 |
-| **(나) 변환 전용 컨테이너, 안에서 uid 분리** | 볼륨·환경·네트워크가 컨테이너 경계로 없어진다. **추천** |
+| **(나) 변환 전용 컨테이너, 안에서 uid 분리** | 볼륨·환경·네트워크가 컨테이너 경계로 없어진다. **채택** |
 | (마) (나)를 전부 비root로 | root가 없지만 뚫린 soffice가 감시 프로세스와 같은 uid다. 예를 들어 Node는 `SIGUSR1`을 받으면 디버거를 연다. 감시 프로세스를 장악해 종료를 막으면 뒤 문서가 보인다. 기각 |
 | (바) 작업마다 새 컨테이너 | worker에 Docker 소켓(호스트 root에 해당)이 필요하다. 기각 |
 | (사) 변환을 없애고 교사가 PDF로 올리기 | 문제는 없어지지만 기획의 docx·xlsx 화면 보기가 빠진다. 기각 |
 | (다) bubblewrap·Landlock | Docker 기본 seccomp는 `CAP_SYS_ADMIN` 없이는 새 사용자 네임스페이스를 거절해 bubblewrap은 설정을 풀어야 한다. Landlock은 허용되지만 전용 도우미가 필요하고 범위가 호스트 커널에 달렸다. 기각 |
 | (라) 학생 첨부 볼륨 분리 | worker는 고아 첨부 정리(ADR 0022)에 `entry/`가 필요하고, (나)의 변환기에는 파일 볼륨이 없다. 하지 않는다 |
 
-## 결정 (추천안)
+## 결정 
 ### 구성
 새 서비스 `converter`(`converter/Dockerfile`: LibreOffice·글꼴·node, npm 의존성 없음)를 두고 worker 이미지에서 LibreOffice를 뺀다.
 - `network_mode: none`, `read_only: true`, `tmpfs: /tmp:size=512m`, `cap_drop: [ALL]`, `security_opt: [no-new-privileges:true]`(직접 `setuid` 호출은 막지 않는다), `pids_limit`, `restart: unless-stopped`.
