@@ -14,7 +14,7 @@ async function main() {
   // 권한이 빠진 채(복원 뒤 db-roles를 안 돌린 경우 등) 돌면 정리·변환이 조용히 멈춘다. 여기서 확인하고 끝낸다(ADR 0030).
   const missing = await missingWorkerPrivileges(db);
   if (missing.length > 0) {
-    throw new Error(`DB 권한이 없습니다(\`docker compose run --rm --build migrate\`를 실행하세요): ${missing.join(", ")}`);
+    throw new Error(`DB 권한이 없습니다(\`docker compose run --rm --build migrate\`를 실행하세요. 개발은 \`pnpm db:migrate\`): ${missing.join(", ")}`);
   }
 
   const boss = createWorkerBoss(connectionString);

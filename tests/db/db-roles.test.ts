@@ -222,6 +222,16 @@ describe("권한 (scripts/db-roles.ts)", () => {
     if (value) expect(result.stderr + result.stdout).not.toContain(value);
   });
 
+  // 정리 함수의 24시간 제한과 저장 시각(시간대 표시 없는 UTC)은 DB 시간대가 UTC여야 맞는다.
+  it("DB 시간대를 UTC로 고정한다", async () => {
+    await owner.$executeRawUnsafe(`ALTER DATABASE ${DB} SET timezone TO 'Asia/Seoul'`);
+    applyRolesOk(ownerUrl());
+    for (const url of [ownerUrl(), appUrl(), workerUrl()]) {
+      const fresh = clientFor(url); // DB 설정은 새 접속부터 적용된다
+      expect(await fresh.$queryRawUnsafe(`SELECT current_setting('timezone') AS tz`)).toEqual([{ tz: "UTC" }]);
+    }
+  });
+
   it("도중에 실패하면 이전 권한이 그대로다(한 트랜잭션)", async () => {
     await owner.$executeRawUnsafe(`GRANT SELECT ON students TO ${WORKER}`); // 다시 주기가 성공했다면 사라질 표지
     await owner.$executeRawUnsafe(`ALTER TABLE pgboss.queue DROP CONSTRAINT queue_shared_table_only`);
@@ -430,7 +440,10 @@ describe("app 계정의 큐", () => {
   // 소유자 접속으로 띄워 migrate 옵션만 본다: 계정 권한이 막아 주지 않아도 app·worker 설정의 PgBoss는 bam의 SQL을 실행하지 않는다.
   it.each(["app", "worker"])("심어 둔 bam 행을 %s 설정의 PgBoss가 실행하지 않는다", async (which) => {
     await owner.$executeRawUnsafe(`DELETE FROM pgboss.bam`);
+    await owner.$executeRawUnsafe(`DROP TABLE IF EXISTS public.bam_ran`); // 앞 경우의 결과가 섞이지 않게
     await plantBam();
+    // pg-boss는 version.bam_on으로 실행 간격을 둔다. 앞선 시험이 남긴 값을 지워야 migrate 옵션이 켜진 인스턴스가 바로 실행한다.
+    await owner.$executeRawUnsafe(`UPDATE pgboss.version SET bam_on = NULL`);
     vi.stubEnv("DATABASE_URL", ownerUrl());
     if (which === "app") {
       const { enqueueConvert } = await import("@/modules/files/convert-queue");

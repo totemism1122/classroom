@@ -43,6 +43,8 @@ async function apply(tx: Prisma.TransactionClient, logins: [string, string][]): 
   const [{ database }] = await tx.$queryRaw<{ database: string }[]>`SELECT quote_ident(current_database()) AS database`;
   await run(`REVOKE ALL ON DATABASE ${database} FROM PUBLIC, ${roles}`);
   await run(`GRANT CONNECT ON DATABASE ${database} TO ${roles}`);
+  // Prisma가 시각을 시간대 표시 없는 UTC로 저장하고 정리 함수가 now()와 비교한다(ADR 0030). 새 접속부터 적용된다.
+  await run(`ALTER DATABASE ${database} SET timezone TO 'UTC'`);
   for (const schema of ["public", "pgboss"]) {
     await run(`REVOKE CREATE ON SCHEMA ${schema} FROM PUBLIC`);
     await run(`REVOKE ALL ON SCHEMA ${schema} FROM ${roles}`);

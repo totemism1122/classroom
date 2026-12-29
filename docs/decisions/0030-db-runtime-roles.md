@@ -36,7 +36,7 @@
 `students`, `sheet_entries`, `sheet_entry_versions`, `sheet_templates`, `cell_notes`, `teachers`, `sessions`, `remember_tokens`, `courses`, `access_*`, `ai_usage_daily`, `login_attempts` 등 나머지는 권한이 없다. 열 단위 제한은 학생 자료가 든 표에만 두고, 문항·자료는 표 단위 SELECT로 단순하게 한다(공유 라이브러리다).
 
 코드에서 바뀌어야 하는 곳은 다음 둘과 아래의 pg-boss 옵션, worker 시작 검사다.
-- **고아 학생 첨부 정리**(`maintenance.ts`의 `deleteOrphanAttachments`)는 `sheet_entries.data_json`과 제출 이력(학생 답)을 읽는다. 같은 SQL을 `SECURITY DEFINER` 함수로 옮기고(마이그레이션, `SET search_path = public, pg_temp`, `REVOKE ... FROM PUBLIC`) worker는 실행만 한다. 함수는 지운 행의 `storage_key`만 돌려준다. 인자는 함수 안에서 `least(cutoff, now() - interval '24 hours')`로 묶어, worker가 미래 시각을 넘겨도 올린 지 24시간이 안 된 첨부는 지우지 못한다. `now()`와 비교하므로 DB 시간대는 UTC여야 한다: Prisma의 pg 어댑터가 시각을 시간대 표시 없는 UTC로 저장한다. 운영 db 컨테이너(`TZ` 없음)는 UTC이고 시험 DB도 UTC로 띄운다(시각을 앞당겨 넣는 기존 시험은 행의 `created_at`을 과거로 넣게 고친다). `FOR UPDATE`에 필요한 `sheet_entries`의 UPDATE 권한도 worker에 주지 않게 된다.
+- **고아 학생 첨부 정리**(`maintenance.ts`의 `deleteOrphanAttachments`)는 `sheet_entries.data_json`과 제출 이력(학생 답)을 읽는다. 같은 SQL을 `SECURITY DEFINER` 함수로 옮기고(마이그레이션, `SET search_path = public, pg_temp`, `REVOKE ... FROM PUBLIC`) worker는 실행만 한다. 함수는 지운 행의 `storage_key`만 돌려준다. 인자는 함수 안에서 `least(cutoff, now() - interval '24 hours')`로 묶어, worker가 미래 시각을 넘겨도 올린 지 24시간이 안 된 첨부는 지우지 못한다. `now()`와 비교하므로 DB 시간대는 UTC여야 한다: Prisma의 pg 어댑터가 시각을 시간대 표시 없는 UTC로 저장한다. `db-roles.ts`가 `ALTER DATABASE ... SET timezone TO 'UTC'`로 고정하고(새 접속부터 적용), 시험 DB도 UTC로 띄운다(시각을 앞당겨 넣는 기존 시험은 행의 `created_at`을 과거로 넣게 고친다). `FOR UPDATE`에 필요한 `sheet_entries`의 UPDATE 권한도 worker에 주지 않게 된다.
 - **`audit.prune` 기록**: Prisma `create`는 `RETURNING *`라 `audit_log` 전체의 SELECT가 필요해 거부된다. `record()`가 `createMany`를 쓰게 바꾼다(반환값을 쓰는 곳이 없다. INSERT만으로 되는 것을 확인했다).
 
 ## pg-boss
@@ -66,7 +66,7 @@
 
 ### 환경변수와 compose
 - `.env`에 `APP_DB_PASSWORD`, `WORKER_DB_PASSWORD`를 더한다(`openssl rand -hex 24`). `.env.example`에도 더한다. `DATABASE_URL`·`POSTGRES_*`는 소유자 값 그대로다.
-- app: `env_file: .env`를 없애고 필요한 값만 `environment`에 적는다(`DATABASE_URL`은 `classroom_app`과 `APP_DB_PASSWORD`로 compose가 조립, `SESSION_SECRET`, `CODE_PEPPER`, `SITE_DOMAIN`(`test-clock-guard.ts`가 이 값이 있으면 시험 시계를 거부한다. 빼면 그 방어 하나가 사라진다), `ANTHROPIC_API_KEY`, `AI_*`, `FILES_DIR`, `TZ`, `UV_THREADPOOL_SIZE`). `.env.example`의 `REMEMBER_DAYS`·`REMEMBER_HARD_DAYS`는 코드가 읽지 않고, `ANTHROPIC_BASE_URL`은 운영에서 loopback만 받으므로 주지 않는다. 그대로 두면 app이 superuser 비밀번호를 계속 받는다.
+- app: `env_file: .env`를 없애고 필요한 값만 `environment`에 적는다(`DATABASE_URL`은 `classroom_app`과 `APP_DB_PASSWORD`로 compose가 조립, `SESSION_SECRET`, `CODE_PEPPER`, `SITE_DOMAIN`(`test-clock-guard.ts`가 이 값이 있으면 시험 시계를 거부한다. 빼면 그 방어 하나가 사라진다), `ANTHROPIC_API_KEY`, `AI_*`, `FILES_DIR`, `TZ`, `UV_THREADPOOL_SIZE`). `.env.example`의 `REMEMBER_DAYS`·`REMEMBER_HARD_DAYS`는 코드가 읽지 않아 지우고, `ANTHROPIC_BASE_URL`은 운영에서 loopback만 받으므로 주지 않는다. 그대로 두면 app이 superuser 비밀번호를 계속 받는다.
 - worker: `DATABASE_URL`을 `classroom_worker`로 조립해 준다. db 서비스는 바뀌지 않는다.
 - 정적 시험: `.env.example`의 모든 키가 "app에 준다 / 주지 않는다"로 분류돼야 하고(새 변수를 빠뜨리지 않게), app·worker에 `POSTGRES_*`와 상대 계정 비밀번호가 없어야 한다.
 
@@ -98,6 +98,7 @@
 
 ## 남는 위험 (이 결정으로 막지 못함)
 - **파일 볼륨**: worker는 `/data/files` 전체(학생 사진 `entry/` 포함)를 읽고 지울 수 있고, soffice는 worker와 같은 uid라 그 파일과 worker 프로세스의 환경(`classroom_worker` 비밀번호)을 읽을 수 있다. 별도 이슈(변환기를 다른 uid로)로 **개통 전에** 한다.
+- 두 계정은 같은 서버의 `postgres` DB에도 접속할 수 있다(`PUBLIC`의 기본 CONNECT, 그 DB에 학생 자료는 없다).
 - 뚫린 worker는 문항·자료의 `*_html`을 바꿀 수 있고(학생 화면에 나온다, 스크립트는 CSP가 막는다), `audit_log`·AI 기록·알림의 행을 지울 수 있으며(내용은 읽지 못한다), **`audit_log`에 가짜 기록을 넣을 수 있다.**
 - worker는 큐의 작업·예약·버전 행을 바꿔 변환을 멈출 수 있다(서비스 방해).
 - `db-roles`가 `ALTER ROLE ... PASSWORD`를 보내므로, 그 문장이 오류를 내면 db 로그에 비밀번호가 남을 수 있다.
@@ -109,10 +110,12 @@
 - 현재 코드의 고아 첨부 직접 SQL과 `audit.prune`의 `create`는 worker 계정에서 거부된다. `createMany`는 된다.
 - `--no-owner --no-privileges` 복원 뒤: app 권한 없음, worker가 함수를 `PUBLIC`으로 실행 가능, `pgboss` 없음, 런타임 시작 실패.
 - 기본 권한을 준 뒤 만든 표는 app만 읽는다.
-- 리뷰에서 확인: `CHECK`를 건 상태에서 worker의 `table_name` 변경과 `partition = true`가 거부되고, 네 큐 생성·`supervise`·app의 `send`·pg-boss 스키마 45→46 업그레이드는 그대로 된다. app은 `bam` 권한 없이 `migrate: false`로 작업을 넣는다. `file_blobs` UPDATE를 `(status, preview_key)`로 좁혀도 변환 성공·실패와 정리가 된다.
+- 리뷰에서 확인: `CHECK`를 건 상태에서 worker의 `table_name` 변경과 `partition = true`가 거부되고, 네 큐 생성·`supervise`·app의 `send`는 그대로 된다. app은 `bam` 권한 없이 `migrate: false`로 작업을 넣는다.
+- 구현 때 확인: `file_blobs` UPDATE를 `(status, preview_key)`로 좁힌 계정에서 변환이 성공(`ready`)한다. 가짜 변환기를 썼고 실제 LibreOffice는 아니다(ADR 작성 때는 성공 경로를 확인하지 않았다).
 - 리뷰에서 확인: `migrate` 기본값이면 worker가 넣은 `bam` 명령이 app 권한으로 실행된다. `migrate: false`이고 worker에 `bam` 권한이 없어도 시작·예약·supervise·정리·백필은 정상이다.
 
 못 함:
+- `CHECK`를 건 채의 실제 옛 pg-boss 스키마 업그레이드. 리뷰에서는 버전 숫자만 45로 낮춰 46으로 올려 봤다. pg-boss 버전을 올릴 때 확인한다.
 - 배포 이미지에서의 `migrate` 서비스·compose healthcheck, 백업 암호화까지 포함한 docker 모드 `restore.sh` 전 과정(가짜 docker로 호출 순서만 시험).
 - 함수 인자 묶기, 고아 첨부 삭제, worker 시작 검사, app의 `classroom_app` 접속(e2e), `--no-privileges` 복원 뒤 재적용은 구현 때 시험으로 확인했다(`tests/db/db-roles.test.ts`).
 - 03:30 예약 실행과 여러 날에 걸친 pg-boss 동작(날짜가 바뀐 뒤 파티션).

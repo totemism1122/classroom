@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
-// 서버의 저장소 폴더에 놓일 수 있는 비밀키·백업·인증서가 커밋되거나 빌드 단계 이미지(classroom-migrate)에 들어가지 않게 한다(이슈 183).
+// 서버의 저장소 폴더에 놓일 수 있는 비밀키·백업·인증서가 커밋되거나 빌드 단계 이미지(`migrate` 서비스)에 들어가지 않게 한다(이슈 183).
 // .gitignore의 패턴은 모든 깊이에, .dockerignore의 패턴은 루트에만 걸리므로 후자는 `**/`가 필요하다.
 const lines = (name: string) => readFileSync(join(import.meta.dirname, "..", "..", name), "utf8").split(/\r?\n/);
 

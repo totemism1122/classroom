@@ -1,4 +1,6 @@
-import { readdirSync, readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parse } from "yaml";
 import { describe, expect, it } from "vitest";
@@ -27,8 +29,6 @@ const APP_NOT_GIVEN = [
   // 호스트의 백업 스크립트와 개발용 시드만 읽는다
   "BACKUP_AGE_RECIPIENT", "BACKUP_KEEP", "BACKUP_KEEP_FILES", "BACKUP_DIR", "BACKUP_OFFSITE_HOOK",
   "SEED_YOUTUBE_URL", "SEED_VIMEO_URL", "SEED_GDOC_DOCUMENT_URL", "SEED_GDOC_SHEET_URL", "SEED_GDOC_SLIDES_URL",
-  // 코드가 읽지 않는다
-  "REMEMBER_DAYS", "REMEMBER_HARD_DAYS",
 ];
 /** 코드가 읽지만 compose가 주지 않는 것: 이미지·프레임워크가 정하거나 시험에서만 쓴다. ANTHROPIC_BASE_URL은 운영에서 loopback만 받으므로 주지 않는다. */
 const NOT_FROM_COMPOSE = ["NODE_ENV", "HOSTNAME", "NEXT_RUNTIME", "CLASSROOM_RUNTIME", "E2E_CLOCK_FILE", "E2E_CLOCK_DB_TOKEN", "ANTHROPIC_BASE_URL"];
@@ -94,7 +94,19 @@ describe("docker-compose.yml migrate 서비스 (ADR 0030)", () => {
     const at = ["prisma migrate deploy", "scripts/pgboss-migrate.ts", "scripts/db-roles.ts"].map((step) => scripts["db:deploy"].indexOf(step));
     expect(at).not.toContain(-1);
     expect(at).toEqual([...at].sort((a, b) => a - b));
-    expect(scripts["db:migrate"]).toContain("scripts/pgboss-migrate.ts");
+  });
+
+  it("db:migrate에 더한 인자는 prisma migrate dev가 받고, 이어서 pg-boss 마이그레이션을 한다", () => {
+    const { scripts } = JSON.parse(read("package.json")) as { scripts: Record<string, string> };
+    const bin = mkdtempSync(join(tmpdir(), "classroom-dbmigrate-"));
+    try {
+      for (const name of ["prisma", "tsx"]) writeFileSync(join(bin, name), `#!/bin/sh\necho "${name} $*"\n`, { mode: 0o755 });
+      // pnpm은 인자를 스크립트 문자열 끝에 붙여 셸로 실행한다.
+      const run = spawnSync("sh", ["-c", `${scripts["db:migrate"]} --name add_x`], { encoding: "utf8", env: { ...process.env, PATH: `${bin}:${process.env.PATH}` } });
+      expect(run.stdout.trim().split("\n")).toEqual(["prisma migrate dev --name add_x", "tsx --env-file-if-exists=.env scripts/pgboss-migrate.ts"]);
+    } finally {
+      rmSync(bin, { recursive: true, force: true });
+    }
   });
 
   // `docker compose build`는 꺼진 프로필의 서비스를 빌드하지 않는다: --build가 없으면 옛 이미지(옛 마이그레이션·권한 목록)가 돈다.
