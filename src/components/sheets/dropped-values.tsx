@@ -3,7 +3,7 @@
 import { useRef, useState } from "react";
 import type { DroppedValue } from "@/modules/sheets/client/autosave";
 
-// 양식이 바뀌어 표에서 빠진 글·값(이슈 207). 전문을 보이고 복사할 수 있으며 학생이 닫을 때까지 남는다.
+// 서버에 저장하지 못한 글·값: 양식이 바뀌어 표에서 빠진 것(이슈 207), 옮기기 전 반에 쓴 것(이슈 232). 전문을 보이고 복사할 수 있으며 학생이 닫을 때까지 남는다.
 
 const BUTTON = "inline-flex min-h-touch items-center justify-center rounded border border-line-strong bg-bg px-4 text-head text-fg hover:bg-accent-soft";
 const CLOSE_CONFIRM = "닫으면 여기 있는 글이 지워지고 되돌릴 수 없습니다. 닫을까요?";
@@ -38,11 +38,13 @@ function Value({ value }: { value: DroppedValue }) {
   );
 }
 
-export function DroppedValues({ values, onClose }: { values: DroppedValue[]; onClose: () => void }) {
+type Props = { values: DroppedValue[]; onClose: () => void; heading?: string; name?: string; testId?: string };
+
+export function DroppedValues({ values, onClose, heading = "템플릿이 바뀌어 표에서 빠진 값:", name = "표에서 빠진 값", testId = "dropped-values" }: Props) {
   if (values.length === 0) return null;
   return (
-    <div role="region" aria-label="표에서 빠진 값" data-testid="dropped-values" className="rounded border border-warning p-3 text-warning">
-      <p className="font-semibold">템플릿이 바뀌어 표에서 빠진 값:</p>
+    <div role="region" aria-label={name} data-testid={testId} className="rounded border border-warning p-3 text-warning">
+      <p className="font-semibold">{heading}</p>
       <ul className="mt-2 flex flex-col gap-3">
         {values.map((value, n) => (
           <Value key={`${value.rowId}|${value.key}|${n}`} value={value} />

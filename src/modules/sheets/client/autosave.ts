@@ -17,7 +17,7 @@
 // - 시스템은 제출하지 않는다. 제출은 UI가 따로 부른다.
 
 import { applyChanges, countChanges, emptyChanges, isEmptyChanges, mergeChanges, removeAttachmentIds, removeProblemRefs, toBody, type ChangeBody, type PendingChanges, type RowData } from "./changes";
-import type { PendingStore } from "./offline-store";
+import type { PendingRecord, PendingStore } from "./offline-store";
 
 export type EntryStatus = "empty" | "draft" | "submitted" | "graded";
 
@@ -81,8 +81,10 @@ export type AutosaveOptions = {
   /** 이 기기에 보관돼 있던 변경(있으면 다시 보낸다) */
   pending?: PendingChanges;
   transport: SaveTransport;
+  /** 보관분에 함께 둘 과제·열 이름 */
+  about?: PendingRecord["about"];
   /** pending과 함께 보관돼 있던 값 */
-  stored?: { baseVersion?: number; deadlineRejected?: boolean; updatedAt?: number; dropped?: DroppedValue[] };
+  stored?: { about?: PendingRecord["about"]; baseVersion?: number; deadlineRejected?: boolean; updatedAt?: number; dropped?: DroppedValue[] };
   /** 마감에 거부된 보관분을 다시 보기 전에 서버에 묻는다. */
   checkDeadline?: () => Promise<DeadlineCheck>;
   /** 보관 저장소. 없으면(IndexedDB 불가) 보관 없이 동작한다. */
@@ -381,7 +383,7 @@ export class Autosaver {
         const dropped = this.lost.length > 0 ? this.lost : undefined;
         const updatedAt = this.written?.json === json ? this.written.updatedAt : (this.o.now ?? Date.now)();
         this.written = { json, updatedAt };
-        await store.put({ studentId: this.o.studentId, courseId: this.o.courseId, templateId: this.o.templateId, changes: all, dropped, baseVersion: this.baseVersion ?? this.confirmed.version, deadlineRejected: this.deadlineRejected, updatedAt });
+        await store.put({ studentId: this.o.studentId, courseId: this.o.courseId, templateId: this.o.templateId, changes: all, about: this.o.about ?? this.o.stored?.about, dropped, baseVersion: this.baseVersion ?? this.confirmed.version, deadlineRejected: this.deadlineRejected, updatedAt });
       })
       .catch(() => {
         this.persistQueued = false; // IndexedDB를 쓸 수 없어도 저장은 계속된다

@@ -127,6 +127,7 @@ export function StudentSheet({ courseId, studentId, student, template: initialTe
             checkDeadline: async () => toDeadlineCheck(await fetchMyEntries(courseId, studentId), templateId),
             transport: createHttpTransport(courseId, studentId, setNotes),
             store,
+            about: { title: initialTemplate.title, labels: Object.fromEntries(initialTemplate.columns.map((c) => [c.key, c.label])) },
             ...screen,
           }),
       );
@@ -154,7 +155,7 @@ export function StudentSheet({ courseId, studentId, student, template: initialTe
       alive = false;
       release(); // 빌린 저장기를 돌려준다(보내던 것은 끝까지 보내고, 쓰는 곳이 없으면 정리한다)
     };
-  }, [courseId, studentId, templateId, initial, reloadTemplate]);
+  }, [courseId, studentId, templateId, initial, reloadTemplate, initialTemplate.title, initialTemplate.columns]);
 
   // 시간표(createTimeGate): 종료 1분 전에 한 번 저장하고, 종료되면 저장을 기다리지 않고 바로 잠근 채 저장을 시도한다(서버가 423이면 저장기가 IndexedDB에 보관).
   // 다시 열리면(서버가 열렸다고 답함) 입력을 열고 보관분을 보낸다. 쓰던 셀의 값은 저장기가 쥐고 있어 닫혀도 화면에 그대로 있다.

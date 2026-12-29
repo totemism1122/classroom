@@ -76,6 +76,24 @@ export class PendingSync {
     }
   }
 
+  /** 이 학생이 다른 강좌(옮기기 전 반)에 남긴 보관분. 보내지 않고 화면에서 보여 주기만 한다(이슈 232). */
+  async elsewhere(studentId: string, courseId: string): Promise<PendingRecord[]> {
+    try {
+      return (await this.deps.store?.listForStudent(studentId))?.filter((r) => r.courseId !== courseId) ?? [];
+    } catch {
+      return []; // 보관소를 쓸 수 없다
+    }
+  }
+
+  /** 학생이 닫은 보관분을 지운다. */
+  async discard(studentId: string, templateIds: string[]): Promise<void> {
+    try {
+      for (const templateId of templateIds) await this.deps.store?.remove(studentId, templateId);
+    } catch {
+      /* 보관소를 쓸 수 없다 */
+    }
+  }
+
   /** 이 학생의 보관분을 모두 보낸다. 한 번에 하나만 돈다. */
   flushAll(studentId: string, courseId: string, signal?: AbortSignal): Promise<FlushOutcome> {
     if (!this.inflight) {
@@ -146,7 +164,7 @@ export class PendingSync {
           held.release();
         }
       }
-      return { ...out, remaining: (await store.listForStudent(studentId)).filter(unsent).length };
+      return { ...out, remaining: (await store.listForStudent(studentId)).filter((r) => r.courseId === courseId && unsent(r)).length };
     } catch {
       return { ...out, unknown: true }; // 보관소를 읽지 못하면 남은 것을 알 수 없다
     }
