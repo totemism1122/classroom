@@ -88,6 +88,7 @@ describe("개인정보 처리 안내 (이슈 185)", () => {
       `한 기기의 잠금은 ${LOCK_MS / 60_000}분 뒤 저절로 풀립니다.`,
       `마지막으로 코드를 넣은 때부터 ${DID_MAX_AGE_SECONDS / (365 * 86_400)}년 동안 남습니다(`,
       `저장되지 않은 채 ${days(PENDING_TTL_MS)}일 동안 바뀌지 않으면,`,
+      `다시 열 때 지웁니다. 선생님이 표의 양식을 바꿔 표에서 빠진 내용은 빠진 날부터 ${days(PENDING_TTL_MS)}일 동안 이 기기에 남습니다.`,
       `쓰는 동안 약 ${PERIODIC_SNAPSHOT_MS / 60_000}분 간격의 모습(표마다 최근 ${PERIODIC_SNAPSHOT_KEEP}개), 이전 저장본으로 되돌리기 직전의 모습(표마다 최근 ${RESTORE_SNAPSHOT_KEEP}개)입니다.`,
       `같은 대화의 최근 ${AI_HISTORY_TURNS}번 질문과 답,`,
       `작업 기록은 ${kept.audit}일이 지나면 저절로 지웁니다.`,
