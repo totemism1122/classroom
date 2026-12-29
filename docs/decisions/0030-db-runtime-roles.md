@@ -44,7 +44,7 @@
 - worker를 pgboss의 소유자로 두지 않는다. 그러면 뚫린 worker가 `pgboss.job`에 트리거를 달거나 함수를 바꿔 app 권한으로 학생 자료를 읽게 만들 수 있다.
 - **app·worker 모두 `new PgBoss({ …, migrate: false })`로 연다.** 기본값(`migrate: true`)이면 pg-boss가 시작할 때와 60초마다 `pgboss.bam.command`의 SQL을 그대로 실행한다. worker가 거기에 SQL을 넣으면 `classroom_app`으로 돌아 학생 답이 `pgboss.warning`에 남는다(리뷰에서 재현). 소유자 접속 인스턴스라면 `COPY … TO PROGRAM`까지 실행한다. 두 계정 모두 `bam`에 권한을 주지 않는다.
   - 스키마가 없거나 옛 버전이면 시작이 실패해(`pg-boss is not installed`·`requires migrations`) 바로 드러난다.
-- **`pgboss.queue`에 `CHECK (table_name = 'job_common' AND partition = false)`를 둔다**(`db-roles.ts`가 건다). pg-boss는 `send` 때 이 표의 `table_name`을 SQL 문장에 그대로 끼워 넣고(`INSERT INTO pgboss.<table_name>`), 마이그레이션용 함수도 파티션 큐의 이름을 `EXECUTE`한다. 제약이 없으면 `queue`를 쓸 수 있는 worker가 app이나 소유자 권한으로 SQL을 끼울 수 있다(pg-boss 코드를 읽고 찾은 것, 재현은 구현 때 시험으로 한다).
+- **`pgboss.queue`에 `CHECK (table_name = 'job_common' AND partition = false)`를 둔다**(`db-roles.ts`가 건다). pg-boss는 이 표의 `table_name`을 SQL 문장에 그대로 끼워 넣는다(`INSERT INTO pgboss.<table_name>`). 다만 app의 `send`는 파라미터 쿼리라 여러 문장이 거부되고 소유자 접속으로 도는 인스턴스가 없어, 임시 PostgreSQL에서 권한 탈취나 학생 글 유출은 재현되지 않았다(리뷰). 현실적인 피해는 작업 대기열이 깨지는 것이고, CHECK는 값싼 추가 방어다.
 - pgboss에는 기본 권한(`ALTER DEFAULT PRIVILEGES`)을 걸지 않는다. pg-boss가 새로 만든 표는 `db-roles.ts`의 목록에 더하기 전까지 두 계정 모두 거부된다.
 - 시작 때 만드는 객체: 설치 때 표·함수·`queue_stats` 날짜 파티션이 생긴다. 이후 런타임은 `queue`·`schedule` 행만 넣는다. 통계 저장(`persistQueueStats`)은 쓰지 않아(기본값) 새 파티션을 만들지 않는다. 켜려면 이 결정을 다시 본다(파티션 생성은 소유자만 된다).
 - app은 `send` 전에 `createQueue`를 부른다. 큐는 `partition` 옵션이 없어 행 하나만 넣으므로 DML로 된다.
@@ -107,10 +107,11 @@
 - 현재 코드의 고아 첨부 직접 SQL과 `audit.prune`의 `create`는 worker 계정에서 거부된다. `createMany`는 된다.
 - `--no-owner --no-privileges` 복원 뒤: app 권한 없음, worker가 함수를 `PUBLIC`으로 실행 가능, `pgboss` 없음, 런타임 시작 실패.
 - 기본 권한을 준 뒤 만든 표는 app만 읽는다.
+- 리뷰에서 확인: `CHECK`를 건 상태에서 worker의 `table_name` 변경과 `partition = true`가 거부되고, 네 큐 생성·`supervise`·app의 `send`·pg-boss 스키마 45→46 업그레이드는 그대로 된다. app은 `bam` 권한 없이 `migrate: false`로 작업을 넣는다. `file_blobs` UPDATE를 `(status, preview_key)`로 좁혀도 변환 성공·실패와 정리가 된다.
 - 리뷰에서 확인: `migrate` 기본값이면 worker가 넣은 `bam` 명령이 app 권한으로 실행된다. `migrate: false`이고 worker에 `bam` 권한이 없어도 시작·예약·supervise·정리·백필은 정상이다.
 
 못 함:
-- `queue.table_name` 끼워 넣기의 재현과 CHECK 제약을 건 상태의 pg-boss 동작. app 계정에서 `bam` 권한 없이 작업 넣기. 함수 인자 묶기, worker 시작 검사, `restore.sh`의 자동 migrate(이번 개정은 문서만 고쳤다).
+- 함수 인자 묶기, worker 시작 검사, `restore.sh`의 자동 migrate(이번 개정은 문서만 고쳤다).
 - app의 모든 기능을 `classroom_app`으로 돌려 보지 않았다(구현 때 e2e로 확인).
 - 함수가 실제 고아 첨부를 지우는 경우, 백업 암호화까지 포함한 `restore.sh` 전 과정, 배포 이미지에서의 `migrate` 서비스.
 - 03:30 예약 실행과 여러 날에 걸친 pg-boss 동작(날짜가 바뀐 뒤 파티션).
@@ -118,39 +119,4 @@
 ## 구현 순서
 1. 실패하는 `db-roles` 시험 → `scripts/db-roles.ts`, 마이그레이션(함수), `maintenance.ts`, `record()`, `migrate: false`, worker 시작 검사.
 2. compose(`migrate`·healthcheck)·`.env.example`·`db:deploy`·`db:migrate`·`test-db.ts`, 정적 시험, e2e 접속 계정.
-3. `worker/src`의 정리·보존·변환·백필 함수를 worker 계정 접속으로 실제 돌린다(데이터를 넣고).
-  4. 거부 확인: worker의 `COPY ... TO/FROM PROGRAM`, `pg_read_file`, `students`·`sheet_entries` SELECT, pgboss의 CREATE·TRIGGER, **`pgboss.bam` 쓰기**, 다른 `table_name`을 가진 `queue` 행. app의 `COPY ... PROGRAM`, `CREATE`·`ALTER`·`DROP`·`TRUNCATE`. **소유자가 심어 둔 `bam` 행을 app 설정의 `PgBoss`가 실행하지 않는다.**
-  5. 복원 흐름: 새 DB와 `--clean` 각각 `--no-privileges` 복원 뒤 `db-roles`를 다시 돌리면 1·2가 성립하고, 돌리기 전에는 worker 시작 검사가 실패한다.
-- e2e: app 서버를 `classroom_app` 접속으로 띄운다(준비·seed는 소유자). app이 DML 밖의 것을 쓰면 여기서 드러난다. CI에 새 서비스는 없다.
-
-## 버린 안
-- **계정 하나(일반 계정)를 app·worker가 함께 씀**: 서버 명령은 막지만 worker가 학생 자료를 모두 읽는다.
-- **마이그레이션 소유자도 일반 계정, 백업 계정 분리**: `.env` 비밀번호와 초기화 절차가 늘고, 막는 것은 서버 셸을 이미 가진 사람뿐이다.
-- **학생 자료를 다루는 정리를 app으로 옮김**: worker의 학생 표 권한이 0이 되지만 app에 예약 실행기를 새로 두어야 한다.
-- **보존 정리도 `SECURITY DEFINER` 함수로**: 뚫린 worker가 감사 기록·AI 기록을 기간과 상관없이 지우는 것까지 막는다. 지금은 보존 조건이 TS 한 곳에 있는 쪽을 택했다(아래 남는 위험). 리뷰에서 원하면 함수 하나를 더한다.
-
-## 남는 위험 (이 결정으로 막지 못함)
-- **파일 볼륨**: worker는 `/data/files` 전체(학생 사진 `entry/` 포함)를 읽고 지울 수 있고, soffice는 worker와 같은 uid라 그 파일과 worker 프로세스의 환경(`classroom_worker` 비밀번호)을 읽을 수 있다. 별도 이슈(변환기를 다른 uid로)로 **개통 전에** 한다.
-- 뚫린 worker는 문항·자료의 `*_html`을 바꿀 수 있고(학생 화면에 나온다, 스크립트는 CSP가 막는다), `audit_log`·AI 기록·알림의 행을 지울 수 있으며(내용은 읽지 못한다), **`audit_log`에 가짜 기록을 넣을 수 있다.**
-- worker는 큐의 작업·예약·버전 행을 바꿔 변환을 멈출 수 있다(서비스 방해).
-- `db-roles`가 `ALTER ROLE ... PASSWORD`를 보내므로, 그 문장이 오류를 내면 db 로그에 비밀번호가 남을 수 있다.
-
-## 확인한 것과 못 한 것 (2026-12-29, 임시 `postgres:16`, pg-boss 12.38.0)
-확인:
-- 현재 마이그레이션 전부와 `pg-boss migrate` 적용 뒤 위 권한으로, worker 계정에서 시작·큐와 예약 등록·`supervise`·고아 blob·고아 파일·첨부 고아 파일·변환·렌더 백필이 성공했다. 함수로 옮긴 SQL은 worker 계정에서 실행됐다(지울 대상이 없는 상태).
-- app 계정에서 작업 넣기가 성공했고(`migrate` 기본값과 `false` 둘 다), 서버 명령·스키마 변경·`TRUNCATE`·`_prisma_migrations` 읽기·정리 함수 실행이 거부됐다. worker 계정의 거부 항목(위 3)도 확인했다.
-- 현재 코드의 고아 첨부 직접 SQL과 `audit.prune`의 `create`는 worker 계정에서 거부된다. `createMany`는 된다.
-- `--no-owner --no-privileges` 복원 뒤: app 권한 없음, worker가 함수를 `PUBLIC`으로 실행 가능, `pgboss` 없음, 런타임 시작 실패.
-- 기본 권한을 준 뒤 만든 표는 app만 읽는다.
-- 리뷰에서 확인: `migrate` 기본값이면 worker가 넣은 `bam` 명령이 app 권한으로 실행된다. `migrate: false`이고 worker에 `bam` 권한이 없어도 시작·예약·supervise·정리·백필은 정상이다.
-
-못 함:
-- `queue.table_name` 끼워 넣기의 재현과 CHECK 제약을 건 상태의 pg-boss 동작. app 계정에서 `bam` 권한 없이 작업 넣기. 함수 인자 묶기, worker 시작 검사, `restore.sh`의 자동 migrate(이번 개정은 문서만 고쳤다).
-- app의 모든 기능을 `classroom_app`으로 돌려 보지 않았다(구현 때 e2e로 확인).
-- 함수가 실제 고아 첨부를 지우는 경우, 백업 암호화까지 포함한 `restore.sh` 전 과정, 배포 이미지에서의 `migrate` 서비스.
-- 03:30 예약 실행과 여러 날에 걸친 pg-boss 동작(날짜가 바뀐 뒤 파티션).
-
-## 구현 순서
-1. 실패하는 `db-roles` 시험 → `scripts/db-roles.ts`, 마이그레이션(함수), `maintenance.ts`, `record()`.
-2. compose·`.env.example`·`db:deploy`·`migrate` 서비스, 정적 시험, e2e 접속 계정.
 3. `restore.sh`(자동 migrate), 점검표 0·4·5·6·8절, 위의 옛 설명, ARCHITECTURE.md 7절.
