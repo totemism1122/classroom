@@ -101,8 +101,6 @@ export type AutosaveOptions = {
   refreshTemplate?: () => Promise<void>;
   /** 셀 오류 400·403 뒤: 템플릿을 다시 읽고 대기 변경 중 맞지 않는 셀만 떼어 낸다. 읽지 못하면 null. */
   revalidate?: (changes: PendingChanges) => Promise<Revalidated | null>;
-  /** 보관에서 이어받은 변경을 지금 양식으로 검사해 맞지 않는 것을 떼어 낸다(표 화면이 붙인다). */
-  validate?: (changes: PendingChanges) => Revalidated;
   /** 사진·문항 칸의 안내를 화면에 두는 시간 */
   droppedTtlMs?: number;
   now?: () => number;
@@ -309,17 +307,18 @@ export class Autosaver {
     this.emit();
   }
 
-  /** 화면 없는 전송이 만든 저장기를 표 화면이 빌릴 때, 양식을 다시 읽는 일을 붙인다. */
-  attach(hooks: Pick<AutosaveOptions, "refreshTemplate" | "revalidate" | "validate">): void {
+  /** 화면 없는 전송이 만든 저장기를 표 화면이 빌릴 때, 양식을 다시 읽는 일을 붙인다. 그 전송이 도는 중이면 끝난 뒤 한 번 더 본다. */
+  attach(hooks: Pick<AutosaveOptions, "refreshTemplate" | "revalidate">): void {
     Object.assign(this.o, hooks);
-    if (this.running === null && this.applyValidate()) this.persist();
+    void this.running?.then(() => this.flush());
   }
 
-  /** 이어받은 변경 중 지금 양식에 맞지 않는 것을 떼어 낸다. 남은 것이 없으면 올릴 것도 마감 표시도 없다. */
-  private applyValidate(): boolean {
-    const checked = this.o.validate?.(this.pending);
-    if (!checked?.dropped.length) return false;
-    this.pending = checked.changes;
+  /** 마감에 거부된 글은 보내지 않아 서버의 거절을 받을 수 없다: 양식을 다시 읽어 맞지 않는 것만 떼어 낸다. 읽지 못하면 그대로 둔다. */
+  private async checkHeld(): Promise<void> {
+    const base = this.pending;
+    const fresh = await this.o.revalidate?.(base).catch(() => null);
+    if (!fresh?.dropped.length || this.disposed || this.pending !== base) return;
+    this.pending = fresh.changes;
     if (isEmptyChanges(this.pending)) {
       this.choice = false;
       this.baseVersion = null;
@@ -329,8 +328,8 @@ export class Autosaver {
         this.message = null;
       }
     }
-    this.showDropped(checked.dropped);
-    return true;
+    this.showDropped(fresh.dropped);
+    this.persist();
   }
 
   /** 사진을 올리기 직전: 대기 중인 변경(행 추가 등)을 먼저 서버에 보내고, 서버에 있는 엔트리 id(없으면 null)를 돌려준다. */
@@ -584,6 +583,7 @@ export class Autosaver {
   private async drain(): Promise<void> {
     for (;;) {
       this.flushAgain = false;
+      if (this.deadlineRejected && !isEmptyChanges(this.pending)) await this.checkHeld();
       if (this.deadlineRejected && !isEmptyChanges(this.pending) && !(await this.releaseHeld())) return;
       this.askIfOverwrites();
       await this.sendAll();
@@ -690,8 +690,7 @@ export class Autosaver {
     } catch {
       return { took: false, busy: false, blocked: false }; // 보관소를 쓸 수 없다
     }
-    if (found.took && this.applyValidate()) this.persist();
-    else if (this.state === "locked") this.emit();
+    if (this.state === "locked") this.emit();
     return found;
   }
 

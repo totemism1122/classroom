@@ -64,7 +64,7 @@
 
 ### 운영자가 하는 일
 - 첫 배포(`.env` 작성 뒤): `docker compose build` → `docker compose run --rm --build migrate` → `docker compose run --rm --build migrate pnpm teacher:create` → `docker compose up -d`.
-- 업데이트: `git pull` → `docker compose build` → `docker compose stop app worker` → `docker compose run --rm --build migrate` → `docker compose up -d`(`Caddyfile`이 바뀌었으면 `up -d --force-recreate caddy`도).
+- 업데이트: `git pull` → `docker compose build` → `docker compose stop app worker` → 백업(`scripts/backup.sh`) → `docker compose run --rm --build migrate` → `docker compose up -d`(`Caddyfile`이 바뀌었으면 `up -d --force-recreate caddy`도).
 - 복구: `docker compose up -d db`(덮어쓰기면 `stop app worker`) → `./scripts/restore.sh …`(migrate까지 한다) → `docker compose up -d`. 삭제 재적용이 필요하면 `up -d` 앞에 한다(ADR 0028).
 
 ### 환경변수와 compose
@@ -79,8 +79,8 @@
   - **`--clean`**(같은 DB에 덮어쓰기): 기본 권한이 남아 있어 **app은 정상으로 보이고**, 다시 만들어진 표의 worker 권한만 사라진다. 빠뜨리면 변환·정리·보존이 멈춘다(worker 시작 검사가 종료로 드러낸다).
 - 그래서 `restore.sh`는 docker 모드에서 복원에 성공하면 **스스로** `docker compose run --rm --build migrate`를 실행한다. 실패하면 "app·worker를 켜지 말라"는 안내와 함께 실패로 끝낸다. local 모드(시험용)는 안내만 한다.
 - 새 서버(빈 볼륨): 별도 초기화 스크립트 없이 같은 명령이 계정을 만든다.
-- 이미 만든 DB에 적용: **먼저 `SHOW timezone`을 본다**(이미 자료가 든 DB의 시간대가 UTC가 아니었다면 기존 시각이 어긋나 읽힌다). 이어서 `.env`에 두 값 추가 → `docker compose build` → `stop app worker` → `run --rm --build migrate` → `up -d`.
-- 되돌리기: **되돌리기 전에 `pgboss.bam`이 비었는지 본다**(`SELECT * FROM pgboss.bam WHERE status <> 'completed'`). 옛 코드는 superuser로 접속하고 `migrate`가 기본값이라 남은 명령을 실행한다. 비어 있으면 compose와 코드를 이전 버전으로 돌린다(소유자 계정은 그대로).
+- 이미 만든 DB에 적용: **먼저 `SHOW timezone`을 본다**(이미 자료가 든 DB의 시간대가 UTC가 아니었다면 기존 시각이 어긋나 읽힌다). 이어서 `.env`에 두 값 추가 → `docker compose build` → `stop app worker` → 백업 → `run --rm --build migrate` → `up -d`.
+- 되돌리기: **되돌리기 전에 `pgboss.bam`이 비었는지 본다**(`SELECT * FROM pgboss.bam WHERE status <> 'completed'`). 옛 코드는 superuser로 접속하고 `migrate`가 기본값이라 남은 명령을 실행한다. 비어 있으면 compose와 코드를 이전 버전으로 돌린다(소유자 계정은 그대로). 업데이트를 어디까지 했는지에 따른 전체 절차는 배포 점검표 8절을 따른다.
 - 함께 고칠 옛 설명: `scripts/backup.sh` 74행 근처("worker가 시작할 때 스키마와 예약을 다시 만든다"), 점검표 119행 근처의 같은 설명, `scripts/restore.sh` 134행의 `classroom-migrate` 안내, `docker-compose.yml`의 "worker의 DB 계정은 superuser라" 주석.
 
 ### 개발·시험·CI

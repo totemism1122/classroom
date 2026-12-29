@@ -41,15 +41,17 @@ function Value({ value }: { value: DroppedValue }) {
 const KEPT = "템플릿이 바뀌어 표에서 빠진 값입니다. 서버에 저장되지 않았습니다. 이 기기에만 7일 동안 남으니 필요하면 복사하세요.";
 const UNSAVED = "템플릿이 바뀌어 표에서 빠진 값입니다. 서버에도 이 기기에도 저장되지 않았습니다. 이 화면을 벗어나면 사라지니 지금 복사하세요.";
 
-type Props = { values: DroppedValue[]; unsaved?: boolean; focus?: unknown; onClose: () => void; message?: string; name?: string; testId?: string };
+type Props = { values: DroppedValue[]; unsaved?: boolean; focus?: unknown; onFocused?: () => void; onClose: () => void; message?: string; name?: string; testId?: string };
 
 /** focus: 긴 글 창이 저절로 닫혔을 때 바뀐다. 그때 초점을 이 상자로 옮긴다. */
-export function DroppedValues({ values, unsaved = false, focus = null, onClose, message = KEPT, name = "표에서 빠진 값", testId = "dropped-values" }: Props) {
+export function DroppedValues({ values, unsaved = false, focus = null, onFocused, onClose, message = KEPT, name = "표에서 빠진 값", testId = "dropped-values" }: Props) {
   const box = useRef<HTMLDivElement>(null);
   const shown = values.length > 0;
   useEffect(() => {
-    if (focus && shown) box.current?.focus();
-  }, [focus, shown]);
+    if (!focus || !shown) return;
+    box.current?.focus();
+    onFocused?.(); // 한 번만 옮긴다: 다음에 상자가 다시 생겨도 쓰던 칸에서 초점을 빼앗지 않는다
+  }, [focus, shown, onFocused]);
   if (!shown) return null;
   return (
     <div ref={box} tabIndex={-1} role="region" aria-label={name} data-testid={testId} className="rounded border border-warning p-3 text-warning">

@@ -770,3 +770,33 @@ test("다른 탭에 저장하지 않은 글이 있으면 제출 창에서 알리
   await expect(second.getByTestId("submit-message")).toContainText("제출했습니다");
   expect((await readEntry(seed.assessmentId, student.id))!.status).toBe("submitted");
 });
+
+// 이슈 207: 낡은 양식을 가진 탭이 다른 탭의 글을 이어받아도, 새 양식에서 멀쩡한 글은 떼지 않고 보낸다.
+for (const { name, before, after, label, text, saved } of [
+  { name: "더해진 열", before: {}, after: { addColumn: { key: "extra", label: "더한 열", type: "text" as const } }, label: "더한 열", text: "새 열에 쓴 글", saved: '"extra":"새 열에 쓴 글"' },
+  { name: "넓어진 점수 범위", before: { columnRules: { key: "score", max: 5 } }, after: { columnRules: { key: "score", max: 100 } }, label: "점수", text: "50", saved: '"score":50' },
+])
+  test(`낡은 양식을 가진 탭이 이어받아도 ${name}의 글은 서버로 간다`, async ({ page, context }) => {
+    const seed = await seedSheetCourse();
+    const [student] = seed.students;
+    await setTemplate(seed.assessmentId, before);
+    await loginStudent(page, student.code, seed.courseId);
+    await openGrid(page, seed.courseId, "assessment", seed.assessmentId);
+    await setTemplate(seed.assessmentId, after);
+
+    const second = await context.newPage();
+    await second.route(/\/api\/courses\/[^/]+\/(entries\/[^/]+|templates\/[^/]+\/entry)$/, (route) => route.abort("internetdisconnected"));
+    await openGrid(second, seed.courseId, "assessment", seed.assessmentId);
+    await cell(second, 1, label).fill(text);
+    await cell(second, 2, "이름").focus();
+    await expect(saveState(second)).toHaveAttribute("data-state", "offline", { timeout: 20_000 });
+    await expect.poll(() => pendingDump(second)).toContain(text);
+    await second.close();
+
+    await cell(page, 2, "이름").fill("첫 탭의 글");
+    await cell(page, 1, "이름").focus();
+    await expect.poll(async () => JSON.stringify((await readEntry(seed.assessmentId, student.id))?.dataJson), { timeout: 30_000 }).toContain(saved);
+    await expectSaved(page);
+    await expect(page.getByTestId("dropped-values")).toHaveCount(0);
+    expect(await pendingKeys(page)).toEqual([]);
+  });

@@ -4,8 +4,8 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DroppedValues } from "@/components/sheets/dropped-values";
 import { Autosaver, type Confirmed, type DroppedValue, type Revalidated, type SaveTransport, type SendResult } from "@/modules/sheets/client/autosave";
-import { emptyChanges, isEmptyChanges, setCell, type PendingChanges } from "@/modules/sheets/client/changes";
-import { createMemoryStore, PENDING_TTL_MS, type PendingStore } from "@/modules/sheets/client/offline-store";
+import { emptyChanges, setCell, type PendingChanges } from "@/modules/sheets/client/changes";
+import { createMemoryStore, PENDING_TTL_MS, type PendingRecord, type PendingStore } from "@/modules/sheets/client/offline-store";
 import { PendingSync } from "@/modules/sheets/client/sync";
 
 const S = "s1";
@@ -118,16 +118,58 @@ describe("떼어 낸 값", () => {
     }
   });
 
-  it("이어받은 변경은 지금 양식으로 검사한다: 마감에 거부된 뒤 열이 없어진 글도 떼어 내고 마감 표시를 지운다", async () => {
+  const held = (over: Partial<PendingRecord> = {}) => ({ studentId: S, courseId: C, templateId: T, writer: "dead", changes: setCell(emptyChanges(), "r1", "gone", "마감 글"), baseVersion: 1, deadlineRejected: true, updatedAt: 1, ...over });
+  const passed = async () => ({ kind: "found" as const, entry: entry(), duePassed: true });
+
+  it("마감에 거부된 글은 보내지 않으므로 양식을 다시 읽어 맞지 않는 것을 떼어 내고 마감 표시를 지운다", async () => {
     const store = createMemoryStore();
-    await store.put({ studentId: S, courseId: C, templateId: T, writer: "dead", changes: setCell(emptyChanges(), "r1", "gone", "마감 글"), baseVersion: 1, deadlineRejected: true, updatedAt: 1 });
+    await store.put(held());
     const { saver } = make([], { store });
-    let checked: Revalidated | undefined;
-    saver.attach({ validate: (changes) => (checked = { changes: emptyChanges(), dropped: isEmptyChanges(changes) ? [] : [{ rowId: "r1", key: "gone", label: "소감", text: "마감 글", reason: "열이 없어졌습니다." }] }) });
     await saver.flush();
-    expect(checked).toBeDefined();
+    await saver.settled();
     expect(saver.getSnapshot()).toMatchObject({ state: "saved", unsaved: false, dropped: [{ text: "마감 글" }] });
     expect(await store.listForStudent(S)).toMatchObject([{ lost: { text: "마감 글" } }]);
+  });
+
+  it("다시 읽은 양식에 맞거나 읽지 못하면 떼지 않고 둔다", async () => {
+    for (const read of [async (changes: PendingChanges) => ({ changes, dropped: [] }), async () => null]) {
+      const store = createMemoryStore();
+      await store.put(held());
+      const saver = new Autosaver({ studentId: S, courseId: C, templateId: T, writer: "me", confirmed: entry(), transport: {} as SaveTransport, store, revalidate: read, checkDeadline: passed, recheckMs: 1e9 });
+      await saver.flush();
+      await saver.settled();
+      expect(saver.getSnapshot()).toMatchObject({ state: "closed", dropped: [] });
+      expect(await store.listForStudent(S)).toMatchObject([{ changes: { cells: { r1: { gone: "마감 글" } } } }]);
+      saver.dispose();
+    }
+  });
+
+  it("마감에 거부되지 않은 글은 미리 검사하지 않고 보낸다(낡은 양식의 탭이 이어받아도 떼지 않는다)", async () => {
+    const store = createMemoryStore();
+    await store.put(held({ deadlineRejected: false }));
+    const read = vi.fn(revalidate);
+    const { saver } = make([ok], { store, revalidate: read });
+    await saver.flush();
+    await saver.settled();
+    expect(read).not.toHaveBeenCalled();
+    expect(saver.getSnapshot()).toMatchObject({ state: "saved", dropped: [] });
+  });
+
+  it("화면 없는 전송이 도는 중에 화면이 붙어도, 끝난 뒤 한 번 더 검사한다", async () => {
+    const store = createMemoryStore();
+    await store.put(held());
+    let answer = () => {};
+    const saver = new Autosaver({ studentId: S, courseId: C, templateId: T, writer: "me", confirmed: entry(), transport: {} as SaveTransport, store, checkDeadline: () => new Promise((resolve) => (answer = () => resolve({ kind: "found", entry: entry(), duePassed: true }))), recheckMs: 1e9 });
+    const headless = saver.flush();
+    await vi.advanceTimersByTimeAsync(0);
+    answer(); // 이어받기 전 읽기
+    await vi.advanceTimersByTimeAsync(0);
+    saver.attach({ revalidate });
+    answer(); // 마감 확인
+    await headless;
+    await vi.advanceTimersByTimeAsync(0);
+    await saver.settled();
+    expect(saver.getSnapshot().dropped).toMatchObject([{ text: "마감 글" }]);
   });
 
   it("여러 번 떼어 낸 값은 모두 남고, 같은 칸을 이어 쓴 것은 긴 것 하나로 둔다", async () => {
@@ -188,12 +230,21 @@ describe("떼어 낸 값", () => {
 });
 
 describe("화면 없는 전송과 떼어 낸 글", () => {
+  it("기기에 두지 못한 떼어 낸 글이 있으면 알린다", async () => {
+    const store: PendingStore = { ...createMemoryStore(), transact: async () => Promise.reject(new Error("blocked")) };
+    const sync = new PendingSync({ store, transportFor: () => ({}) as SaveTransport, fetchEntries: async () => ({ kind: "ok" as const, entries: [] }) });
+    const held = sync.acquire(S, T, (owner) => new Autosaver({ ...owner, studentId: S, courseId: C, templateId: T, confirmed: entry(), transport: {} as SaveTransport, store }));
+    held.saver.setAside({ rowId: "r1", key: "memo", label: "소감", text: "글", reason: "열이 없어졌습니다." });
+    expect(await sync.flushAll(S, C)).toMatchObject({ lostUnsaved: true });
+    held.release();
+  });
+
   it("못 보낸 것으로 세지 않고 따로 세며, 서버에 묻지 않고, 제출된 기록이어도 남긴다", async () => {
     const store = createMemoryStore();
     await store.put({ studentId: S, courseId: C, templateId: T, writer: "lost.1", changes: emptyChanges(), lost: { rowId: "r1", key: "gone", label: "소감", text: "글", reason: "열이 없어졌습니다." }, updatedAt: 10 * PENDING_TTL_MS });
     const fetchEntries = vi.fn(async () => ({ kind: "ok" as const, entries: [] }));
     const sync = new PendingSync({ store, transportFor: () => ({}) as SaveTransport, fetchEntries, now: () => 10 * PENDING_TTL_MS });
-    expect(await sync.flushAll(S, C)).toMatchObject({ remaining: 0, lost: 1 });
+    expect(await sync.flushAll(S, C)).toMatchObject({ remaining: 0, lost: 1, lostUnsaved: false });
     expect(fetchEntries).not.toHaveBeenCalled();
     const { saver } = make([], { store });
     saver.setConfirmed(entry({ status: "submitted" }));
