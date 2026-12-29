@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -69,7 +69,15 @@ describe("개인정보 처리 안내 (이슈 185)", () => {
   it("안내의 보관 기간·횟수 문장이 코드의 값과 같다", () => {
     const days = (ms: number) => ms / 86_400_000;
     const kept = Object.fromEntries(RETENTION_TARGETS.map((t) => [t.name, t.days]));
-    expect(kept).toEqual({ audit: 365, notifications: 90, ai_messages: 365, ai_threads: 365 });
+    expect(kept).toEqual({ audit: 365, notifications: 90, unread_notifications: 365, sessions: 30, remember_tokens: 30, login_attempts: 90, ai_messages: 365, ai_threads: 365 });
+    // 세션·기억 토큰·횟수 기록은 소유자 함수가 지운다: 함수 안의 기간도 같아야 한다.
+    const migrations = readdirSync(join(root, "prisma/migrations"), { recursive: true, encoding: "utf8" }).filter((file) => file.endsWith(".sql")).map((file) => read(`prisma/migrations/${file}`)).join("\n");
+    for (const target of RETENTION_TARGETS) {
+      const fn = "ownerFunction" in target ? target.ownerFunction : "staleFunction" in target ? target.staleFunction : null;
+      if (!fn) continue;
+      const body = new RegExp(`CREATE FUNCTION public\\.${fn}\\([^]*?\\$\\$([^]*?)\\$\\$`).exec(migrations)![1];
+      expect([...body.matchAll(/interval '(\d+) days'/g)].map((m) => Number(m[1])), fn).toEqual([target.days]);
+    }
     const backup = read("scripts/backup.sh");
     const keep = (name: string) => new RegExp(`conf ${name} (\\d+)`).exec(backup)![1];
     for (const sentence of [
@@ -83,6 +91,9 @@ describe("개인정보 처리 안내 (이슈 185)", () => {
       `작업 기록은 ${kept.audit}일이 지나면 저절로 지웁니다.`,
       "명단을 한꺼번에 올린 기록에는 번호가 남을 수 있고, 이것도 그때 지웁니다.",
       `읽은 알림은 읽은 지 ${kept.notifications}일이 지나면 저절로 지웁니다.`,
+      `읽지 않은 알림은 만든 지 ${kept.unread_notifications}일이 지나면 저절로 지웁니다.`,
+      `서버의 기록은 그때부터 ${kept.sessions}일이 지나면 저절로 지웁니다.`,
+      `그 밖에는 횟수를 세기 시작한 지 ${kept.login_attempts}일이 지나면 저절로 지웁니다(잠겨 있으면 풀린 뒤).`,
       `질문과 답은 ${kept.ai_messages}일이 지나면 저절로 지웁니다.`,
       `데이터베이스 백업은 최근 ${keep("BACKUP_KEEP")}개, 사진·파일 백업은 최근 ${keep("BACKUP_KEEP_FILES")}개를 서버에 둡니다.`,
     ]) {
