@@ -80,6 +80,13 @@ describe("uploadAttachment: 서버가 바쁠 때 다시 시도(ADR 0031)", () =>
     expect(waiting).toEqual([true, false]); // 기다리는 동안 화면이 알 수 있다
   });
 
+  it("423은 마감이 지난 것과 시간표가 닫힌 것을 구분해 알린다", async () => {
+    answering([423, "deadline_passed"]);
+    expect(await send().result).toMatchObject({ message: "과제 마감이 지났습니다." });
+    answering([423, "closed"]);
+    expect(await send().result).toMatchObject({ message: "지금은 작성할 수 있는 시간이 아닙니다." });
+  });
+
   it("두 번 다시 시도해도 바쁘면 안내를 돌려준다", async () => {
     const sent = answering([429, "upload_busy"]);
     const { result, waits } = send();

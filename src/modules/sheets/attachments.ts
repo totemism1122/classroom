@@ -1,6 +1,8 @@
 import { Prisma } from "@/generated/prisma/client";
 import { db } from "@/lib/db";
 import { HttpError } from "@/lib/errors";
+import { loadDeadline } from "@/modules/access/deadlines";
+import type { Deadline } from "@/modules/access/rules";
 import { bump, checkLocked, studentLimitTarget, type LimitRule } from "@/modules/auth/rate-limit";
 import { invalid } from "@/modules/courses/input";
 import type { ServedFile } from "@/modules/files/serve";
@@ -10,6 +12,7 @@ import { idsOf, preservedAttachmentIds, referencedAttachmentIds } from "./attach
 import { isValidRowId, resolveWritableColumn } from "./cells";
 import { applyEntryChanges } from "./entry-changes";
 import {
+  assertBeforeDeadline,
   assertEntryWritable,
   commitDataChange,
   dataOf,
@@ -89,9 +92,10 @@ function assertRowSaved(schema: TemplateSchema, data: { rows?: { id: string }[] 
   }
 }
 
-/** 제출·채점된 엔트리 403, 읽기 전용 학년도 409. */
-function assertWritableEntry(row: EntryRow): void {
+/** 제출·채점된 엔트리 403, 과제 마감 423, 읽기 전용 학년도 409. */
+function assertWritableEntry(row: EntryRow, deadline: Deadline, at: Date): void {
   if (row.status === "submitted" || row.status === "graded") throw locked();
+  assertBeforeDeadline(deadline, at);
   assertEntryWritable(row);
 }
 
@@ -128,14 +132,15 @@ type Placed = { attachment: AttachmentRow; removedKeys: string[] };
  * 트랜잭션 안: 엔트리를 잠그고 상태·행·총량·칸 한도·셀에 안 붙은 첨부 상한을 검사해 INSERT한다.
  * 칸 한도는 셀이 가리키는 첨부 수로 센다(셀에 안 붙은 업로드는 세지 않는다). 안 붙은 첨부가 상한이면 10분 지난 것을 지워 자리를 비운다(파일은 호출자가 커밋 뒤에 지운다).
  */
-async function placeAttachment(tx: Prisma.TransactionClient, scope: Scope, entryId: string, slot: AttachmentSlot, received: ReceivedUpload, storageKey: string, at: Date): Promise<Placed> {
-  await lockOwnEntry(tx, scope, entryId);
+async function placeAttachment(tx: Prisma.TransactionClient, scope: Scope, entryId: string, slot: AttachmentSlot, received: ReceivedUpload, storageKey: string): Promise<Placed> {
+  const deadline = await lockOwnEntry(tx, scope, entryId);
+  const at = now();
   const row = await loadOwnEntry(scope.studentId, scope.courseId, entryId, tx);
   const schema = schemaOf(row.template);
   const column = slotColumn(schema, slot);
   const data = dataOf(row);
   assertRowSaved(schema, data, slot);
-  assertWritableEntry(row);
+  assertWritableEntry(row, deadline, at);
   // 총량은 학생의 모든 엔트리에 걸치므로 엔트리 잠금만으로는 다른 엔트리의 동시 업로드와 함께 통과한다: 학생 단위 advisory 잠금 아래에서 다시 센다(순서 엔트리 → 학생).
   await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`attachment-quota:${scope.studentId}`}))`;
   if ((await usedBytes(tx, scope.studentId)) + received.size > STUDENT_QUOTA_BYTES) throw quotaExceeded();
@@ -219,17 +224,18 @@ async function receiveAndPlace<T>(studentId: string, req: Request, slot: Attachm
 
 /**
  * 사진 한 장을 올린다(POST 엔트리 경로). `entry`는 라우트가 소유자 조건으로 읽은 엔트리다.
- * 순서: 열·행 400 → 제출 뒤 403 → 읽기 전용 409 → 칸 한도 409 → 동시 수신 429 → 분당 429 → 총량 409 → 본문(413·415·400) → 트랜잭션 재검사 → INSERT. 셀 값은 바꾸지 않는다.
+ * 순서: 열·행 400 → 제출 뒤 403 → 마감 423 → 읽기 전용 409 → 칸 한도 409 → 동시 수신 429 → 분당 429 → 총량 409 → 본문(408·413·415·400) → 트랜잭션 재검사 → INSERT. 셀 값은 바꾸지 않는다.
  */
 export async function addAttachment(scope: Scope, entry: EntryRow, slot: AttachmentSlot, req: Request): Promise<AttachmentView> {
   const schema = schemaOf(entry.template);
   const column = slotColumn(schema, slot);
   assertRowSaved(schema, dataOf(entry), slot);
-  assertWritableEntry(entry);
+  // 본문을 받기 전에도 한 번 본다(받고 거부하거나 분당 한도를 쓰지 않게). 확정 판정은 트랜잭션 안이다.
+  assertWritableEntry(entry, await loadDeadline(db, scope.courseId, scope.studentId, entry.templateId), now());
   const max = column.maxCount ?? LIMITS.imageDefaultMaxCount;
   if (cellCount(dataOf(entry), slot) >= max) throw limitReached(max);
   return receiveAndPlace(scope.studentId, req, slot, async (received, storageKey) => {
-    const placed = await db.$transaction((tx) => placeAttachment(tx, scope, entry.id, slot, received, storageKey, now()));
+    const placed = await db.$transaction((tx) => placeAttachment(tx, scope, entry.id, slot, received, storageKey));
     return { placed, result: toAttachmentView(placed.attachment) };
   });
 }
@@ -245,6 +251,7 @@ export async function addFirstAttachment(scope: Scope, template: FirstTemplate, 
   const schema = schemaOf(template);
   slotColumn(schema, slot);
   assertRowSaved(schema, {}, slot);
+  assertBeforeDeadline(await loadDeadline(db, scope.courseId, scope.studentId, template.id), now());
   const course = await db.course.findFirstOrThrow({ where: { id: scope.courseId }, select: { schoolYear: { select: { readOnly: true } } } });
   assertEntryWritable({ template: { course } });
 
@@ -267,7 +274,7 @@ export async function addFirstAttachment(scope: Scope, template: FirstTemplate, 
             data: { templateId: template.id, studentId: scope.studentId, dataJson: { rows: [] }, status: "draft", version: 1, lastSavedAt: at, createdAt: at, updatedAt: at },
             select: { id: true },
           });
-          const placed = await placeAttachment(tx, scope, entry.id, slot, received, storageKey, at);
+          const placed = await placeAttachment(tx, scope, entry.id, slot, received, storageKey);
           return { placed, entry: await toView(tx, scope.studentId, await loadOwnEntry(scope.studentId, scope.courseId, entry.id, tx)) };
         });
         return { placed: done.placed, result: { attachment: toAttachmentView(done.placed.attachment), entry: done.entry } };
@@ -286,12 +293,13 @@ export async function addFirstAttachment(scope: Scope, template: FirstTemplate, 
  * 첨부 한 개를 지운다(DELETE). 셀이 그 첨부를 가리키면 같은 트랜잭션에서 셀 값에서도 빼고(값이 비면 셀을 지움) version을 올린다.
  * 가리키지 않으면 행만 지우고 version은 그대로다. 제출본이 가리키는 첨부(사용자 결정 Q)는 셀에서만 빼고 행·파일은 남긴다. 파일은 커밋 뒤에 지운다. 내 엔트리의 내 첨부가 아니면 403.
  */
-export async function deleteAttachment(scope: Scope, entryId: string, attachmentId: string, at: Date = now()): Promise<EntryView> {
+export async function deleteAttachment(scope: Scope, entryId: string, attachmentId: string, at?: Date): Promise<EntryView> {
   const files: string[] = [];
   const view = await db.$transaction(async (tx) => {
-    await lockOwnEntry(tx, scope, entryId);
+    const deadline = await lockOwnEntry(tx, scope, entryId);
+    const when = at ?? now();
     const row = await loadOwnEntry(scope.studentId, scope.courseId, entryId, tx);
-    assertWritableEntry(row);
+    assertWritableEntry(row, deadline, when);
     const attachment = await tx.entryAttachment.findFirst({ where: { id: attachmentId, entryId, studentId: scope.studentId }, select: { id: true, storageKey: true, columnKey: true, rowId: true } });
     if (!attachment) throw forbidden();
 
@@ -306,7 +314,7 @@ export async function deleteAttachment(scope: Scope, entryId: string, attachment
       cells: [{ rowId: attachment.rowId, key: attachment.columnKey, value: rest.length > 0 ? rest : null }],
       rows: { add: [], remove: [], order: [] },
     });
-    return commitDataChange(tx, scope, row, next, at);
+    return commitDataChange(tx, scope, row, next, when);
   });
   await removeStored(files);
   return view;

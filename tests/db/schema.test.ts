@@ -26,6 +26,7 @@ const APP_TABLES = [
   "units",
   "teachers",
   "sheet_templates",
+  "sheet_due_extensions",
   "sheet_entries",
   "sheet_entry_versions",
   "entry_attachments",
@@ -62,7 +63,7 @@ async function columnsOf(table: string): Promise<string[]> {
 }
 
 describe("마이그레이션 결과", () => {
-  it("1·2·3·4단계 테이블 30개가 모두 있다", async () => {
+  it("1·2·3·4단계 테이블 31개가 모두 있다", async () => {
     const rows = await db.$queryRaw<{ table_name: string }[]>`
       SELECT table_name FROM information_schema.tables
       WHERE table_schema = 'public' AND table_name <> '_prisma_migrations' ORDER BY table_name`;

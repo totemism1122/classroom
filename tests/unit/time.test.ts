@@ -14,6 +14,9 @@ import {
   toTimeColumn,
   weekday,
   weekdayOfDate,
+  formatSeoulMinute,
+  parseInstant,
+  seoulMinuteToIso,
 } from "@/lib/time";
 
 describe("Asia/Seoul 시간 헬퍼", () => {
@@ -91,5 +94,16 @@ describe("date·time 열 변환 (ADR 0024 8절)", () => {
     expect(parseClock("23:59")).toBe(23 * 3600 + 59 * 60);
     for (const bad of ["24:00", "9:05", "09:60", "09:05:00", "", "ab:cd"]) expect(parseClock(bad), bad).toBeNull();
     expect(formatClock(9 * 3600 + 5 * 60 + 59)).toBe("09:05");
+  });
+});
+
+describe("과제 마감의 시각(ISO 8601)", () => {
+  it("오프셋이 있는 ISO 문자열만 순간으로 읽는다", () => {
+    for (const ok of ["2027-04-12T10:00:00+09:00", "2027-04-12T01:00:00.000Z", "2027-04-12T10:00+09:00"]) expect(parseInstant(ok)?.toISOString()).toBe("2027-04-12T01:00:00.000Z");
+    for (const bad of ["2027-02-29T10:00:00+09:00", "2027-04-12T24:00:00+09:00", "2027-04-12", "2027-04-12T10:00:00", "2027-04-12T10:00+25:00"]) expect(parseInstant(bad)).toBeNull();
+  });
+  it("입력 칸의 한국 날짜·시각과 오간다", () => {
+    expect(seoulMinuteToIso("2027-01-01T00:00")).toBe("2027-01-01T00:00:00+09:00");
+    expect(formatSeoulMinute(new Date("2026-12-31T15:00:00.000Z"))).toBe("2027-01-01T00:00");
   });
 });

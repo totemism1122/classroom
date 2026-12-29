@@ -86,7 +86,8 @@ export function pngChunk(type: string, data: Buffer): Buffer {
 /** 8행×(필터 1바이트 + RGB 16화소): 왼쪽 절반만 빨강(sample.jpg와 같은 그림). 뒤집힘까지 가려낸다. */
 const LEFT_HALF_RED = Buffer.from(Array.from({ length: 8 }, () => [0, ...Array.from({ length: 16 }, (_, x) => (x < 8 ? [255, 0, 0] : [0, 0, 0])).flat()]).flat());
 
-export function photoPng(orientation: number | null): Buffer {
+/** `xmp: false`는 XMP(iTXt)만 뺀다(WebKit은 XMP가 든 PNG의 eXIf를 원본에서도 적용하지 않는다). */
+export function photoPng(orientation: number | null, { xmp = true } = {}): Buffer {
   const ihdr = Buffer.alloc(13);
   ihdr.writeUInt32BE(16, 0);
   ihdr.writeUInt32BE(8, 4);
@@ -98,7 +99,7 @@ export function photoPng(orientation: number | null): Buffer {
     pngChunk("gAMA", Buffer.from([0, 0, 0xb1, 0x8f])),
     pngChunk("eXIf", exifTiff(orientation)),
     pngChunk("tEXt", ascii("Comment\0SECRET-TEXT")),
-    pngChunk("iTXt", ascii("XML:com.adobe.xmp\0\0\0\0\0SECRET-XMP")),
+    ...(xmp ? [pngChunk("iTXt", ascii("XML:com.adobe.xmp\0\0\0\0\0SECRET-XMP"))] : []),
     pngChunk("zTXt", ascii("x\0\0SECRET-TEXT")),
     pngChunk("tIME", Buffer.from([7, 209, 2, 3, 4, 5, 6])),
     pngChunk("prVt", ascii("SECRET-DEVICE private")),

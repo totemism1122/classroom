@@ -34,6 +34,7 @@ const COVERED: Record<string, string[]> = {
   SheetEntryVersion: ["entryId", "studentId", "version", "dataJson", "teacherJson", "status", "score", "submittedAt", "gradedAt", "reason"],
   EntryAttachment: ["entryId", "studentId", "columnKey", "rowId", "storageKey", "originalName", "mime", "size", "sha256"],
   CellNote: ["entryId", "studentId", "teacherId", "rowId", "columnKey", "body"],
+  SheetDueExtension: ["templateId", "studentId", "untilAt"],
   AiThread: ["courseId", "studentId", "entryId", "problemId"],
   AiMessage: ["threadId", "courseId", "studentId", "role", "content", "inputTokens", "outputTokens", "costUsd"],
 };
@@ -71,11 +72,12 @@ describe("개인정보 처리 안내 (이슈 185)", () => {
     const kept = Object.fromEntries(RETENTION_TARGETS.map((t) => [t.name, t.days]));
     expect(kept).toEqual({ audit: 365, notifications: 90, unread_notifications: 365, sessions: 30, remember_tokens: 30, login_attempts: 90, ai_messages: 365, ai_threads: 365 });
     // 세션·기억 토큰·횟수 기록은 소유자 함수가 지운다: 함수 안의 기간도 같아야 한다.
-    const migrations = readdirSync(join(root, "prisma/migrations"), { recursive: true, encoding: "utf8" }).filter((file) => file.endsWith(".sql")).map((file) => read(`prisma/migrations/${file}`)).join("\n");
+    const migrations = readdirSync(join(root, "prisma/migrations"), { recursive: true, encoding: "utf8" }).filter((file) => file.endsWith(".sql")).sort().map((file) => read(`prisma/migrations/${file}`)).join("\n");
     for (const target of RETENTION_TARGETS) {
       const fn = "ownerFunction" in target ? target.ownerFunction : "staleFunction" in target ? target.staleFunction : null;
       if (!fn) continue;
-      const body = new RegExp(`CREATE FUNCTION public\\.${fn}\\([^]*?\\$\\$([^]*?)\\$\\$`).exec(migrations)![1];
+      // 나중 마이그레이션이 함수를 다시 만들 수 있으니 마지막 정의를 대조한다.
+      const body = [...migrations.matchAll(new RegExp(`CREATE (?:OR REPLACE )?FUNCTION public\\.${fn}\\([^]*?\\$\\$([^]*?)\\$\\$`, "g"))].at(-1)![1];
       expect([...body.matchAll(/interval '(\d+) days'/g)].map((m) => Number(m[1])), fn).toEqual([target.days]);
     }
     const backup = read("scripts/backup.sh");
@@ -131,6 +133,13 @@ describe("개인정보 처리 안내 (이슈 185)", () => {
       expect(text, sentence).toContain(sentence);
     }
     expect(text.match(/정해지지 않았습니다/g)).toHaveLength(1);
+  });
+
+  it("연장 시각의 저장을 적고, 보관분의 7일이 다시 보내기로 늘어난다고 하지 않는다 (이슈 166)", () => {
+    expect(text).toContain("선생님이 내 마감을 연장하면 연장한 시각도 저장합니다.");
+    expect(text).not.toContain("기간이 늘어날 수 있습니다");
+    expect(text).toContain("AI 질문과 답, 나에 대한 알림, 마감 연장 시각.");
+    expect(text).toContain("작업 기록, 알림, 마감 연장 시각.");
   });
 
   it("사진 파일이 지워지는 때를 안내와 교사 설명서가 같게 적는다", () => {

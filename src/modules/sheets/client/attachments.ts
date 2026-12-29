@@ -56,6 +56,7 @@ function failure(status: number, code: string | null, message: string | null): E
     if (status === 401) return "로그인이 끝났습니다. 다시 로그인한 뒤 올려 주세요.";
     if (status === 429) return message ?? "잠시 뒤에 다시 올려 주세요.";
     if (status === 413) return "사진이 5MB보다 큽니다. 더 작은 사진을 골라 주세요.";
+    if (code === "deadline_passed") return "과제 마감이 지났습니다.";
     if (status === 423) return "지금은 작성할 수 있는 시간이 아닙니다.";
     if (status >= 500) return "서버에 문제가 있어 올리지 못했습니다. 잠시 뒤 다시 올려 주세요.";
     return message ?? "사진을 올리지 못했습니다.";

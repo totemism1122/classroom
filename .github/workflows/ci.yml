@@ -45,7 +45,7 @@ jobs:
       DATABASE_URL: postgresql://classroom:ci-only-owner@127.0.0.1:5432/classroom
       APP_DB_PASSWORD: ci-only-app
       WORKER_DB_PASSWORD: ci-only-worker
-      # worker 이미지와 같은 패키지. 목록을 바꾸면 캐시 키가 바뀐다.
+      # converter 이미지와 같은 패키지. 목록을 바꾸면 캐시 키가 바뀐다.
       SOFFICE_PACKAGES: libreoffice-writer libreoffice-calc
       SOFFICE_DEB_DIR: /home/runner/soffice-debs
     steps:

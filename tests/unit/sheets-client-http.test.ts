@@ -112,6 +112,8 @@ describe("제출·목록 요청 헤더", () => {
     expect(await fetchMyEntries("c1", "s1")).toEqual({ kind: "session_changed" });
     vi.stubGlobal("fetch", reply(500, { error: { code: "internal", message: "x" } }));
     expect(await fetchMyEntries("c1", "s1")).toEqual({ kind: "error" });
+    vi.stubGlobal("fetch", reply(401, { error: { code: "unauthorized", message: "x" } }));
+    expect(await fetchMyEntries("c1", "s1")).toEqual({ kind: "unauthorized" });
     const mock = reply(200, { entries: [] });
     vi.stubGlobal("fetch", mock);
     await fetchMyEntries("c1", "s1");

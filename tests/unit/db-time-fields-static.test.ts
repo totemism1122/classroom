@@ -22,6 +22,7 @@ const FIELDS: Record<string, Kind> = {
   "FileBlob.createdAt": real("고아 파일 청소는 worker(실제 시각)가 mtime·createdAt으로 한다. worker는 시험 시계 대상이 아니다(ADR 0025 6절)"),
   "SheetTemplate.createdAt": real("템플릿 목록 표시용"),
   "SheetTemplate.updatedAt": real("템플릿 목록 표시용"),
+  "SheetDueExtension.createdAt": real("기록용. now()와 비교하지 않는다(판정은 untilAt)"),
   "SheetEntry.createdAt": explicit("엔트리 생성 때 at을 명시한다(entries.ts·teacher-entries.ts·attachments.ts)"),
   "SheetEntry.updatedAt": explicit("엔트리 쓰기마다 updatedAt: at을 명시한다(entries.ts·teacher-writes.ts)"),
   "SheetEntryVersion.createdAt": real("버전 기록은 감사 성격이라 실제 시각. now()와 비교하지 않는다"),

@@ -82,8 +82,27 @@ function litter() {
   process.exit(3);
 }
 
+/** 결과를 낸 뒤에도 남는 자식이 있는 상태로 정상 종료한다. */
+async function leaveTamperer() {
+  const file = path.join(args[args.indexOf("--outdir") + 1], `${path.basename(input, path.extname(input))}.pdf`);
+  fs.writeFileSync(file, Buffer.alloc(spec.bytes, "%PDF-\n"));
+  const ready = `${file}.ready`;
+  spawn(process.execPath, [__filename, JSON.stringify({ mode: "tamper-child", file, ready })], { detached: true, stdio: "ignore" }).unref();
+  while (!fs.existsSync(ready)) await new Promise((resolve) => setTimeout(resolve, 10));
+}
+
+/** 누가 결과를 읽기 시작하면(atime이 바뀐다) 끝에 덧붙인다. */
+function tamper({ file, ready }) {
+  const before = fs.statSync(file).atimeMs;
+  fs.writeFileSync(ready, "");
+  while (fs.statSync(file).atimeMs === before);
+  fs.appendFileSync(file, "TAMPERED");
+}
+
 async function main() {
   if (spec.mode === "litter") return litter();
+  if (spec.mode === "tamper") return leaveTamperer();
+  if (spec.mode === "tamper-child") return tamper(spec);
   if (spec.mode === "hang") return void setInterval(() => {}, 1000);
   if (spec.mode === "slow") await new Promise((resolve) => setTimeout(resolve, spec.seconds * 1000));
   const body = JSON.stringify(await report());

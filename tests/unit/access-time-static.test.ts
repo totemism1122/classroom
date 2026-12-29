@@ -3,7 +3,7 @@ import { join, relative, sep } from "node:path";
 import { describe, expect, it } from "vitest";
 
 // 절대 규칙 3: 시간표 판정은 access.isOpen만 한다(ADR 0024). 이 정적 시험이 두 가지를 막는다.
-//  1) 시간표 표(access_windows·access_overrides·manual_opens)는 src/modules/access/ 밖에서 읽지 않는다. 다른 곳이 표를 읽어 열림을 따로 계산할 수 없다.
+//  1) 시간표 표(access_windows·access_overrides·manual_opens)와 학생별 연장 표(sheet_due_extensions, ADR 0027)는 src/modules/access/ 밖에서 읽지 않는다. 다른 곳이 표를 읽어 열림을 따로 계산할 수 없다.
 //  2) 서버 코드(src/app/api·src/modules)는 시각·요일을 로컬 getter(getHours·getDay 등)로 읽지 않는다. 한국 시각·요일은 src/lib/time.ts로만 구한다.
 // 화면(src/components)의 표시용 시계는 대상이 아니다.
 
@@ -26,7 +26,11 @@ const LOCAL_FORMAT = /\.(toLocaleString|toLocaleDateString|toLocaleTimeString|to
 const usesLocalTime = (text: string) =>
   stripComments(text).split("\n").some((line) => LOCAL_GETTER.test(line) || (LOCAL_FORMAT.test(line) && !/timeZone/.test(line)));
 // 시간표 표 접근: 델리게이트(점·괄호 접근)와 표 이름 문자열
-const TABLE_ACCESS = /\.(accessWindow|accessOverride|manualOpen)\b|\[\s*["'`](accessWindow|accessOverride|manualOpen)["'`]\s*\]|\b(access_windows|access_overrides|manual_opens)\b/;
+const TABLE_ACCESS = /\.(accessWindow|accessOverride|manualOpen|sheetDueExtension)\b|\[\s*["'`](accessWindow|accessOverride|manualOpen|sheetDueExtension)["'`]\s*\]|\b(access_windows|access_overrides|manual_opens|sheet_due_extensions)\b/;
+
+// 학생 개인 삭제(ADR 0028 3절)는 연장 행을 지운다: 시각 판정 없이 표 이름만 쓰므로 이 두 파일의 `sheet_due_extensions` 문자열은 뺀다(델리게이트는 여전히 잡는다).
+const ERASURE_FILES = [join("src", "modules", "courses", "erasure.ts"), join("src", "components", "admin", "erase-student-dialog.tsx")];
+const withoutErasureName = (f: { path: string; text: string }) => (ERASURE_FILES.includes(f.path) ? f.text.replace(/(?<=(?:^|\[)[ \t]*)"sheet_due_extensions"(?=\s*[,\]])|(?<=^[ \t]*)sheet_due_extensions(?=:)/gm, "") : f.text);
 
 const files = [...sourceFiles(SRC), ...sourceFiles(join(process.cwd(), "worker", "src"))].map((path) => ({ path: relative(process.cwd(), path), text: readFileSync(path, "utf8") }));
 
@@ -38,7 +42,7 @@ describe("시간표 판정은 access 모듈 한 곳 (절대 규칙 3)", () => {
   it("시간표 표(델리게이트·괄호 접근·표 이름)는 src/modules/access/ 안에서만 쓴다", () => {
     const offenders = files
       .filter((f) => !f.path.startsWith(ACCESS_DIR))
-      .filter((f) => TABLE_ACCESS.test(stripComments(f.text)))
+      .filter((f) => TABLE_ACCESS.test(stripComments(withoutErasureName(f))))
       .map((f) => f.path);
     expect(offenders).toEqual([]);
   });
@@ -58,10 +62,13 @@ describe("시간표 판정은 access 모듈 한 곳 (절대 규칙 3)", () => {
     for (const good of ["t.getUTCDate()", "t.getUTCMonth()", "t.getUTCFullYear()", "new Date(x).toLocaleString('ko-KR', { timeZone: 'Asia/Seoul' })", "formatNumber(n)"]) {
       expect(usesLocalTime(good), good).toBe(false);
     }
-    for (const bad of ["db.accessWindow.findMany()", "db['accessWindow'].count()", "FROM access_windows", "JOIN manual_opens", "tx.accessOverride.delete()"]) {
+    for (const bad of ["db.accessWindow.findMany()", "db['accessWindow'].count()", "FROM access_windows", "JOIN manual_opens", "tx.sheetDueExtension.findMany()", "DELETE FROM sheet_due_extensions", "tx.accessOverride.delete()"]) {
       expect(TABLE_ACCESS.test(bad), bad).toBe(true);
     }
     expect(TABLE_ACCESS.test("const accessWindowRule = 1")).toBe(false);
+    const inErasure = (text: string) => TABLE_ACCESS.test(withoutErasureName({ path: ERASURE_FILES[0], text }));
+    for (const bad of ["SELECT until_at FROM sheet_due_extensions", 'SELECT until_at FROM "sheet_due_extensions" WHERE 1', "tx.sheetDueExtension.findMany()"]) expect(inErasure(bad), bad).toBe(true);
+    for (const good of ['["sheet_due_extensions", "마감 연장"]', '  "sheet_due_extensions",', "    sheet_due_extensions: Prisma.sql``,"]) expect(inErasure(good), good).toBe(false);
   });
 
   it("시간표 판정 모듈이 실제로 있다(위 검사가 빈 목록으로 통과하지 않게)", () => {

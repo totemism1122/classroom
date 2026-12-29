@@ -723,7 +723,7 @@ describe("상태·시간대·헤더", () => {
       await tx.$queryRaw`SELECT id FROM sheet_entries WHERE id = ${e.id}::uuid FOR UPDATE`;
       uploading = upload(st1, e.id, fixture("sample.png"), "x.png");
       for (let i = 0; ; i++) {
-        const waiting = await db.$queryRaw<{ n: bigint }[]>`SELECT count(*) AS n FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query ILIKE '%FROM sheet_entries e JOIN sheet_templates t%FOR UPDATE OF e%'`;
+        const waiting = await db.$queryRaw<{ n: bigint }[]>`SELECT count(*) AS n FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query ILIKE '%FROM sheet_entries WHERE id = %FOR UPDATE%'`;
         if (waiting[0].n > 0n) break;
         if (i > 200) throw new Error("업로드가 엔트리 잠금을 기다리지 않는다");
         await new Promise((resolve) => setTimeout(resolve, 25));
@@ -1014,7 +1014,7 @@ describe("가변 행·칸 한도·셀에 안 붙은 업로드", () => {
       await tx.$queryRaw`SELECT id FROM sheet_entries WHERE id = ${e.id}::uuid FOR UPDATE`;
       uploading = upload(st1, e.id, fixture("sample.png"), "x.png", { row: "g1" });
       for (let i = 0; ; i++) {
-        const waiting = await db.$queryRaw<{ n: bigint }[]>`SELECT count(*) AS n FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query ILIKE '%FROM sheet_entries e JOIN sheet_templates t%FOR UPDATE OF e%'`;
+        const waiting = await db.$queryRaw<{ n: bigint }[]>`SELECT count(*) AS n FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query ILIKE '%FROM sheet_entries WHERE id = %FOR UPDATE%'`;
         if (waiting[0].n > 0n) break;
         if (i > 200) throw new Error("업로드가 엔트리 잠금을 기다리지 않는다");
         await new Promise((resolve) => setTimeout(resolve, 25));

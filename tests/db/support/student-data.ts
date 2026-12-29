@@ -77,6 +77,7 @@ export async function seedWork(spec: SeedSpec) {
       gradedAt: (spec.status ?? "graded") === "graded" ? new Date("2094-12-01T02:30:00Z") : null,
     },
   });
+  await db.sheetDueExtension.create({ data: { templateId: template.id, studentId, untilAt: new Date("2094-12-31T00:00:00Z") } });
   await db.entryAttachment.create({
     data: { id: attachmentId, entryId: entry.id, studentId, columnKey: "photo", rowId: "r1", storageKey, originalName: "내사진.png", mime: "image/png", size: PNG.length, sha256: "a".repeat(64) },
   });

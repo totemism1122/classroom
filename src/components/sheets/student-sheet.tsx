@@ -2,16 +2,17 @@
 
 import { Send } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { TabAccessBanner } from "@/components/access/tab-access-banner";
+import { closingAdvice, TabAccessBanner } from "@/components/access/tab-access-banner";
 import { useTabAccess } from "@/components/access/use-tab-access";
-import { createTimeGate, type TimeGate } from "./time-gate";
+import { DeadlineText } from "./deadline-text";
+import { combinePhase, createTimeGate, type TimeGate } from "./time-gate";
 import type { WatermarkStudent } from "@/components/protect/watermark";
 import { setSidebarOverride } from "@/lib/sidebar-state";
 import { useHydrated } from "@/lib/use-hydrated";
 import type { MissingRequired } from "@/modules/sheets/cells";
 import { Autosaver, type SaveSnapshot } from "@/modules/sheets/client/autosave";
 import { addRow, removeRow, setCell, type PendingChanges, type RowData } from "@/modules/sheets/client/changes";
-import { confirmedOf, createHttpTransport, fetchMyEntries, submitEntry } from "@/modules/sheets/client/http";
+import { confirmedOf, createHttpTransport, fetchMyEntries, submitEntry, toDeadlineCheck } from "@/modules/sheets/client/http";
 import { browserPendingStore } from "@/modules/sheets/client/offline-store";
 import { getPendingSync } from "@/modules/sheets/client/sync-singleton";
 import { dropInvalidChanges } from "@/modules/sheets/client/validate";
@@ -29,11 +30,12 @@ import { gridMaxHeight, placeActiveCell } from "./viewport";
 
 // 학생 그리드 화면(이슈 108): 자동 저장·오프라인 보관·제출. 저장 규칙은 modules/sheets/client/autosave.ts에 있고 여기는 화면과 이어 주는 일만 한다.
 
-type Props = { courseId: string; studentId: string; /** 문항 창의 워터마크에 쓰는 내 번호·이름 */ student: WatermarkStudent; template: StudentTemplate; entry: EntryView };
+type Props = { courseId: string; studentId: string; /** 문항 창의 워터마크에 쓰는 내 번호·이름 */ student: WatermarkStudent; template: StudentTemplate; entry: EntryView; /** 화면을 그릴 때의 내 마감(연장 반영) */ dueAt: string | null; duePassed: boolean };
 
 const noopSubscribe = () => () => {};
 const BTN_PRIMARY = "inline-flex min-h-touch items-center justify-center gap-2 rounded bg-accent px-6 font-semibold text-white hover:bg-accent-hover disabled:cursor-not-allowed disabled:bg-fg-muted";
 
+const BTN_SECONDARY = "inline-flex min-h-touch items-center justify-center rounded border border-line-strong bg-bg px-6 text-head text-fg hover:bg-accent-soft";
 const MODE_LABEL = { assessment: "수행평가", portfolio: "포트폴리오" } as const;
 
 /** 고정 행은 r1…rN을 모두 보이고(값이 없는 행도), 가변 행은 엔트리의 행 순서 그대로다. */
@@ -53,7 +55,7 @@ function lockedText(snapshot: SaveSnapshot): string {
 
 const UPLOADING_NOTE = "사진이 아직 올라가는 중입니다. 지금 제출하면 그 사진은 빠집니다.";
 
-export function StudentSheet({ courseId, studentId, student, template: initialTemplate, entry }: Props) {
+export function StudentSheet({ courseId, studentId, student, template: initialTemplate, entry, dueAt, duePassed }: Props) {
   const hydrated = useHydrated();
   const [template, setTemplate] = useState(initialTemplate);
   const [saver, setSaver] = useState<Autosaver | null>(null);
@@ -68,14 +70,15 @@ export function StudentSheet({ courseId, studentId, student, template: initialTe
   const [ready, setReady] = useState(false); // 마운트 때 서버의 최신 엔트리를 읽는 동안 입력을 막는다
   const scrollRef = useRef<HTMLDivElement>(null);
   // 시간표(이슈 145): 서버 기준으로 종료 1분 전 경고, 종료되면 저장을 먼저 끝내고 닫는다, 다시 열리면 보관분을 보내며 이어서 쓴다.
-  const access = useTabAccess(courseId, initialTemplate.mode);
+  const access = useTabAccess(courseId, initialTemplate.mode, initialTemplate.id);
+  const phase = combinePhase(access.phase, access.deadline?.phase ?? null);
   const [timeLocked, setTimeLocked] = useState(false);
   const timeLockedRef = useRef(false);
 
   const templateId = initialTemplate.id;
   const initial = useMemo(() => confirmedOf(entry), [entry]);
   const fallback = useMemo<SaveSnapshot>(
-    () => ({ state: "saved", message: null, entry: { id: initial.id, version: initial.version, status: initial.status }, rows: initial.rows, unsaved: false, readOnly: false, notice: null, dropped: [] }),
+    () => ({ state: "saved", message: null, entry: { id: initial.id, version: initial.version, status: initial.status }, rows: initial.rows, unsaved: false, readOnly: false, notice: null, dropped: [], choice: false }),
     [initial],
   );
   const snapshot = useSyncExternalStore(saver?.subscribe ?? noopSubscribe, saver?.getSnapshot ?? (() => fallback), () => fallback);
@@ -109,6 +112,8 @@ export function StudentSheet({ courseId, studentId, student, template: initialTe
             templateId,
             confirmed: initial,
             pending: record?.changes,
+            stored: record ?? undefined,
+            checkDeadline: async () => toDeadlineCheck(await fetchMyEntries(courseId, studentId), templateId),
             transport: createHttpTransport(courseId, studentId, setNotes),
             store,
             refreshTemplate: async () => {
@@ -159,8 +164,8 @@ export function StudentSheet({ courseId, studentId, student, template: initialTe
     };
   }, [saver]);
   useEffect(() => {
-    if (saver) gateRef.current?.apply(access.phase);
-  }, [access.phase, saver]);
+    if (saver) gateRef.current?.apply(phase);
+  }, [phase, saver]);
 
   // 모든 입력 경로(셀·긴 글 창·사진·행 추가·삭제)가 저장기에 변경을 넣는 단 하나의 문. 잠긴 동안은 새 변경을 받지 않아 종료 뒤 입력이 서버로 가지 않는다.
   const edit = useCallback((change: (p: PendingChanges) => PendingChanges): boolean => (timeLockedRef.current ? false : (saver?.edit(change) ?? false)), [saver]);
@@ -259,6 +264,14 @@ export function StudentSheet({ courseId, studentId, student, template: initialTe
     return () => void uploadingRef.current--;
   }, []);
 
+  // 사진 창을 닫은 뒤의 실패 안내. 다음 업로드가 성공하면 그 안내만 지운다(제출 안내는 남긴다).
+  const photoFailureRef = useRef<string | null>(null);
+  const onPhotoFailed = useCallback((message: string) => {
+    photoFailureRef.current = message;
+    setSubmitMessage(message);
+  }, []);
+  const onPhotosUploaded = useCallback(() => setSubmitMessage((current) => (current === photoFailureRef.current ? null : current)), []);
+
   const submit = async () => {
     if (!saver || submitting) return;
     const agreedWithoutPhoto = uploadingRef.current > 0;
@@ -315,6 +328,7 @@ export function StudentSheet({ courseId, studentId, student, template: initialTe
   const noteColumn = openNote ? template.columns.find((c) => c.key === openNote.key) : undefined;
   const noteOf = openNote ? notes.find((n) => n.rowId === openNote.rowId && n.key === openNote.key) : undefined;
   const submittable = template.mode === "assessment";
+  const advice = closingAdvice(snapshot);
   // 템플릿이 바뀌어 버린 값이 있던 칸도 잠깐 강조한다(남아 있는 칸만 보인다).
   const droppedPhotos = useMemo(() => snapshot.dropped.filter((d) => d.kind === "photo"), [snapshot.dropped]);
   const droppedProblems = useMemo(() => snapshot.dropped.filter((d) => d.kind === "problem"), [snapshot.dropped]);
@@ -339,8 +353,32 @@ export function StudentSheet({ courseId, studentId, student, template: initialTe
         </div>
       </header>
 
-      <TabAccessBanner label={MODE_LABEL[template.mode]} access={access} />
-      {snapshot.readOnly && (
+      <DeadlineText templateId={templateId} initialDueAt={dueAt} initialPassed={duePassed} data={access.poll.data} receivedAtMs={access.poll.receivedAtMs} />
+      {access.deadline?.phase === "closing" && advice && (
+        <p role="alert" data-testid="deadline-warning" className="rounded border border-warning p-3 text-warning">
+          곧 마감입니다. {advice}
+        </p>
+      )}
+      {access.deadline?.phase === "closed" && (
+        <p role="status" data-testid="deadline-banner" className="rounded border border-line bg-bg-subtle p-3 text-fg-muted">
+          마감이 지나 더 쓸 수 없습니다. 서버에 저장된 내용은 그대로 남아 있습니다.
+        </p>
+      )}
+      <TabAccessBanner label={MODE_LABEL[template.mode]} advice={advice} access={access} />
+      {snapshot.choice && (
+        <div role="alert" data-testid="pending-choice" className="rounded border border-warning p-3 text-warning">
+          <p>{snapshot.message}</p>
+          <div className="mt-2 flex flex-wrap gap-3">
+            <button type="button" disabled={timeLocked} onClick={() => void saver?.applyMine()} className={BTN_PRIMARY}>
+              올리기
+            </button>
+            <button type="button" onClick={() => window.confirm("이 기기에 남은 내용을 지울까요? 되돌릴 수 없습니다.") && void saver?.discardMine()} className={BTN_SECONDARY}>
+              버리기
+            </button>
+          </div>
+        </div>
+      )}
+      {snapshot.readOnly && !snapshot.choice && (
         <p role="status" data-testid="sheet-locked" className="rounded border border-line bg-bg-subtle p-3 text-fg-muted">
           {lockedText(snapshot)}
         </p>
@@ -429,12 +467,13 @@ export function StudentSheet({ courseId, studentId, student, template: initialTe
           lockedNote={snapshot.readOnly ? lockedText(snapshot) : null}
           prepare={() => saver.entryIdAfterFlush()}
           onEntryCreated={(created) => {
-            if (saver.getSnapshot().entry.id === null) saver.setConfirmed(confirmedOf(created)); // 그사이 자동 저장이 먼저 만들었으면 그 기준을 둔다
+            if (saver.getSnapshot().entry.id === null) saver.setConfirmed(confirmedOf(created), true); // 그사이 자동 저장이 먼저 만들었으면 그 기준을 둔다
           }}
           onAdd={(id) => onAddPhoto(openImage.rowId, openImage.key, id)}
           onRemove={(id) => onRemovePhoto(openImage.rowId, openImage.key, id)}
           onUploadStart={onUploadStart}
-          onFailedAfterClose={setSubmitMessage}
+          onFailedAfterClose={onPhotoFailed}
+          onUploaded={onPhotosUploaded}
           onClose={() => setOpenImage(null)}
         />
       )}

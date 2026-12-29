@@ -1,10 +1,10 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { expect, test, type Page, type Route } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 import { stripMetadata } from "../../src/modules/files/strip-metadata";
 import { createTestDb } from "../db/helpers";
 import { exifTags, leaked, photoJpeg, photoPng, photoWebp } from "../support/photo";
-import { expectSaved, loginStudent, openGrid, readAttachments, readEntry, saveState, seedSheetCourse } from "./support/sheets";
+import { expectSaved, holdUploads, loginStudent, openGrid, readAttachments, readEntry, saveState, seedSheetCourse, uploadAndClose } from "./support/sheets";
 
 // 이슈 109: 이미지 셀(사진 올리기·미리보기·삭제·형식 거부). iPad(1024×768)·크롬북(1366×768) 둘 다에서 돈다.
 test.describe.configure({ timeout: 120_000 });
@@ -23,6 +23,14 @@ function acceptDialogs(page: Page): string[] {
     void d.accept();
   });
   return messages;
+}
+
+/** 사진 칸에 올릴 수 있는 장수를 바꾼다(시드는 1장이다). */
+async function setPhotoLimit(templateId: string, maxCount: number) {
+  const template = await db.sheetTemplate.findUniqueOrThrow({ where: { id: templateId } });
+  const schema = template.schemaJson as { columns: { key: string; maxCount?: number }[] };
+  for (const column of schema.columns) if (column.key === "photo") column.maxCount = maxCount;
+  await db.sheetTemplate.update({ where: { id: templateId }, data: { schemaJson: schema } });
 }
 
 async function openPhotos(page: Page, row = 1) {
@@ -62,13 +70,14 @@ test("올린 사진에서 촬영 정보는 지워지고, 돌려 찍은 사진은
   expect(leaked(served)).toEqual([]);
   expect(exifTags(served)).toEqual([[0x0112, 6]]);
 
-  // 세 형식 모두 지운 결과를 이 브라우저가 EXIF 방향대로 펼친다. 기준은 원본 JPEG이다(WebKit은 XMP가 든 PNG의 eXIf를 무시해 PNG 원본은 기준이 못 된다).
+  // 지운 결과를 이 브라우저가 펼친 모습이 지우기 전과 같은지 본다. JPEG는 어디서나 EXIF 방향대로 펼쳐져야 하고, PNG·WebP는 브라우저마다 달라 같은 브라우저의 원본이 기준이다.
   for (let orientation = 1; orientation <= 8; orientation++) {
     const expected = await oriented(page, photoJpeg(orientation), "image/jpeg");
     expect(expected.size, `방향 ${orientation}`).toBe(orientation < 5 ? "16x8" : "8x16");
     expect(await oriented(page, stripMetadata("image/jpeg", photoJpeg(orientation))!, "image/jpeg"), `JPEG 방향 ${orientation}`).toEqual(expected);
-    expect(await oriented(page, stripMetadata("image/png", photoPng(orientation))!, "image/png"), `PNG 방향 ${orientation}`).toEqual(expected);
-    // Chromium은 WebP의 EXIF 방향을 원본에서도 적용하지 않는다. 그래서 WebP는 원본과 같은지 본다(시험 WebP는 단색이라 크기만 가려진다).
+    // Linux WebKit은 PNG의 eXIf 방향을 적용하지 않는 것으로 보이고, Mac WebKit도 XMP가 든 PNG에서는 그렇다. 그래서 원본에서 XMP만 뺀 것과 비교한다.
+    expect(await oriented(page, stripMetadata("image/png", photoPng(orientation))!, "image/png"), `PNG 방향 ${orientation}`).toEqual(await oriented(page, photoPng(orientation, { xmp: false }), "image/png"));
+    // Chromium은 WebP의 EXIF 방향을 원본에서도 적용하지 않는다(시험 WebP는 단색이라 크기만 가려진다).
     expect(await oriented(page, stripMetadata("image/webp", photoWebp(orientation))!, "image/webp"), `WebP 방향 ${orientation}`).toEqual(await oriented(page, photoWebp(orientation), "image/webp"));
   }
 });
@@ -76,10 +85,7 @@ test("올린 사진에서 촬영 정보는 지워지고, 돌려 찍은 사진은
 test("서버가 바빠 거절되면 스스로 다시 보내고, 남은 사진도 고른 순서대로 올라간다. (ADR 0031)", async ({ page }) => {
   const seed = await seedSheetCourse();
   const [student] = seed.students;
-  const template = await db.sheetTemplate.findUniqueOrThrow({ where: { id: seed.assessmentId } });
-  const schema = template.schemaJson as { columns: { key: string; maxCount?: number }[] };
-  for (const column of schema.columns) if (column.key === "photo") column.maxCount = 3;
-  await db.sheetTemplate.update({ where: { id: template.id }, data: { schemaJson: schema } });
+  await setPhotoLimit(seed.assessmentId, 3);
 
   const sent: string[] = [];
   await page.route("**/attachments?*", async (route) => {
@@ -102,18 +108,6 @@ test("서버가 바빠 거절되면 스스로 다시 보내고, 남은 사진도
   expect((await readAttachments(entry.id)).map((a) => a.originalName)).toEqual(["a.png", "b.png", "c.png"]);
 });
 
-/** 업로드 요청을 붙잡아 응답하지 않는다. 돌려주는 함수는 붙잡은 요청을 서버로 보내고 응답 상태를 알려 준다. */
-async function holdUploads(page: Page) {
-  const held: Route[] = [];
-  await page.route("**/attachments?*", (route) => void held.push(route));
-  return async () => {
-    const [route] = held.splice(0);
-    const response = await route.fetch();
-    await route.fulfill({ response });
-    return response.status();
-  };
-}
-
 type Seed = Awaited<ReturnType<typeof seedSheetCourse>>;
 
 /** 로그인해 이름(필수)을 채우고 저장한다. */
@@ -123,14 +117,6 @@ async function prepareEntry(page: Page, studentCode: string, seed: Seed) {
   await cell(page, 1, "이름").fill("홍길동");
   await cell(page, 2, "이름").fill("김철수");
   await expectSaved(page);
-}
-
-/** 사진 한 장을 골라 올리는 중에 창을 닫는다. */
-async function uploadAndClose(page: Page) {
-  await openPhotos(page);
-  await page.getByTestId("photo-pick-input").setInputFiles({ name: "a.png", mimeType: "image/png", buffer: fixture("sample.png") });
-  await expect(page.getByTestId("photo-progress")).toBeVisible();
-  await dialog(page).getByRole("button", { name: "완료" }).click();
 }
 
 const UPLOADING = "사진이 아직 올라가는 중입니다. 지금 제출하면 그 사진은 빠집니다.";
@@ -146,7 +132,7 @@ test("올리는 응답이 오지 않아도 확인을 거쳐 제출할 수 있고
     void (accept ? d.accept() : d.dismiss());
   });
   await prepareEntry(page, student.code, seed);
-  await uploadAndClose(page);
+  await uploadAndClose(page, fixture("sample.png"));
 
   await page.getByRole("button", { name: "제출" }).click(); // 취소하면 제출하지 않는다
   expect(asked).toHaveLength(1); // 확인창은 하나다
@@ -188,7 +174,7 @@ test("응답이 끝내 오지 않으면 시간 제한으로 끝나 실패를 알
   await db.$transaction(
     async (tx) => {
       await tx.$queryRaw`SELECT id FROM sheet_entries WHERE id = ${entry.id}::uuid FOR UPDATE`;
-      await uploadAndClose(page);
+      await uploadAndClose(page, fixture("sample.png"));
       await expect(page.getByTestId("submit-message")).toContainText("시간이 너무 오래 걸려", { timeout: 10_000 });
     },
     { timeout: 30_000 },
@@ -197,6 +183,32 @@ test("응답이 끝내 오지 않으면 시간 제한으로 끝나 실패를 알
   await page.getByRole("button", { name: "제출" }).click();
   expect(asked).toHaveLength(1);
   expect(asked[0]).not.toContain("올라가는 중");
+});
+
+test("창을 닫은 뒤 건너뛰거나 실패해 올리지 못한 사진은 모두 표 화면에 알리고, 다음 업로드가 성공하면 지운다", async ({ page }) => {
+  const seed = await seedSheetCourse();
+  const [student] = seed.students;
+  await setPhotoLimit(seed.assessmentId, 5);
+  const release = await holdUploads(page);
+  await prepareEntry(page, student.code, seed);
+  const png = (name: string) => ({ name, mimeType: "image/png", buffer: fixture("sample.png") });
+  const message = page.getByTestId("submit-message");
+
+  await openPhotos(page);
+  await page.getByTestId("photo-pick-input").setInputFiles([png("a.png"), { name: "x.txt", mimeType: "text/plain", buffer: Buffer.from("x") }, png("b.png"), png("c.png")]);
+  await expect(page.getByTestId("photo-progress")).toBeVisible();
+  await dialog(page).getByRole("button", { name: "완료" }).click();
+  expect(await release()).toBe(201);
+  await expect(message).toContainText("x.txt: ");
+  expect(await release(500)).toBe(500);
+  await expect(message).toContainText("x.txt: ");
+  await expect(message).toContainText("b.png 사진을 올리지 못했습니다.");
+  await expect(message).toContainText("뒤의 사진 1장은 올리지 않았습니다.");
+
+  await openPhotos(page);
+  await page.getByTestId("photo-pick-input").setInputFiles(png("d.png"));
+  expect(await release()).toBe(201);
+  await expect(message).toHaveCount(0);
 });
 
 test("사진 올리기 → 미리보기 → 새로고침 후 유지 → 삭제 (엔트리가 없던 학생도 올릴 수 있다)", async ({ page }) => {
