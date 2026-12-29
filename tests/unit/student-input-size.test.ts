@@ -3,16 +3,16 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
 // iPad Safari는 16px 미만 입력칸에 초점이 가면 화면을 확대한다(이슈 271). 바탕 규칙(globals.css)이 16px를 주므로, 학생 화면의 입력칸이 더 작은 글자 유틸리티로 덮지 않는지 본다.
-const DIRS = ["src/components/sheets", "src/components/auth", "src/components/ai", "src/components/problems", "src/components/materials", "src/components/access", "src/components/shell", "src/app/(student)", "src/app/login", "src/app/privacy"];
+// 교사 화면(components/admin, app/admin)만 뺀 전부. 새 컴포넌트 폴더는 저절로 들어온다.
+const DIRS = [
+  ...readdirSync("src/components", { withFileTypes: true }).filter((d) => d.isDirectory() && d.name !== "admin").map((d) => `src/components/${d.name}`),
+  "src/app/(student)", // 로그인 화면 포함
+  "src/app/privacy",
+];
 const SMALL = /\btext-(xs|sm|cell|head)\b|\btext-\[/;
 
-const files = (dir: string): string[] => {
-  try {
-    return readdirSync(dir, { recursive: true, encoding: "utf8" }).filter((f) => f.endsWith(".tsx")).map((f) => join(dir, f));
-  } catch {
-    return [];
-  }
-};
+// 없는 폴더를 적으면 readdirSync가 실패한다
+const files = (dir: string): string[] => readdirSync(dir, { recursive: true, encoding: "utf8" }).filter((f) => f.endsWith(".tsx")).map((f) => join(dir, f));
 
 /** 입력 요소의 여는 태그들. `{…}` 안의 `>`는 태그의 끝이 아니다. */
 function controls(source: string): string[] {
