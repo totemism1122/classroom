@@ -34,6 +34,7 @@ const COVERED: Record<string, string[]> = {
   SheetEntryVersion: ["entryId", "studentId", "version", "dataJson", "teacherJson", "status", "score", "submittedAt", "gradedAt", "reason"],
   EntryAttachment: ["entryId", "studentId", "columnKey", "rowId", "storageKey", "originalName", "mime", "size", "sha256"],
   CellNote: ["entryId", "studentId", "teacherId", "rowId", "columnKey", "body"],
+  SheetDueExtension: ["templateId", "studentId", "untilAt"],
   AiThread: ["courseId", "studentId", "entryId", "problemId"],
   AiMessage: ["threadId", "courseId", "studentId", "role", "content", "inputTokens", "outputTokens", "costUsd"],
 };
@@ -132,6 +133,13 @@ describe("개인정보 처리 안내 (이슈 185)", () => {
       expect(text, sentence).toContain(sentence);
     }
     expect(text.match(/정해지지 않았습니다/g)).toHaveLength(1);
+  });
+
+  it("연장 시각의 저장을 적고, 보관분의 7일이 다시 보내기로 늘어난다고 하지 않는다 (이슈 166)", () => {
+    expect(text).toContain("선생님이 내 마감을 연장하면 연장한 시각도 저장합니다.");
+    expect(text).not.toContain("기간이 늘어날 수 있습니다");
+    expect(text).toContain("AI 질문과 답, 나에 대한 알림, 마감 연장 시각.");
+    expect(text).toContain("작업 기록, 알림, 마감 연장 시각.");
   });
 
   it("사진 파일이 지워지는 때를 안내와 교사 설명서가 같게 적는다", () => {

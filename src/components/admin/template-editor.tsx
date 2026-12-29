@@ -3,6 +3,8 @@
 import { Archive, ArchiveRestore, ClipboardList, Copy, Eye, EyeOff, Plus, Save, Trash2 } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useMemo, useState } from "react";
+import { isObservationSheet } from "@/modules/sheets/cells";
+import { DeadlineCard } from "./deadline-card";
 import { GuardedLink } from "@/components/shell/guarded-link";
 import { deleteRequest, patchJson, postEmpty } from "@/lib/api-client";
 import { courseLabel, formatSeoulDateTime } from "@/lib/format";
@@ -83,7 +85,7 @@ export function TemplateEditor({ course, initial, presetSummaries }: Props) {
     ok(`저장했습니다. 버전 ${result.data.template.version}`);
   };
 
-  const patchFlags = async (body: { published?: boolean; archived?: boolean }, done: string) => {
+  const patchFlags = async (body: { published?: boolean; archived?: boolean; dueAt?: string | null }, done: string) => {
     setBusy(true);
     const result = await patchJson<{ template: TemplateDetail }>(base, body);
     setBusy(false);
@@ -149,6 +151,10 @@ export function TemplateEditor({ course, initial, presetSummaries }: Props) {
       )}
 
       <PanelMessage message={message} />
+
+      {saved.mode === "assessment" && !isObservationSheet(saved.schema) && (
+        <DeadlineCard key={saved.dueAt ?? "none"} dueAt={saved.dueAt} disabled={disabled || dirty} onSave={(dueAt, done) => void patchFlags({ dueAt }, done)} />
+      )}
 
       <section className={`${CARD} mt-4`} aria-label="기본 설정">
         <div className="flex flex-wrap items-end gap-4">

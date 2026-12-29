@@ -24,3 +24,14 @@ describe("delayFor", () => {
     expect(delayFor(access({ assessmentSession: { open: true, closesAt: "2027-03-02T01:00:05.000Z", opensAt: null } }), ["assessmentSession"], 0)).toBe(5_300);
   });
 });
+
+describe("delayFor: 과제 마감(ADR 0027)", () => {
+  const open = { open: true, closesAt: null, opensAt: null };
+  const withDeadline = (at: string) => ({ ...access(), tabs: { assessment: open }, deadlines: { t1: at } }) as unknown as StudentAccess;
+
+  it("보는 과제의 마감이 가까우면 그 직후로 당긴다. 다른 과제·지난 마감은 보지 않는다", () => {
+    expect(delayFor(withDeadline("2027-03-02T01:00:05.000Z"), ["assessment"], 0, "t1")).toBe(5_300);
+    expect(delayFor(withDeadline("2027-03-02T01:00:05.000Z"), ["assessment"], 0, "t2")).toBe(30_000);
+    expect(delayFor(withDeadline("2027-03-02T00:00:00.000Z"), ["assessment"], 0, "t1")).toBe(30_000);
+  });
+});

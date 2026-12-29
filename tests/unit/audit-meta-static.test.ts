@@ -13,7 +13,7 @@ const KEPT = [
   "added", "classNo", "created", "date", "enabled", "endsOn", "ended", "extraPromptLength", "fields", "files", "fromCourseId",
   "grade", "hidden", "kind", "layout", "minutes", "missing", "mode", "month", "pinned", "problems", "public", "published",
   "readOnly", "recipients", "rememberEnabled", "renamed", "requested", "scope", "sourceId", "startsOn", "status", "tab",
-  "teacherColumns", "templateId", "toCourseId", "unchanged", "unitId", "version", "count", "year",
+  "teacherColumns", "templateId", "toCourseId", "unchanged", "unitId", "version", "count", "year", "dueAt", "until",
 ];
 const DYNAMIC = [
   "src/modules/audit/read.ts: r.meta", // 읽기

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { courseLabel, formatFileSize, formatSeoulDateTime, studentLabel } from "@/lib/format";
+import { courseLabel, formatFileSize, formatSeoulDateTime, studentLabel, formatDeadline, formatRemaining } from "@/lib/format";
 
 describe("formatFileSize", () => {
   it("1024 단위로 줄이고 10 미만은 소수 한 자리", () => {
@@ -43,5 +43,15 @@ describe("studentLabel", () => {
   it("이름이 없으면(null·빈 문자열) 번호만", () => {
     expect(studentLabel({ number: 7, name: null })).toBe("7번");
     expect(studentLabel({ number: 7, name: "" })).toBe("7번");
+  });
+});
+
+describe("과제 마감 표시", () => {
+  it("한국 날짜·시각과 남은 시간", () => {
+    expect(formatDeadline("2027-04-12T01:00:00.000Z")).toBe("4월 12일 10:00");
+    expect(formatRemaining(2 * 86_400_000 + 3 * 3_600_000)).toBe("2일 3시간");
+    expect(formatRemaining(3 * 3_600_000 + 5 * 60_000)).toBe("3시간 5분");
+    expect(formatRemaining(249_000)).toBe("4분 9초");
+    expect(formatRemaining(-1)).toBe("0초");
   });
 });

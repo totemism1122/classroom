@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { Autosaver, type Confirmed, type Revalidated, type SaveTransport, type SendResult } from "@/modules/sheets/client/autosave";
+import { Autosaver, MESSAGES, type Confirmed, type Revalidated, type SaveTransport, type SendResult } from "@/modules/sheets/client/autosave";
 import { addRow, emptyChanges, removeRow, setCell, type PendingChanges } from "@/modules/sheets/client/changes";
 import { createMemoryStore } from "@/modules/sheets/client/offline-store";
 
@@ -283,6 +283,25 @@ describe("409 template_stale", () => {
     await saver.settled();
     expect(saver.getSnapshot().state).toBe("offline");
     expect(await store!.get(S, T)).not.toBeNull();
+  });
+});
+
+describe("template_stale 뒤 템플릿을 읽지 못한 때", () => {
+  it("offline으로 두고 잠시 뒤 다시 보낸다", async () => {
+    vi.useFakeTimers();
+    try {
+      const { transport, calls } = fakeTransport((_c, n) => (n === 0 ? { kind: "template_stale" } : ok(entry({ id: "e9", version: 1 }))));
+      const { saver } = make({ transport, confirmed: entry({ id: null, version: 0, status: "empty" }), refreshTemplate: async () => Promise.reject(new Error("net")) });
+      saver.edit((p) => setCell(p, "r1", "a", "A"));
+      await saver.flush();
+      expect(saver.getSnapshot()).toMatchObject({ state: "offline", message: MESSAGES.offline });
+      await vi.advanceTimersByTimeAsync(15_000);
+      await saver.settled();
+      expect(calls).toHaveLength(2);
+      expect(saver.getSnapshot()).toMatchObject({ state: "saved" });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
