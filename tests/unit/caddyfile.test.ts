@@ -101,10 +101,10 @@ describe("Caddyfile 전역 설정", () => {
 
   it("코드가 쓰는 모든 쿼리 이름이 분류돼 있고, 가릴 값은 실제 주소에서 가려진다", () => {
     const hidden = ["blob", "cursor", "name", "problemId", "row"];
-    // h·v·dnt·enablejsapi·rel은 YouTube·Vimeo 주소의 것이다.
+    // h·v·dnt·enablejsapi·playsinline·rel은 YouTube·Vimeo 주소의 것이다.
     const kept = [
       "action", "archived", "check", "column", "courseId", "date", "difficulty", "dnt", "enablejsapi", "from", "h", "hidden", "kind",
-      "layout", "limit", "mode", "notice", "rel", "scope", "tab", "teacherColumns", "to", "unread", "v", "variant",
+      "layout", "limit", "mode", "notice", "playsinline", "rel", "scope", "tab", "teacherColumns", "to", "unread", "v", "variant",
     ];
     // 서버가 읽는 이름(.get("x"), one("x"), flag(url, "x"))과 화면이 주소에 붙이는 이름(?x= &x= URLSearchParams({ x }))
     const reads = /(?:\b(?:searchParams|params|query)\.(?:get|getAll|has)|\bone|\bflag)\((?:url, )?"(\w+)"/g;

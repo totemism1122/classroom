@@ -452,7 +452,7 @@ test("이어보기: 재생 위치를 iframe 메시지로만 받아 5초마다 �
   await bp.waitForURL(`**/courses/${course.id}/materials/${material.id}`);
   await expect(bp.locator(`iframe[src^="${YOUTUBE_ORIGIN}/"]`)).toBeVisible(); // 링크로 옮겨 온 화면이라 networkidle을 기다리지 않는다(영상 iframe이 이어서 열린다)
   const blockedSrc = await bp.locator(`iframe[src^="${YOUTUBE_ORIGIN}/"]`).getAttribute("src");
-  expect(blockedSrc).toBe(`${YOUTUBE_ORIGIN}/embed/${YOUTUBE_ID}?rel=0&enablejsapi=1`);
+  expect(blockedSrc).toBe(`${YOUTUBE_ORIGIN}/embed/${YOUTUBE_ID}?rel=0&enablejsapi=1&playsinline=1`);
   expect(errors).toEqual([]);
   await blocked.close();
 
@@ -632,7 +632,7 @@ test("교사 미리보기: 학생 화면과 같은 뷰어로 공개 전 글을 �
   await expect(pdf.locator('[data-testid="pdf-page"][data-page="1"]')).toHaveAttribute("data-rendered", "true");
   await expect(pdf.getByRole("toolbar")).toBeVisible(); // 같은 뷰어(쪽 이동·확대)
   expect(requested.some((url) => url.includes(`/api/admin/files/${material.files[0].id}`)), "교사 읽기 경로로 받는다").toBe(true);
-  await expect(page.locator(`iframe[src^="${YOUTUBE_ORIGIN}/"]`)).toHaveAttribute("src", `${YOUTUBE_ORIGIN}/embed/${YOUTUBE_ID}?rel=0&enablejsapi=1`);
+  await expect(page.locator(`iframe[src^="${YOUTUBE_ORIGIN}/"]`)).toHaveAttribute("src", `${YOUTUBE_ORIGIN}/embed/${YOUTUBE_ID}?rel=0&enablejsapi=1&playsinline=1`);
   // 이어보기를 하지 않는다: iframe에 인사를 보내지 않고 위치를 저장하지 않는다
   const ytFrame = await waitForFrame(page, YOUTUBE_ORIGIN);
   await page.waitForTimeout(2_500);
