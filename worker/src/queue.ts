@@ -1,4 +1,4 @@
-import type { PgBoss } from "pg-boss";
+import { PgBoss } from "pg-boss";
 import { CONVERT_QUEUE, CONVERT_QUEUE_OPTIONS, type ConvertJobData } from "@/modules/files/convert-queue";
 import { convertBlob } from "./convert-job";
 import { runMaintenance } from "./maintenance";
@@ -24,6 +24,11 @@ export type WorkerOptions = {
   /** 대기 중인 작업을 확인하는 간격(초). 기본 2초. */
   pollingIntervalSeconds?: number;
 };
+
+/** worker의 PgBoss. migrate: false(ADR 0030): 스키마는 배포 때 소유자가 만들고, `pgboss.bam`의 SQL을 실행하지 않는다. */
+export function createWorkerBoss(connectionString: string): PgBoss {
+  return new PgBoss({ connectionString, migrate: false });
+}
 
 export async function startWorker(boss: PgBoss, { converter, concurrency = CONVERT_CONCURRENCY, pollingIntervalSeconds = 2 }: WorkerOptions): Promise<void> {
   await boss.createQueue(CONVERT_QUEUE, CONVERT_QUEUE_OPTIONS);

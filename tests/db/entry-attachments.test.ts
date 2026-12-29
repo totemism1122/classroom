@@ -1077,11 +1077,12 @@ describe("worker: 고아 첨부 정리 (ADR 0022 2절 이슈 109)", () => {
     expect(await deleteOrphanAttachments()).toEqual([orphan.storageKey]);
   });
 
-  it("기준 시각을 넘겨 24시간 경계를 확인한다", async () => {
+  it("24시간 경계를 확인한다. 기준 시각을 앞당겨 넘겨도 24시간 안의 첨부는 지우지 않는다(ADR 0030)", async () => {
     const e = await entryWith({});
-    const a = await seedAttachment(e.id, world.studentA1.id, { createdAt: new Date() });
-    expect(await deleteOrphanAttachments(new Date(Date.now() + ORPHAN_AGE_MS - 60_000))).toEqual([]);
-    expect(await deleteOrphanAttachments(new Date(Date.now() + ORPHAN_AGE_MS + 60_000))).toEqual([a.storageKey]);
+    const before = await seedAttachment(e.id, world.studentA1.id, { createdAt: ago(ORPHAN_AGE_MS - 60_000) });
+    const after = await seedAttachment(e.id, world.studentA1.id, { createdAt: ago(ORPHAN_AGE_MS + 60_000) });
+    expect(await deleteOrphanAttachments(new Date(Date.now() + ORPHAN_AGE_MS))).toEqual([after.storageKey]);
+    expect((await attachmentRows(e.id)).map((a) => a.id)).toEqual([before.id]);
   });
 
   it("엔트리 행을 잠근 진행 중인 쓰기(PATCH·업로드·DELETE)가 있으면 그 엔트리의 첨부는 건너뛴다", async () => {

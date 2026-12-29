@@ -25,6 +25,8 @@ COPY --from=deps /app/node_modules ./node_modules
 COPY . .
 # public이 없어도 runner 단계 COPY가 실패하지 않게 한다
 RUN mkdir -p public && pnpm build
+# 이 단계는 compose의 migrate 서비스 이미지이기도 하다. 빈 files 볼륨을 migrate가 먼저 붙여도 app·worker(uid 1001)의 것이 되게 한다.
+RUN mkdir -p /data/files && chown 1001:1001 /data/files
 
 FROM node:24-bookworm-slim AS runner
 RUN apt-get update \
