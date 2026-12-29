@@ -42,6 +42,8 @@ export function ownedPathId(value: string): string {
 export const PERIODIC_SNAPSHOT_MS = 10 * 60 * 1000;
 /** periodic 스냅숏은 엔트리별 최근 이만큼만 남긴다. */
 export const PERIODIC_SNAPSHOT_KEEP = 50;
+/** 되돌리기 직전(restore) 스냅숏은 따로 최근 이만큼만 남긴다(ADR 0035). */
+export const RESTORE_SNAPSHOT_KEEP = 10;
 
 type Client = Pick<Prisma.TransactionClient, "sheetEntry" | "sheetTemplate" | "cellNote" | "course" | "student" | "sheetEntryVersion" | "auditLog" | "entryAttachment" | "problem">;
 
@@ -238,7 +240,7 @@ export function assertEntryWritable(row: { template: { course: { schoolYear: { r
 export type SnapshotSource = { id: string; version: number; dataJson: unknown; teacherJson: unknown; status: SheetEntryStatus; score: Prisma.Decimal | null; submittedAt: Date | null; gradedAt: Date | null };
 
 /** 쓰기 직후 상태를 그대로 복사한다(ADR 0022 1절). 엔트리를 쓴 같은 트랜잭션에서 부른다. */
-export async function snapshot(tx: Pick<Client, "sheetEntryVersion">, studentId: string, row: SnapshotSource, reason: "submit" | "reopen" | "periodic" | "grade" | "regrade", at: Date): Promise<void> {
+export async function snapshot(tx: Pick<Client, "sheetEntryVersion">, studentId: string, row: SnapshotSource, reason: "submit" | "reopen" | "periodic" | "grade" | "regrade" | "restore", at: Date): Promise<void> {
   await tx.sheetEntryVersion.create({
     data: {
       entryId: row.id,
@@ -256,19 +258,27 @@ export async function snapshot(tx: Pick<Client, "sheetEntryVersion">, studentId:
   });
 }
 
-/** 마지막 스냅숏(없으면 엔트리를 만든 때)에서 10분 이상 지났으면 periodic을 남기고 최근 50개만 둔다. */
+/** 이 사유의 스냅숏을 최근 keep개만 남긴다. */
+async function pruneSnapshots(tx: Client, studentId: string, entryId: string, reason: "periodic" | "restore", keep: number): Promise<void> {
+  const stale = await tx.sheetEntryVersion.findMany({ where: { entryId, studentId, reason }, orderBy: { version: "desc" }, skip: keep, select: { id: true } });
+  if (stale.length > 0) await tx.sheetEntryVersion.deleteMany({ where: { id: { in: stale.map((s) => s.id) }, entryId, studentId } });
+}
+
+/** 마지막 스냅숏(없으면 엔트리를 만든 때)에서 10분 이상 지났으면 periodic을 남기고 최근 50개만 둔다. 되돌리기 직전 것은 기준에서 뺀다(ADR 0035). */
 async function maybePeriodicSnapshot(tx: Client, studentId: string, row: EntryRow, at: Date): Promise<void> {
-  const last = await tx.sheetEntryVersion.findFirst({ where: { entryId: row.id, studentId }, orderBy: { version: "desc" }, select: { createdAt: true } });
+  const last = await tx.sheetEntryVersion.findFirst({ where: { entryId: row.id, studentId, reason: { not: "restore" } }, orderBy: { version: "desc" }, select: { createdAt: true } });
   const baseline = last?.createdAt ?? row.createdAt;
   if (at.getTime() - baseline.getTime() < PERIODIC_SNAPSHOT_MS) return;
   await snapshot(tx, studentId, row, "periodic", at);
-  const stale = await tx.sheetEntryVersion.findMany({
-    where: { entryId: row.id, studentId, reason: "periodic" },
-    orderBy: { version: "desc" },
-    skip: PERIODIC_SNAPSHOT_KEEP,
-    select: { id: true },
-  });
-  if (stale.length > 0) await tx.sheetEntryVersion.deleteMany({ where: { id: { in: stale.map((s) => s.id) }, entryId: row.id, studentId } });
+  await pruneSnapshots(tx, studentId, row.id, "periodic", PERIODIC_SNAPSHOT_KEEP);
+}
+
+/** 되돌리기가 덮어쓰기 전의 상태를 남긴다. 지금 version의 스냅숏이 이미 있으면 그것이 직전 상태다. */
+export async function snapshotBeforeRestore(tx: Prisma.TransactionClient, studentId: string, row: EntryRow, at: Date): Promise<void> {
+  const same = await tx.sheetEntryVersion.findFirst({ where: { entryId: row.id, studentId, version: row.version }, select: { id: true } });
+  if (same) return;
+  await snapshot(tx, studentId, row, "restore", at);
+  await pruneSnapshots(tx, studentId, row.id, "restore", RESTORE_SNAPSHOT_KEEP);
 }
 
 // ---- 쓰기 ----
@@ -311,6 +321,20 @@ export async function commitDataChange(tx: Prisma.TransactionClient, scope: Scop
  * image 셀의 id는 이 엔트리·열·행의 첨부여야 하고(400 invalid_attachment), 셀에서 빠지거나 행과 함께 지워진 첨부는 같은 트랜잭션에서 행을 지우고 파일은 커밋 뒤에 지운다(이슈 109).
  */
 export async function saveEntryChanges(scope: Scope, entryId: string, expected: number, changes: EntryChanges, at?: Date): Promise<EntryView> {
+  return writeEntryChanges(scope, entryId, expected, async () => changes, { at });
+}
+
+/**
+ * 학생 입력을 고치는 모든 쓰기의 검사와 적용. 변경은 엔트리를 잠근 뒤 같은 트랜잭션에서 지금 행으로 만든다(되돌리기, ADR 0035).
+ * `beforeWrite`는 내용이 실제로 바뀔 때만, 모든 검사를 지난 뒤에 부른다.
+ */
+export async function writeEntryChanges(
+  scope: Scope,
+  entryId: string,
+  expected: number,
+  changesFor: (tx: Prisma.TransactionClient, row: EntryRow) => Promise<EntryChanges>,
+  { at, beforeWrite }: { at?: Date; beforeWrite?: (tx: Prisma.TransactionClient, row: EntryRow, when: Date) => Promise<void> } = {},
+): Promise<EntryView> {
   const dropped: string[] = [];
   const view = await db.$transaction(async (tx) => {
     const deadline = await lockOwnEntry(tx, scope, entryId);
@@ -318,7 +342,7 @@ export async function saveEntryChanges(scope: Scope, entryId: string, expected: 
     const row = await loadOwnEntry(scope.studentId, scope.courseId, entryId, tx);
     const schema = schemaOf(row.template);
 
-    const checked = checkEntryChanges(schema, changes); // ④ 400, ⑤ 403
+    const checked = checkEntryChanges(schema, await changesFor(tx, row)); // ④ 400, ⑤ 403
     if (row.status === "submitted" || row.status === "graded") throw locked(); // ⑥
     assertBeforeDeadline(deadline, when);
     await assertCellAttachments(tx, scope.studentId, entryId, schema, checked.cells);
@@ -330,6 +354,7 @@ export async function saveEntryChanges(scope: Scope, entryId: string, expected: 
     if (row.version !== expected) throw versionConflict(await toView(tx, scope.studentId, row)); // ⑧
 
     if (canonical(next) === canonical(before)) return toView(tx, scope.studentId, row);
+    await beforeWrite?.(tx, row, when);
     const saved = await commitDataChange(tx, scope, row, next, when);
     dropped.push(...(await deleteDroppedAttachments(tx, scope.studentId, entryId, schema, before, next, checked.rows.remove)));
     return saved;

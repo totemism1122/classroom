@@ -24,6 +24,7 @@ import type { ProblemRefView } from "@/modules/sheets/problem-cells";
 import { ImageDialog } from "./image-dialog";
 import { LongTextDialog } from "./long-text-dialog";
 import { NoteDialog } from "./note-dialog";
+import { RestoreHistory, restoreBlocked } from "./restore-history";
 import { ProblemDialog } from "./problem-dialog";
 import { SaveStatus } from "./save-status";
 import { submitQuestion } from "./submit-question";
@@ -332,6 +333,30 @@ export function StudentSheet({ courseId, studentId, student, template: initialTe
     }
   };
 
+  // 「이전 저장본」(ADR 0035)
+  const saveFirst = async () => {
+    if (!saver) return "아직 준비 중입니다.";
+    await saver.retry();
+    await saver.settled();
+    return restoreBlocked(saver.getSnapshot(), uploadingRef.current > 0);
+  };
+  const onRestored = (view: EntryView) => {
+    saver?.setConfirmed(confirmedOf(view));
+    setNotes(view.notes);
+    setMissing(new Set());
+    setSubmitMessage(null);
+  };
+  const reread = async () => {
+    const fetched = await fetchMyEntries(courseId, studentId);
+    if (fetched.kind === "session_changed") saver?.stopForSessionChange();
+    else if (fetched.kind !== "ok") return false;
+    else {
+      const found = fetched.entries.find((e) => e.template.id === templateId);
+      if (found) onRestored(found.entry);
+    }
+    return true;
+  };
+
   const dialogRow = openLong ? rows.find((r) => r.id === openLong.rowId) : undefined;
   const dialogColumn = openLong ? template.columns.find((c) => c.key === openLong.key) : undefined;
   const dialogLabel = dialogRow && dialogColumn ? `${rows.indexOf(dialogRow) + 1}번째 행 ${dialogColumn.label}` : "";
@@ -469,6 +494,21 @@ export function StudentSheet({ courseId, studentId, student, template: initialTe
         onAddRow={onAddRow}
         onRemoveRow={onRemoveRow}
       />
+
+      {saver && ready && snapshot.entry.id !== null && (
+        <RestoreHistory
+          courseId={courseId}
+          studentId={studentId}
+          entryId={snapshot.entry.id}
+          columns={template.columns}
+          rowsOf={(list) => displayRows(template, list)}
+          editable={!disabled}
+          saveFirst={saveFirst}
+          onRestored={onRestored}
+          reread={reread}
+          onSessionChanged={() => saver.stopForSessionChange()}
+        />
+      )}
 
       {openImage && imageRow && imageColumn?.type === "image" && saver && (
         <ImageDialog

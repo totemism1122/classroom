@@ -10,7 +10,7 @@ import { REMEMBER_HARD_MS, REMEMBER_IDLE_MS, REMEMBER_MAX_DEVICES } from "@/modu
 import { DID_MAX_AGE_SECONDS } from "@/modules/auth/device";
 import { STUDENT_SESSION_SECONDS } from "@/modules/auth/session";
 import { PENDING_TTL_MS } from "@/modules/sheets/client/offline-store";
-import { PERIODIC_SNAPSHOT_KEEP, PERIODIC_SNAPSHOT_MS } from "@/modules/sheets/entries";
+import { PERIODIC_SNAPSHOT_KEEP, PERIODIC_SNAPSHOT_MS, RESTORE_SNAPSHOT_KEEP } from "@/modules/sheets/entries";
 import { FRAME_SRC_HOSTS } from "@/lib/csp";
 import { ORPHAN_AGE_MS } from "../../worker/src/maintenance";
 import { RETENTION_TARGETS } from "../../worker/src/retention";
@@ -88,7 +88,7 @@ describe("개인정보 처리 안내 (이슈 185)", () => {
       `한 기기의 잠금은 ${LOCK_MS / 60_000}분 뒤 저절로 풀립니다.`,
       `마지막으로 코드를 넣은 때부터 ${DID_MAX_AGE_SECONDS / (365 * 86_400)}년 동안 남습니다(`,
       `저장되지 않은 채 ${days(PENDING_TTL_MS)}일 동안 바뀌지 않으면,`,
-      `쓰는 동안 약 ${PERIODIC_SNAPSHOT_MS / 60_000}분 간격의 모습(표마다 최근 ${PERIODIC_SNAPSHOT_KEEP}개)입니다.`,
+      `쓰는 동안 약 ${PERIODIC_SNAPSHOT_MS / 60_000}분 간격의 모습(표마다 최근 ${PERIODIC_SNAPSHOT_KEEP}개), 이전 저장본으로 되돌리기 직전의 모습(표마다 최근 ${RESTORE_SNAPSHOT_KEEP}개)입니다.`,
       `같은 대화의 최근 ${AI_HISTORY_TURNS}번 질문과 답,`,
       `작업 기록은 ${kept.audit}일이 지나면 저절로 지웁니다.`,
       "명단을 한꺼번에 올린 기록에는 번호가 남을 수 있고, 이것도 그때 지웁니다.",

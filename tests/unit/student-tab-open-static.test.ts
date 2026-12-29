@@ -50,6 +50,7 @@ const API_RULES: Record<string, Record<string, Rule>> = {
   "api/courses/[courseId]/entries/[entryId]": { PATCH: ENTRY_WRITE("PATCH") },
   "api/courses/[courseId]/entries/[entryId]/versions": { GET: { kind: "sheet-read", mode: "throw" } },
   "api/courses/[courseId]/entries/[entryId]/versions/[versionId]": { GET: { kind: "sheet-read", mode: "throw" } },
+  "api/courses/[courseId]/entries/[entryId]/versions/[versionId]/restore": { POST: ENTRY_WRITE("되돌리기") },
   "api/courses/[courseId]/entries/[entryId]/submit": { POST: ENTRY_WRITE("제출") },
   "api/courses/[courseId]/entries/[entryId]/attachments": { POST: ENTRY_WRITE("업로드") },
   "api/courses/[courseId]/entries/[entryId]/attachments/[attachmentId]": { GET: { kind: "sheet-read", mode: "throw" }, DELETE: ENTRY_WRITE("삭제") },
