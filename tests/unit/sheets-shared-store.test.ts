@@ -563,6 +563,14 @@ describe("보냈지만 답을 모르는 값은 보관 행이 칸마다 갖는다
     expect(sent).toEqual({ r1: { x: ["0", ...Array.from({ length: MAX_SENT - 1 }, (_, n) => `${n + 2}`)] } });
   });
 
+  it("첫 값으로 되돌려 써서 다시 보내도 첫 값은 첫 자리에 남는다", () => {
+    let sent = {};
+    for (const value of ["0", "1", "0"]) sent = addSent(sent, setCell(emptyChanges(), "r1", "x", value));
+    expect(sent).toEqual({ r1: { x: ["0", "1"] } });
+    for (let n = 2; n <= MAX_SENT; n++) sent = addSent(sent, setCell(emptyChanges(), "r1", "x", `${n}`));
+    expect(sent).toEqual({ r1: { x: ["0", ...Array.from({ length: MAX_SENT - 1 }, (_, n) => `${n + 2}`)] } });
+  });
+
   it("서버를 읽는 동안 쓴 글은 다시 예약해 보낸다(「저장 중…」에 머물지 않는다)", async () => {
     vi.useFakeTimers();
     try {

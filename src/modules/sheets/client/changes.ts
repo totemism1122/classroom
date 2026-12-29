@@ -119,8 +119,9 @@ export function addSent(sent: SentValues, changes: PendingChanges): SentValues {
   const next = { ...sent };
   for (const [rowId, row] of Object.entries(changes.cells))
     for (const [key, value] of Object.entries(row)) {
-      const rest = (next[rowId]?.[key] ?? []).filter((v) => !sameCell(v, value));
-      const all = [...rest, value];
+      const before = next[rowId]?.[key] ?? [];
+      if (before.length > 0 && sameCell(before[0], value)) continue; // 첫 자리는 옮기지 않는다
+      const all = [...before.filter((v) => !sameCell(v, value)), value];
       next[rowId] = { ...next[rowId], [key]: all.length > MAX_SENT ? [all[0], ...all.slice(1 - MAX_SENT)] : all };
     }
   return next;

@@ -231,7 +231,7 @@ test("409가 3번 연속이면 충돌 상태로 멈추고 내용은 기기에 �
   await cell(page, 1, "등급").focus();
   await expect(saveState(page)).toHaveAttribute("data-state", "conflict", { timeout: 20_000 });
   expect(conflicts).toBe(3);
-  await expect(page.getByTestId("save-status").locator("..")).toContainText("다른 곳에서 바뀌었습니다");
+  await expect(page.getByTestId("save-status").locator("../..")).toContainText("다른 곳에서 바뀌었습니다");
   expect(await pendingKeys(page)).toEqual([`${student.id}/${seed.assessmentId}`]);
 
   await page.unroute(route);
@@ -398,7 +398,7 @@ test("세션이 끝나(401) 저장하지 못해도 입력은 기기에 보관되
   await cell(page, 1, "이름").fill("만료 중에 쓴 글");
   await cell(page, 1, "점수").focus();
   await expect(saveState(page)).toHaveAttribute("data-state", "offline", { timeout: 20_000 });
-  await expect(page.getByTestId("save-status").locator("..")).toContainText("로그인이 끝났습니다");
+  await expect(page.getByTestId("save-status").locator("../..")).toContainText("로그인이 끝났습니다");
   expect(await pendingKeys(page)).toEqual([`${student.id}/${seed.assessmentId}`]);
   expect(await readEntry(seed.assessmentId, student.id)).toBeNull();
   await page.unroute(route401);
@@ -768,7 +768,12 @@ test("다른 탭에 저장하지 않은 글이 있으면 제출 창에서 알리
   expect((await readEntry(seed.assessmentId, student.id))!.status).toBe("draft");
 
   second.once("dialog", (dialog) => void dialog.accept());
+  const held: (() => Promise<void>)[] = [];
+  await second.route("**/submit", (route) => void held.push(() => route.continue()));
   await second.getByRole("button", { name: "제출" }).click();
+  await expect(second.getByRole("button", { name: "제출하는 중…" })).toBeDisabled();
+  await expect.poll(() => held.length).toBe(1);
+  await held[0]();
   await expect(second.getByTestId("submit-message")).toContainText("제출했습니다");
   expect((await readEntry(seed.assessmentId, student.id))!.status).toBe("submitted");
 });
@@ -802,3 +807,56 @@ for (const { name, before, after, label, text, saved } of [
     await expect(page.getByTestId("dropped-values")).toHaveCount(0);
     expect(await pendingKeys(page)).toEqual([]);
   });
+
+// 이슈 248: 저장 상태가 바뀌어도 「제출」은 제자리에 있다. 누르는 사이 움직이면 첫 누름이 빗나간다.
+for (const width of [null, 375]) {
+  test(`저장 상태가 바뀌어도 제출 버튼은 움직이지 않고, 다시 보내는 동안에는 표도 제자리에 있다${width ? `(폭 ${width})` : ""}`, async ({ page }) => {
+    if (width) await page.setViewportSize({ width, height: 700 });
+    const seed = await seedSheetCourse();
+    await loginStudent(page, seed.students[0].code, seed.courseId);
+    await openGrid(page, seed.courseId, "assessment", seed.assessmentId);
+    const submit = page.getByRole("button", { name: "제출" });
+    const where = async () => ({ submit: await submit.boundingBox(), cell: (await cell(page, 1, "이름").boundingBox())!.y });
+    const saved = await where();
+
+    // 저장 요청을 붙잡았다가 끊는다
+    const writes = /\/api\/courses\/[^/]+\/(entries\/[^/]+|templates\/[^/]+\/entry)$/;
+    const held: (() => Promise<void>)[] = [];
+    await page.route(writes, (route) => void held.push(() => route.abort("internetdisconnected")));
+    // 붙잡힌 요청을 모두 끊는다. 자동 재시도가 겹치면 여러 개일 수 있다.
+    const cut = async () => {
+      await expect(async () => {
+        for (const abort of held.splice(0)) await abort();
+        await expect(saveState(page)).toHaveAttribute("data-state", "offline", { timeout: 500 });
+      }).toPass();
+    };
+    await cell(page, 1, "이름").fill("끊긴 글");
+    await cell(page, 1, "점수").focus();
+    await expect(saveState(page)).toHaveAttribute("data-state", "saving");
+    expect((await where()).submit).toEqual(saved.submit);
+    await cut();
+    const offline = await where();
+    expect(offline.submit).toEqual(saved.submit);
+    // 좁은 화면에서도 안내는 세로로 늘어서지 않는다
+    expect((await page.getByText("인터넷에 연결되지 않아").boundingBox())!.width).toBeGreaterThan(200);
+
+    // 칸을 벗어나 다시 보내는 동안
+    await cell(page, 1, "이름").fill("끊긴 글 더");
+    await cell(page, 1, "점수").focus();
+    await expect(saveState(page)).toHaveAttribute("data-state", "saving");
+    expect(await where()).toEqual(offline);
+    // 「저장 중…」은 「제출」 바로 옆에 있다(보이지 않는 「다시 시도」가 사이를 벌리지 않는다)
+    const status = (await saveState(page).boundingBox())!;
+    if (!width) expect((await submit.boundingBox())!.x - (status.x + status.width)).toBeLessThan(40);
+    await expect(page.getByRole("button", { name: "다시 시도" })).toHaveCount(0); // 자리만 남는다
+    await cut();
+    expect(await where()).toEqual(offline);
+
+    // 쓰다가 바로 누른 첫 누름이 닿는다
+    await page.unroute(writes);
+    await page.route(writes, (route) => route.abort("internetdisconnected"));
+    await cell(page, 1, "이름").fill("끊긴 글 더 더");
+    await submit.click();
+    await expect(page.getByTestId("submit-message")).toContainText("저장하지 못한 내용이 있어");
+  });
+}

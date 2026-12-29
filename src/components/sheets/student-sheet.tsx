@@ -61,7 +61,8 @@ export function StudentSheet({ courseId, studentId, student, template: initialTe
   const [saver, setSaver] = useState<Autosaver | null>(null);
   const [missing, setMissing] = useState<ReadonlySet<string>>(new Set());
   const [submitMessage, setSubmitMessage] = useState<string | null>(null);
-  const [submitting, setSubmitting] = useState(false);
+  // 「제출」이 진행 중인 단계. 그동안 버튼에 보인다.
+  const [submitting, setSubmitting] = useState<"저장하는 중…" | "제출하는 중…" | null>(null);
   // 열린 긴 글 창. 창의 글을 여기에도 둔다: 창을 연 채 그 열이 없어지면 셀 값이 표에서 빠지기 때문이다(이슈 207).
   const [openLong, setOpenLong] = useState<{ rowId: string; key: string; label: string; text: string } | null>(null);
   const [goneLong, setGoneLong] = useState<DroppedValue | null>(null);
@@ -292,7 +293,7 @@ export function StudentSheet({ courseId, studentId, student, template: initialTe
 
   const submit = async () => {
     if (!saver || submitting) return;
-    setSubmitting(true);
+    setSubmitting("저장하는 중…");
     setSubmitMessage(null);
     setMissing(new Set());
     try {
@@ -303,6 +304,7 @@ export function StudentSheet({ courseId, studentId, student, template: initialTe
       if (now.entry.id === null) return setSubmitMessage("아직 입력한 내용이 없어 제출할 수 없습니다.");
       // 저장을 마친 뒤에 한 번만 묻는다. 다른 탭의 글은 막지 않는다: 찾지 못하는 멈춘 탭이 있어도 제출할 수 있어야 한다.
       if (!window.confirm(submitQuestion({ uploading: uploadingRef.current > 0, elsewhere: now.state === "elsewhere" }))) return;
+      setSubmitting("제출하는 중…");
       const result = await submitEntry(courseId, studentId, now.entry.id, now.entry.version);
       if (result.kind === "session_changed") {
         saver.stopForSessionChange();
@@ -326,7 +328,7 @@ export function StudentSheet({ courseId, studentId, student, template: initialTe
       }
       setSubmitMessage(result.message);
     } finally {
-      setSubmitting(false);
+      setSubmitting(null);
     }
   };
 
@@ -366,20 +368,18 @@ export function StudentSheet({ courseId, studentId, student, template: initialTe
 
   return (
     <div onFocusCapture={onFocusCapture} className="flex flex-col gap-4">
-      <header className="flex flex-wrap items-start justify-between gap-3">
-        <div className="min-w-0">
+      <header className="flex items-start gap-3 max-md:flex-wrap">
+        <div className="min-w-0 max-w-[50%] max-md:max-w-full max-md:flex-1">
           <p className="text-head font-normal text-fg-muted">{MODE_LABEL[template.mode]}</p>
           <h1 className="break-words text-2xl font-semibold">{template.title}</h1>
         </div>
-        <div className="flex flex-wrap items-center gap-3">
-          <SaveStatus snapshot={snapshot} onRetry={() => void saver?.retry()} />
-          {submittable && (
-            <button type="button" onClick={() => void submit()} disabled={disabled || submitting} className={BTN_PRIMARY}>
-              <Send aria-hidden className="size-4" />
-              {submitting ? "저장하는 중…" : "제출"}
-            </button>
-          )}
-        </div>
+        <SaveStatus snapshot={snapshot} onRetry={() => void saver?.retry()} />
+        {submittable && (
+          <button type="button" onClick={() => void submit()} disabled={disabled || submitting !== null} className={`${BTN_PRIMARY} shrink-0`}>
+            <Send aria-hidden className="size-4" />
+            {submitting ?? "제출"}
+          </button>
+        )}
       </header>
 
       <DeadlineText templateId={templateId} initialDueAt={dueAt} initialPassed={duePassed} data={access.poll.data} receivedAtMs={access.poll.receivedAtMs} />
