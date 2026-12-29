@@ -141,6 +141,21 @@ describe("내려받기 내용", () => {
     expect(audit[0]).toMatchObject({ actorType: "student", actorId: world.studentA1.id, courseId: world.courseA.id, target: null, meta: null });
   });
 
+  it("답 없는 질문 다음 줄에만 (답을 받지 못했습니다)를 붙이고 저장 자료는 그대로다(이슈 264)", async () => {
+    const studentId = world.studentA1.id;
+    const courseId = world.courseA.id;
+    const thread = await seedAi({ studentId, courseId, question: "답한 질문", answer: "답" });
+    await db.aiMessage.create({ data: { threadId: thread.id, courseId, studentId, role: "user", content: "답 없는 질문", createdAt: new Date("2094-12-01T03:01:00Z") } });
+    const before = await db.aiMessage.count();
+    const { book } = await read(await xlsx());
+    const rows: string[][] = [];
+    book.getWorksheet("AI 대화")!.eachRow((row) => rows.push([String(row.getCell(4).value), String(row.getCell(5).value)]));
+    const at = rows.findIndex(([, content]) => content === "답 없는 질문");
+    expect(rows[at + 1]).toEqual(["AI", "(답을 받지 못했습니다)"]);
+    expect(rows.filter(([, content]) => content === "(답을 받지 못했습니다)")).toHaveLength(1);
+    expect(await db.aiMessage.count()).toBe(before);
+  });
+
   it("닫힌 수행평가(이동 전 강좌 것은 그 강좌의 시간표)는 표와 사진에서 빠진다", async () => {
     const now = await mine("지금 평가", { text: "내글-지금" });
     const old = await mine("옛 평가", { courseId: oldCourse.id, text: "내글-옛평가" });

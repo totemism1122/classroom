@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createSseParser, savedNotice, threadIdOf } from "@/components/ai/sse";
+import { isUnanswered } from "@/modules/ai/constants";
 
 describe("AI 응답 SSE 해석", () => {
   it("한 청크의 여러 이벤트를 차례로 돌려준다", () => {
@@ -33,5 +34,10 @@ describe("AI 응답 SSE 해석", () => {
   it("끊긴 뒤 저장 안내는 답 없이 질문만 저장된 경우를 가른다(이슈 253)", () => {
     expect(savedNotice([{ role: "user" }, { role: "assistant" }])).toBe("연결이 끊겼지만 질문과 답은 저장되었습니다.");
     expect(savedNotice([{ role: "user" }])).toContain("답은 받지 못했습니다");
+  });
+
+  it("바로 뒤에 답이 없는 질문만 답 없는 질문이다(이슈 264)", () => {
+    const messages = [{ role: "user" }, { role: "user" }, { role: "assistant" }, { role: "user" }] as const;
+    expect(messages.map((_, i) => isUnanswered(messages, i))).toEqual([true, false, false, true]);
   });
 });

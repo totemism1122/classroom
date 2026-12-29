@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useTabAccess } from "@/components/access/use-tab-access";
 import { getJson, type ApiResult } from "@/lib/api-client";
-import { AI_ASSESSMENT_BLOCK_MESSAGE } from "@/modules/ai/constants";
+import { AI_ASSESSMENT_BLOCK_MESSAGE, isUnanswered, UNANSWERED_LABEL } from "@/modules/ai/constants";
 import { createSseParser, savedNotice, threadIdOf } from "./sse";
 
 // 문항 옆 AI 질문 창(이슈 149). 문항을 바꾸면 key로 새로 만든다(문항마다 따로 이어 가는 질답).
@@ -81,7 +81,9 @@ export function AiAskPanel({ courseId, problemId }: { courseId: string; problemI
     const mark = ++serial.current;
     // 실패해 남은 질문 말풍선(다시 보내기)은 이 시도가 대신한다.
     setMessages((all) => [...all.filter((m) => !m.failed), { id: `u${mark}`, role: "user", content: text }, { id: `a${mark}`, role: "assistant", content: "" }]);
-    if (given === undefined) setQuestion("");
+    setQuestion((current) => (current.trim() === text ? "" : current));
+    // 답을 한 글자도 못 받은 질문은 칸에 되돌려 준다(이슈 264). 그 사이 새로 쓴 글은 덮지 않는다.
+    const giveBack = () => setQuestion((current) => (current === "" ? text : current));
     const extra = work.trim() === "" ? {} : { work: work.trim() };
     let failed: string | null = null;
     let disconnected = false;
@@ -141,6 +143,7 @@ export function AiAskPanel({ courseId, problemId }: { courseId: string; problemI
           setThreadId(thread.id);
           setMessages(thread.messages);
           setNotice(savedNotice(thread.messages));
+          if (thread.messages.at(-1)?.role === "user") giveBack();
           setSending(false);
           return;
         }
@@ -155,6 +158,7 @@ export function AiAskPanel({ courseId, problemId }: { courseId: string; problemI
         // 저장 여부를 알 수 없으면 다시 보내지 않는다(중복 질문·비용). 기록을 열어 확인하게 한다.
         setNotice("연결이 끊겼고 저장 여부를 확인하지 못했습니다. 잠시 뒤 화면을 다시 열어 확인해 주세요.");
         setMessages((all) => all.filter((m) => !(m.id === `a${mark}` && m.content === "")));
+        giveBack();
         setSending(false);
         return;
       }
@@ -162,7 +166,8 @@ export function AiAskPanel({ courseId, problemId }: { courseId: string; problemI
     }
     if (failed !== null) {
       setNotice(failed);
-      // 기록되지 않은 질문은 "보내지 못함"으로 표시해 다시 보낼 수 있게 하고, 빈 답 자리는 지운다.
+      if (!gotText) giveBack();
+      // 기록되지 않은 질문은 "답을 받지 못했습니다"로 표시해 다시 보낼 수 있게 하고, 빈 답 자리는 지운다.
       setMessages((all) =>
         all.filter((m) => !(m.id === `a${mark}` && m.content === "")).map((m) => (m.id === `u${mark}` && !recorded ? { ...m, failed: true } : m)),
       );
@@ -177,13 +182,14 @@ export function AiAskPanel({ courseId, problemId }: { courseId: string; problemI
 
       {messages.length > 0 && (
         <ol className="mt-3 flex flex-col gap-2" aria-live="polite" data-testid="ai-messages">
-          {messages.map((m) => (
+          {messages.map((m, i) => (
             <li key={m.id} data-role={m.role} className={`rounded px-3 py-2 ${m.role === "user" ? "bg-accent-soft" : "border border-line bg-bg-subtle"}`}>
               <span className="text-cell text-fg-muted">{m.role === "user" ? "나" : "AI"}</span>
               <p className="whitespace-pre-wrap">{m.content === "" ? "답을 쓰는 중…" : m.content}</p>
+              {!m.failed && isUnanswered(messages, i) && <p className="mt-1 text-cell text-fg-muted">{UNANSWERED_LABEL}</p>}
               {m.failed && (
                 <div className="mt-1 flex flex-wrap items-center gap-2">
-                  <span className="text-cell text-danger">보내지 못했습니다.</span>
+                  <span className="text-cell text-danger">답을 받지 못했습니다.</span>
                   <button type="button" className={BTN_RETRY} disabled={sending || blocked} onClick={() => void send(m.content)}>
                     다시 보내기
                   </button>

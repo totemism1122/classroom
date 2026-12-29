@@ -2,6 +2,7 @@ import { db } from "@/lib/db";
 import { courseLabel, formatSeoulDateTime } from "@/lib/format";
 import { HttpError } from "@/lib/errors";
 import { now } from "@/lib/time";
+import { isUnanswered, UNANSWERED_LABEL } from "@/modules/ai/constants";
 import { listAllMyMessages } from "@/modules/ai/service";
 import { idsOf } from "./attachment-cells";
 import { fixedRowIds, isObservationSheet, studentColumns } from "./cells";
@@ -128,6 +129,10 @@ export async function loadMyWork(studentId: string): Promise<MyWork> {
     sheets,
     unpublished: shown.length - published.length,
     closed: published.length > open.length,
-    chats: messages.map((m) => ({ thread: threads.indexOf(m.threadId) + 1, courseLabel: courseLabel(m.course), at: seoul(m.createdAt), role: m.role, content: m.content })),
+    // 답 없는 질문 뒤에는 표시 줄을 더한다(저장 자료는 그대로).
+    chats: messages.flatMap((m, i) => {
+      const chat = { thread: threads.indexOf(m.threadId) + 1, courseLabel: courseLabel(m.course), at: seoul(m.createdAt), role: m.role, content: m.content };
+      return isUnanswered(messages, i) ? [chat, { ...chat, at: "", role: "assistant" as const, content: UNANSWERED_LABEL }] : [chat];
+    }),
   };
 }

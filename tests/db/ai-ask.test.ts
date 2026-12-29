@@ -484,7 +484,7 @@ describe("첫 사용량을 받기 전의 실패", () => {
           res.flushHeaders();
           setTimeout(() => res.destroy(), 20);
         } else if (typeof mode === "number") {
-          res.writeHead(mode, { "content-type": "application/json" });
+          res.writeHead(mode, { "content-type": "application/json", "retry-after": "0" });
           res.end(JSON.stringify({ type: "error", error: { type: "overloaded_error", message: "거절" } }));
         }
       });
@@ -492,7 +492,7 @@ describe("첫 사용량을 받기 전의 실패", () => {
     await new Promise<void>((resolve) => server!.listen(0, "127.0.0.1", resolve));
     const { port } = server.address() as AddressInfo;
     if (mode === "refused") await new Promise((resolve) => server!.close(resolve));
-    seam.client = createAnthropicClient(new Anthropic({ apiKey: "test-key", baseURL: `http://127.0.0.1:${port}`, maxRetries: 0, timeout: 500, fetch: connectGuardedFetch() }), 1500);
+    seam.client = createAnthropicClient(new Anthropic({ apiKey: "test-key", baseURL: `http://127.0.0.1:${port}`, maxRetries: 0, timeout: 500, fetch: connectGuardedFetch() }), 1500, 0);
   }
 
   beforeEach(() => vi.stubEnv("AI_DAILY_LIMIT_PER_STUDENT", "1"));
@@ -526,8 +526,39 @@ describe("첫 사용량을 받기 전의 실패", () => {
       expect(seen[0].message).toContain("잠시 뒤 다시 질문해 주세요");
       expect(threadOf(seen)).toBeUndefined();
     }
-    expect(bodies).toHaveLength(mode === "refused" ? 0 : 2);
+    // 429·529는 질문마다 한 번 더 보낸다(이슈 264)
+    expect(bodies).toHaveLength(mode === "refused" ? 0 : mode === 500 ? 2 : 4);
     expect(await db.aiMessage.count()).toBe(0);
     expect(await usageRows()).toHaveLength(0);
+  });
+
+  it("429 뒤 다시 보낸 시도가 답하면 질문 하나·사용량 한 건만 남는다(이슈 264)", async () => {
+    let received = 0;
+    server = createServer((req, res) => {
+      req.resume();
+      req.on("end", () => {
+        if (++received === 1) {
+          res.writeHead(429, { "content-type": "application/json", "retry-after": "0" });
+          res.end(JSON.stringify({ type: "error", error: { type: "rate_limit_error", message: "거절" } }));
+          return;
+        }
+        const event = (type: string, data: object) => res.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`);
+        res.writeHead(200, { "content-type": "text/event-stream" });
+        event("message_start", { message: { usage: { input_tokens: 800, output_tokens: 1 } } });
+        event("content_block_delta", { index: 0, delta: { type: "text_delta", text: "답" } });
+        event("message_delta", { delta: {}, usage: { output_tokens: 10 } });
+        event("message_stop", {});
+        res.end();
+      });
+    });
+    await new Promise<void>((resolve) => server!.listen(0, "127.0.0.1", resolve));
+    const baseURL = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    seam.client = createAnthropicClient(new Anthropic({ apiKey: "test-key", baseURL, maxRetries: 0, fetch: connectGuardedFetch() }), 5000, 0);
+    expect((await events(await ask(q()))).map((e) => e.type)).toEqual(["text", "done"]);
+    expect(received).toBe(2);
+    expect(await db.aiMessage.count()).toBe(2);
+    const [daily] = await usageRows();
+    expect(daily.requestCount).toBe(1);
+    expect(Number(daily.costUsd)).toBeCloseTo(costUsd({ inputTokens: 800, outputTokens: 10, cacheWriteTokens: 0, cacheReadTokens: 0 }), 6);
   });
 });
