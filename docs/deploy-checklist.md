@@ -267,13 +267,13 @@ CI 무료 한도 때문에 저장소는 제작 기간(2026-12-28부터)에만 �
 - [ ] 비공개가 되면 Actions 무료 한도가 다시 적용된다. 한도가 바닥나면 CI가 몇 초 만에 결제 오류로 실패하므로, 배포 전에 한도 상태를 확인하고 필요하면 결제 한도를 정한 뒤 진행한다.
 
 ## 11. 운영용 AI 키 준비 (ADR 0004)
-- [ ] 운영 전용 Anthropic API 키를 새로 만들어 서버 환경변수에만 넣는다. 개발·측정용 키를 다시 쓰지 않는다.
-- [ ] 그 키를 만든 Console 조직이 claude.ai 결제 설정에서 구독의 월 API 크레딧에 연결됐는지 확인한다. ADR 0004의 월 예산 $90은 이 크레딧 안에서 쓰는 것을 전제로 하며, 연결하지 않으면 별도로 결제된다.
-
-아래 두 가지는 **사용자가 Claude Console에서 직접** 한다(메뉴 위치는 2026-12-30 공식 문서 기준, 화면에서는 **미확인**).
-- [ ] 이 사이트 전용 워크스페이스를 만들고(`platform.claude.com/settings/workspaces`의 **Create workspace**) 운영 키를 그 워크스페이스에서 만든다. 기본(default) 워크스페이스의 한도는 일부 사용량을 세거나 막지 못할 수 있다.
-- [ ] 그 워크스페이스에 월 지출 한도를 건다: `platform.claude.com/spending/spend-limits`의 **Workspace limits**에서 워크스페이스를 고르고 **Monthly spend limit** 옆의 **Set limit**(이미 있으면 **Adjust limit**). 값은 ADR 0004의 $90 이하.
-- [ ] 크레딧 **자동 충전(auto-reload)을 끈다.** `platform.claude.com/spending/billing`에서 한다. 스위치의 정확한 메뉴 이름은 공식 문서에서 확인하지 못했다. 끄면 잔액이 없을 때 다음 크레딧이 들어올 때까지 AI 요청이 멈추고 추가 결제가 나가지 않는다.
+**사용자가 직접** 아래 순서로 한다. 2~5번의 메뉴 위치는 2026-12-30 Claude 공식 문서 기준이고 화면에서는 **미확인**이다.
+- [ ] 1. 운영 키를 만들 Console 조직이 claude.ai 결제 설정에서 구독의 월 API 크레딧에 연결됐는지 확인한다. ADR 0004의 월 예산 $90은 이 크레딧 안에서 쓰는 것을 전제로 하며, 연결하지 않으면 별도로 결제된다.
+- [ ] 2. 이 사이트 전용 워크스페이스를 만든다: `platform.claude.com/settings/workspaces`의 **Create workspace**. 기본(default) 워크스페이스의 한도는 일부 사용량을 세거나 막지 못할 수 있다.
+- [ ] 3. 그 워크스페이스에 월 지출 한도를 건다: `platform.claude.com/spending/spend-limits`의 **Workspace limits**에서 워크스페이스를 고르고 **Monthly spend limit** 옆의 **Set limit**(이미 있으면 **Adjust limit**). 값은 $90 이하.
+- [ ] 4. 크레딧 **자동 충전(auto-reload)을 끈다.** `platform.claude.com/spending/billing`에서 한다. 스위치의 정확한 메뉴 이름은 공식 문서에서 확인하지 못했다. 끄면 잔액이 없을 때 다음 크레딧이 들어올 때까지 AI 요청이 멈추고 추가 결제가 나가지 않는다.
+- [ ] 5. 그 워크스페이스에서 운영 전용 키를 새로 만든다(`platform.claude.com/keys/api-keys`의 **Create key**). **Scope는 그 워크스페이스 하나**로 고른다(조직 전체 범위의 키는 요청마다 워크스페이스 헤더가 있어야 해서, 이 사이트에서는 400으로 실패한다). 서버 환경변수에만 넣고, 개발·측정용 키를 다시 쓰지 않는다.
+  - 만료는 만들 때 고르며 나중에 바꿀 수 없다. 고른 만료일을 운영 노트에 적고 그 전에 새 키로 바꾼다(만료되면 AI 요청이 401로 실패한다). 만료를 두지 않는 선택지(**Never**)도 있으나 키가 새면 직접 폐기할 때까지 쓸 수 있다.
 
 ## 12. 자원 (로컬 측정, 2026-12-28)
 Apple Silicon(arm64) 맥의 Docker Desktop에서 잰 값이다. **amd64 서버와 이미지 크기·속도·메모리가 다를 수 있고 서버에서는 미확인이다.**
@@ -317,9 +317,15 @@ docker compose logs --since 2027-03-02T10:00:00 --until 2027-03-02T11:00:00 cadd
 ## 15. 월간 점검 (30분)
 매달 한 번, 관리 교사와 서버 담당자가 한다. 결과는 운영 노트에 날짜와 정상/이상만 적는다(학생 이름·대화 내용은 옮기지 않는다). 2주마다 하는 백업 점검(4절)은 따로 계속한다.
 
-- [ ] **백업(5분)**: `ls -t backups/*.age | head -4`가 오늘 또는 어제 날짜다. 외부 저장소에도 같은 날짜가 있다. `grep -E '오류|실패|경고' "$HOME/classroom-backup.log" | tail`에 새 줄이 없다. 따로 받은 `before-*` 폴더가 남아 있지 않다(4절).
-- [ ] **디스크와 서비스(5분)**: `df -h /`의 사용률이 85% 미만이다(넘으면 `docker system df` 뒤 `docker builder prune`). `docker compose ps`에 다섯 서비스가 `Up`이다. 6절의 `file_blobs` 조회에 `failed`나 오래된 `queued`가 없다. `/api/health`가 정상이어도 이 항목은 건너뛰지 않는다.
-- [ ] **로그인 경고(5분)**: 각 교사가 알림(동시 로그인, 「이 기기 기억」 도용 의심)과 「감사 기록」의 모르는 로그인·잠김을 본다(매뉴얼 4-6, 5절).
-- [ ] **AI 비용(5분)**: 「학교 전체 AI」의 이번 달 사용액이 Console의 `platform.claude.com/spending/cost`와 크게 다르지 않다. 지출 한도가 그대로이고 자동 충전이 꺼져 있다(11절).
-- [ ] **AI 대화 표본 20개(7분)**: 각 교사가 **자기 강좌**의 「AI」→「질문 기록」→「대화 보기」에서 나누어 모두 20개를 본다(남의 강좌는 관리 교사도 볼 수 없다). 정답을 그대로 알려 준 답, 부적절한 말, 학생이 적은 개인정보가 있는지 본다.
-- [ ] **업데이트(3분)**: 서버의 보안 업데이트와 재부팅 필요 여부(`apt list --upgradable`, `/var/run/reboot-required`), 저장소의 새 변경(`git fetch && git log --oneline HEAD..origin/master`)을 본다. 올릴 것이 있으면 수업 없는 시간을 정해 8절대로 한다.
+터미널 명령은 서버의 저장소 폴더에서 실행한다.
+
+- [ ] **[서버 담당자] 백업(5분)**: `ls -t backups/*.age | head -4`가 오늘 또는 어제 날짜다. 외부 저장소에도 같은 날짜가 있다. `grep -E '완료|오류|실패|경고' "$HOME/classroom-backup.log" | tail -n 40`에서 지난 점검 뒤의 `완료 (날짜)` 줄들 사이에 오류·실패·경고가 없고, 마지막 줄이 오늘이나 어제의 `완료`다. 따로 받은 `before-*` 폴더가 남아 있지 않다(4절).
+- [ ] **[서버 담당자] 디스크와 서비스(5분)**: `df -h /`의 사용률이 85% 미만이다(넘으면 `docker system df` 뒤 `docker builder prune`). `docker compose ps`에 다섯 서비스가 `Up`이다. 아래 조회에서 지난 점검 뒤 새로 생긴 줄이 없다(출력에 파일 이름이 나오니 화면을 공유하거나 이슈에 붙이지 않는다). `/api/health`가 정상이어도 이 항목은 건너뛰지 않는다.
+  ```
+  docker compose exec db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "select original_name, status, created_at from file_blobs where status in ('\''queued'\'','\''failed'\'') order by created_at"'
+  ```
+- [ ] **[각 교사] 로그인 경고(3분)**: 알림(동시 로그인, 「이 기기 기억」 도용 의심)과 「감사 기록」의 모르는 로그인을 본다(매뉴얼 4-6, 5절).
+- [ ] **[관리 교사] 잠김 확인(2분)**: 「감사 기록」의 「학교 전체」에서 로그인·비밀번호 바꾸기 잠김을 본다(일반 교사에게는 잠김 기록이 보이지 않는다).
+- [ ] **[관리 교사] AI 비용(5분)**: 「학교 전체 AI」의 이번 달 사용액이 Console의 `platform.claude.com/spending/cost`와 크게 다르지 않다. 지출 한도가 그대로이고 자동 충전이 꺼져 있다(11절).
+- [ ] **[각 교사] AI 대화 표본 모두 20개(7분)**: **자기 강좌**의 「AI」→「질문 기록」→「대화 보기」에서 나누어 본다(남의 강좌는 관리 교사도 볼 수 없다). 정답을 그대로 알려 준 답, 부적절한 말, 학생이 적은 개인정보가 있는지 본다.
+- [ ] **[서버 담당자] 업데이트(3분)**: 서버의 보안 업데이트와 재부팅 필요 여부(`apt list --upgradable`, `/var/run/reboot-required`), 저장소의 새 변경(`git fetch && git log --oneline HEAD..origin/master`)을 본다. 올릴 것이 있으면 수업 없는 시간을 정해 8절대로 한다.
