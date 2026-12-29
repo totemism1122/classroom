@@ -2,9 +2,9 @@
 
 ARCHITECTURE.md 7절의 항목마다 그것을 확인하는 시험을 적고 판정한다. 검증 위치는 파일 경로와 시험 이름의 일부를 `::`로 이은 것이고, `tests/unit/security-checklist.test.ts`가 표의 항목이 7절과 같은 순서로 빠짐없이 있는지, 적힌 파일과 이름이 실제로 있는지 확인한다(7절을 고치면 이 표도 함께 고친다).
 
-판정(지금까지 판정을 마친 단계: 4단계): `통과`는 그 항목의 기능이 생긴 단계까지의 검증을 마친 것(대부분 1단계 관문에서, 22번 CSP처럼 뒤 단계 이슈가 더한 항목은 그 이슈의 시험으로), `[n]단계에서 검증`은 기능이 생기는 n단계 관문(docs/PLAN.md)에서 검증하는 것이다. `통과 / [n]단계에서 검증`은 지금 있는 부분은 통과했고 나머지가 뒤 단계에 있다는 뜻이다.
+판정(지금까지 판정을 마친 단계: 4단계): `통과`는 그 항목의 기능이 생긴 단계까지의 검증을 마친 것(대부분 1단계 관문에서, 23번 CSP처럼 뒤 단계 이슈가 더한 항목은 그 이슈의 시험으로), `[n]단계에서 검증`은 기능이 생기는 n단계 관문(docs/PLAN.md)에서 검증하는 것이다. `통과 / [n]단계에서 검증`은 지금 있는 부분은 통과했고 나머지가 뒤 단계에 있다는 뜻이다.
 
-요약: 통과 22개 · 일부 통과 0개 · 뒤 단계 0개 (전체 22개)
+요약: 통과 23개 · 일부 통과 0개 · 뒤 단계 0개 (전체 23개)
 
 2단계 [2] 항목은 자동 시험(db·단위·E2E의 iPad·크롬북)으로 `통과`다. 2단계 관문의 나머지 조건인 실기기 확인은 사람이 하며 결과는 `docs/gate-2-device-check.md`의 표에 적는다. 그 표가 채워지고 통과해야 2단계 관문이 닫힌다.
 
@@ -37,7 +37,8 @@ ARCHITECTURE.md 7절의 항목마다 그것을 확인하는 시험을 적고 판
 | 19 | 감사 로그 | 통과 | `tests/db/audit.test.ts::행위자·강좌·행위·대상·meta를 기록하고`<br>`tests/db/audit.test.ts::비밀 키가 들어간 meta는 거부하고`<br>`tests/db/student-login.test.ts::실패는 하나씩 남기지 않고, 잠금이 걸리는 순간 한 번만`<br>`tests/db/courses-api.test.ts::audit에는 번호와 개수만 있고 이름·코드는 없다` | 기록하는 쪽은 1단계, 조회 API(`GET admin/audit`)와 교사 간 격리는 4단계에 통과했다(5번 항목, 2절). |
 | 20 | npm audit | 통과 | `.github/workflows/ci.yml::pnpm audit --prod --audit-level=high` | CI audit 잡 결과는 이 PR의 CI에서 확인한다. |
 | 21 | 개인정보 컬럼 최소 | 통과 | `tests/db/schema.test.ts::students 열은 허용 목록과 정확히 같다`<br>`tests/db/audit.test.ts::IP를 저장하는 열이 없다` |  |
-| 22 | CSP: 응답마다 헤더 1개, 요청마다 다른 nonce, 임베드 허용 목록(frame-src는 유튜브 nocookie·Vimeo·구글 문서 세 호스트뿐, ADR 0019) | 통과 | `tests/e2e/csp.spec.ts::CSP 헤더 1개, 모든 <script>에 같은 nonce, 요청마다 다른 nonce`<br>`tests/unit/csp.test.ts::요청마다 nonce가 다르다`<br>`tests/unit/csp.test.ts::frame-src 허용 목록은 정확히 세 호스트다`<br>`tests/e2e/student-materials.spec.ts::학생: 본문·pdf(canvas)` | 영상 임베드는 외부 SDK 스크립트 없이(iframe postMessage) 동작하고, 외부 스크립트 요청 0·위반 0임을 위 student-materials 시험이 iPad·크롬북에서 확인한다(외부 호스트는 가짜 문서, 실제 재생은 실기기 관문 #57). 근거 ADR 0019 "열어 둔 것"과 #50 이력. |
+| 22 | 학생 개인 삭제와 본인 자료 내려받기: 삭제는 담당 교사만 비활성 학생에게(남의 강좌는 owner도 403), 내려받기에는 본인 것만 담김(ADR 0028) | 통과 | `tests/db/student-erasure.test.ts::남의 교사·owner(남의 강좌)·학생·무세션은 거부되고`<br>`tests/db/student-erasure.test.ts::확인 문구가 다르면 400, 활성 학생은 409`<br>`tests/db/student-erasure.test.ts::이 학생의 행·파일만 모두 지우고`<br>`tests/db/student-erasure.test.ts::students를 가리키는 외래 키와 student_id 열이 있는 표는 모두 삭제 목록에 있다`<br>`tests/db/student-self-export.test.ts::내 표·메모·AI 대화·사진 이름만 담는다`<br>`tests/e2e/student-erasure.spec.ts::학생이 내 작성 자료를 받고` | 이슈 189. |
+| 23 | CSP: 응답마다 헤더 1개, 요청마다 다른 nonce, 임베드 허용 목록(frame-src는 유튜브 nocookie·Vimeo·구글 문서 세 호스트뿐, ADR 0019) | 통과 | `tests/e2e/csp.spec.ts::CSP 헤더 1개, 모든 <script>에 같은 nonce, 요청마다 다른 nonce`<br>`tests/unit/csp.test.ts::요청마다 nonce가 다르다`<br>`tests/unit/csp.test.ts::frame-src 허용 목록은 정확히 세 호스트다`<br>`tests/e2e/student-materials.spec.ts::학생: 본문·pdf(canvas)` | 영상 임베드는 외부 SDK 스크립트 없이(iframe postMessage) 동작하고, 외부 스크립트 요청 0·위반 0임을 위 student-materials 시험이 iPad·크롬북에서 확인한다(외부 호스트는 가짜 문서, 실제 재생은 실기기 관문 #57). 근거 ADR 0019 "열어 둔 것"과 #50 이력. |
 
 ## 2. 교사 간 격리 대응표
 
@@ -109,3 +110,4 @@ ADR 0014, 이슈 #11. 기능이 아직 없는 단계의 항목은 행만 두고,
 - 2026-11-07 (#87, ADR 0021): 교사 2차 인증(TOTP)을 폐지했다(사용자 결정). 이 표의 항목 수·순서는 그대로이고, 10번 항목의 "TOTP 추측"이 "비밀번호 추측"으로 바뀌었다(ARCHITECTURE.md 7절과 함께). 8번 항목은 "비밀번호만 통과한(mfa_pending) 교사 세션 403"이 "임시 비밀번호 교체 전 교사 세션 403"(`must_change_password`를 요청마다 읽는 `requireTeacher`)으로 바뀌었다. 폐지된 시험(TOTP 단계·step 재사용·QR 등록)은 표에서 빠졌다.
 - 2026-12-03 (#115): 3단계 관문 판정. `PASSED_STAGE`를 3으로 올려 7절의 [3] 표시를 `통과`로 옮겼다(1번·5번은 `통과 / [4]단계에서 검증`, 6번은 `통과`). 2절에 엔트리·내보내기·템플릿 행을, 5절에 자동 제출 없음 등 3단계 관문의 그 밖의 확인을 더했고, 3절에서는 [3] 행 둘을 뺐다. 7절 본문의 항목 수·순서·[n] 표시는 그대로다.
 - 2026-12-28 (#154): 4단계 관문 판정. `PASSED_STAGE`를 4로 올려 1·5·7번을 `통과`로 바꿨다(22개 모두 통과). 3절의 [4] 행 둘과 2절의 알림·감사 로그 조회 행을 시험으로 연결하고 시간표·AI 행을 더했으며, 6절에 예산 로직·단가·보존 정리를 더했다. 7절 본문의 항목 수·순서·[n] 표시는 그대로다.
+- 2026-12-29 (#189): 학생 개인 삭제·본인 자료 내려받기 항목(22번)을 더하고 CSP 항목을 23번으로 옮겼다(23개 모두 통과).

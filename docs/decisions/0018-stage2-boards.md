@@ -12,7 +12,7 @@
 - `copied_from_id`(materials·units·problems)는 같은 표를 가리키고 원본이 지워지면 null(SET NULL, ADR 0014).
 - 삭제 정책(FK):
   - **`problem_images.problem_id → problems`는 CASCADE, `problem_images.blob_id`·`material_files.blob_id → file_blobs`는 RESTRICT**: 참조되는 blob 행은 DB가 지우지 못하게 막는다.
-  - 강좌 → 자료·소단원, 소단원 → 문항, 자료 → 첨부, 교사 → 저장 파일은 RESTRICT. 삭제는 참조 행을 지운 같은 트랜잭션에서 blob 조건부 삭제를 실행하는 서비스 함수 한 곳으로만 한다(강좌 삭제는 학생이 없을 때만 가능하다는 ADR 0009에 자료·소단원이 없을 때만이 더해진다).
+  - 강좌 → 자료·소단원, 소단원 → 문항, 자료 → 첨부, 교사 → 저장 파일은 RESTRICT. 삭제는 참조 행을 지운 같은 트랜잭션에서 blob 조건부 삭제를 실행하는 서비스 함수 한 곳으로만 한다(강좌 삭제는 학생이 없을 때만 가능하다는 ADR 0009(학생 개인 삭제는 ADR 0028)에 자료·소단원이 없을 때만이 더해진다).
 - 인덱스: materials(course_id, pinned, created_at), material_files(material_id, sort)·(blob_id), units(course_id, sort), problems(unit_id, difficulty, sort), problem_images(blob_id), copied_from_id 각각.
 
 ### blob 참조·삭제: 참조 표 + FK RESTRICT

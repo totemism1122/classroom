@@ -133,7 +133,7 @@ refuse_clean() {
   log "     그 폴더에 db-*와 files-* 두 파일이 생기고 '완료'가 나온 것을 확인한 뒤에만 다음으로 갑니다."
   log "  3) docker compose exec -T db sh -c 'dropdb --force -U \"\$POSTGRES_USER\" --maintenance-db=postgres \"\$POSTGRES_DB\" && createdb -U \"\$POSTGRES_USER\" --maintenance-db=postgres \"\$POSTGRES_DB\"'"
   log "  4) 같은 복원 명령을 --clean 없이 실행"
-  log "  5) 앱을 올리기 전에 복원 끝의 마이그레이션(pnpm db:deploy)이 성공했는지 확인"
+  log "  5) 앱을 올리기 전에 복원 끝의 마이그레이션(pnpm db:deploy)이 성공했는지 확인, 이어서 삭제 목록 재적용 (14절)"
   die "거부했습니다. 아무것도 바꾸지 않았습니다."
 }
 require_same_schema() {
@@ -175,3 +175,4 @@ if [ "$BACKUP_MODE" = docker ]; then
 else
   log "local 모드: 앱을 켜기 전에 대상 DB에 pnpm db:deploy를 실행해 마이그레이션과 권한을 맞추세요."
 fi
+log "앱을 열기 전에: 마이그레이션 뒤 운영 노트의 삭제 목록을 다시 적용하세요 (docs/deploy-checklist.md 14절)."

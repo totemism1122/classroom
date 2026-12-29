@@ -10,7 +10,7 @@ import { updateStudent, type StudentPatch } from "@/modules/courses/students";
 type Context = { params: Promise<{ courseId: string; id: string }> };
 
 // 이름·번호·상태 변경. 코드는 바뀌지 않는다(바꾸려면 reissue). status를 inactive로 바꾸면 세션·remember가 폐기된다.
-// 학생을 빼는 방법은 inactive뿐이다: 하드 삭제 라우트는 없다(ADR 0009).
+// 학생을 빼는 기본은 inactive다(ADR 0009). 삭제 요청을 받은 비활성 학생의 영구 삭제만 ./erase에 있다(ADR 0028).
 export const PATCH = apiRoute(async (req: Request, { params }: Context) => {
   const { teacherId } = await requireTeacher((await params).courseId);
   const body = await readAuthJson(req);

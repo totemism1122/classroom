@@ -6,7 +6,7 @@ import { PrismaPg } from "@prisma/adapter-pg";
 import { PgBoss } from "pg-boss";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { PrismaClient } from "@/generated/prisma/client";
-import { TEST_APP_DB_PASSWORD, TEST_WORKER_DB_PASSWORD } from "../support/test-secrets";
+import { TEST_APP_DB_PASSWORD, TEST_SESSION_SECRET, TEST_WORKER_DB_PASSWORD } from "../support/test-secrets";
 import { createTestDb } from "./helpers";
 
 // app·worker의 DB 계정 분리(ADR 0030, 이슈 198). 기대값은 여기에 따로 적는다(구현의 권한 목록을 가져다 쓰지 않는다).
@@ -526,4 +526,57 @@ describe("복원 뒤 권한 다시 주기", () => {
     },
     180_000,
   );
+});
+
+// ---- 학생 개인 삭제·내려받기(ADR 0028)의 실제 함수를 app 계정으로 ----
+describe("app 계정으로 학생 삭제와 내 작성 자료 내려받기", () => {
+  type Global = { prisma?: PrismaClient };
+
+  beforeAll(() => {
+    vi.stubEnv("FILES_DIR", filesDir);
+    vi.stubEnv("SESSION_SECRET", TEST_SESSION_SECRET);
+    vi.stubEnv("DATABASE_URL", appUrl());
+    vi.resetModules(); // 앞에서 worker 계정으로 만든 db 클라이언트를 버린다
+    delete (globalThis as Global).prisma;
+  });
+  afterAll(async () => {
+    const { db } = await import("@/lib/db");
+    await db.$disconnect();
+    delete (globalThis as Global).prisma;
+    vi.unstubAllEnvs();
+  });
+
+  it("FOR KEY SHARE·FOR UPDATE, 삭제, 감사 기록 UPDATE, 내려받기 횟수 기록이 권한 오류 없이 돈다", async () => {
+    const { db } = await import("@/lib/db");
+    expect(await db.$queryRawUnsafe(`SELECT current_user::text AS who`)).toEqual([{ who: APP }]);
+    const { makeCourse, makeSchoolYear, makeStudent, makeTeacher } = await import("./support/builders");
+    const { seedAi, seedTraces, seedWork } = await import("./support/student-data");
+    const { eraseStudent, reapplyErasure } = await import("@/modules/courses/erasure");
+    const { myWorkXlsxResponse } = await import("@/modules/sheets/student-export");
+
+    const teacher = await makeTeacher();
+    const course = await makeCourse({ teacher, year: await makeSchoolYear({ year: 2093 }) });
+    const seedOne = async (number: number) => {
+      const student = await makeStudent({ course, number, status: "inactive" });
+      const ids = { studentId: student.id, courseId: course.id, teacherId: teacher.id };
+      const work = await seedWork(ids);
+      await seedAi({ ...ids, question: "q", answer: "a" });
+      await seedTraces({ ...ids, number, entryId: work.entry.id });
+      return { student, work };
+    };
+
+    const kept = await seedOne(1);
+    const res = await myWorkXlsxResponse(kept.student.id, course.id, new URL("http://app.test/my-work.xlsx"));
+    expect(res.status).toBe(200);
+    expect(await db.auditLog.count({ where: { action: "student.self_export", actorId: kept.student.id } })).toBe(1);
+
+    const erased = await seedOne(2);
+    const confirm = erased.student.name ? `2 ${erased.student.name}` : "2";
+    await eraseStudent({ teacherId: teacher.id, courseId: course.id }, erased.student.id, confirm);
+    expect(await reapplyErasure(kept.student.id)).not.toBeNull();
+    expect(await db.student.count({ where: { courseId: course.id } })).toBe(0);
+    expect(await db.auditLog.count({ where: { actorId: { in: [erased.student.id, kept.student.id] } } })).toBe(0);
+    expect(await db.notification.count({ where: { kind: "student_erased" } })).toBe(1);
+    expect(existsSync(join(filesDir, erased.work.storageKey))).toBe(false);
+  }, 120_000);
 });
