@@ -6,6 +6,7 @@ import { courseLabel, formatSeoulDateTime, studentLabel } from "@/lib/format";
 import { useHydrated } from "@/lib/use-hydrated";
 import { GuardedLink } from "@/components/shell/guarded-link";
 import type { ThreadDetail, ThreadPage, ThreadSummary } from "@/modules/ai/admin";
+import { isUnanswered, UNANSWERED_LABEL } from "@/modules/ai/constants";
 import { AiCourseTabs } from "./ai-course-tabs";
 import { PanelMessage, type PanelMessageValue } from "./panel-message";
 import { BTN, CARD, TD, TH } from "./ui";
@@ -129,12 +130,13 @@ export function AiThreadsPanel({ course, initial }: Props) {
             </p>
           )}
           <ol className="mt-3 flex flex-col gap-2">
-            {open.messages.map((m) => (
+            {open.messages.map((m, i) => (
               <li key={m.id} data-role={m.role} className={`rounded px-3 py-2 ${m.role === "user" ? "bg-accent-soft" : "border border-line bg-bg-subtle"}`}>
                 <span className="text-cell text-fg-muted">
                   {m.role === "user" ? "학생" : "AI"} · {formatSeoulDateTime(m.createdAt)}
                 </span>
                 <p className="whitespace-pre-wrap">{m.content}</p>
+                {isUnanswered(open.messages, i) && <p className="mt-1 text-cell text-fg-muted">{UNANSWERED_LABEL}</p>}
               </li>
             ))}
           </ol>

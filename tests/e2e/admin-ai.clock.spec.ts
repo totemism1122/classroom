@@ -170,7 +170,8 @@ test("질문 기록은 한 번에 20건씩 보이고 더 보기로 이어 읽는
       const thread = await db.aiThread.create({ data: { courseId: course.id, studentId: student.id, createdAt } });
       const base = { threadId: thread.id, courseId: course.id, studentId: student.id };
       await db.aiMessage.create({ data: { ...base, role: "user", content: `질문 ${i}`, createdAt } });
-      await db.aiMessage.create({ data: { ...base, role: "assistant", content: `답 ${i}`, createdAt: new Date(createdAt.getTime() + 1) } });
+      // 가장 최근 대화는 답이 없다(이슈 264)
+      if (i < 21) await db.aiMessage.create({ data: { ...base, role: "assistant", content: `답 ${i}`, createdAt: new Date(createdAt.getTime() + 1) } });
     }
   } finally {
     await db.$disconnect();
@@ -180,6 +181,12 @@ test("질문 기록은 한 번에 20건씩 보이고 더 보기로 이어 읽는
   const rows = page.getByTestId("thread-row");
   await expect(rows).toHaveCount(20);
   await expect(rows.first()).toContainText("질문 21"); // 최근 것부터
+  const detail = page.getByTestId("thread-detail");
+  await rows.first().getByRole("button", { name: /대화 보기/ }).click();
+  await expect(detail.locator('[data-role="user"]')).toContainText("(답을 받지 못했습니다)");
+  await rows.nth(1).getByRole("button", { name: /대화 보기/ }).click();
+  await expect(detail.locator('[data-role="assistant"]')).toContainText("답 20");
+  await expect(detail).not.toContainText("(답을 받지 못했습니다)");
   const more = page.getByRole("button", { name: "더 보기" });
   expect((await more.boundingBox())!.height).toBeGreaterThanOrEqual(44);
   await more.click();

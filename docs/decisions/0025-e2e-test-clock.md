@@ -35,7 +35,7 @@
 - 남는 위험: 개발자가 loopback에서 시험 DB(표지 행 포함)를 직접 만들어 시계를 켜는 경우. 개발 PC 장악과 같아 수용한다.
 
 ## 5. 시계 앱 인스턴스와 클라이언트 시계
-- 하네스는 같은 standalone 빌드로 **프로젝트마다 앱 하나와 TLS 프록시 하나**를 같은 DB에 더 띄우고, Playwright 프로젝트 `ipad-clock`·`chromebook-clock`이 각자의 앱만 본다(`*.clock.spec.ts`만 시계 프로젝트에서 돌고 기본 프로젝트는 무시한다). 전역 workers가 2라 두 시계 프로젝트가 동시에 돌 수 있으므로 **시계 파일도 프로젝트마다 하나**(`<실행 폴더>/clock/<프로젝트>/clock.json`)다. 한 프로젝트 안의 여러 spec 파일은 프로젝트별 파일 잠금(`exclusiveClock`)으로 번갈아 쓴다. 기본 앱은 시계를 켜지 않아 기존 spec의 실제 시각 가정(워터마크 날짜 등)이 그대로다. 시계 앱은 `--project`로 기본 프로젝트만 고르거나 `E2E_NO_CLOCK=1`이면, 그리고 win32에서는 띄우지 않는다. `CI=true`이면 시계 앱을 띄우지 않는 구성(`E2E_NO_CLOCK=1`·시계 프로젝트가 빠진 `--project`·win32)은 시계 spec이 조용히 빠지지 않도록 실패시킨다.
+- 하네스는 같은 standalone 빌드로 **프로젝트마다 앱 하나와 TLS 프록시 하나**를 같은 DB에 더 띄우고, Playwright 프로젝트 `ipad-clock`·`chromebook-clock`이 각자의 앱만 본다(`*.clock.spec.ts`만 시계 프로젝트에서 돌고 기본 프로젝트는 무시한다). 전역 workers가 2라 두 시계 프로젝트가 동시에 돌 수 있으므로 **시계 파일도 프로젝트마다 하나**(`<실행 폴더>/clock/<프로젝트>/clock.json`)다. 한 프로젝트 안의 여러 spec 파일은 프로젝트별 파일 잠금(`exclusiveClock`)으로 번갈아 쓴다. 기본 앱은 시계를 켜지 않아 기존 spec의 실제 시각 가정(워터마크 날짜 등)이 그대로다. 시계 앱은 `--project`로 기본 프로젝트만 고르거나 `E2E_NO_CLOCK=1`이면, 그리고 win32에서는 띄우지 않는다. `CI=true`이면 전부 돌리거나 시계 프로젝트를 고른 실행이 시계 앱을 띄우지 못하는 구성(`E2E_NO_CLOCK=1`·win32)은 시계 spec이 조용히 빠지지 않도록 실패시킨다. CI는 시계 프로젝트를 기본 프로젝트와 다른 작업(`e2e-clock`, 기기마다 하나, 워커 1)으로 돌고, 설정의 모든 프로젝트가 어느 작업에 드는지는 `tests/unit/e2e-ci-projects.test.ts`가 지킨다(이슈 274).
 - 시계 앱이 공유 DB에 남기는 다른 날짜의 `ai_usage_daily` 행은 AI 전역 잠금 안에서(`ai-e2e.ts`의 `resetSharedState`) 시험 전후로 지운다(실제 오늘 행은 둔다).
 - 학교 전체 상태(`ai_global`·휴업일)는 DB를 나누므로 기존 `exclusiveAiGlobal` 잠금을 그대로 쓴다.
 - **브라우저 시계는 조작하지 않는다**(Playwright `page.clock`을 쓰지 않는다). 학생 시간표 화면은 응답 본문의 서버 `now`(access GET의 `now`)에 `performance.now` 경과를 더해 계산한다(access-clock.ts). 서버 시계를 옮기면 화면도 따라간다. HTTP `Date` 헤더에 기대는 표시(워터마크·문항 열람 오프셋)는 실제 시각을 그대로 보이며 이 ADR의 대상이 아니다(검증 spec은 기본 앱에서 돈다). `page.clock`을 쓰면 서버 시계와 어긋난 두 번째 시계가 생기고 폴링·`setTimeout` 타이머까지 가짜가 돼 시험이 실제 앱과 달라진다.
@@ -61,8 +61,8 @@
 | teacher-export·teacher-aggregate·teacher-grading·security 등의 `new Date()`·`Date.now()` | DB 행 시각 채우기·상대 시각 | 변경 없음(날짜 판정에 기대지 않음) |
 | `waitForTimeout`(student-screens, teacher-screens, hydration-race, student-materials, admin-problems) | 디바운스·동영상 위치 저장·UI 안정 대기 | 변경 없음(날짜가 아니라 UI 타이밍. 이 이슈 범위 밖) |
 - 그 밖의 `test.skip`: hydration-race 터치 기기 한정(날짜 무관). 날짜 때문의 skip은 위 3건뿐이고 전부 없앤다.
-- 시계 동작 e2e(`test-clock.clock.spec.ts`): 두 시계 프로젝트가 동시에 서로 다른 시각을 써도 간섭하지 않음, 고정·흐름, 파일 삭제 시 실제 시각, 깨진 파일은 서버 오류. 기본 앱의 시각이 실제임은 `test-clock-off.spec.ts`가 본다.
-- 시험: unit(가드의 거부 사례 전부, 시계 파일 해석·running·깨진 파일, 하네스의 변수 차단), 정적(운영 설정에 변수 없음·운영 표지, now() 강제와 우회 예제, DB 시각 필드 분류), e2e(월말 주말·남은 수업일 0·종료 경계, 두 시계 앱의 비간섭, iPad·크롬북).
+- 시계 동작 e2e(`test-clock.clock.spec.ts`): 두 시계 프로젝트가 동시에 서로 다른 시각을 써도 간섭하지 않음, 고정·흐름, 파일 삭제 시 실제 시각, 깨진 파일은 서버 오류. 기본 앱의 시각이 실제임은 `test-clock-off.spec.ts`가 본다. CI에서는 두 시계 프로젝트가 따로 돌아(이슈 274) 비간섭은 로컬 전체 실행(`pnpm e2e`)에서만 본다.
+- 시험: unit(가드의 거부 사례 전부, 시계 파일 해석·running·깨진 파일, 하네스의 변수 차단), 정적(운영 설정에 변수 없음·운영 표지, now() 강제와 우회 예제, DB 시각 필드 분류), e2e(월말 주말·남은 수업일 0·종료 경계, 두 시계 앱의 비간섭(로컬 전체 실행에서만), iPad·크롬북).
 
 ## 9. 대안과 기각
 - **브라우저만 시계 조작(`page.clock`)**: 서버 판정(423·isOpen·AI 상한)은 안 바뀐다. 월말·종료 경계를 서버가 판정하므로 검증이 안 된다. 기각.

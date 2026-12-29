@@ -8,7 +8,7 @@ const request = { system: [], messages: [{ role: "user" as const, content: "질�
 const first = (client: AiClient) => client.stream(request)[Symbol.asyncIterator]().next();
 
 // 이슈 253: SDK가 몰래 다시 보내면 청구될 수 있는 요청 중 하나만 센다. 앱 클라이언트는 한 번만 보낸다.
-it("앱 클라이언트는 과부하(529)에도 다시 보내지 않고 청구되지 않은 실패로 알린다", async () => {
+it("앱 클라이언트는 과부하(529)에 앱 규칙으로 한 번만 더 보내고(SDK 재시도 없음) 청구되지 않은 실패로 알린다", async () => {
   let received = 0;
   const server = createServer((_req, res) => {
     received++;
@@ -18,11 +18,13 @@ it("앱 클라이언트는 과부하(529)에도 다시 보내지 않고 청구�
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   vi.stubEnv("ANTHROPIC_BASE_URL", `http://127.0.0.1:${(server.address() as AddressInfo).port}`);
   vi.stubEnv("ANTHROPIC_API_KEY", "test-key");
+  vi.spyOn(Math, "random").mockReturnValue(0);
   try {
     await expect(first(getAiClient())).rejects.toBeInstanceOf(AiNotBilledError);
-    expect(received).toBe(1);
+    expect(received).toBe(2);
   } finally {
     vi.unstubAllEnvs();
+    vi.restoreAllMocks();
     server.close();
   }
 });

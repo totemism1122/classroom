@@ -49,21 +49,30 @@ export const CLOCK_PROJECTS = [
   { name: "chromebook-clock", key: "CHROMEBOOK" },
 ] as const;
 
+/** `--project`·`-p`로 고른 프로젝트 이름들. 비어 있으면 전부 도는 실행이다. */
+function selectedProjects(playwrightArgs: string[]): string[] {
+  return playwrightArgs.flatMap((arg, i) => {
+    if (arg.startsWith("--project=")) return [arg.slice("--project=".length)];
+    return arg === "--project" || arg === "-p" ? [playwrightArgs[i + 1] ?? ""] : [];
+  });
+}
+
 /** 시계 앱을 띄울지: win32는 지원하지 않고(ADR 0025 4절), E2E_NO_CLOCK=1이거나 --project가 시계 프로젝트를 하나도 고르지 않았으면 띄우지 않는다. */
 export function wantsClockApps(playwrightArgs: string[], platform: string = process.platform, env: Record<string, string | undefined> = process.env): boolean {
   if (platform === "win32" || env.E2E_NO_CLOCK === "1") return false;
-  const projects: string[] = [];
-  playwrightArgs.forEach((arg, i) => {
-    if (arg.startsWith("--project=")) projects.push(arg.slice("--project=".length));
-    else if (arg === "--project" || arg === "-p") projects.push(playwrightArgs[i + 1] ?? "");
-  });
+  const projects = selectedProjects(playwrightArgs);
   return projects.length === 0 || projects.some((name) => name.endsWith("-clock"));
 }
 
-/** CI에서는 시계 spec이 조용히 빠지면 안 된다: 시계 앱을 띄우지 않는 구성(E2E_NO_CLOCK=1, 시계 프로젝트가 빠진 --project, win32)이면 실패시킨다. */
+/**
+ * CI에서는 시계 spec이 조용히 빠지면 안 된다: 전부 돌리거나 시계 프로젝트를 고른 실행이 시계 앱을 띄우지 못하면(E2E_NO_CLOCK=1, win32) 실패시킨다.
+ * 기본 프로젝트만 골라 적은 실행은 통과한다. CI는 시계 프로젝트를 다른 작업으로 돌고, 모든 프로젝트가 어느 작업에 드는지는 tests/unit/e2e-ci-projects.test.ts가 지킨다.
+ */
 export function assertClockAppsInCi(playwrightArgs: string[], platform: string = process.platform, env: Record<string, string | undefined> = process.env): void {
   if (env.CI !== "true" || wantsClockApps(playwrightArgs, platform, env)) return;
-  throw new Error("CI에서는 시계 프로젝트(ipad-clock·chromebook-clock)를 건너뛸 수 없다: E2E_NO_CLOCK=1을 빼거나 --project에 시계 프로젝트를 포함하고, win32가 아닌 환경에서 돌려라(ADR 0025 4절).");
+  const projects = selectedProjects(playwrightArgs);
+  if (projects.length > 0 && !projects.some((name) => name.endsWith("-clock"))) return;
+  throw new Error("CI에서는 시계 프로젝트(ipad-clock·chromebook-clock)를 건너뛸 수 없다: E2E_NO_CLOCK=1을 빼고 win32가 아닌 환경에서 돌려라(ADR 0025 4절).");
 }
 
 // 시험이 실패했을 때 서버 쪽 로그(앱 오류, 프록시의 느린 응답·upstream 오류)를 함께 보여 준다.
