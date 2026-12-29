@@ -408,6 +408,27 @@ describe("worker 계정으로 실제 정리·보존·변환·백필", () => {
     expect((await owner.problem.findUniqueOrThrow({ where: { id: seeded.problem.id } })).bodyHtml).toContain("<strong>");
     expect((await owner.material.findUniqueOrThrow({ where: { id: seeded.material.id } })).bodyHtml).toContain("<strong>");
   }, 120_000);
+
+  it("만료(300초)를 넘긴 active 변환 작업은 retry가 된다(죽은 worker가 쥔 작업)", async () => {
+    const { createWorkerBoss } = await import("../../worker/src/queue");
+    const { CONVERT_QUEUE, CONVERT_QUEUE_OPTIONS } = await import("@/modules/files/convert-queue");
+    const boss = createWorkerBoss(workerUrl());
+    boss.on("error", (error) => console.error(error));
+    await boss.start();
+    try {
+      await boss.createQueue(CONVERT_QUEUE, CONVERT_QUEUE_OPTIONS);
+      await owner.$executeRawUnsafe(`DELETE FROM pgboss.job WHERE name = '${CONVERT_QUEUE}'`);
+      await boss.send(CONVERT_QUEUE, { blobId: seeded.queuedBlob.id });
+      const [job] = await boss.fetch(CONVERT_QUEUE);
+      await owner.$executeRawUnsafe(`UPDATE pgboss.job SET started_on = now() - interval '301 seconds' WHERE id = '${job.id}'`);
+      // 앞선 시험의 감시 시각이 남아 있으면 감시 간격 안이라 이 큐를 건너뛴다.
+      await owner.$executeRawUnsafe(`UPDATE pgboss.queue SET monitor_on = NULL, monitor_claim_on = NULL WHERE name = '${CONVERT_QUEUE}'`);
+      await boss.supervise();
+      expect(await owner.$queryRawUnsafe(`SELECT state::text AS state FROM pgboss.job WHERE id = '${job.id}'`)).toEqual([{ state: "retry" }]);
+    } finally {
+      await boss.stop({ graceful: true, timeout: 10_000 });
+    }
+  });
 });
 
 describe("app 계정의 큐", () => {
