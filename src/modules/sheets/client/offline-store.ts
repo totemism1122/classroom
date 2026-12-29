@@ -1,6 +1,6 @@
 // 오프라인 보관(ADR 0022 사용자 결정 J): 아직 서버가 확인하지 않은 변경을 이 기기의 IndexedDB에 학생·템플릿별로 둔다.
 // - 키는 `<학생 id>/<템플릿 id>/<저장기 id>`다. 저장기(탭)마다 자기 행만 쓰고 지운다(ADR 0022, 이슈 237). 저장기 id가 없는 옛 행은 주인이 끝난 행이다.
-//   개별코드·이름 같은 다른 식별 정보는 키에도 값에도 넣지 않는다. 값은 학생이 쓴 셀 변경과, 양식이 바뀌어 떼어 낸 값뿐이다.
+//   개별코드·이름 같은 다른 식별 정보는 키에도 값에도 넣지 않는다. 값은 학생이 쓴 셀 변경, 양식이 바뀌어 떼어 낸 값, 과제·열 이름뿐이다.
 // - 조회는 항상 학생 id로 한다: 다른 학생이 같은 기기로 로그인해도 그 학생의 것만 보인다(섞이지 않는다).
 // - 마지막으로 바뀐 지 7일이 지난 보관분은 지운다.
 // 저장소 계층을 인터페이스(PendingStore)로 나눠 자동 저장 시험은 메모리 구현을 쓴다. IndexedDB 구현은 fake-indexeddb로 따로 시험한다.
@@ -16,6 +16,10 @@ export type PendingRecord = {
   /** 이 행을 쓴 저장기(옛 행은 없다) */
   writer?: string;
   changes: PendingChanges;
+  /** 과제·열 이름. 반을 옮긴 뒤에는 서버에 물을 수 없어 함께 둔다(이슈 232). */
+  about?: { title: string; labels: Record<string, string> };
+  /** changes에 있는 행의 화면 번호(이슈 232) */
+  rowNumbers?: Record<string, number>;
   /** 양식이 바뀌어 떼어 낸 값 하나(이슈 207). 값마다 따로 한 행이고 다시 쓰지 않는다: updatedAt은 떼어 낸 때다. 서버로 보내지 않고 「닫기」와 7일 정리로만 지운다. */
   lost?: DroppedValue;
   /** 칸마다 고치기 시작할 때 서버에 있던 값(rowId → key, 없었으면 null) */
@@ -43,7 +47,11 @@ export interface PendingStore {
   purgeOlderThan(cutoff: number): Promise<number>;
 }
 
+export const aboutOf = (title: string, columns: { key: string; label: string }[]): NonNullable<PendingRecord["about"]> => ({ title, labels: Object.fromEntries(columns.map((c) => [c.key, c.label])) });
+
 export const PENDING_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+/** updatedAt인 보관분은 이 시각이 지나면 정리에서 지워진다 */
+export const purgeableFrom = (updatedAt: number) => updatedAt + PENDING_TTL_MS;
 export const pendingKey = (studentId: string, templateId: string, writer?: string) => (writer ? `${studentId}/${templateId}/${writer}` : `${studentId}/${templateId}`);
 const keyed = (r: Omit<PendingRecord, "key">): PendingRecord => ({ ...r, key: pendingKey(r.studentId, r.templateId, r.writer) });
 

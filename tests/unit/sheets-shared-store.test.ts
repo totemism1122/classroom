@@ -784,12 +784,12 @@ async function sequence(seed: number, locks: boolean, single = false): Promise<s
   };
   // 없어진 열의 값은 서버에 남지만 학생 화면에는 보내지 않는다
   const entry = (): Confirmed => ({ id: "e1", version: server.version, status: server.status, rows: Object.entries(server.rows).map(([id, cells]) => ({ id, cells: Object.fromEntries(Object.entries(cells).filter(([key]) => !server.gone.has(key))) })) });
-  const checkColumns = (changes: PendingChanges, known = server.cols) => {
+  const checkColumns = (changes: PendingChanges) => {
     const kept = { ...emptyChanges(), addRows: changes.addRows, removeRows: changes.removeRows };
     const dropped = [];
     for (const [rowId, row] of Object.entries(changes.cells))
       for (const [key, value] of Object.entries(row)) {
-        if (server.gone.has(key) || !known.has(key)) dropped.push({ rowId, key, label: key, text: String(value), reason: "열이 없어졌습니다." });
+        if (server.gone.has(key)) dropped.push({ rowId, key, label: key, text: String(value), reason: "열이 없어졌습니다." });
         else kept.cells[rowId] = { ...kept.cells[rowId], [key]: value };
       }
     return { changes: kept, dropped };

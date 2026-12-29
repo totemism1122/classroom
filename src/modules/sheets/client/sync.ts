@@ -6,7 +6,7 @@
 import type { MyEntry } from "../entries";
 import { Autosaver, type AutosaveOptions, type SaveTransport } from "./autosave";
 import { confirmedOf, toDeadlineCheck, type MyEntriesResult } from "./http";
-import { PENDING_TTL_MS, pendingKey, type PendingStore } from "./offline-store";
+import { aboutOf, PENDING_TTL_MS, pendingKey, type PendingRecord, type PendingStore } from "./offline-store";
 import type { WriterLocks } from "./writer-locks";
 
 export type SyncDeps = {
@@ -86,6 +86,26 @@ export class PendingSync {
     }
   }
 
+  /** 이 학생이 다른 강좌(옮기기 전 반)에 남긴 보관분. 보내지 않고 화면에서 보여 주기만 한다(이슈 232). */
+  async elsewhere(studentId: string, courseId: string): Promise<PendingRecord[]> {
+    try {
+      return (await this.deps.store?.listForStudent(studentId))?.filter((r) => r.courseId !== courseId) ?? [];
+    } catch {
+      return []; // 보관소를 쓸 수 없다
+    }
+  }
+
+  /** 학생이 닫은 보관분을 지운다. 보여 준 뒤에 바뀐 행은 남긴다. */
+  async discard(studentId: string, shown: PendingRecord[]): Promise<void> {
+    const seen = new Set(shown.map((record) => JSON.stringify(record)));
+    try {
+      for (const templateId of new Set(shown.map((record) => record.templateId)))
+        await this.deps.store?.transact(studentId, templateId, (rows) => ({ remove: rows.filter((row) => seen.has(JSON.stringify(row))).map((row) => row.key) }));
+    } catch {
+      /* 보관소를 쓸 수 없다 */
+    }
+  }
+
   /** 이 학생의 보관분을 모두 보낸다. 한 번에 하나만 돈다. */
   flushAll(studentId: string, courseId: string, signal?: AbortSignal): Promise<FlushOutcome> {
     if (!this.inflight) {
@@ -143,6 +163,7 @@ export class PendingSync {
                 checkDeadline: async () => toDeadlineCheck(await this.deps.fetchEntries(courseId, studentId, signal), templateId),
                 transport: this.deps.transportFor(courseId, studentId),
                 store,
+                about: aboutOf(found.template.title, found.template.columns),
                 now: this.deps.now,
               }),
           );

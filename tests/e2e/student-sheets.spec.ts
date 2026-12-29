@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { ASSESSMENT_TITLE, PORTFOLIO_TITLE, closeTabToday, expectSaved, loginStudent, openGrid, pendingDump, pendingKeys, readEntry, saveState, seedSheetCourse, setTemplate } from "./support/sheets";
+import { ASSESSMENT_TITLE, PORTFOLIO_TITLE, closeTabToday, expectSaved, loginStudent, openGrid, pendingDump, pendingKeys, readEntry, saveState, seedSheetCourse, setTemplate, purgeDay } from "./support/sheets";
 import { traceInputs } from "./support/input-trace";
 
 // 이슈 108: 학생 그리드 화면(유형별 입력기·자동 저장·오프라인 보관·409 병합·제출). iPad(1024×768)·크롬북(1366×768) 둘 다에서 돈다.
@@ -543,7 +543,7 @@ test("긴 글 창을 연 채 그 열이 없어지면 창이 닫히고, 글 전�
   await expect(page.getByRole("dialog")).toHaveCount(0, { timeout: 20_000 });
   const dropped = page.getByTestId("dropped-values");
   await expect(dropped.getByRole("textbox")).toHaveValue(long);
-  await expect(dropped).toContainText("서버에 저장되지 않았습니다. 이 기기에만 7일");
+  await expect(dropped).toContainText(`서버에 저장되지 않았습니다. ${purgeDay()}부터 지워질 수 있습니다`);
   await expect(dropped).toBeFocused();
   await expectSaved(page);
   await page.reload();
