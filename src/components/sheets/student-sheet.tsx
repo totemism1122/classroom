@@ -4,6 +4,7 @@ import { Send } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { closingAdvice, TabAccessBanner } from "@/components/access/tab-access-banner";
 import { useTabAccess } from "@/components/access/use-tab-access";
+import { EndingSoon } from "@/components/access/ending-soon";
 import { DeadlineText } from "./deadline-text";
 import { DroppedValues } from "./dropped-values";
 import { combinePhase, createTimeGate, type TimeGate } from "./time-gate";
@@ -370,7 +371,10 @@ export function StudentSheet({ courseId, studentId, student, template: initialTe
     <div onFocusCapture={onFocusCapture} className="flex flex-col gap-4">
       <header className="flex items-start gap-3 max-md:flex-wrap">
         <div className="min-w-0 max-w-[50%] max-md:max-w-full max-md:flex-1">
-          <p className="text-head font-normal text-fg-muted">{MODE_LABEL[template.mode]}</p>
+          <p className="text-head font-normal text-fg-muted">
+            {MODE_LABEL[template.mode]}
+            {advice && <EndingSoon samples={[access.sample, access.deadline?.sample ?? null]} />}
+          </p>
           <h1 className="break-words text-2xl font-semibold">{template.title}</h1>
         </div>
         <SaveStatus snapshot={snapshot} onRetry={() => void saver?.retry()} />
