@@ -96,3 +96,28 @@ describe("uploadAttachment: 서버가 바쁠 때 다시 시도(ADR 0031)", () =>
     }
   });
 });
+
+describe("uploadAttachment: 응답이 오지 않을 때", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("150초 시간 제한을 걸고, 넘으면 안내와 함께 끝난다(올리는 사진 수가 반드시 준다)", async () => {
+    let timeout: number | undefined;
+    vi.stubGlobal(
+      "XMLHttpRequest",
+      class {
+        upload = {};
+        timeout = 0;
+        ontimeout: () => void = () => undefined;
+        open() {}
+        setRequestHeader() {}
+        send() {
+          timeout = this.timeout;
+          queueMicrotask(() => this.ontimeout());
+        }
+      },
+    );
+    const result = await uploadAttachment({ path: "/p", studentId: "s", column: "photo", row: "r1", name: "a.jpg", file: new Blob(["x"]) });
+    expect(timeout).toBe(150_000);
+    expect(result).toMatchObject({ kind: "error", code: "timeout", message: expect.stringContaining("시간이 너무 오래 걸려") });
+  }, 2_000);
+});

@@ -1,7 +1,7 @@
 "use client";
 
 import { Camera, ImagePlus, Trash2 } from "lucide-react";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { attachmentUrl, deleteAttachment, OFFLINE_MESSAGE, preparePhoto, uploadAttachment, uploadPath } from "@/modules/sheets/client/attachments";
 import type { EntryView } from "@/modules/sheets/entries";
 import { useDialogFocus } from "./use-dialog-focus";
@@ -34,6 +34,8 @@ type Props = {
   onRemove: (id: string) => void;
   /** 올리기(다시 보내기를 기다리는 시간 포함)를 시작한다. 돌려주는 함수를 끝날 때 부른다. 창을 닫아도 올리기는 이어진다. */
   onUploadStart: () => () => void;
+  /** 창을 닫은 뒤에 올리기가 실패했다(창 안의 안내를 볼 수 없다) */
+  onFailedAfterClose: (message: string) => void;
   onClose: () => void;
 };
 
@@ -61,13 +63,18 @@ export function Thumb({ src, label, onRemove, removable }: { src: string; label:
   );
 }
 
-export function ImageDialog({ title, courseId, studentId, entryId, templateId, column, rowId, maxCount, ids, editable, lockedNote, prepare, onEntryCreated, onAdd, onRemove, onUploadStart, onClose }: Props) {
+export function ImageDialog({ title, courseId, studentId, entryId, templateId, column, rowId, maxCount, ids, editable, lockedNote, prepare, onEntryCreated, onAdd, onRemove, onUploadStart, onFailedAfterClose, onClose }: Props) {
   const { sectionRef, onKeyDown } = useDialogFocus(onClose);
   const cameraRef = useRef<HTMLInputElement>(null);
   const pickRef = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState<{ name: string; fraction: number; waiting?: boolean } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const full = ids.length >= maxCount;
+  const openRef = useRef(true);
+  useEffect(() => {
+    openRef.current = true;
+    return () => void (openRef.current = false);
+  }, []);
 
   async function upload(files: File[]) {
     const finish = onUploadStart();
@@ -76,6 +83,12 @@ export function ImageDialog({ title, courseId, studentId, entryId, templateId, c
     } finally {
       finish();
     }
+  }
+
+  /** 올리기 실패: 창이 열려 있으면 창에, 닫았으면 표 화면에 알린다. */
+  function fail(name: string, message: string) {
+    if (openRef.current) setError(message);
+    else onFailedAfterClose(`${name} 사진을 올리지 못했습니다. ${message}`);
   }
 
   async function uploadAll(files: File[]) {
@@ -102,12 +115,12 @@ export function ImageDialog({ title, courseId, studentId, entryId, templateId, c
           onProgress: (fraction) => setBusy({ name: prepared.name, fraction }),
           onWaiting: (waiting) => setBusy({ name: prepared.name, fraction: 0, waiting }),
         });
-        if (result.kind === "error") return setError(result.message);
+        if (result.kind === "error") return fail(prepared.name, result.message);
         if (result.entry) onEntryCreated(result.entry);
         if (!onAdd(result.attachment.id)) {
           const owner = existing ?? result.entry?.id;
           if (owner) await deleteAttachment(courseId, studentId, owner, result.attachment.id); // 셀에 붙이지 못한 업로드를 바로 치운다(안 되면 worker가 24시간 뒤 정리)
-          return setError("지금은 저장할 수 없는 상태라 사진을 올리지 못했습니다.");
+          return fail(prepared.name, "지금은 저장할 수 없는 상태라 사진을 올리지 못했습니다.");
         }
         room--;
       } finally {

@@ -51,6 +51,7 @@ type UploadInput = {
 /** 서버 오류를 학생에게 보일 문장으로. 서버 메시지가 이미 안내문이면 그대로 쓴다. */
 function failure(status: number, code: string | null, message: string | null): Extract<UploadResult, { kind: "error" }> {
   const text = (() => {
+    if (code === "timeout") return "사진을 보내는 데 시간이 너무 오래 걸려 멈췄습니다. 인터넷 연결을 확인하고 다시 올려 주세요.";
     if (status === 0) return "인터넷 연결이 끊겨 올리지 못했습니다. 연결 후 다시 올려 주세요.";
     if (status === 401) return "로그인이 끝났습니다. 다시 로그인한 뒤 올려 주세요.";
     if (status === 429) return message ?? "잠시 뒤에 다시 올려 주세요.";
@@ -73,6 +74,8 @@ function parseBody(text: string): UploadBody | null {
 
 /** 서버가 전체 상한으로 바쁠 때(429 `upload_busy`) 스스로 다시 보내기 전에 기다리는 시간. 다른 429는 다시 보내지 않는다. */
 const BUSY_RETRY_MS = [3_000, 6_000];
+/** 응답이 이만큼 없으면 끝낸다. 서버의 받는 시간 제한(120초)보다 길게 둔다. */
+const UPLOAD_TIMEOUT_MS = 150_000;
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 /** 사진 한 장 올리기. 서버가 바쁘면 두 번까지 다시 보낸다(ADR 0031). */
@@ -95,11 +98,13 @@ function sendAttachment({ path, studentId, column, row, name, file, onProgress, 
     xhr.open("POST", `${path}?${query.toString()}`);
     xhr.setRequestHeader("X-Student-Id", studentId);
     xhr.setRequestHeader("Content-Type", "application/octet-stream");
+    xhr.timeout = UPLOAD_TIMEOUT_MS;
     xhr.upload.onprogress = (event) => {
       if (event.lengthComputable) onProgress?.(event.loaded / event.total);
     };
     xhr.onerror = () => resolve(failure(0, "network", null));
     xhr.onabort = () => resolve(failure(0, "aborted", null));
+    xhr.ontimeout = () => resolve(failure(0, "timeout", null));
     xhr.onload = () => {
       const body = parseBody(xhr.responseText);
       if (xhr.status === 201 && body?.attachment) return resolve({ kind: "ok", attachment: body.attachment, entry: body.entry });
