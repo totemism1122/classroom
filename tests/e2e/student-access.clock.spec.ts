@@ -305,9 +305,39 @@ test("시간 안내가 나타나고 사라져도 표가 움직이지 않고, 쓰
       await add.click();
       await expect(lines).toHaveCount(count);
     }
+    // 번호·머리글을 누르면 표를 감싼 상자가 초점을 받는다. 그 상자가 안내에 걸려도 표는 움직이지 않는다
+    await page.setViewportSize({ width: 1024, height: 340 });
+    await page.evaluate(() => {
+      window.scrollTo(0, 0);
+      document.querySelector("main")!.style.paddingTop = "60px"; // 상자의 아랫변이 안내 자리에 오게 본문을 내린다(시험만의 조작)
+    });
+    await page.getByRole("columnheader", { name: "번호" }).click();
+    await expect(page.getByTestId("sheet-scroll")).toBeFocused();
+    const firstCell = page.getByLabel("1번째 행 책 제목", { exact: true });
+    const firstAt = (await firstCell.boundingBox())!.y;
+    const scroller = (await page.getByTestId("sheet-scroll").boundingBox())!;
     await openTabForSeconds(seed.courseId, "portfolio", 55, at());
     await ask();
     await expect(warning).toBeVisible();
+    expect(scroller.y + scroller.height).toBeGreaterThan(await noticesTop()); // 상자가 안내에 걸리는 상태다
+    await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+    expect((await firstCell.boundingBox())!.y).toBe(firstAt);
+
+    // 안내 위로 조금만 보이는 「행 추가」도 한 번에 눌린다(누르는 순간 화면이 움직이지 않는다)
+    await add.evaluate((el, top) => {
+      const by = el.getBoundingClientRect().top - (top - 8);
+      if (by < 0) document.querySelector("main")!.style.paddingTop = `${parseFloat(getComputedStyle(document.querySelector("main")!).paddingTop) - by}px`;
+      else window.scrollBy(0, by);
+    }, await noticesTop());
+    const peek = (await add.boundingBox())!;
+    expect((await noticesTop()) - peek.y).toBeGreaterThan(2);
+    expect((await noticesTop()) - peek.y).toBeLessThan(14);
+    await page.mouse.move(peek.x + peek.width / 2, peek.y + 3);
+    await page.mouse.down(); // 손가락처럼 잠깐 누른다: 누르는 사이에 화면이 움직이면 눌림이 사라진다
+    await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+    await page.mouse.up();
+    await expect(lines).toHaveCount(5);
+    await page.evaluate(() => (document.querySelector("main")!.style.paddingTop = ""));
 
     // 화상 키보드가 올라와도 끝까지 내리면 「행 추가」를 안내 위로 올릴 수 있다
     await page.setViewportSize({ width: 1024, height: 768 });
@@ -328,10 +358,15 @@ test("시간 안내가 나타나고 사라져도 표가 움직이지 않고, 쓰
       el.scrollIntoView({ block: "end" });
       (el as HTMLElement).focus({ preventScroll: true });
     });
+    // 키보드로 오간다(:focus-visible). WebKit은 버튼까지 가려면 Alt를 함께 누른다
+    const tab = info.project.name.startsWith("ipad") ? "Alt+Tab" : "Tab";
+    await page.keyboard.press(`Shift+${tab}`);
+    await page.keyboard.press(tab);
+    await expect(add).toBeFocused();
     await above(add);
     await add.evaluate((el) => (el as HTMLElement).blur());
     await tapNoticeOver(add);
-    await expect(lines).toHaveCount(4);
+    await expect(lines).toHaveCount(5);
   } finally {
     await db.$disconnect();
   }

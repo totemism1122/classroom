@@ -23,9 +23,9 @@ export function BottomNotices({ children }: { children: React.ReactNode }) {
     };
     const reveal = () =>
       requestAnimationFrame(() => {
-        // 창(dialog) 안의 초점은 화면을 따라 움직이지 않으니 뺀다
+        // 눌러서 생긴 초점(표를 감싼 상자, 버튼)은 따라가지 않는다: 표가 튀고 첫 누름이 사라진다. 창(dialog) 안의 초점은 화면을 따라 움직이지 않으니 뺀다
         const focused = document.activeElement;
-        if (!focused || !anchor.parentElement?.contains(focused) || focused.closest('[role="dialog"]') || box.offsetHeight === 0) return;
+        if (!focused?.matches(":focus-visible") || !anchor.parentElement?.contains(focused) || focused.closest('[role="dialog"]') || box.offsetHeight === 0) return;
         const covered = (focused.closest("td") ?? focused).getBoundingClientRect().bottom - box.getBoundingClientRect().top;
         if (covered > 0) window.scrollBy({ top: covered + 8 });
       });
