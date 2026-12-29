@@ -336,7 +336,7 @@ test("같은 기기에서 학생을 바꿔 로그인해도 보관분이 섞이�
   await expect(cell(page, 1, "이름")).toHaveValue("");
   await cell(page, 1, "이름").fill("B의 내용");
   await expectSaved(page);
-  expect((await pendingKeys(page)).sort()).toEqual([`${a.id}/${seed.assessmentId}`]); // A의 보관분은 B가 건드리지 않는다
+  expect(await pendingKeys(page)).toEqual([`${a.id}/${seed.assessmentId}`]); // A의 보관분은 B가 건드리지 않는다
   expect(await readEntry(seed.assessmentId, a.id)).toBeNull();
   dialogs.length = 0;
   await page.getByRole("button", { name: "로그아웃" }).click(); // 보관분이 없으니 경고 없이 나간다
@@ -541,6 +541,8 @@ test("긴 글 창을 연 채 그 열이 없어지면 창이 닫히고, 글 전�
   await expect(page.getByRole("dialog")).toHaveCount(0, { timeout: 20_000 });
   const dropped = page.getByTestId("dropped-values");
   await expect(dropped.getByRole("textbox")).toHaveValue(long);
+  await expect(dropped).toContainText("서버에 저장되지 않았습니다. 이 기기에만 7일");
+  await expect(dropped).toBeFocused();
   await expectSaved(page);
   await page.reload();
   await expect(dropped.getByRole("textbox")).toHaveValue(long, { timeout: 20_000 });
@@ -702,3 +704,37 @@ test("수행평가가 시간 밖이면 목록·표 화면이 데이터 없이 �
   await page.goto(`/courses/${seed.courseId}/portfolio`); // 포트폴리오는 시간 밖에도 읽는다
   await expect(page.getByTestId("sheet-item")).toContainText(PORTFOLIO_TITLE);
 });
+
+// 이슈 237: 두 탭이 한 기기 보관소를 쓴다. 한 탭은 다른 탭이 보관한 글을 지우거나 덮어쓰지 않는다.
+for (const other of ["다른 칸을 저장해도", "끊긴 채 더 써도"] as const)
+  test(`한 탭이 끊긴 채 쓴 글은 다른 탭이 ${other} 남고, 그 탭을 닫으면 이어받아 저장한다`, async ({ page, context }) => {
+    const seed = await seedSheetCourse();
+    const [student] = seed.students;
+    await loginStudent(page, student.code, seed.courseId);
+    await openGrid(page, seed.courseId, "assessment", seed.assessmentId);
+    const blockWrites = (url: URL) => /\/api\/courses\/[^/]+\/(entries\/[^/]+|templates\/[^/]+\/entry)$/.test(url.pathname);
+    const block = (tab: Page) => tab.route(blockWrites, (route) => route.abort("internetdisconnected"));
+    await block(page);
+    await cell(page, 1, "이름").fill("첫 탭의 글");
+    await cell(page, 1, "점수").focus();
+    await expect(saveState(page)).toHaveAttribute("data-state", "offline", { timeout: 20_000 });
+
+    const second = await context.newPage();
+    if (other === "끊긴 채 더 써도") await block(second);
+    await openGrid(second, seed.courseId, "assessment", seed.assessmentId);
+    await cell(second, 2, "이름").fill("둘째 탭의 글");
+    await cell(second, 2, "점수").focus();
+    await expect(saveState(second)).toHaveAttribute("data-state", other === "끊긴 채 더 써도" ? "offline" : "elsewhere", { timeout: 20_000 });
+    await expect.poll(() => pendingDump(second)).toContain("첫 탭의 글");
+
+    await page.close();
+    await second.unroute(blockWrites);
+    await second.reload();
+    await expect(cell(second, 2, "이름")).toHaveValue("둘째 탭의 글", { timeout: 30_000 });
+    await expect(cell(second, 1, "이름")).toHaveValue("첫 탭의 글", { timeout: 30_000 });
+    await expectSaved(second);
+    const data = JSON.stringify((await readEntry(seed.assessmentId, student.id))!.dataJson);
+    expect(data).toContain("첫 탭의 글");
+    expect(data).toContain("둘째 탭의 글");
+    expect(await pendingKeys(second)).toEqual([]);
+  });

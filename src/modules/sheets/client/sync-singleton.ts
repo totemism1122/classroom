@@ -2,10 +2,11 @@
 import { createHttpTransport, fetchMyEntries } from "./http";
 import { browserPendingStore } from "./offline-store";
 import { PendingSync } from "./sync";
+import { browserWriterLocks } from "./writer-locks";
 
 let instance: PendingSync | null = null;
 
 export function getPendingSync(): PendingSync {
-  instance ??= new PendingSync({ store: browserPendingStore(), transportFor: createHttpTransport, fetchEntries: fetchMyEntries });
+  instance ??= new PendingSync({ store: browserPendingStore(), transportFor: createHttpTransport, fetchEntries: fetchMyEntries, locks: browserWriterLocks() });
   return instance;
 }

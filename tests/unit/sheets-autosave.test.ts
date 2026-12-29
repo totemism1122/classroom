@@ -372,9 +372,13 @@ describe("오프라인·보관", () => {
 
   it("보관분으로 시작하면 서버 내용 위에 올려 다시 보낸다", async () => {
     const { transport, calls } = fakeTransport([ok(entry({ version: 2 }))]);
-    const saver = new Autosaver({ studentId: S, courseId: C, templateId: T, confirmed: entry({ rows: [{ id: "r1", cells: { a: "서버" } }] }), pending: setCell(emptyChanges(), "r1", "b", "보관"), transport, store: createMemoryStore() });
-    expect(saver.getSnapshot()).toMatchObject({ state: "dirty", unsaved: true, rows: [{ id: "r1", cells: { a: "서버", b: "보관" } }] });
-    await saver.flush();
+    const store = createMemoryStore();
+    await store.put({ studentId: S, courseId: C, templateId: T, changes: setCell(emptyChanges(), "r1", "b", "보관"), updatedAt: 1 });
+    const saver = new Autosaver({ studentId: S, courseId: C, templateId: T, confirmed: entry({ rows: [{ id: "r1", cells: { a: "서버" } }] }), transport, store });
+    const done = saver.flush();
+    await vi.advanceTimersByTimeAsync(0);
+    await done;
+    expect(saver.getSnapshot()).toMatchObject({ state: "saved", unsaved: false });
     expect(calls[0].body).toEqual({ cells: [{ rowId: "r1", key: "b", value: "보관" }] });
   });
 });
@@ -422,7 +426,8 @@ describe("쓸 수 없는 상태", () => {
     const store = createMemoryStore();
     await store.put({ studentId: S, courseId: C, templateId: T, changes: setCell(emptyChanges(), "r1", "a", "옛"), updatedAt: 1 });
     const { transport } = fakeTransport([ok(entry())]);
-    const saver = new Autosaver({ studentId: S, courseId: C, templateId: T, confirmed: entry({ status: "submitted" }), pending: setCell(emptyChanges(), "r1", "a", "옛"), transport, store });
+    const saver = new Autosaver({ studentId: S, courseId: C, templateId: T, confirmed: entry({ status: "submitted" }), transport, store });
+    await saver.flush();
     await saver.settled();
     expect(saver.getSnapshot()).toMatchObject({ state: "locked", readOnly: true });
     expect(await store.get(S, T)).toBeNull();
@@ -473,7 +478,7 @@ describe("무효가 된 값(사용자 결정 P, M2)", () => {
     expect(revalidate).toHaveBeenCalledTimes(1);
     expect(calls[1].body).toEqual({ cells: [{ rowId: "r1", key: "name", value: "홍길동" }] });
     expect(saver.getSnapshot()).toMatchObject({ state: "saved", unsaved: false, dropped: [dropped("memo")] });
-    expect(await store!.get(S, T)).toMatchObject({ changes: emptyChanges(), dropped: [dropped("memo")] });
+    expect(await store!.listForStudent(S)).toMatchObject([{ changes: emptyChanges(), lost: dropped("memo") }]);
     await vi.advanceTimersByTimeAsync(10_000);
     expect(saver.getSnapshot().dropped).toEqual([dropped("memo")]);
   });

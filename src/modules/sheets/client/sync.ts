@@ -4,10 +4,10 @@
 // 조회는 항상 학생 id로 한다(다른 학생의 보관분은 보이지 않는다). 7일 지난 보관분은 지운다.
 
 import type { MyEntry } from "../entries";
-import { Autosaver, type SaveTransport } from "./autosave";
-import { countChanges, emptyChanges, isEmptyChanges } from "./changes";
+import { Autosaver, type AutosaveOptions, type SaveTransport } from "./autosave";
 import { confirmedOf, toDeadlineCheck, type MyEntriesResult } from "./http";
-import { PENDING_TTL_MS, pendingKey, type PendingRecord, type PendingStore } from "./offline-store";
+import { PENDING_TTL_MS, pendingKey, type PendingStore } from "./offline-store";
+import type { WriterLocks } from "./writer-locks";
 
 export type SyncDeps = {
   store: PendingStore | null;
@@ -15,11 +15,18 @@ export type SyncDeps = {
   /** 내 강좌의 템플릿별 엔트리 */
   fetchEntries(courseId: string, studentId: string, signal?: AbortSignal): Promise<MyEntriesResult>;
   now?: () => number;
+  /** 저장기가 살아 있음을 알리는 잠금. 없으면(Web Locks 없음) 남의 행은 모두 끝난 것으로 본다. */
+  locks?: WriterLocks | null;
 };
+
+/** 저장기마다의 보관 행 주인 설정 */
+export type Owner = Pick<AutosaveOptions, "writer" | "ready" | "alive" | "unlock">;
 
 export type FlushOutcome = {
   /** 보내지 못해 기기에 남은 보관분 수(알 수 없으면 0이고 unknown이 true) */
   remaining: number;
+  /** 양식이 바뀌어 떼어 낸 글 중 이 기기에만 남은 수 */
+  lost: number;
   /** 보관소를 읽지 못해 남은 것을 확인하지 못했다 */
   unknown: boolean;
   /** 이미 제출·채점된 엔트리라 버린 변경 수(사용자 결정 O) */
@@ -28,10 +35,7 @@ export type FlushOutcome = {
   sessionChanged: boolean;
 };
 
-type Entry = { saver: Autosaver; refs: number; studentId: string };
-
-/** 서버에 보낼 것이 있는 보관분. 떼어 낸 값만 남은 것(이슈 207)은 보내지 않고 못 보낸 것으로 세지 않는다. */
-const unsent = (record: PendingRecord) => !isEmptyChanges(record.changes);
+type Entry = { saver: Autosaver; refs: number; studentId: string; unlock: () => void };
 
 export class PendingSync {
   private readonly savers = new Map<string, Entry>();
@@ -41,11 +45,14 @@ export class PendingSync {
   constructor(private readonly deps: SyncDeps) {}
 
   /** 이 학생·템플릿의 저장기를 빌린다(키는 학생 id를 포함한다: 같은 탭에서 학생이 바뀌어도 남의 저장기를 받지 않는다). 이미 있으면 그것을, 없으면 create로 만든다. release로 돌려주면 빌린 곳이 없을 때 정리한다. */
-  acquire(studentId: string, templateId: string, create: () => Autosaver): { saver: Autosaver; release: () => void } {
+  acquire(studentId: string, templateId: string, create: (owner: Owner) => Autosaver): { saver: Autosaver; release: () => void } {
     const key = pendingKey(studentId, templateId);
     let entry = this.savers.get(key);
     if (!entry) {
-      entry = { saver: create(), refs: 0, studentId };
+      const writer = crypto.randomUUID();
+      const lock = this.deps.locks?.hold(writer);
+      const saver = create({ writer, ready: lock?.held, alive: this.deps.locks?.alive, unlock: lock?.release });
+      entry = { saver, refs: 0, studentId, unlock: lock?.release ?? (() => {}) };
       this.savers.set(key, entry);
     }
     entry.refs++;
@@ -61,6 +68,7 @@ export class PendingSync {
           if (held.refs === 0 && this.savers.get(key) === held) {
             this.savers.delete(key);
             held.saver.dispose();
+            void held.saver.settled().finally(held.unlock); // 마지막 쓰기가 끝난 뒤에 놓는다
           }
         });
       },
@@ -95,7 +103,7 @@ export class PendingSync {
 
   private async run(studentId: string, courseId: string, signal?: AbortSignal): Promise<FlushOutcome> {
     const { store } = this.deps;
-    const out: FlushOutcome = { remaining: 0, unknown: false, discarded: 0, sessionChanged: false };
+    const out: FlushOutcome = { remaining: 0, lost: 0, unknown: false, discarded: 0, sessionChanged: false };
     const live = [...this.savers.values()].filter((e) => e.studentId === studentId).map((e) => e.saver);
     await Promise.all(
       live.map(async (saver) => {
@@ -108,33 +116,28 @@ export class PendingSync {
     if (!store) return { ...out, remaining: liveUnsaved };
 
     try {
-      const records = (await store.listForStudent(studentId)).filter((r) => r.courseId === courseId && unsent(r) && !this.savers.has(pendingKey(studentId, r.templateId)));
-      if (records.length > 0 && !out.sessionChanged) {
+      const rows = async () => (await store.listForStudent(studentId)).filter((r) => r.courseId === courseId);
+      const mine = async () => [...new Set((await rows()).filter((r) => !r.lost).map((r) => r.templateId))];
+      const templates = (await mine()).filter((templateId) => !this.savers.has(pendingKey(studentId, templateId)));
+      if (templates.length > 0 && !out.sessionChanged) {
         const fetched = await this.deps.fetchEntries(courseId, studentId, signal);
         if (fetched.kind === "session_changed") out.sessionChanged = true;
         const entries = fetched.kind === "ok" ? fetched.entries : null;
-        for (const record of entries ? records : []) {
-          const found: MyEntry | undefined = entries?.find((e) => e.template.id === record.templateId);
-          // 템플릿이 내려갔으면(게시 취소·보관) 보관을 유지하고 다시 열리기를 기다린다(사용자 결정 O). 이미 제출·채점된 엔트리만 버린다.
+        for (const templateId of entries ? templates : []) {
+          const found: MyEntry | undefined = entries?.find((e) => e.template.id === templateId);
+          // 템플릿이 내려갔으면(게시 취소·보관) 보관을 유지하고 다시 열리기를 기다린다(사용자 결정 O). 이미 제출·채점된 기록이면 저장기가 버린다.
           if (!found) continue;
-          if (found.entry.status === "submitted" || found.entry.status === "graded") {
-            out.discarded += countChanges(record.changes);
-            if (record.dropped) await store.put({ ...record, changes: emptyChanges(), baseVersion: undefined, deadlineRejected: false });
-            else await store.remove(studentId, record.templateId);
-            continue;
-          }
           const held = this.acquire(
             studentId,
-            record.templateId,
-            () =>
+            templateId,
+            (owner) =>
               new Autosaver({
+                ...owner,
                 studentId,
                 courseId,
-                templateId: record.templateId,
+                templateId,
                 confirmed: confirmedOf(found.entry),
-                pending: record.changes,
-                stored: record,
-                checkDeadline: async () => toDeadlineCheck(await this.deps.fetchEntries(courseId, studentId, signal), record.templateId),
+                checkDeadline: async () => toDeadlineCheck(await this.deps.fetchEntries(courseId, studentId, signal), templateId),
                 transport: this.deps.transportFor(courseId, studentId),
                 store,
                 now: this.deps.now,
@@ -142,11 +145,12 @@ export class PendingSync {
           );
           await held.saver.retry(signal);
           await held.saver.settled();
+          out.discarded += held.saver.discarded;
           if (held.saver.getSnapshot().state === "session_changed") out.sessionChanged = true;
           held.release();
         }
       }
-      return { ...out, remaining: (await store.listForStudent(studentId)).filter(unsent).length };
+      return { ...out, remaining: (await mine()).length, lost: (await rows()).filter((r) => r.lost).length };
     } catch {
       return { ...out, unknown: true }; // 보관소를 읽지 못하면 남은 것을 알 수 없다
     }

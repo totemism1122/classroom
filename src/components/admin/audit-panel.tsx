@@ -3,6 +3,7 @@
 import { useRef, useState, type KeyboardEvent } from "react";
 import type { AuditPage as Page } from "@/modules/audit/read";
 import { getJson } from "@/lib/api-client";
+import { actionFilterGroups, actionLabel } from "@/lib/audit-actions";
 import { formatSeoulDateTime } from "@/lib/format";
 import { PanelMessage, type PanelMessageValue } from "./panel-message";
 import { BTN, INPUT, LABEL, SELECT, TD, TH } from "./ui";
@@ -121,8 +122,19 @@ export function AuditPanel({ courses, isOwner, initial }: { courses: { id: strin
             </label>
           )}
           <label className="flex flex-col gap-1">
-            <span className={LABEL}>행위 (앞부분)</span>
-            <input value={draft.action} maxLength={64} placeholder="예: sheet. 또는 student.login" onChange={(e) => setDraft({ ...draft, action: e.target.value.trim() })} className={`${INPUT} w-64`} />
+            <span className={LABEL}>행위</span>
+            <select value={draft.action} onChange={(e) => setDraft({ ...draft, action: e.target.value })} className={`${SELECT} w-64`}>
+              <option value="">모든 행위</option>
+              {actionFilterGroups(scope, isOwner).map((group) => (
+                <optgroup key={group.all.value} label={group.label}>
+                  {[group.all, ...group.options].map((o) => (
+                    <option key={o.value} value={o.value}>
+                      {o.label}
+                    </option>
+                  ))}
+                </optgroup>
+              ))}
+            </select>
           </label>
           <label className="flex flex-col gap-1">
             <span className={LABEL}>시작 날짜</span>
@@ -159,7 +171,7 @@ export function AuditPanel({ courses, isOwner, initial }: { courses: { id: strin
                   <td className={`${TD} whitespace-nowrap`}>{formatSeoulDateTime(item.createdAt)}</td>
                   <td className={TD}>{item.actorLabel ?? "-"}</td>
                   {scope === "courses" && <td className={TD}>{(item.courseId && courseNames.get(item.courseId)) || "-"}</td>}
-                  <td className={`${TD} font-mono`}>{item.action}</td>
+                  <td className={TD}>{actionLabel(item.action)}</td>
                   <td className={`${TD} break-all text-fg-muted`}>{metaText(item) || "-"}</td>
                 </tr>
               ))}

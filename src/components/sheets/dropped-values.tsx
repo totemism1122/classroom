@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { DroppedValue } from "@/modules/sheets/client/autosave";
 
 // 양식이 바뀌어 표에서 빠진 글·값(이슈 207). 전문을 보이고 복사할 수 있으며 학생이 닫을 때까지 남는다.
@@ -17,7 +17,7 @@ function Value({ value }: { value: DroppedValue }) {
       setResult("복사했습니다.");
     } catch {
       ref.current?.select();
-      setResult("복사하지 못했습니다. 선택된 글을 길게 눌러 복사하세요.");
+      setResult("복사하지 못했습니다. 선택된 글을 직접 복사하세요.");
     }
   };
   return (
@@ -38,11 +38,22 @@ function Value({ value }: { value: DroppedValue }) {
   );
 }
 
-export function DroppedValues({ values, onClose }: { values: DroppedValue[]; onClose: () => void }) {
-  if (values.length === 0) return null;
+const KEPT = "템플릿이 바뀌어 표에서 빠진 값입니다. 서버에 저장되지 않았습니다. 이 기기에만 7일 동안 남으니 필요하면 복사하세요.";
+const UNSAVED = "템플릿이 바뀌어 표에서 빠진 값입니다. 서버에도 이 기기에도 저장되지 않았습니다. 이 화면을 벗어나면 사라지니 지금 복사하세요.";
+
+/** focus: 긴 글 창이 저절로 닫혔을 때 바뀐다. 그때 초점을 이 상자로 옮긴다. */
+export function DroppedValues({ values, unsaved = false, focus = null, onClose }: { values: DroppedValue[]; unsaved?: boolean; focus?: unknown; onClose: () => void }) {
+  const box = useRef<HTMLDivElement>(null);
+  const shown = values.length > 0;
+  useEffect(() => {
+    if (focus && shown) box.current?.focus();
+  }, [focus, shown]);
+  if (!shown) return null;
   return (
-    <div role="region" aria-label="표에서 빠진 값" data-testid="dropped-values" className="rounded border border-warning p-3 text-warning">
-      <p className="font-semibold">템플릿이 바뀌어 표에서 빠진 값:</p>
+    <div ref={box} tabIndex={-1} role="region" aria-label="표에서 빠진 값" data-testid="dropped-values" className="rounded border border-warning p-3 text-warning">
+      <p role="status" className="font-semibold">
+        {unsaved ? UNSAVED : KEPT}
+      </p>
       <ul className="mt-2 flex flex-col gap-3">
         {values.map((value, n) => (
           <Value key={`${value.rowId}|${value.key}|${n}`} value={value} />

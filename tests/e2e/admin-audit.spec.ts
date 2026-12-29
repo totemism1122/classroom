@@ -48,16 +48,21 @@ test("owner는 학교 전체 탭에서 로그인 잠금 기록을 보고, 일반
 
   // 학교 전체(owner만): 강좌 없는 시스템 기록
   await tab(page, "학교 전체").click();
-  await expect(rows.filter({ hasText: "student.login.locked" }).first()).toBeVisible();
+  await expect(rows.filter({ hasText: "학생 로그인 잠김" }).first()).toBeVisible();
   await expect(rows.filter({ hasText: "e2e.own_course" })).toHaveCount(0);
-  await page.getByLabel("행위 (앞부분)").fill("student.login");
+  // 거르기는 한국어 목록에서 고른다(값은 앞부분 일치 그대로, 이슈 233)
+  const action = page.getByLabel("행위");
+  await action.selectOption({ label: "학생 로그인 잠김" });
   await page.getByRole("button", { name: "조회" }).click();
-  await expect(rows.first()).toContainText("student.login.locked");
+  await expect(rows.first()).toContainText("학생 로그인 잠김");
   await expect(rows.first()).toContainText("시스템");
 
   // 내 계정: 방금 한 로그인
   await tab(page, "내 계정").click();
-  await expect(rows.filter({ hasText: "teacher.login" }).first()).toBeVisible();
+  await expect(rows.filter({ hasText: "교사 로그인" }).first()).toBeVisible();
+  await action.selectOption({ label: "교사 계정 전체" });
+  await page.getByRole("button", { name: "조회" }).click();
+  await expect(rows.first()).toContainText("교사 로그인");
 
   // 일반 교사: 학교 전체 탭이 없고 API도 403
   const guest = await browser.newContext({ baseURL: baseURL!, ignoreHTTPSErrors: true, ...testInfo.project.use });
@@ -66,6 +71,10 @@ test("owner는 학교 전체 탭에서 로그인 잠금 기록을 보고, 일반
   await guestPage.goto("/admin/audit");
   await expect(tab(guestPage, "내 강좌")).toBeVisible();
   await expect(tab(guestPage, "학교 전체")).toHaveCount(0);
+  // 일반 교사의 목록에는 관리 교사만 보는 행위가 없다. 표에 없는 행위는 원문으로 보인다(위 e2e.other_course).
+  await tab(guestPage, "내 계정").click();
+  await expect(guestPage.getByLabel("행위").locator("option")).toHaveText(["모든 행위", "교사 계정 전체", "교사 로그인", "비밀번호 바꾸기"]);
+  await tab(guestPage, "내 강좌").click();
   await expect(guestPage.getByTestId("audit-row").filter({ hasText: "e2e.other_course" })).toHaveCount(1);
   await expect(guestPage.getByTestId("audit-row").filter({ hasText: "e2e.own_course" })).toHaveCount(0);
   const status = await guestPage.evaluate(async () => (await fetch("/api/admin/audit?scope=system")).status);
