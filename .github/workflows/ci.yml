@@ -134,7 +134,9 @@ jobs:
           node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - run: pnpm exec playwright install --with-deps chromium webkit
+      - name: 브라우저 설치
+        timeout-minutes: 14
+        run: bash scripts/ci-install-browsers.sh chromium webkit
       # E2E_LOG_DIR: 앱·프록시 출력을 전부 파일로 남긴다. E2E_PROXY_VERBOSE: 프록시가 모든 요청의 지연 시간을 남긴다(이슈 #78).
       # 시험 시계 프로젝트는 아래 e2e-clock이 돈다. 모든 프로젝트가 어느 작업에 드는지는 tests/unit/e2e-ci-projects.test.ts가 본다(이슈 274).
       - run: pnpm e2e --project=ipad --project=chromebook
@@ -172,7 +174,9 @@ jobs:
           node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - run: pnpm exec playwright install --with-deps ${{ matrix.browser }}
+      - name: 브라우저 설치
+        timeout-minutes: 14
+        run: bash scripts/ci-install-browsers.sh ${{ matrix.browser }}
       - run: pnpm e2e --project=${{ matrix.project }}
         env:
           E2E_WORKERS: "1"
