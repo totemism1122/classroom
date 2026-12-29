@@ -32,3 +32,22 @@ $$;
 
 REVOKE ALL ON FUNCTION public.cleanup_ended_sessions(timestamptz, int) FROM PUBLIC;
 REVOKE ALL ON FUNCTION public.cleanup_ended_remember_tokens(timestamptz, int) FROM PUBLIC;
+
+-- 로그인 실패·횟수 제한 기록(login_attempts, 2026-12-29 사용자 결정 90일). 창을 시작한 지 90일이 지나고 잠겨 있지 않은 행을 지운다.
+-- 90일은 모든 제한 규칙의 가장 긴 창이라(tests/unit/rate-limit-windows.test.ts) 행이 있든 없든 다음 횟수 세기의 결과가 같다.
+-- 인자가 없어 worker는 잠금이나 창 안의 기록을 지울 수 없고 키를 읽지 못한다.
+CREATE FUNCTION public.cleanup_stale_login_attempts()
+RETURNS int
+LANGUAGE sql
+VOLATILE
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+  WITH d AS (
+    DELETE FROM login_attempts
+    WHERE window_started_at <= now() - interval '90 days' AND (locked_until IS NULL OR locked_until <= now())
+    RETURNING 1)
+  SELECT count(*)::int FROM d
+$$;
+
+REVOKE ALL ON FUNCTION public.cleanup_stale_login_attempts() FROM PUBLIC;

@@ -33,6 +33,8 @@ export type RetentionTarget = {
     }
   /** worker가 읽지 못하는 표: 소유자 함수 `(기준 시각, 묶음 크기) -> 지운 수`가 지운다(기간은 함수 안에서도 묶인다, ADR 0030). */
   | { ownerFunction: string }
+  /** 인자 없는 소유자 함수: 조건과 기간이 모두 함수 안에 있고 한 번에 지운다. */
+  | { staleFunction: string }
 );
 
 // 표·열·함수 이름은 아래 상수에서만 오므로 Prisma.raw로 넣어도 외부 입력이 닿지 않는다. 정리 대상을 더할 때는 이 목록에 항목 하나만 더한다.
@@ -44,6 +46,8 @@ export const RETENTION_TARGETS: readonly RetentionTarget[] = [
   // remember의 재사용 감지는 폐기·만료가 아닌 토큰에만 하므로, 그런 행을 지워도 응답(401과 쿠키 삭제)은 같다.
   { name: "sessions", ownerFunction: "cleanup_ended_sessions", days: 30 },
   { name: "remember_tokens", ownerFunction: "cleanup_ended_remember_tokens", days: 30 },
+  // 로그인 실패·횟수 제한 기록: 창을 시작한 지 90일이 지나고 잠겨 있지 않은 것.
+  { name: "login_attempts", staleFunction: "cleanup_stale_login_attempts", days: 90 },
   // AI 기록(ADR 0024 5절): 메시지를 먼저, 그다음 남은 메시지가 없는 오래된 스레드. 순서가 의미를 가진다(최근 메시지가 남은 스레드는 지우지 않는다). ai_usage_daily는 대상이 아니다(예산을 되살리지 않는다).
   { name: "ai_messages", table: "ai_messages", columns: ["created_at"], days: 365 },
   {
@@ -62,6 +66,10 @@ function batchStatement(target: RetentionTarget, cutoff: Date, batchSize: number
   if ("ownerFunction" in target) {
     const fn = Prisma.raw(target.ownerFunction);
     return async () => (await db.$queryRaw<{ n: number }[]>`SELECT ${fn}(${cutoff}::timestamptz, ${batchSize}::int) AS n`)[0].n;
+  }
+  if ("staleFunction" in target) {
+    const fn = Prisma.raw(target.staleFunction);
+    return async () => (await db.$queryRaw<{ n: number }[]>`SELECT ${fn}() AS n`)[0].n;
   }
   const table = Prisma.raw(`"${target.table}"`);
   // LEAST는 NULL을 무시한다.

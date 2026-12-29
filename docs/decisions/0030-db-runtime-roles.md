@@ -33,6 +33,7 @@
 | pgboss 표(`bam` 제외)·함수 | DML, EXECUTE | 큐 |
 | 함수 `cleanup_orphan_attachments(cutoff)` | EXECUTE | 고아 학생 첨부 행 정리 |
 | 함수 `cleanup_ended_sessions(cutoff, batch)`, `cleanup_ended_remember_tokens(cutoff, batch)` | EXECUTE | 끝난 로그인 정리(이슈 216). 두 표에는 직접 권한이 없고, 기준 시각은 함수 안에서 `least(cutoff, now() - interval '30 days')`로 묶여 살아 있는 행은 지워지지 않는다(`search_path` 고정, `PUBLIC` 실행 회수) |
+| 함수 `cleanup_stale_login_attempts()` | EXECUTE | 로그인 실패·횟수 기록 정리(이슈 216). 표에는 직접 권한이 없다(직접 지우면 잠금과 횟수 제한이 풀린다). 인자가 없고 조건(창 시작 90일, 잠금 끝)이 함수 안에 있으며 `search_path` 고정, `PUBLIC` 실행 회수 |
 
 `students`, `sheet_entries`, `sheet_entry_versions`, `sheet_templates`, `cell_notes`, `teachers`, `sessions`, `remember_tokens`, `courses`, `access_*`, `ai_usage_daily`, `login_attempts` 등 나머지는 권한이 없다. 열 단위 제한은 학생 자료가 든 표에만 두고, 문항·자료는 표 단위 SELECT로 단순하게 한다(공유 라이브러리다).
 
@@ -95,7 +96,7 @@
 - **계정 하나(일반 계정)를 app·worker가 함께 씀**: 서버 명령은 막지만 worker가 학생 자료를 모두 읽는다.
 - **마이그레이션 소유자도 일반 계정, 백업 계정 분리**: `.env` 비밀번호와 초기화 절차가 늘고, 막는 것은 서버 셸을 이미 가진 사람뿐이다.
 - **학생 자료를 다루는 정리를 app으로 옮김**: worker의 학생 표 권한이 0이 되지만 app에 예약 실행기를 새로 두어야 한다.
-- **감사 기록·AI 기록·알림의 보존 정리도 `SECURITY DEFINER` 함수로**: 뚫린 worker가 이 행들을 기간과 상관없이 지우는 것까지 막는다. 지금은 보존 조건이 TS 한 곳에 있는 쪽을 택했다(아래 남는 위험). 세션·기억 토큰만 함수로 했다(이슈 216): 살아 있는 행을 지우면 모두가 로그아웃되고, 직접 정리하려면 로그인 표의 권한이 필요하기 때문이다.
+- **감사 기록·AI 기록·알림의 보존 정리도 `SECURITY DEFINER` 함수로**: 뚫린 worker가 이 행들을 기간과 상관없이 지우는 것까지 막는다. 지금은 보존 조건이 TS 한 곳에 있는 쪽을 택했다(아래 남는 위험). 세션·기억 토큰과 로그인 실패·횟수 기록은 함수로 했다(이슈 216): 살아 있는 행을 지우면 모두가 로그아웃되거나 잠금이 풀리고, 직접 정리하려면 로그인 표의 권한이 필요하기 때문이다.
 
 ## 남는 위험 (이 결정으로 막지 못함)
 - **파일 볼륨**: worker는 `/data/files` 전체(학생 사진 `entry/` 포함)를 읽고 지울 수 있고, soffice는 worker와 같은 uid라 그 파일과 worker 프로세스의 환경(`classroom_worker` 비밀번호)을 읽을 수 있다. 별도 이슈(변환기를 다른 uid로)로 **개통 전에** 한다.

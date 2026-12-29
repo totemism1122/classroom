@@ -16,6 +16,7 @@ export const CLEANUP_FUNCTIONS = [
   "public.cleanup_orphan_attachments(timestamptz)",
   "public.cleanup_ended_sessions(timestamptz,integer)",
   "public.cleanup_ended_remember_tokens(timestamptz,integer)",
+  "public.cleanup_stale_login_attempts()",
 ];
 
 export type TableGrant = {

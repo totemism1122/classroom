@@ -187,7 +187,7 @@ describe("권한 (scripts/db-roles.ts)", () => {
         EXISTS (SELECT 1 FROM aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a WHERE a.grantee = 0) AS public_exec
       FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname LIKE 'cleanup\\_%' ORDER BY p.proname`);
     const fn = { prosecdef: true, proconfig: ["search_path=public, pg_temp"], worker_exec: true, app_exec: false, public_exec: false };
-    expect(functions).toEqual(["cleanup_ended_remember_tokens", "cleanup_ended_sessions", "cleanup_orphan_attachments"].map((name) => ({ name, ...fn })));
+    expect(functions).toEqual(["cleanup_ended_remember_tokens", "cleanup_ended_sessions", "cleanup_orphan_attachments", "cleanup_stale_login_attempts"].map((name) => ({ name, ...fn })));
   });
 
   it("역할 속성은 로그인뿐이고 다른 역할에 속하지 않는다", async () => {
@@ -278,6 +278,9 @@ describe("거부 확인", () => {
     await denied(worker, `SELECT id, expires_at FROM remember_tokens`);
     await denied(worker, `DELETE FROM sessions`);
     await denied(worker, `DELETE FROM remember_tokens`);
+    await denied(worker, `SELECT id, window_started_at, locked_until FROM login_attempts`);
+    await denied(worker, `DELETE FROM login_attempts`);
+    await denied(worker, `UPDATE login_attempts SET fail_count = 0`);
     await denied(worker, `SELECT key FROM login_attempts`);
     await denied(worker, `UPDATE sessions SET revoked_at = NULL`);
     await denied(worker, `UPDATE file_blobs SET original_name = 'x'`);
@@ -313,6 +316,7 @@ describe("거부 확인", () => {
     await denied(app, `SELECT cleanup_orphan_attachments(now())`);
     await denied(app, `SELECT cleanup_ended_sessions(now(), 1)`);
     await denied(app, `SELECT cleanup_ended_remember_tokens(now(), 1)`);
+    await denied(app, `SELECT cleanup_stale_login_attempts()`);
     await denied(app, `SELECT * FROM pgboss.bam`);
   });
 });
@@ -358,6 +362,7 @@ async function seed() {
   writeStored(oldAttachment.storageKey);
   const longAgo = new Date(Date.now() - 400 * DAY);
   await owner.auditLog.create({ data: { actorType: "system", action: "test.old", createdAt: longAgo } });
+  await owner.loginAttempt.create({ data: { key: "roles-old", windowStartedAt: longAgo } });
   await owner.notification.create({ data: { teacherId: teacher.id, kind: "test", body: "unread", createdAt: longAgo } });
   await owner.session.create({ data: { tokenHash: "roles-old", studentId: student.id, expiresAt: longAgo } });
   await owner.rememberToken.create({ data: { studentId: student.id, selector: "roles-old", validatorHash: "v", expiresAt: longAgo, hardExpiresAt: longAgo } });
@@ -412,7 +417,7 @@ describe("worker 계정으로 실제 정리·보존·변환·백필", () => {
     } finally {
       await boss.stop({ graceful: true, timeout: 10_000 });
     }
-    expect(await pruneRetention()).toEqual({ audit: 1, notifications: 1, unread_notifications: 1, sessions: 1, remember_tokens: 1, ai_messages: 1, ai_threads: 1 });
+    expect(await pruneRetention()).toEqual({ audit: 1, notifications: 1, unread_notifications: 1, sessions: 1, remember_tokens: 1, login_attempts: 1, ai_messages: 1, ai_threads: 1 });
     expect(await backfillRenders()).toEqual({ problems: 1, materials: 1, failed: 0 });
 
     expect(errors.mock.calls).toEqual([]);
