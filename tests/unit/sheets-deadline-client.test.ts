@@ -236,7 +236,7 @@ describe("연장 확인의 결과 세 가지", () => {
     await saver.settled();
     expect(t.server.asked).toBe(1);
     expect(saver.getSnapshot()).toMatchObject({ state: "offline", message: MESSAGES.loggedOutHeld, unsaved: true });
-    expect(MESSAGES.loggedOutHeld).toBe("로그인이 끝났습니다. 다시 로그인하면 마감을 다시 확인합니다. 쓴 내용은 이 기기에 남아 있습니다.");
+    expect(MESSAGES.loggedOutHeld).toBe("로그인이 끝났습니다. 같은 반에 다시 로그인하면 마감을 다시 확인합니다. 쓴 내용은 이 기기에 남아 있습니다.");
 
     // 거부된 글 위에 아직 보내지 않은 글을 더 써도 같은 문구다.
     saver.edit((p) => setCell(p, "r2", "a", "B"));
@@ -335,7 +335,7 @@ describe("연장 확인의 결과 세 가지", () => {
   });
 
   it("조회 결과를 갈래로 나눈다", () => {
-    const mine = { template: { id: T }, duePassed: false, entry: { id: "e1", templateId: T, version: 1, status: "draft", data: { rows: [] }, teacher: {}, notes: [] } } as unknown as MyEntry;
+    const mine = { template: { id: T, title: "과제", columns: [] }, duePassed: false, entry: { id: "e1", templateId: T, version: 1, status: "draft", data: { rows: [] }, teacher: {}, notes: [] } } as unknown as MyEntry;
     expect(toDeadlineCheck({ kind: "ok", entries: [mine] }, T)).toMatchObject({ kind: "found", duePassed: false, entry: { id: "e1", version: 1 } });
     expect(toDeadlineCheck({ kind: "ok", entries: [] }, T)).toEqual({ kind: "missing" });
     expect(toDeadlineCheck({ kind: "session_changed" }, T)).toEqual({ kind: "session_changed" });
@@ -396,7 +396,7 @@ describe("보관소(IndexedDB)가 없는 기기", () => {
 
 describe("화면 없는 전송(PendingSync)", () => {
   const mine = (over: { version?: number; duePassed: boolean }): MyEntry =>
-    ({ template: { id: T }, duePassed: over.duePassed, entry: { id: "e1", templateId: T, version: over.version ?? 1, status: "draft", data: { rows: [] }, teacher: {}, notes: [] } }) as unknown as MyEntry;
+    ({ template: { id: T, title: "과제", columns: [] }, duePassed: over.duePassed, entry: { id: "e1", templateId: T, version: over.version ?? 1, status: "draft", data: { rows: [] }, teacher: {}, notes: [] } }) as unknown as MyEntry;
 
   async function run(found: MyEntry) {
     const store = createMemoryStore();

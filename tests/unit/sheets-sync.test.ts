@@ -9,7 +9,7 @@ import type { MyEntry } from "@/modules/sheets/entries";
 const C = "course-1";
 
 const myEntry = (templateId: string, over: Partial<MyEntry["entry"]> = {}): MyEntry =>
-  ({ template: { id: templateId }, entry: { id: `e-${templateId}`, templateId, version: 1, status: "draft", data: { rows: [] }, teacher: {}, notes: [], ...over } }) as unknown as MyEntry;
+  ({ template: { id: templateId, title: "과제", columns: [] }, entry: { id: `e-${templateId}`, templateId, version: 1, status: "draft", data: { rows: [] }, teacher: {}, notes: [], ...over } }) as unknown as MyEntry;
 
 function setup(entries: MyEntriesResult | MyEntry[], patch?: SaveTransport["patch"], store: PendingStore | null = createMemoryStore()) {
   const calls: { entryId: string; version: number; body: unknown }[] = [];

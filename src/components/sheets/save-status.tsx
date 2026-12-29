@@ -41,15 +41,16 @@ export function SaveStatus({ snapshot, onRetry }: { snapshot: SaveSnapshot; onRe
   return (
     <div className="flex min-w-0 flex-1 basis-0 flex-col items-end gap-1 text-right max-md:order-last max-md:basis-full">
       <div className="flex min-h-touch flex-wrap items-center justify-end gap-x-3 gap-y-1">
-        <p role="status" data-testid="save-status" data-state={state} className={`inline-flex items-center gap-2 text-head ${tone}`}>
-          <Icon aria-hidden className={`size-4 shrink-0 ${state === "saving" ? "animate-spin motion-reduce:animate-none" : ""}`} />
-          {label}
-        </p>
+        {/* 「다시 시도」를 앞에 둔다: 보이지 않는 동안에도 상태 글자가 「제출」 옆에 붙어 있다 */}
         {line.canRetry && (
           <button type="button" onClick={onRetry} className={`inline-flex min-h-touch items-center rounded border border-line-strong bg-bg px-4 text-head hover:bg-accent-soft ${hidden}`}>
             다시 시도
           </button>
         )}
+        <p role="status" data-testid="save-status" data-state={state} className={`inline-flex items-center gap-2 text-head ${tone}`}>
+          <Icon aria-hidden className={`size-4 shrink-0 ${state === "saving" ? "animate-spin motion-reduce:animate-none" : ""}`} />
+          {label}
+        </p>
       </div>
       {line.message && <p className={`text-head font-normal ${tone} ${hidden}`}>{line.message}</p>}
     </div>

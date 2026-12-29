@@ -14,7 +14,7 @@ import type { MissingRequired } from "@/modules/sheets/cells";
 import { Autosaver, type DroppedValue, type SaveSnapshot } from "@/modules/sheets/client/autosave";
 import { addRow, removeRow, setCell, type PendingChanges, type RowData } from "@/modules/sheets/client/changes";
 import { confirmedOf, createHttpTransport, fetchMyEntries, submitEntry, toDeadlineCheck } from "@/modules/sheets/client/http";
-import { browserPendingStore } from "@/modules/sheets/client/offline-store";
+import { aboutOf, browserPendingStore } from "@/modules/sheets/client/offline-store";
 import { getPendingSync } from "@/modules/sheets/client/sync-singleton";
 import { dropInvalidChanges, type Known } from "@/modules/sheets/client/validate";
 import type { EntryView, NoteView } from "@/modules/sheets/entries";
@@ -61,7 +61,8 @@ export function StudentSheet({ courseId, studentId, student, template: initialTe
   const [saver, setSaver] = useState<Autosaver | null>(null);
   const [missing, setMissing] = useState<ReadonlySet<string>>(new Set());
   const [submitMessage, setSubmitMessage] = useState<string | null>(null);
-  const [submitting, setSubmitting] = useState(false);
+  // 「제출」이 진행 중인 단계. 그동안 버튼에 보인다.
+  const [submitting, setSubmitting] = useState<"저장하는 중…" | "제출하는 중…" | null>(null);
   // 열린 긴 글 창. 창의 글을 여기에도 둔다: 창을 연 채 그 열이 없어지면 셀 값이 표에서 빠지기 때문이다(이슈 207).
   const [openLong, setOpenLong] = useState<{ rowId: string; key: string; label: string; text: string } | null>(null);
   const [goneLong, setGoneLong] = useState<DroppedValue | null>(null);
@@ -127,6 +128,7 @@ export function StudentSheet({ courseId, studentId, student, template: initialTe
             checkDeadline: async () => toDeadlineCheck(await fetchMyEntries(courseId, studentId), templateId),
             transport: createHttpTransport(courseId, studentId, setNotes),
             store,
+            about: aboutOf(initialTemplate.title, initialTemplate.columns),
             ...screen,
           }),
       );
@@ -154,7 +156,7 @@ export function StudentSheet({ courseId, studentId, student, template: initialTe
       alive = false;
       release(); // 빌린 저장기를 돌려준다(보내던 것은 끝까지 보내고, 쓰는 곳이 없으면 정리한다)
     };
-  }, [courseId, studentId, templateId, initial, reloadTemplate]);
+  }, [courseId, studentId, templateId, initial, reloadTemplate, initialTemplate.title, initialTemplate.columns]);
 
   // 시간표(createTimeGate): 종료 1분 전에 한 번 저장하고, 종료되면 저장을 기다리지 않고 바로 잠근 채 저장을 시도한다(서버가 423이면 저장기가 IndexedDB에 보관).
   // 다시 열리면(서버가 열렸다고 답함) 입력을 열고 보관분을 보낸다. 쓰던 셀의 값은 저장기가 쥐고 있어 닫혀도 화면에 그대로 있다.
@@ -291,7 +293,7 @@ export function StudentSheet({ courseId, studentId, student, template: initialTe
 
   const submit = async () => {
     if (!saver || submitting) return;
-    setSubmitting(true);
+    setSubmitting("저장하는 중…");
     setSubmitMessage(null);
     setMissing(new Set());
     try {
@@ -302,6 +304,7 @@ export function StudentSheet({ courseId, studentId, student, template: initialTe
       if (now.entry.id === null) return setSubmitMessage("아직 입력한 내용이 없어 제출할 수 없습니다.");
       // 저장을 마친 뒤에 한 번만 묻는다. 다른 탭의 글은 막지 않는다: 찾지 못하는 멈춘 탭이 있어도 제출할 수 있어야 한다.
       if (!window.confirm(submitQuestion({ uploading: uploadingRef.current > 0, elsewhere: now.state === "elsewhere" }))) return;
+      setSubmitting("제출하는 중…");
       const result = await submitEntry(courseId, studentId, now.entry.id, now.entry.version);
       if (result.kind === "session_changed") {
         saver.stopForSessionChange();
@@ -325,7 +328,7 @@ export function StudentSheet({ courseId, studentId, student, template: initialTe
       }
       setSubmitMessage(result.message);
     } finally {
-      setSubmitting(false);
+      setSubmitting(null);
     }
   };
 
@@ -372,9 +375,9 @@ export function StudentSheet({ courseId, studentId, student, template: initialTe
         </div>
         <SaveStatus snapshot={snapshot} onRetry={() => void saver?.retry()} />
         {submittable && (
-          <button type="button" onClick={() => void submit()} disabled={disabled || submitting} className={`${BTN_PRIMARY} shrink-0`}>
+          <button type="button" onClick={() => void submit()} disabled={disabled || submitting !== null} className={`${BTN_PRIMARY} shrink-0`}>
             <Send aria-hidden className="size-4" />
-            제출
+            {submitting ?? "제출"}
           </button>
         )}
       </header>
@@ -438,7 +441,7 @@ export function StudentSheet({ courseId, studentId, student, template: initialTe
           </ul>
         </div>
       )}
-      <DroppedValues values={droppedValues} unsaved={snapshot.lostUnsaved} focus={goneLong} onFocused={() => setGoneLong(null)} onClose={() => saver?.closeDropped()} />
+      <DroppedValues values={droppedValues} unsaved={snapshot.lostUnsaved} since={snapshot.lostSince} focus={goneLong} onFocused={() => setGoneLong(null)} onClose={() => saver?.closeDropped()} />
       {submitMessage && (
         <p role="alert" data-testid="submit-message" className={`rounded border p-3 ${missing.size > 0 || !snapshot.readOnly ? "border-danger text-danger" : "border-line text-fg"}`}>
           {submitMessage}

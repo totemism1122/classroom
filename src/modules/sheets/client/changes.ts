@@ -109,15 +109,20 @@ export function sameValue(a: unknown, b: unknown): boolean {
 /** 칸마다 보냈지만 답을 받지 못한 값(rowId → key). 서버에 반영됐을 수 있다. */
 export type SentValues = Record<string, Record<string, unknown[]>>;
 
-/** 칸마다 기억하는 수. 넘으면 오래된 것을 잊는다: 그 값이 서버에 있으면 남이 바꾼 것으로 보고 묻는다. */
+/**
+ * 칸마다 기억하는 수. 넘으면 첫 값(끊기는 순간 서버에 들어갔을 가능성이 가장 크다)은 남기고 가운데를 잊는다:
+ * 잊은 값이 서버에 있으면 남이 바꾼 것으로 보고 묻는다.
+ */
 export const MAX_SENT = 10;
 
 export function addSent(sent: SentValues, changes: PendingChanges): SentValues {
   const next = { ...sent };
   for (const [rowId, row] of Object.entries(changes.cells))
     for (const [key, value] of Object.entries(row)) {
-      const rest = (next[rowId]?.[key] ?? []).filter((v) => !sameCell(v, value));
-      next[rowId] = { ...next[rowId], [key]: [...rest, value].slice(-MAX_SENT) };
+      const before = next[rowId]?.[key] ?? [];
+      if (before.length > 0 && sameCell(before[0], value)) continue; // 첫 자리는 옮기지 않는다
+      const all = [...before.filter((v) => !sameCell(v, value)), value];
+      next[rowId] = { ...next[rowId], [key]: all.length > MAX_SENT ? [all[0], ...all.slice(1 - MAX_SENT)] : all };
     }
   return next;
 }

@@ -398,17 +398,22 @@ describe("이어받기 전에 서버의 지금 상태를 읽는다(이슈 237 �
 describe("보냈지만 답을 모르는 값은 보관 행이 칸마다 갖는다(이슈 237 재리뷰)", () => {
   /** 답을 골라 잃을 수 있는 서버 하나와 탭 하나. r1 한 행만 쓴다. */
   function single(options: { store?: PendingStore; cells?: Record<string, unknown> } = {}) {
-    const server = { version: 1, cells: { ...options.cells } as Record<string, unknown>, removed: false, mode: "ok" as "ok" | "lose" | "down" };
+    const server = { version: 1, cells: { ...options.cells } as Record<string, unknown>, removed: false, mode: "ok" as "ok" | "lose" | "down" | "refuse", meanwhile: undefined as (() => void) | undefined };
     const store = options.store ?? createMemoryStore();
     const view = (value: unknown) => (typeof value === "object" && value !== null ? { ...value, state: "open", summary: "요약" } : value);
     const entry = (): Confirmed => ({ id: "e1", version: server.version, status: "draft", rows: server.removed ? [] : [{ id: "r1", cells: Object.fromEntries(Object.entries(server.cells).map(([k, v]) => [k, view(v)])) }] });
     const patch = async (_id: string, version: number, body: ChangeBody): Promise<SendResult> => {
       if (server.mode === "down") return { kind: "offline", message: "끊김" };
+      if (server.mode === "refuse") return { kind: "closed", message: "닫힘" };
       if (version !== server.version) return { kind: "conflict", current: entry() };
       for (const { key, value } of body.cells) server.cells[key] = value;
       if (body.rows?.remove) server.removed = true;
       server.version++;
-      return server.mode === "lose" ? { kind: "offline", message: "답을 못 받음" } : { kind: "ok", entry: entry() };
+      const meanwhile = server.meanwhile;
+      server.meanwhile = undefined;
+      const answer: SendResult = server.mode === "lose" ? { kind: "offline", message: "답을 못 받음" } : { kind: "ok", entry: entry() };
+      meanwhile?.();
+      return answer;
     };
     let writers = 0;
     const open = () => new Autosaver({ studentId: S, courseId: C, templateId: T, writer: `s${++writers}`, confirmed: entry(), transport: { createFirst: (_t, body) => patch("e1", server.version, body), patch }, store, checkDeadline: async () => ({ kind: "found", entry: entry(), duePassed: false }), debounceMs: NEVER, offlineRetryMs: NEVER, recheckMs: NEVER });
@@ -451,6 +456,33 @@ describe("보냈지만 답을 모르는 값은 보관 행이 칸마다 갖는다
     expect(again.getSnapshot()).toMatchObject(fine);
     expect(w.server.cells.x).toBe("12");
     expect(await w.store.listForStudent(S)).toEqual([]);
+  });
+
+  it("저장이 확인되면 앞서 답을 모르던 값을 비운다(그사이 쓴 글이 남아 있어도)", async () => {
+    const w = single();
+    const a = w.open();
+    w.server.mode = "down";
+    await w.send(a, put("x", "1"));
+    w.server.mode = "ok";
+    w.server.meanwhile = () => {
+      a.edit(put("y", "9"));
+      w.server.mode = "down"; // 이어서 보내는 것은 끊긴다
+    };
+    await a.retry();
+    await a.settled();
+    await a.flush(); // 이어서 보낸다
+    await a.settled();
+    expect((await w.store.listForStudent(S))[0].sent).toEqual({ r1: { y: ["9"] } });
+  });
+
+  it("서버가 받지 않았다고 답한 값은 답을 모르는 값에 넣지 않는다", async () => {
+    const w = single();
+    const a = w.open();
+    w.server.mode = "down";
+    await w.send(a, put("x", "1"));
+    w.server.mode = "refuse";
+    await w.send(a, put("x", "2"));
+    expect((await w.store.listForStudent(S))[0].sent).toEqual({ r1: { x: ["1"] } });
   });
 
   it("답을 잃고 그 행을 지운 뒤 또 끊겨도 묻지 않는다", async () => {
@@ -525,10 +557,18 @@ describe("보냈지만 답을 모르는 값은 보관 행이 칸마다 갖는다
     expect((await w.store.listForStudent(S))[0].sent).toEqual({ r1: { x: ["보냈던 글", "더 쓴 글"] } });
   });
 
-  it("보낸 값은 겹치지 않게 상한까지만 기억하고, 넘어 잊은 값이 서버에 있으면 묻는다", () => {
+  it("보낸 값은 겹치지 않게 상한까지만 기억하고, 넘으면 첫 값은 남기고 가운데를 잊는다", () => {
     let sent = {};
     for (let n = 0; n <= MAX_SENT; n++) sent = addSent(addSent(sent, setCell(emptyChanges(), "r1", "x", `${n}`)), setCell(emptyChanges(), "r1", "x", `${n}`));
-    expect(sent).toEqual({ r1: { x: Array.from({ length: MAX_SENT }, (_, n) => `${n + 1}`) } });
+    expect(sent).toEqual({ r1: { x: ["0", ...Array.from({ length: MAX_SENT - 1 }, (_, n) => `${n + 2}`)] } });
+  });
+
+  it("첫 값으로 되돌려 써서 다시 보내도 첫 값은 첫 자리에 남는다", () => {
+    let sent = {};
+    for (const value of ["0", "1", "0"]) sent = addSent(sent, setCell(emptyChanges(), "r1", "x", value));
+    expect(sent).toEqual({ r1: { x: ["0", "1"] } });
+    for (let n = 2; n <= MAX_SENT; n++) sent = addSent(sent, setCell(emptyChanges(), "r1", "x", `${n}`));
+    expect(sent).toEqual({ r1: { x: ["0", ...Array.from({ length: MAX_SENT - 1 }, (_, n) => `${n + 2}`)] } });
   });
 
   it("서버를 읽는 동안 쓴 글은 다시 예약해 보낸다(「저장 중…」에 머물지 않는다)", async () => {
@@ -784,12 +824,12 @@ async function sequence(seed: number, locks: boolean, single = false): Promise<s
   };
   // 없어진 열의 값은 서버에 남지만 학생 화면에는 보내지 않는다
   const entry = (): Confirmed => ({ id: "e1", version: server.version, status: server.status, rows: Object.entries(server.rows).map(([id, cells]) => ({ id, cells: Object.fromEntries(Object.entries(cells).filter(([key]) => !server.gone.has(key))) })) });
-  const checkColumns = (changes: PendingChanges, known = server.cols) => {
+  const checkColumns = (changes: PendingChanges) => {
     const kept = { ...emptyChanges(), addRows: changes.addRows, removeRows: changes.removeRows };
     const dropped = [];
     for (const [rowId, row] of Object.entries(changes.cells))
       for (const [key, value] of Object.entries(row)) {
-        if (server.gone.has(key) || !known.has(key)) dropped.push({ rowId, key, label: key, text: String(value), reason: "열이 없어졌습니다." });
+        if (server.gone.has(key)) dropped.push({ rowId, key, label: key, text: String(value), reason: "열이 없어졌습니다." });
         else kept.cells[rowId] = { ...kept.cells[rowId], [key]: value };
       }
     return { changes: kept, dropped };
@@ -908,7 +948,8 @@ async function sequence(seed: number, locks: boolean, single = false): Promise<s
   for (let step = 0; step < 60; step++) {
     const i = pick(tabs.length);
     const tab = tabs[i];
-    // 탭 하나: 쓰기·행 추가·삭제·다시 보내기·끊김·새로 고침·답 잃음만 한다(마감의 버전 비교는 ADR 0027대로라 뺀다)
+    // 탭 하나: 쓰기·행 추가·삭제·다시 보내기·끊김·새로 고침·답 잃음만 한다.
+    // 마감을 빼는 이유: 답을 잃은 뒤 마감에 거부되고 연장되면, 버전이 다른 것만으로 묻는 것이 ADR 0027의 규칙이라 '혼자 쓰면 묻지 않는다'가 성립하지 않는다.
     const action = single ? [0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 16, 17][pick(13)] : pick(22);
     log.push(`${step}:${tab.writer}:${action} net=${server.net} v=${server.version} ${server.status} ${server.closed} srv=${JSON.stringify(server.rows)}`);
     const kept = await store.listForStudent(S); // 화면을 읽고 고치는 사이에는 기다리지 않는다
