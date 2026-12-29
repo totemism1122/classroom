@@ -49,7 +49,7 @@ const holds = (t: MyEntry, rows: EntryRowView[], problemId: string): boolean => 
 
 const isFull = (rows: EntryRowView[]) => rows.length >= LIMITS.growableRows;
 
-const TOO_MANY = (title: string) => `「${title}」은 ${LIMITS.growableRows}행이 차서 담을 수 없습니다.`;
+const TOO_MANY = (title: string) => `「${title}」 표는 ${LIMITS.growableRows}행이 차서 담을 수 없습니다.`;
 const CLOSED = "지금은 포트폴리오를 작성할 수 있는 시간이 아닙니다.";
 const LOGGED_OUT = "로그인이 끝나 담지 않았습니다. 다시 로그인한 뒤 눌러 주세요.";
 const OTHER_STUDENT = "다른 학생으로 로그인되어 있습니다. 화면을 새로 고쳐 주세요.";

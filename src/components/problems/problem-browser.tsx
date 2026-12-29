@@ -36,6 +36,7 @@ type Loaded = { key: string; problems: StudentProblemView[] };
 
 const TAB = "inline-flex min-h-touch min-w-touch items-center justify-center rounded border px-4";
 const BTN = "inline-flex min-h-touch items-center justify-center rounded border border-line-strong bg-bg px-4 hover:bg-accent-soft disabled:cursor-not-allowed disabled:text-fg-muted";
+const BTN_BUSY = `${BTN} aria-disabled:cursor-not-allowed aria-disabled:text-fg-muted`;
 const BTN_PRIMARY = "inline-flex min-h-touch items-center justify-center rounded bg-accent px-4 font-semibold text-white hover:bg-accent-hover disabled:cursor-not-allowed disabled:bg-fg-muted";
 
 /** 공개 문항이 있는 첫 소단원과 그 안에서 문항이 있는 첫 난이도 */
@@ -198,8 +199,9 @@ export function ProblemBrowser({ courseId, student, studentId, only, onPick }: B
           {portfolio.adder && (
             <button
               type="button"
-              className={BTN}
-              disabled={portfolio.state!.busy}
+              className={BTN_BUSY}
+              // disabled는 키보드 초점을 떨어뜨린다. 담는 중의 누름은 adder의 잠금이 버린다.
+              aria-disabled={portfolio.state!.busy}
               onClick={() => void portfolio.adder!.press({ id: current.id, label: `${DIFFICULTY_LABEL[current.difficulty]} ${index + 1}번` })}
             >
               {portfolio.state!.busy ? "담는 중…" : "포트폴리오에 담기"}
