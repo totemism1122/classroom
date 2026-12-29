@@ -217,7 +217,7 @@ docx·xlsx는 converter 컨테이너의 LibreOffice가 pdf 변환본을 만들�
 
 ### 업데이트
 **수업이 없는 시간에 한다.** 4번부터 7번까지 사이트가 닫힌다.
-1. 지금 커밋을 적는다(`git rev-parse --short HEAD`, 아래의 `<이전 커밋>`).
+1. **`git switch`·`git pull` 전에** 지금 커밋을 적는다(`git rev-parse --short HEAD`, 아래의 `<이전 커밋>`).
 2. `git pull`. `git diff <이전 커밋> -- .env.example`을 보고 새 변수를 `.env`에 **먼저** 채운다. compose의 필수 변수가 비면 `stop`을 포함한 모든 `docker compose` 명령이 거부한다(계정 분리 전 버전에서 올릴 때: `APP_DB_PASSWORD`·`WORKER_DB_PASSWORD`).
 3. `docker compose build`. 옛 앱이 떠 있는 채로 만든다(12절의 메모리).
 4. `docker compose stop app worker`. db·caddy는 둔다(이 동안 caddy는 502를 낸다). **옛 앱이 떠 있는 동안 마이그레이션을 적용하지 않는다.**
@@ -233,16 +233,16 @@ docx·xlsx는 converter 컨테이너의 LibreOffice가 pdf 변환본을 만들�
 - **삭제 재적용 스크립트가 없는 버전으로는 운영을 되돌리지 않는다.** `git cat-file -e <이전 커밋>:scripts/reapply-erasures.ts`가 오류 없이 끝나야 한다. 없으면 복원 뒤에 지운 학생을 다시 지울 수 없다.
 - **계정 분리(ADR 0030) 전 버전으로 되돌릴 때**: 먼저 `docker compose exec db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SELECT id, command, status FROM pgboss.bam WHERE status <> '\''completed'\''"'`가 0행인지 본다. 옛 코드는 superuser로 접속해 남은 명령을 실행한다. 0행이 아니면 되돌리지 말고 내용을 확인한다. 그 버전에는 `migrate` 서비스가 없으므로 아래의 `migrate` 대신 그 커밋의 점검표를 따른다.
 
-**업데이트를 어디까지 했는지**로 고른다.
+**업데이트를 어디까지 했는지**로 고른다. `<이전 커밋>`은 업데이트 전에 돌던 버전이어야 한다. 5번까지 했다면 `ls -td backups/before-update-*`의 맨 앞 폴더 이름과 같은지, 그 전이면 `git reflog -5`로 `git pull` 전의 커밋인지 확인한다.
 
 | 어디까지 했나 | DB | 할 일 |
 |---|---|---|
 | 1~3번(`build` 실패 포함) | 그대로 | **복원하지 않는다.** 앱은 옛 컨테이너로 돌고 있다. `git switch --detach <이전 커밋>` → `docker compose build`(다음 `up -d`가 새 이미지를 띄우지 않게) |
 | 4·5번(멈춘 뒤, `migrate` 전) | 그대로 | **복원하지 않는다.** `git switch --detach <이전 커밋>` → `docker compose build`(이미지가 새것으로 바뀌어 빼면 안 된다) → `docker compose up -d` |
 | 6번 `migrate` 실패 | 일부가 바뀌었을 수 있다 | `up -d`를 하지 않는다. 원인을 고쳐 같은 명령을 다시 실행한다. **포기할 때만** 아래 "`migrate`를 포기할 때"를 본다 |
-| 7번부터(앱을 연 뒤) | 새 스키마 | `git diff --stat <이전 커밋> HEAD -- prisma/migrations`를 본다. 차이가 없으면 "코드만", 있으면 "복원" |
+| 6번 성공 뒤부터 | 새 스키마 | `git diff --stat <이전 커밋> HEAD -- prisma/migrations`를 본다. 차이가 없으면 "코드만", 있으면 "복원" |
 
-**`migrate`를 포기할 때**: `docker compose exec db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SELECT migration_name, finished_at, rolled_back_at FROM _prisma_migrations ORDER BY started_at DESC LIMIT 15"'`의 이름을 `git ls-tree --name-only <이전 커밋> prisma/migrations/`와 견준다. 이전 커밋에 없는 줄이 **하나라도 있으면(끝나지 않은 실패 줄 포함)** "복원", 없으면 표의 4·5번 줄대로 한다. 실패한 줄이 남으면 Prisma는 재실행을 거부한다(P3009). 남은 변경을 확인하지 않고 줄을 지우거나 해결 처리하지 않는다.
+**`migrate`를 포기할 때**: `docker compose exec db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SELECT migration_name, finished_at, rolled_back_at FROM _prisma_migrations ORDER BY started_at DESC LIMIT 15"'`의 이름을 `git ls-tree --name-only <이전 커밋> prisma/migrations/`와 견준다. 이전 커밋에 없는 줄이 **하나라도 있으면(끝나지 않은 실패 줄 포함)** "복원", 없으면 표의 4·5번 줄대로 한다. 다만 pg-boss 버전이 바뀐 배포(`git diff <이전 커밋> HEAD -- package.json`에 `pg-boss` 줄이 있다)에서 6번이 실패했으면 `_prisma_migrations`에 새 줄이 없어도 "복원"으로 간다(`pgboss` 스키마의 변경은 거기에 남지 않는다). 실패한 줄이 남으면 Prisma는 재실행을 거부한다(P3009). 남은 변경을 확인하지 않고 줄을 지우거나 해결 처리하지 않는다.
 
 **코드만**: `git switch --detach <이전 커밋>` → `docker compose build` → `docker compose stop app worker` → `docker compose run --rm --build migrate` → `docker compose up -d --remove-orphans`.
 
@@ -253,7 +253,7 @@ docx·xlsx는 converter 컨테이너의 LibreOffice가 pdf 변환본을 만들�
 4. 5절 4번의 방법으로 DB를 새로 만들고(dropdb·createdb) 그 두 파일을 `--clean` 없이 복원한다. 끝나면 비밀키 사본을 지운다.
 5. 삭제 목록을 다시 적용한다(14절). 그 뒤 `docker compose up -d --remove-orphans`, `Caddyfile`이 달라졌으면 `--force-recreate caddy`.
 
-`--remove-orphans`를 빼면 이전 버전에 없는 서비스(예: ADR 0032 이전의 converter)의 컨테이너가 남는다. queued였던 파일은 이전 worker가 변환한다. 다시 최신으로 갈 때는 `git switch master` 뒤 위의 업데이트 순서를 처음부터 한다.
+`--remove-orphans`를 빼면 이전 버전에 없는 서비스(예: ADR 0032 이전의 converter)의 컨테이너가 남는다. queued였던 파일은 이전 worker가 변환한다. 다시 최신으로 갈 때는 `git switch master` **전에** 지금 커밋을 적는다(업데이트 1번). 그다음 `git switch master`를 하고 2번부터 한다.
 
 ## 9. AI 응답 SSE와 Caddy 압축 (ADR 0024)
 - [ ] 운영 배포 뒤 학생 질문 하나로 확인한다. Caddy의 `encode zstd gzip`이 AI 응답(`text/event-stream`, `Cache-Control: no-transform`)을 버퍼링하지 않아야 한다. 글자가 조금씩 나오면 정상이고, 한 번에 나오면 Caddyfile에서 event-stream을 encode 대상에서 뺀다. 로컬 연습(2026-12-28)은 API 키 없이 해서 **미확인**.

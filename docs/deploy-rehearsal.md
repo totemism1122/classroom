@@ -47,8 +47,9 @@
 | 3 | `docker compose up -d`, `docker run --rm -it --network drill-up_default --env-file .env drill-up-migrate pnpm teacher:create` | 교사 로그인됨 | `logs app` | ★ 2분 |
 | 4 | 화면에서 가상 자료를 넣는다: 학년도, 강좌, 학생 3명(코드를 적어 둔다), 자료에 docx·xlsx, 문항 1개(그림 포함), 사진 칸이 있는 시트에 학생 사진 첨부와 제출 | 변환 `ready`, 학생 로그인·제출 됨 | `logs worker` | ★ 15분(직접 조작) |
 | 5 | `git switch master && git pull` 뒤 `.env`에 `APP_DB_PASSWORD`·`WORKER_DB_PASSWORD` 추가 | 새 compose가 읽힘 | 값을 빼면 `...가 필요합니다`(한 번 확인해 본다) | 30초 |
-| 6 | `docker compose build` | 성공 | 빌드 출력, 메모리 | ★ 2~5분(추정) |
+| 6 | `docker inspect -f '{{.Image}}' "$(docker compose ps -q app)"`를 적고 `docker compose build` | 성공 | 빌드 출력, 메모리 | ★ 2~5분(추정) |
 | 7 | `docker compose stop app worker` | 둘 다 멈춤 | | 10초 |
+| 7-1 | `docker compose start app worker` 뒤 6번의 `docker inspect`를 다시, `logs worker`, 로그인. 확인하면 `docker compose stop app worker` | 이미지 ID가 6번과 같고(옛 버전) 로그인됨 | `docker compose ps -a` | 1분 |
 | 8 | 아래 "행 수·해시"를 `before-` 이름으로 저장 | 두 파일 생성 | | 30초 |
 | 9 | `BACKUP_DIR="$PWD/backups/before-update-57953db" ./scripts/backup.sh` | 파일 두 개와 `완료`(훅 없음 경고는 정상) | 스크립트 오류 줄. 실패하면 점검표 8절 5번(`start app worker`) | 10초(실측 2초) |
 | 10 | **일부러 `migrate` 없이** `docker compose up -d` 뒤 `logs worker`, 다시 `docker compose stop app worker` | worker가 `DB 권한이 없습니다` 또는 접속 오류로 재시작 반복 | | 1분 |
@@ -85,7 +86,7 @@ docker compose run --rm -T --no-deps app sh -c 'cd /data/files && find . -type f
 
 | # | 명령 | 기대 결과 | 실패하면 볼 곳 | 시간 |
 |---|---|---|---|---|
-| 1 | 코드만: `git switch --detach <master의 직전 병합 중 migrations 차이가 없는 커밋>` → 8절의 명령, 다시 `git switch master`와 업데이트 | 양쪽 다 로그인됨 | `logs app` | ★ 8분(빌드 두 번, 추정) |
+| 1 | 코드만: `git switch --detach <master의 직전 병합 중 migrations 차이가 없는 커밋>` → 8절의 명령. 다시 최신으로: **switch 전에** 지금 커밋을 적고(업데이트 1번) `git switch master` 뒤 8절 업데이트 2번부터 | 양쪽 다 로그인됨 | `logs app` | ★ 8분(빌드 두 번, 추정) |
 | 2 | `git diff --stat 57953db HEAD -- prisma/migrations` | 차이가 있다(복원 경로) | | 10초 |
 | 3 | 8절의 `pgboss.bam` 확인 | 0행 | 0행이 아니면 여기서 멈추고 기록 | 10초 |
 | 4 | `docker compose stop app worker`, `BACKUP_DIR="$PWD/backups/before-restore" ./scripts/backup.sh` | 파일 두 개 | | 10초 |
@@ -93,7 +94,7 @@ docker compose run --rm -T --no-deps app sh -c 'cd /data/files && find . -type f
 | 6 | 점검표 5절 4번의 dropdb·createdb, `before-update-57953db` 두 파일을 `age -d`로 열어 본 뒤 `--clean` 없이 복원 | `DB 복원 완료`, `파일 복원 완료` | `[restore]` 줄 | 30초 |
 | 7 | 2절 2번의 `db:deploy`(이 커밋의 방식), `docker compose up -d --remove-orphans && docker compose up -d --force-recreate caddy` | converter 컨테이너가 없고 `Up` | `docker compose ps -a` | ★ 2분 |
 | 8 | 2절 4번의 계정·학생으로 로그인, 행 수를 `before-`와 비교 | 업데이트 전과 같다(`가상03` 포함) | `logs app` | ★ 3분 |
-| 9 | `git switch master` 뒤 점검표 8절 업데이트를 다시 | 최신으로 돌아옴 | | ★ 8분 |
+| 9 | 지금 커밋을 먼저 적고(업데이트 1번) `git switch master` 뒤 점검표 8절 업데이트 2번부터 | 최신으로 돌아옴 | | ★ 8분 |
 
 ## 5. 변환·사진·보관 정리 (`drill-up`, 최신 master)
 | # | 명령 | 기대 결과 | 실패하면 볼 곳 | 시간 |
