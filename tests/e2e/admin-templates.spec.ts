@@ -1,8 +1,9 @@
 import { expect, test } from "@playwright/test";
 import { createTestDb } from "../db/helpers";
-import { loginAsTeacher, tryStudentLogin } from "./support/admin";
+import { loginAsTeacher, newGuestContext, tryStudentLogin } from "./support/admin";
 import { addStudentsTo, createCourseFor, createTeacherAccount, ensureSchoolYear } from "./support/fixtures";
 import { pageFetch } from "./support/page-fetch";
+import { loginStudent, openGrid, seedSheetCourse } from "./support/sheets";
 
 // 수행평가·포트폴리오 템플릿 교사 화면 E2E (이슈 106, ADR 0022). iPad 1024×768과 크롬북 1366×768 모두에서 돈다.
 // 학생 그리드는 이슈 108이므로 학생 쪽은 목록 API로 보이는지만 확인한다.
@@ -152,4 +153,28 @@ test("학생 기록이 있는 템플릿은 종류 변경이 막히고 삭제는 
   await expect(page.getByRole("heading", { name: "기록 있는 표 (복사)", level: 1 })).toBeVisible();
   await expect(page.getByTestId("template-status")).toContainText("저장된 버전 1 · 비공개 · 학생 기록 0건");
   await expect(page.getByLabel("종류")).toBeEnabled();
+});
+
+test("교사가 적은 제출 확인 문구가 학생의 확인창 맨 위에 보이고 고정 안내는 남는다(ADR 0036)", async ({ page, browser, baseURL }, info) => {
+  const seed = await seedSheetCourse();
+  await loginAsTeacher(page, seed.teacher);
+  await page.goto(`/admin/courses/${seed.courseId}/templates/${seed.assessmentId}`);
+  await page.getByLabel("제출 확인 문구").fill("이름을 확인했나요?");
+  await page.getByRole("button", { name: "저장", exact: true }).click();
+  await expect(page.getByTestId("panel-message")).toContainText("저장했습니다");
+
+  const context = await newGuestContext(browser, baseURL!, info);
+  const student = await context.newPage();
+  await loginStudent(student, seed.students[0].code, seed.courseId);
+  await openGrid(student, seed.courseId, "assessment", seed.assessmentId);
+  await student.getByLabel("1번째 행 이름", { exact: true }).fill("홍길동");
+  const asked: string[] = [];
+  student.on("dialog", (d) => {
+    asked.push(d.message());
+    void d.dismiss();
+  });
+  await student.getByRole("button", { name: "제출" }).click();
+  await expect.poll(() => asked).toHaveLength(1);
+  expect(asked[0]).toBe("이름을 확인했나요?\n\n제출하면 선생님이 재작성을 허용하기 전에는 고칠 수 없습니다. 제출할까요?");
+  await context.close();
 });

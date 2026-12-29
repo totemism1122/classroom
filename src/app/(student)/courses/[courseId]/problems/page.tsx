@@ -11,5 +11,5 @@ export default async function ProblemsPage({ params }: { params: Promise<{ cours
   const { courseId } = await params;
   await requireStudentPage(courseId);
   const me = await getStudentContext(courseId);
-  return <StudentProblems courseId={courseId} student={{ number: me.number, name: me.name }} />;
+  return <StudentProblems courseId={courseId} studentId={me.studentId} student={{ number: me.number, name: me.name }} />;
 }

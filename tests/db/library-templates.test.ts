@@ -180,6 +180,14 @@ describe("복사", () => {
     expect(await db.auditLog.count({ where: { action: "library.copy", actorId: world.teacherB.id, courseId: courseB } })).toBe(1);
   });
 
+  it("제출 확인 문구도 함께 간다(ADR 0036)", async () => {
+    const { template } = await makeSource();
+    const schema = await schemaOf(template.id);
+    await db.sheetTemplate.update({ where: { id: template.id }, data: { schemaJson: { ...schema, submitMessage: "확인 문구" } as never } });
+    const { copy: made } = await body(await copy(sB, courseB, { kind: "template", id: template.id }));
+    expect((await schemaOf(made.id)).submitMessage).toBe("확인 문구");
+  });
+
   it("지정 문항: 내 강좌의 비공개 사본으로 한 번씩만 복사되고 지정이 사본을 가리킨다(같은 문항은 한 번, 원본 강좌 문항을 가리키지 않음)", async () => {
     const { template, p1, p2, p3, notPreset } = await makeSource();
     const { copy: made } = await body(await copy(sB, courseB, { kind: "template", id: template.id }));
