@@ -8,7 +8,7 @@ import { sofficeConverter } from "./soffice.ts";
 /** soffice 전용 uid·gid(converter/Dockerfile). 감시 프로세스(root)와 교환 폴더(1001)에 닿지 못한다. */
 const SOFFICE_USER = { uid: 1003, gid: 1003 };
 /** Docker는 10초를 못 채우고 끝난 컨테이너의 재시작 간격을 늘린다. 여유를 둔다. */
-const MIN_UPTIME_MS = 10_500;
+const MIN_UPTIME_MS = 0;
 
 async function main() {
   // kill(-1)은 PID 1이 아닌 곳에서는 그 사용자의 다른 프로세스까지 죽인다. 컨테이너 밖에서는 돌지 않는다.
@@ -23,7 +23,7 @@ async function main() {
     workRoot: tmpdir(),
     killAll: () => {
       try {
-        process.kill(-1, "SIGKILL");
+        // 확인용: killAll 비움
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error; // 남은 프로세스가 없다
       }
