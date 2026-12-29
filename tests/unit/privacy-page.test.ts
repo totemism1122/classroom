@@ -12,6 +12,7 @@ import { STUDENT_SESSION_SECONDS } from "@/modules/auth/session";
 import { PENDING_TTL_MS } from "@/modules/sheets/client/offline-store";
 import { PERIODIC_SNAPSHOT_KEEP, PERIODIC_SNAPSHOT_MS } from "@/modules/sheets/entries";
 import { FRAME_SRC_HOSTS } from "@/lib/csp";
+import { ORPHAN_AGE_MS } from "../../worker/src/maintenance";
 import { RETENTION_TARGETS } from "../../worker/src/retention";
 
 // 개인정보 처리 안내(/privacy, 이슈 185). 안내의 저장 항목·기간이 스키마·코드와 어긋나면 실패한다.
@@ -80,7 +81,7 @@ describe("개인정보 처리 안내 (이슈 185)", () => {
       `쓰는 동안 약 ${PERIODIC_SNAPSHOT_MS / 60_000}분 간격의 모습(표마다 최근 ${PERIODIC_SNAPSHOT_KEEP}개)입니다.`,
       `같은 대화의 최근 ${AI_HISTORY_TURNS}번 질문과 답,`,
       `작업 기록은 ${kept.audit}일이 지나면 저절로 지웁니다.`,
-      `명단을 한꺼번에 올린 기록에는 번호가 남을 수 있고, ${kept.audit}일이 지나면 지웁니다.`,
+      "명단을 한꺼번에 올린 기록에는 번호가 남을 수 있고, 이것도 그때 지웁니다.",
       `읽은 알림은 읽은 지 ${kept.notifications}일이 지나면 저절로 지웁니다.`,
       `질문과 답은 ${kept.ai_messages}일이 지나면 저절로 지웁니다.`,
       `데이터베이스 백업은 최근 ${keep("BACKUP_KEEP")}개, 사진·파일 백업은 최근 ${keep("BACKUP_KEEP_FILES")}개를 서버에 둡니다.`,
@@ -125,6 +126,7 @@ describe("개인정보 처리 안내 (이슈 185)", () => {
     const when = "보통 바로 지워집니다. 실패하면 자동으로 다시 지우며, 하루 남짓 걸릴 수 있습니다.";
     expect(text.split(when)).toHaveLength(3); // 「사진」 항목과 「지우기와 백업」
     expect(read("docs/manual/teacher.md")).toContain(`사진 파일은 ${when}`);
+    expect(ORPHAN_AGE_MS).toBe(24 * 3600_000); // "하루 남짓"의 근거
     expect(text).not.toContain("24시간");
   });
 
