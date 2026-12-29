@@ -108,7 +108,7 @@ describe("담을 곳", () => {
   it.each([
     ["포트폴리오 표 없음", [table("t", "보고서", { mode: "assessment" })], "하 3번: 게시된 포트폴리오 표가 없어 담지 않았습니다."],
     ["문항 열 없음", [table("t", "일지", { columns: [text] })], "하 3번: 문항 열이 있는 포트폴리오 표가 없어 담지 않았습니다."],
-    ["500행", [table("t", "일지", { rows: Array.from({ length: 500 }, (_, i) => ({ id: `r${i}`, cells: {} })) })], "하 3번: 「일지」은 500행이 차서 담을 수 없습니다."],
+    ["500행", [table("t", "일지", { rows: Array.from({ length: 500 }, (_, i) => ({ id: `r${i}`, cells: {} })) })], "하 3번: 「일지」 표는 500행이 차서 담을 수 없습니다."],
   ])("담을 곳이 없으면 이유를 말한다: %s", async (_name, tables, expected) => {
     const s = setup(tables as MyEntry[]);
     await s.adder.press(PROBLEM);
@@ -186,7 +186,7 @@ describe("안내 문구", () => {
     [fail(409, "template_stale"), "하 3번: 표가 방금 바뀌어 담지 못했습니다. 다시 눌러 주세요."],
     [fail(403, "entry_locked"), "하 3번: 이 표에는 지금 담을 수 없습니다. 다시 눌러 주세요."],
     [fail(400, "invalid_problem_ref"), "하 3번: 이 문항은 비공개로 바뀌었거나 지워져 담을 수 없습니다."],
-    [fail(400, "too_many_rows"), "하 3번: 「독서 기록」은 500행이 차서 담을 수 없습니다."],
+    [fail(400, "too_many_rows"), "하 3번: 「독서 기록」 표는 500행이 차서 담을 수 없습니다."],
     [fail(413, "entry_too_large"), "하 3번: 「독서 기록」에 저장할 수 있는 크기를 넘어 담을 수 없습니다."],
     [fail(400, "invalid_request"), "하 3번: 담지 못했습니다. 화면을 새로 고친 뒤 다시 눌러 주세요."],
   ])("저장 응답 %o", async (failure, expected) => {
@@ -221,6 +221,40 @@ describe("안내 문구", () => {
     s.io.access.mockResolvedValueOnce(fail(500) as never);
     await s.adder.press(PROBLEM);
     expect(s.sent).toHaveLength(1);
+  });
+});
+
+describe("담는 사이 바뀐 것", () => {
+  const two = () => [table("t1", "가"), table("t2", "나")];
+
+  it("고른 표가 그사이 500행이 차면 보내지 않는다", async () => {
+    const tables = two();
+    const s = setup(tables);
+    await s.adder.press(PROBLEM);
+    tables[0] = table("t1", "가", { rows: Array.from({ length: 500 }, (_, i) => ({ id: `r${i}`, cells: {} })) });
+    await s.adder.choose(s.shown().picker!.options[0]);
+    expect(message(s)).toBe("하 3번: 「가」 표는 500행이 차서 담을 수 없습니다.");
+    expect(s.sent).toHaveLength(0);
+  });
+
+  it("고르는 사이 그 열이 없어지면 보내지 않는다", async () => {
+    const tables = two();
+    const s = setup(tables);
+    await s.adder.press(PROBLEM);
+    tables[0] = table("t1", "가", { columns: [text] });
+    await s.adder.choose(s.shown().picker!.options[0]);
+    expect(message(s)).toBe("하 3번: 이 표에는 지금 담을 수 없습니다. 다시 눌러 주세요.");
+    expect(s.sent).toHaveLength(0);
+  });
+
+  it("저장이 423이면 시간표를 다시 읽어 다음 열리는 시각을 보인다", async () => {
+    const s = setup([table("t1", "가")], { answer: () => fail(423, "closed") });
+    s.io.access
+      .mockResolvedValueOnce(ok({ tabs: { portfolio: { open: true, opensAt: null, closesAt: null } } }))
+      .mockResolvedValueOnce(ok({ tabs: { portfolio: { open: false, opensAt: "2030-03-04T00:00:00.000Z", closesAt: null } } }));
+    await s.adder.press(PROBLEM);
+    expect(s.sent).toHaveLength(1);
+    expect(message(s)).toBe("하 3번: 지금은 포트폴리오를 작성할 수 있는 시간이 아닙니다. 다음에 열리는 시각: 2030-03-04 09:00");
   });
 });
 

@@ -136,7 +136,8 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm exec playwright install --with-deps chromium webkit
       # E2E_LOG_DIR: 앱·프록시 출력을 전부 파일로 남긴다. E2E_PROXY_VERBOSE: 프록시가 모든 요청의 지연 시간을 남긴다(이슈 #78).
-      - run: pnpm e2e
+      # 시험 시계 프로젝트는 아래 e2e-clock이 돈다. 모든 프로젝트가 어느 작업에 드는지는 tests/unit/e2e-ci-projects.test.ts가 본다(이슈 274).
+      - run: pnpm e2e --project=ipad --project=chromebook
         env:
           E2E_LOG_DIR: e2e-logs
           E2E_PROXY_VERBOSE: "1"
@@ -145,6 +146,42 @@ jobs:
         if: ${{ !cancelled() }}
         with:
           name: playwright-report
+          path: |
+            playwright-report/
+            test-results/
+            e2e-logs/
+          if-no-files-found: ignore
+          retention-days: 7
+
+  # 시험 시계 시험(*.clock.spec.ts, ADR 0025 5절). 기기마다 작업 하나, 워커 하나로 돌아 시계 잠금을 기다리지 않는다. 작업마다 DB·앱을 따로 띄운다.
+  e2e-clock:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - project: ipad-clock
+            browser: webkit
+          - project: chromebook-clock
+            browser: chromium
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm exec playwright install --with-deps ${{ matrix.browser }}
+      - run: pnpm e2e --project=${{ matrix.project }}
+        env:
+          E2E_WORKERS: "1"
+          E2E_LOG_DIR: e2e-logs
+          E2E_PROXY_VERBOSE: "1"
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: playwright-report-${{ matrix.project }}
           path: |
             playwright-report/
             test-results/

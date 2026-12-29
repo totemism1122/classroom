@@ -38,7 +38,7 @@ function Countdown({ sample }: { sample: TabSample }) {
 export function TabAccessBanner({ label, advice, access, className = "" }: { label: string; advice: string | null; access: TabAccess; className?: string }) {
   if (access.phase === "closing" && access.sample && advice) {
     return (
-      <p role="alert" data-testid="closing-warning" className={`rounded border border-warning p-3 text-warning ${className}`}>
+      <p role="alert" data-testid="closing-warning" className={`rounded border border-warning bg-bg p-3 text-warning ${className}`}>
         {label} 시간이 <Countdown sample={access.sample} /> 뒤에 끝납니다. {advice}
       </p>
     );

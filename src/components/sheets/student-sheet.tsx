@@ -5,6 +5,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import { closingAdvice, TabAccessBanner } from "@/components/access/tab-access-banner";
 import { useTabAccess } from "@/components/access/use-tab-access";
 import { EndingSoon } from "@/components/access/ending-soon";
+import { BottomNotices } from "@/components/access/bottom-notices";
 import { DeadlineText } from "./deadline-text";
 import { DroppedValues } from "./dropped-values";
 import { combinePhase, createTimeGate, type TimeGate } from "./time-gate";
@@ -26,6 +27,7 @@ import type { ProblemRefView } from "@/modules/sheets/problem-cells";
 import { ImageDialog } from "./image-dialog";
 import { LongTextDialog } from "./long-text-dialog";
 import { NoteDialog } from "./note-dialog";
+import { RestoreHistory, restoreBlocked } from "./restore-history";
 import { ProblemDialog } from "./problem-dialog";
 import { SaveStatus } from "./save-status";
 import { submitQuestion } from "./submit-question";
@@ -343,6 +345,36 @@ export function StudentSheet({ courseId, studentId, student, template: initialTe
     }
   };
 
+  // 「이전 저장본」(ADR 0035)
+  const saveFirst = async () => {
+    if (!saver) return "아직 준비 중입니다.";
+    await saver.retry();
+    await saver.settled();
+    return restoreBlocked(saver.getSnapshot(), uploadingRef.current > 0);
+  };
+  const onRestored = (view: EntryView) => {
+    // 답이 늦는 사이 더 새 내용을 읽었으면(다른 탭의 「담기」) 이 답은 옛것이다.
+    if (saver && view.version < saver.getSnapshot().entry.version) return;
+    saver?.setConfirmed(confirmedOf(view));
+    setNotes(view.notes);
+    setMissing(new Set());
+    setSubmitMessage(null);
+  };
+  // 지금 내용을 읽어 화면을 맞춘다. 읽지 못했으면 까닭을 돌려준다.
+  const reread = async () => {
+    const fetched = await fetchMyEntries(courseId, studentId);
+    if (fetched.kind === "session_changed") {
+      saver?.stopForSessionChange();
+      return null;
+    }
+    if (fetched.kind === "unauthorized") return "로그인이 끝났습니다. 화면을 새로 고쳐 다시 로그인해 주세요.";
+    if (fetched.kind !== "ok") return "최신 내용을 불러오지 못했습니다. 연결을 확인하고 다시 불러와 주세요.";
+    const found = fetched.entries.find((e) => e.template.id === templateId);
+    if (!found) return "표가 닫혀 있어 지금 내용을 읽지 못했습니다. 다시 열린 뒤 불러와 주세요. 다른 화면으로 가려면 새로 고쳐 주세요.";
+    onRestored(found.entry);
+    return null;
+  };
+
   const dialogRow = openLong ? rows.find((r) => r.id === openLong.rowId) : undefined;
   const dialogColumn = openLong ? template.columns.find((c) => c.key === openLong.key) : undefined;
   const dialogLabel = dialogRow && dialogColumn ? `${rows.indexOf(dialogRow) + 1}번째 행 ${dialogColumn.label}` : "";
@@ -397,17 +429,19 @@ export function StudentSheet({ courseId, studentId, student, template: initialTe
       </header>
 
       <DeadlineText templateId={templateId} initialDueAt={dueAt} initialPassed={duePassed} data={access.poll.data} receivedAtMs={access.poll.receivedAtMs} />
-      {access.deadline?.phase === "closing" && advice && (
-        <p role="alert" data-testid="deadline-warning" className="rounded border border-warning p-3 text-warning">
-          곧 마감입니다. {advice}
-        </p>
-      )}
-      {access.deadline?.phase === "closed" && (
-        <p role="status" data-testid="deadline-banner" className="rounded border border-line bg-bg-subtle p-3 text-fg-muted">
-          마감이 지나 더 쓸 수 없습니다. 서버에 저장된 내용은 그대로 남아 있습니다.
-        </p>
-      )}
-      <TabAccessBanner label={MODE_LABEL[template.mode]} advice={advice} access={access} />
+      <BottomNotices>
+        {access.deadline?.phase === "closing" && advice && (
+          <p role="alert" data-testid="deadline-warning" className="rounded border border-warning bg-bg p-3 text-warning">
+            곧 마감입니다. {advice}
+          </p>
+        )}
+        {access.deadline?.phase === "closed" && (
+          <p role="status" data-testid="deadline-banner" className="rounded border border-line bg-bg-subtle p-3 text-fg-muted">
+            마감이 지나 더 쓸 수 없습니다. 서버에 저장된 내용은 그대로 남아 있습니다.
+          </p>
+        )}
+        <TabAccessBanner label={MODE_LABEL[template.mode]} advice={advice} access={access} />
+      </BottomNotices>
       {snapshot.choice && (
         <div role="alert" data-testid="pending-choice" className="rounded border border-warning p-3 text-warning">
           <p>{snapshot.message}</p>
@@ -483,6 +517,21 @@ export function StudentSheet({ courseId, studentId, student, template: initialTe
         onAddRow={onAddRow}
         onRemoveRow={onRemoveRow}
       />
+
+      {saver && ready && snapshot.entry.id !== null && (
+        <RestoreHistory
+          courseId={courseId}
+          studentId={studentId}
+          entryId={snapshot.entry.id}
+          columns={template.columns}
+          rowsOf={(list) => displayRows(template, list)}
+          editable={!disabled}
+          saveFirst={saveFirst}
+          onRestored={onRestored}
+          reread={reread}
+          onSessionChanged={() => saver.stopForSessionChange()}
+        />
+      )}
 
       {openImage && imageRow && imageColumn?.type === "image" && saver && (
         <ImageDialog

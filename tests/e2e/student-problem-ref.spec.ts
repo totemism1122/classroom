@@ -59,7 +59,7 @@ test("창에서 소단원·난이도로 찾아 고르면 칸에 요약이 보이
   await expect(page.getByTestId("problem-body")).toHaveCount(1);
   await expect(page.getByTestId("problem-body")).toContainText("중 문항 본문");
   await expect(page.getByLabel("소단원")).toHaveCount(0);
-  await expect(page.getByRole("button", { name: "이전" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "이전", exact: true })).toHaveCount(0);
   await expect(page.getByTestId("problem-surface")).toBeVisible();
   await expect(page.getByTestId("watermark").locator("span").first()).toBeVisible();
   await expect(page.getByTestId("watermark")).toContainText(String(student.number));

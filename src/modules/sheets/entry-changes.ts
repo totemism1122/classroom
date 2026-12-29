@@ -94,7 +94,7 @@ export function checkEntryChanges(schema: TemplateSchema, changes: EntryChanges)
 const rowNumber = (id: string) => Number(id.slice(1));
 
 /** 정규화된 변경을 현재 data_json에 적용한다. 값이 쓰인 행만 남기는 고정 행은 번호 순, 가변 행은 위 순서 규칙을 따른다. */
-export function applyEntryChanges(schema: TemplateSchema, data: EntryData, changes: EntryChanges): { rows: { id: string; cells: Record<string, unknown> }[] } {
+export function applyEntryChanges(schema: TemplateSchema, data: EntryData, changes: EntryChanges, maxRows: number = LIMITS.growableRows): { rows: { id: string; cells: Record<string, unknown> }[] } {
   const rows = new Map<string, Record<string, unknown>>((data.rows ?? []).map((r) => [r.id, { ...r.cells }]));
   for (const id of changes.rows.add) if (!rows.has(id)) rows.set(id, {});
   for (const { rowId, key, value } of changes.cells) {
@@ -112,7 +112,7 @@ export function applyEntryChanges(schema: TemplateSchema, data: EntryData, chang
     const first = [...new Set(changes.rows.order)].filter((id) => rows.has(id));
     ids = [...first, ...ids.filter((id) => !first.includes(id))];
   }
-  if (schema.rowMode === "growable" && ids.length > LIMITS.growableRows) {
+  if (schema.rowMode === "growable" && ids.length > maxRows) {
     throw new HttpError(400, `행은 ${LIMITS.growableRows}개까지 쓸 수 있습니다.`, "too_many_rows");
   }
   return { rows: ids.map((id) => ({ id, cells: rows.get(id)! })) };

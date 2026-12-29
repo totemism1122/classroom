@@ -40,6 +40,8 @@ export const LIMITS = {
   noteLength: 2000,
   /** 가변 행 엔트리의 행 수 상한(사용자 결정 N). 고정 행은 rowCount 상한이 있다. */
   growableRows: 500,
+  /** 엔트리 data_json의 상한(jsonb 텍스트 바이트). */
+  entryDataBytes: 1024 * 1024,
   labelLength: 60,
   optionCount: 30,
   optionLength: 60,

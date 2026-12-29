@@ -3,7 +3,7 @@
 import { getJson, patchJson, postEmpty, postJson, type ApiFailure, type ApiResult } from "@/lib/api-client";
 import type { MissingRequired } from "../cells";
 import type { EntryView, MyEntry, NoteView } from "../entries";
-import type { ChangeBody } from "./changes";
+import type { ChangeBody, RowData } from "./changes";
 import { MESSAGES, type Confirmed, type DeadlineCheck, type SaveTransport, type SendResult } from "./autosave";
 
 export const confirmedOf = (view: EntryView): Confirmed => ({ id: view.id, version: view.version, status: view.status, rows: view.data.rows });
@@ -110,4 +110,47 @@ export function toDeadlineCheck(result: MyEntriesResult, templateId: string): De
   if (result.kind !== "ok") return { kind: "unreachable" };
   const mine = result.entries.find((e) => e.template.id === templateId);
   return mine ? { kind: "found", entry: confirmedOf(mine.entry), duePassed: mine.duePassed } : { kind: "missing" };
+}
+
+// ---- 이전 저장본(ADR 0035) ----
+
+export type VersionItem = { id: string; savedAt: string; submitted: boolean; beforeRestore: boolean };
+export type VersionPreview = {
+  /** 지금 엔트리의 version(되돌리기의 If-Match) */
+  version: number;
+  savedAt: string;
+  /** 되돌린 결과 */
+  rows: RowData[];
+  skipped: { rowNumber: number; label: string; reason: string }[];
+  rowNotes: Record<string, "kept" | "recreated" | "photo">;
+  changedCells: { rowId: string; key: string }[];
+  /** 지워지는 행의 지금 번호 */
+  removedRows: number[];
+  addedRows: number;
+  reordered: boolean;
+  tooManyRows: boolean;
+  tooLarge: boolean;
+};
+
+const versionsPath = (courseId: string, entryId: string) => `/api/courses/${courseId}/entries/${entryId}/versions`;
+
+export const fetchVersions = (courseId: string, studentId: string, entryId: string) => getJson<{ versions: VersionItem[] }>(versionsPath(courseId, entryId), { headers: studentHeader(studentId) });
+
+export const fetchVersion = (courseId: string, studentId: string, entryId: string, versionId: string) => getJson<VersionPreview>(`${versionsPath(courseId, entryId)}/${versionId}`, { headers: studentHeader(studentId) });
+
+export type RestoreResult =
+  | { kind: "ok"; entry: EntryView }
+  /** 409(그사이 바뀜)와 답을 잃은 경우: 다시 보내지 않고 서버의 지금 내용을 읽는다 */
+  | { kind: "conflict" }
+  | { kind: "unknown" }
+  | { kind: "session_changed" }
+  | { kind: "error"; message: string };
+
+export async function restoreEntry(courseId: string, studentId: string, entryId: string, versionId: string, version: number): Promise<RestoreResult> {
+  const result = await postEmpty<{ entry: EntryView }>(`${versionsPath(courseId, entryId)}/${versionId}/restore`, { headers: { ...studentHeader(studentId), "If-Match": `"${version}"` } });
+  if (result.ok) return { kind: "ok", entry: result.data.entry };
+  if (result.code === "session_changed") return { kind: "session_changed" };
+  if (result.code === "version_conflict") return { kind: "conflict" };
+  if (result.status === 0 || result.status >= 500) return { kind: "unknown" };
+  return { kind: "error", message: result.message ?? "되돌리지 못했습니다." };
 }

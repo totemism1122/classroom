@@ -75,7 +75,7 @@ tmpfs 사용량은 컨테이너 메모리 상한에 들어간다.
 - converter는 변환할 때마다 종료하고 다시 뜬다(정상).
 - 문서 하나가 보이기까지 확인 간격만큼 최대 2초쯤 늘어난다. 잇따라 올리면 다음 문서는 이전 컨테이너의 10초가 차기를 기다려 한 건에 최대 10초 남짓이 걸린다(CI에서 연이은 작은 문서는 2.5초, 5.4초. 재시작 자체는 0.1초 미만).
 - 변환 중에 converter만 다시 만들면 그 문서는 `failed`가 된다. 평소 순서(worker를 먼저 멈춤)로 배포하면 몇 분 뒤(큐 만료 5분) 다시 변환된다.
-- 되돌릴 때는 `docker compose up -d --build --remove-orphans`(converter 컨테이너가 남지 않게). 업데이트를 어디까지 했는지에 따른 전체 절차는 배포 점검표 8절을 따른다.
+- 되돌릴 때는 배포 점검표 8절의 순서를 따른다. 마지막 `up -d`에 `--remove-orphans`를 붙여 converter 컨테이너가 남지 않게 한다.
 - 이미지는 3개(+ migrate). CI(amd64)에서 worker 1.13GB, converter 765MB다. 대기 중 메모리는 worker 130MiB, converter 29MiB다.
 - 구현 PR에서 고칠 문서: ADR 0018 3절, ARCHITECTURE 1절, deploy-checklist(0절의 "`Restarting`이 없다"에서 converter 예외, 6절에 converter 확인·꺼짐 항목, 12절 자원).
 

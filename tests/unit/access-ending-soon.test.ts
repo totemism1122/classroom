@@ -40,6 +40,11 @@ describe("endingSoonMs", () => {
     expect(endingSoonMs([tab(50)], 0)).toBeNull();
   });
 
+  it("표본을 받기 전의 낡은 초 표시로 계산해도 남은 시간이 늘어나지 않는다(이슈 266)", () => {
+    const fresh = toSample(NOW, { open: true, closesAt: after(299), opensAt: null }, 5_000);
+    expect(endingSoonMs([fresh], 4_000)).toBe(299_000);
+  });
+
   it("끝 시각이 없거나, 어느 한쪽이 이미 닫혔으면 주지 않는다", () => {
     expect(endingSoonMs([tab(null), null], 0)).toBeNull();
     expect(endingSoonMs([], 0)).toBeNull();

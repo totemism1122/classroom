@@ -33,10 +33,14 @@ describe("assertClockAppsInCi", () => {
     expect(() => assertClockAppsInCi(["--project=ipad", "--project=ipad-clock"], "linux", { CI: "true" })).not.toThrow();
   });
 
-  it("CI에서 E2E_NO_CLOCK=1, 시계 프로젝트가 빠진 --project, win32는 실패한다", () => {
+  it("CI에서 기본 프로젝트만 골라 적은 실행은 통과한다(시계 프로젝트는 다른 작업이 돈다, 이슈 274)", () => {
+    expect(() => assertClockAppsInCi(["--project=ipad", "--project=chromebook"], "linux", { CI: "true" })).not.toThrow();
+  });
+
+  it("CI에서 프로젝트를 고르지 않거나 시계 프로젝트를 골랐는데 시계 앱을 띄울 수 없으면 실패한다", () => {
     expect(() => assertClockAppsInCi([], "linux", { CI: "true", E2E_NO_CLOCK: "1" })).toThrow("CI");
-    expect(() => assertClockAppsInCi(["--project=ipad"], "linux", { CI: "true" })).toThrow("CI");
-    expect(() => assertClockAppsInCi(["-p", "chromebook"], "linux", { CI: "true" })).toThrow("CI");
+    expect(() => assertClockAppsInCi(["--project=ipad-clock"], "linux", { CI: "true", E2E_NO_CLOCK: "1" })).toThrow("CI");
+    expect(() => assertClockAppsInCi(["-p", "chromebook-clock"], "win32", { CI: "true" })).toThrow("CI");
     expect(() => assertClockAppsInCi([], "win32", { CI: "true" })).toThrow("CI");
   });
 });
