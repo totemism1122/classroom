@@ -510,6 +510,137 @@ test("템플릿이 바뀌어 맞지 않게 된 값은 떼어 내 보여 주고, 
   await expect(page.getByRole("button", { name: /1번째 행 소감/ })).toHaveCount(0); // 새 템플릿으로 바뀌었다
 });
 
+/** 요청 하나를 붙잡는다: `arrived`는 요청이 온 때, `release()`를 부르면 서버로 보낸다. */
+async function holdRequest(page: Page, url: string, method: string) {
+  let release!: () => void;
+  let arrive!: () => void;
+  const released = new Promise<void>((resolve) => (release = resolve));
+  const arrived = new Promise<void>((resolve) => (arrive = resolve));
+  await page.route(url, async (route) => {
+    if (route.request().method() !== method) return route.fallback();
+    arrive();
+    await released;
+    await route.fallback();
+  });
+  return { arrived, release };
+}
+
+/** 이름을 저장한 뒤 교사가 "소감" 열을 없애고, 학생이 그 칸에 써서 저장 거부 → 템플릿 다시 읽기가 일어나게 한다. 거부될 PATCH와 다시 읽기를 붙잡아 둔다. */
+async function startTemplateChange(page: Page) {
+  const seed = await seedSheetCourse();
+  const [student] = seed.students;
+  await loginStudent(page, student.code, seed.courseId);
+  await openGrid(page, seed.courseId, "assessment", seed.assessmentId);
+  await cell(page, 1, "이름").fill("처음");
+  await expectSaved(page);
+  await setTemplate(seed.assessmentId, { dropColumn: "memo" });
+  const patch = await holdRequest(page, "**/api/courses/*/entries/*", "PATCH");
+  const reload = await holdRequest(page, "**/api/courses/*/entries/mine", "GET");
+  await page.getByRole("button", { name: /1번째 행 소감/ }).click();
+  await page.getByRole("dialog").getByRole("textbox").fill("없어진 열에 쓴 글");
+  await page.getByRole("dialog").getByRole("button", { name: "완료" }).click();
+  await patch.arrived;
+  const saved = async () => JSON.stringify((await readEntry(seed.assessmentId, student.id))!.dataJson);
+  return { patch, reload, saved };
+}
+
+test("템플릿을 다시 읽어 표를 다시 그려도 쓰던 칸은 그대로라, 그 앞뒤로 친 글자가 모두 저장된다 (이슈 205)", async ({ page }) => {
+  const { patch, reload, saved } = await startTemplateChange(page);
+  const name = cell(page, 1, "이름");
+  await name.click(); // 아래에서는 칸을 다시 누르지 않는다: 초점이 빠지면 글자가 사라진다
+  await name.press("End");
+  const input = (await name.elementHandle())!;
+
+  await page.keyboard.type("-응답대기");
+  patch.release();
+  await reload.arrived;
+  await page.keyboard.type("-받는중");
+  const typing = page.keyboard.type("-다시그리는중", { delay: 40 });
+  reload.release();
+  await typing;
+  await expect(page.getByRole("button", { name: /1번째 행 소감/ })).toHaveCount(0); // 새 템플릿으로 다시 그렸다
+  await expect(page.getByTestId("dropped-values")).toContainText("없어진 열에 쓴 글"); // 10초 뒤 사라지므로 바로 확인한다
+  await page.keyboard.type("-직후");
+
+  const typed = "처음-응답대기-받는중-다시그리는중-직후";
+  expect(await input.evaluate((el) => el === document.activeElement)).toBe(true);
+  await expect(name).toHaveValue(typed);
+  await expectSaved(page);
+  await expect.poll(saved).toContain(typed);
+});
+
+test("한글을 조합하는 중에 표를 다시 그려도 조합이 이어진다 (이슈 205)", async ({ page, context, browserName }) => {
+  test.skip(browserName !== "chromium", "조합 입력은 Chromium의 CDP로만 만들 수 있다. WebKit은 위 시험이 같은 입력창이 남는 것을 확인한다.");
+  const { patch, reload, saved } = await startTemplateChange(page);
+  const name = cell(page, 1, "이름");
+  await name.click();
+  await name.press("End");
+  const ime = await context.newCDPSession(page);
+  const compose = (text: string) => ime.send("Input.imeSetComposition", { text, selectionStart: text.length, selectionEnd: text.length });
+
+  await compose("ㅎ");
+  patch.release();
+  await reload.arrived;
+  await compose("하");
+  reload.release();
+  await expect(page.getByRole("button", { name: /1번째 행 소감/ })).toHaveCount(0);
+  await compose("한");
+  await ime.send("Input.insertText", { text: "한" }); // 조합을 끝낸다
+
+  await expect(name).toHaveValue("처음한");
+  await expectSaved(page);
+  await expect.poll(saved).toContain("처음한");
+});
+
+test("쓰는 중에 점수 범위가 좁아져 떼어 낸 값은, 칸에 남아 있는 동안 새 범위의 오류를 보이고 떠나면 되돌린다 (이슈 205)", async ({ page }) => {
+  const seed = await seedSheetCourse();
+  const [student] = seed.students;
+  await loginStudent(page, student.code, seed.courseId);
+  await openGrid(page, seed.courseId, "assessment", seed.assessmentId);
+  const score = cell(page, 1, "점수");
+  await score.fill("3");
+  await expectSaved(page);
+
+  await setTemplate(seed.assessmentId, { columnRules: { key: "score", max: 5 } });
+  await score.fill("9"); // 화면은 아직 옛 범위(0~100)다. 초점은 칸에 남는다
+  await expect(page.getByTestId("dropped-values")).toContainText("9");
+  await expect(page.getByRole("alert").filter({ hasText: "5 이하여야 합니다." })).toBeVisible();
+  await expect(score).toHaveAttribute("aria-invalid", "true");
+  await expect(score).toBeFocused();
+  await expect(score).toHaveValue("9");
+
+  await score.blur();
+  await expect(page.getByRole("alert").filter({ hasText: "이전 값으로 되돌렸습니다." })).toBeVisible();
+  await expect(score).toHaveValue("3");
+  expect((await readEntry(seed.assessmentId, student.id))!.dataJson).toEqual({ rows: [{ id: "r1", cells: { score: 3 } }] });
+});
+
+test("범위 밖이라 보내지 않은 점수는, 범위가 넓어져 표를 다시 그려도 저장되지 않았다고 보인다 (이슈 205)", async ({ page }) => {
+  const seed = await seedSheetCourse();
+  const [student] = seed.students;
+  await loginStudent(page, student.code, seed.courseId);
+  await openGrid(page, seed.courseId, "assessment", seed.assessmentId);
+  await cell(page, 1, "이름").fill("처음");
+  await expectSaved(page);
+
+  await setTemplate(seed.assessmentId, { dropColumn: "memo", columnRules: { key: "score", max: 200 } });
+  const patch = await holdRequest(page, "**/api/courses/*/entries/*", "PATCH");
+  await page.getByRole("button", { name: /1번째 행 소감/ }).click();
+  await page.getByRole("dialog").getByRole("textbox").fill("없어진 열에 쓴 글");
+  await page.getByRole("dialog").getByRole("button", { name: "완료" }).click();
+  await patch.arrived;
+  const score = cell(page, 1, "점수");
+  await score.fill("150"); // 옛 범위(0~100) 밖이라 보내지 않는다
+  patch.release();
+  await expect(page.getByRole("button", { name: /1번째 행 소감/ })).toHaveCount(0);
+
+  await expect(score).toBeFocused();
+  await expect(score).toHaveValue("150");
+  await expect(page.getByRole("alert").filter({ hasText: "저장되지 않았습니다." })).toBeVisible();
+  await score.blur();
+  await expect(score).toHaveValue("");
+});
+
 test("수행평가가 시간 밖이면 목록·표 화면이 데이터 없이 안내만 보이고, 포트폴리오는 그대로 열린다 (ADR 0024 2절)", async ({ page }) => {
   const seed = await seedSheetCourse();
   await loginStudent(page, seed.students[0].code, seed.courseId);
