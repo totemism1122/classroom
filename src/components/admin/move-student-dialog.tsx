@@ -28,6 +28,7 @@ export function MoveStudentDialog({ base, student, targets, onMoved, onError, on
   const [roster, setRoster] = useState<{ courseId: string; taken: number[] } | null>(null);
   const [loadFailed, setLoadFailed] = useState(false);
   const [reload, setReload] = useState(0);
+  const [filled, setFilled] = useState<number | null>(null); // 제안 번호 그대로 보냈는데 그 사이에 찬 번호
   const [pending, setPending] = useState(false);
 
   const target = targets.find((t) => t.id === chosen) ?? targets[0];
@@ -57,6 +58,7 @@ export function MoveStudentDialog({ base, student, targets, onMoved, onError, on
   if (loadFailed) notice = "옮길 반의 명단을 불러오지 못했습니다. 닫고 다시 시도해 주세요.";
   else if (student && taken) {
     if (suggested === undefined) notice = "옮길 반에 빈 번호가 없습니다.";
+    else if (conflict && number === filled) notice = `그 사이 ${number}번이 찼습니다. 빈 번호는 ${suggested}번입니다.`;
     else if (conflict) notice = `${number}번은 옮길 반에 이미 있습니다(비활성 학생 포함). 빈 번호는 ${suggested}번입니다.`;
     else if (!valid) notice = `번호는 ${MIN_STUDENT_NUMBER}~${MAX_STUDENT_NUMBER} 사이의 정수로 입력해 주세요.`;
     else if (taken.includes(student.number)) notice = `${student.number}번은 옮길 반에 이미 있어(비활성 학생 포함) 빈 번호를 넣어 두었습니다.`;
@@ -65,6 +67,7 @@ export function MoveStudentDialog({ base, student, targets, onMoved, onError, on
   const close = () => {
     setChosen("");
     setTyped(null);
+    setFilled(null);
     setRoster(null);
     setLoadFailed(false);
     onClose();
@@ -79,7 +82,9 @@ export function MoveStudentDialog({ base, student, targets, onMoved, onError, on
       close();
       onMoved(student, target, result.data.student.number);
     } else if (result.code === "number_taken") {
-      setTyped(null);
+      // 번호를 말없이 바꾸지 않는다: 보낸 번호를 두고 명단만 다시 읽어 교사가 고르게 한다.
+      if (typed === null) setFilled(number);
+      setTyped(String(number));
       setRoster(null);
       setReload((n) => n + 1);
     } else {
@@ -105,6 +110,7 @@ export function MoveStudentDialog({ base, student, targets, onMoved, onError, on
           onChange={(event) => {
             setChosen(event.target.value);
             setTyped(null);
+            setFilled(null);
           }}
           className={SELECT}
         >
@@ -117,12 +123,16 @@ export function MoveStudentDialog({ base, student, targets, onMoved, onError, on
       </label>
       <label className="flex flex-col gap-1">
         <span className={LABEL}>옮길 반에서의 번호</span>
-        <input type="number" inputMode="numeric" min={MIN_STUDENT_NUMBER} max={MAX_STUDENT_NUMBER} value={value} disabled={!taken} onChange={(event) => setTyped(event.target.value)} className={`${INPUT} w-28`} />
+        <input type="number" inputMode="numeric" min={MIN_STUDENT_NUMBER} max={MAX_STUDENT_NUMBER} value={value} disabled={!taken} onChange={(event) => {
+          setTyped(event.target.value);
+          setFilled(null);
+        }} className={`${INPUT} w-28`} />
       </label>
       <p role="status" className={conflict ? "text-danger" : "text-fg-muted"}>
         {notice}
       </p>
       <p>코드는 그대로입니다. 로그인된 기기는 로그아웃되어 새 강좌에서 다시 로그인해야 합니다.</p>
+      <p>지금까지 쓴 기록은 이 강좌에 남고, 학생은 새 강좌에서 볼 수 없습니다. 옮기기 전에 학생 기기에서 「저장됨」을 확인하세요.</p>
     </ConfirmDialog>
   );
 }
