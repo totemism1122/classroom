@@ -9,5 +9,10 @@ install "$@" && exit 0
 echo "::warning::브라우저 설치가 실패했거나 6분을 넘겨 한 번 다시 설치합니다."
 # sudo로 띄운 apt·dpkg는 timeout의 신호를 받지 않아 남아서 잠금을 쥔다.
 sudo pkill -KILL -x 'apt-get|dpkg' || true
-sudo dpkg --configure -a
+# 죽인 직후에는 잠금이 잠깐 남을 수 있다.
+for try in 1 2 3; do
+  sudo dpkg --configure -a && break
+  [ "$try" = 3 ] && exit 1
+  sleep 5
+done
 install "$@"

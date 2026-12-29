@@ -11,15 +11,16 @@ const root = join(import.meta.dirname, "..", "..");
 const dirs: string[] = [];
 afterEach(() => dirs.splice(0).forEach((dir) => rmSync(dir, { recursive: true, force: true })));
 
-// timeout·pnpm·sudo를 가짜로 바꿔 돌린다. 가짜 pnpm은 처음 `failures`번 실패한다.
-function run(failures: number) {
+// timeout·pnpm·sudo·sleep을 가짜로 바꿔 돌린다. 가짜 pnpm은 처음 `failures`번, 가짜 dpkg는 처음 `locked`번 실패한다.
+function run(failures: number, locked = 0) {
   const dir = mkdtempSync(join(tmpdir(), "install-browsers-"));
   dirs.push(dir);
   const log = join(dir, "calls");
   const stubs: Record<string, string> = {
-    timeout: 'shift 2; exec "$@"',
+    timeout: `echo "timeout $1 $2" >> '${log}'; shift 2; exec "$@"`,
     pnpm: `echo "pnpm $*" >> '${log}'; [ "$(grep -c '^pnpm' '${log}')" -gt ${failures} ]`,
-    sudo: `echo "sudo $*" >> '${log}'`,
+    sudo: `echo "sudo $*" >> '${log}'; [ "$1" != dpkg ] || [ "$(grep -c '^sudo dpkg' '${log}')" -gt ${locked} ]`,
+    sleep: `echo "sleep $*" >> '${log}'`,
   };
   for (const [name, body] of Object.entries(stubs)) {
     writeFileSync(join(dir, name), `#!/bin/sh\n${body}\n`);
@@ -29,21 +30,33 @@ function run(failures: number) {
   return { status, calls: readFileSync(log, "utf8").trim().split("\n") };
 }
 
-const INSTALL = "pnpm exec playwright install --with-deps chromium webkit";
+const INSTALL = ["timeout --kill-after=30s 6m", "pnpm exec playwright install --with-deps chromium webkit"];
+const KILL = "sudo pkill -KILL -x apt-get|dpkg";
+const CONFIGURE = "sudo dpkg --configure -a";
 
 describe.skipIf(process.platform === "win32")("ci-install-browsers.sh", () => {
-  it("성공하면 한 번만 설치한다", () => {
-    expect(run(0)).toEqual({ status: 0, calls: [INSTALL] });
+  it("성공하면 6분 제한 안에서 한 번만 설치한다", () => {
+    expect(run(0)).toEqual({ status: 0, calls: INSTALL });
   });
 
   it("실패하면 남은 apt·dpkg를 정리하고 한 번 더 설치한다", () => {
-    expect(run(1)).toEqual({ status: 0, calls: [INSTALL, "sudo pkill -KILL -x apt-get|dpkg", "sudo dpkg --configure -a", INSTALL] });
+    expect(run(1)).toEqual({ status: 0, calls: [...INSTALL, KILL, CONFIGURE, ...INSTALL] });
+  });
+
+  it("dpkg 잠금이 아직 안 풀렸으면 잠시 뒤 다시 정리한다", () => {
+    expect(run(1, 2)).toEqual({ status: 0, calls: [...INSTALL, KILL, CONFIGURE, "sleep 5", CONFIGURE, "sleep 5", CONFIGURE, ...INSTALL] });
+  });
+
+  it("dpkg 정리가 세 번 실패하면 다시 설치하지 않고 실패로 끝난다", () => {
+    const { status, calls } = run(1, 3);
+    expect(status).not.toBe(0);
+    expect(calls).toEqual([...INSTALL, KILL, CONFIGURE, "sleep 5", CONFIGURE, "sleep 5", CONFIGURE]);
   });
 
   it("두 번 실패하면 실패로 끝난다", () => {
     const { status, calls } = run(2);
     expect(status).not.toBe(0);
-    expect(calls.filter((call) => call === INSTALL)).toHaveLength(2);
+    expect(calls).toEqual([...INSTALL, KILL, CONFIGURE, ...INSTALL]);
   });
 });
 
