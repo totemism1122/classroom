@@ -5,7 +5,7 @@
 실제 Docker로 하는 연습의 순서표는 `docs/deploy-rehearsal.md`에 있다.
 
 ## 0. 첫 배포 (빈 서버에서 교사 로그인까지)
-1~6단계는 2026-12-28 로컬 연습(Docker Desktop, arm64, `SITE_DOMAIN=classroom.localhost`, 빈 볼륨)에서 교사 로그인까지 확인했으나, 그 뒤에 바뀐 DB 계정 분리(ADR 0030)의 `migrate` 서비스 명령(3·5단계)과 8절의 순서는 **Docker에서 아직 돌려 보지 않았다(미확인)**. **실제 서버(amd64, 공인 도메인·인증서, 방화벽)에서는 아직 실행해 보지 않았다.** 모두 저장소 폴더에서 실행한다.
+1~6단계는 2026-12-28 로컬 연습(Docker Desktop, arm64, `SITE_DOMAIN=classroom.localhost`, 빈 볼륨)에서 교사 로그인까지 확인했다. DB 계정 분리(ADR 0030)의 `migrate` 서비스 명령(3·5단계)과 8절의 업데이트·"복원" 되돌리기는 2026-12-30 연습에서 확인했다(로그인·입력은 API로 했고 브라우저 화면 조작은 **미확인**). **실제 서버(amd64, 공인 도메인·인증서, 방화벽)에서는 아직 실행해 보지 않았다.** 모두 저장소 폴더에서 실행한다.
 
 미리 준비할 것(서버에서만 가능, 미확인):
 - **저장소를 비공개로 되돌린다(10절).** 배포 전에 끝낸다.
@@ -214,18 +214,18 @@ docx·xlsx는 converter 컨테이너의 LibreOffice가 pdf 변환본을 만들�
 - 서버 로그에 `render_busy`(503)가 반복되면 렌더 대기열(8)이 찬 것이다. 한 교사가 아주 복잡한 글을 연달아 저장하고 있는지 본다(시간 제한 1.5초가 지나면 그 글은 400 `markdown_too_expensive`로 거절된다).
 
 ## 8. 업데이트와 되돌리기 (ADR 0021, ADR 0030)
-서비스 이름은 `docker-compose.yml`의 `caddy`·`app`·`worker`·`converter`·`db`이고, `migrate`는 일회성 명령용이다. 이 순서는 Docker에서 아직 돌려 보지 않았다(**미확인**).
+서비스 이름은 `docker-compose.yml`의 `caddy`·`app`·`worker`·`converter`·`db`이고, `migrate`는 일회성 명령용이다. 업데이트, 되돌리기의 "복원", 다시 올리기는 2026-12-30 로컬 연습(arm64 맥, 가상 자료, 저장본 종류를 더한 마이그레이션 1개)에서 돌렸다. "코드만", `migrate`를 포기할 때, 계정 분리 전 버전, 서버는 **미확인**이다.
 
 ### 업데이트
 **수업이 없는 시간에 한다.** 4번부터 7번까지 사이트가 닫힌다.
 1. **`git switch`·`git pull` 전에** 지금 커밋을 적는다(`git rev-parse --short HEAD`, 아래의 `<이전 커밋>`).
 2. `git pull`. `git diff <이전 커밋> -- .env.example`을 보고 새 변수를 `.env`에 **먼저** 채운다. compose의 필수 변수가 비면 `stop`을 포함한 모든 `docker compose` 명령이 거부한다(계정 분리 전 버전에서 올릴 때: `APP_DB_PASSWORD`·`WORKER_DB_PASSWORD`).
 3. `docker compose build`. 옛 앱이 떠 있는 채로 만든다(12절의 메모리).
-4. `docker compose stop app worker`. db·caddy는 둔다(이 동안 caddy는 502를 낸다). **옛 앱이 떠 있는 동안 마이그레이션을 적용하지 않는다.**
+4. `docker compose stop app worker`. db·caddy는 둔다(이 동안 caddy는 502를 낸다). **옛 앱이 떠 있는 동안 마이그레이션을 적용하지 않는다.** 이때 변환 중이던 문서는 다시 올린 뒤 몇 분(연습에서 약 7분) 동안 queued로 있다가 다시 변환된다.
 5. **앱을 멈춘 뒤에** 백업을 따로 받는다: `BACKUP_DIR="$PWD/backups/before-update-<이전 커밋>" ./scripts/backup.sh`. `완료`와 `db-*`·`files-*` 두 파일을 확인한다. 되돌릴 때 이 백업을 쓴다(앱이 떠 있을 때 받은 백업을 쓰면 그 뒤에 학생이 쓴 글이 사라진다). **백업이 실패하면 여기서 멈추고** `docker compose start app worker`로 멈춰 둔 옛 컨테이너를 다시 연다. `up -d`는 3번의 새 이미지로 띄우므로 쓰지 않는다. 이어서 아래 표의 2번째 줄로 작업 폴더와 이미지를 이전 커밋으로 돌린다.
-6. `docker compose run --rm --build migrate`. app 이미지에는 Prisma CLI가 없어 `migrate` 서비스로 돌린다. `--build`를 빼지 않는다. 마지막 줄은 `DB 권한을 맞췄습니다`다. 이 단계를 빠뜨리면 worker가 `DB 권한이 없습니다`로 시작하지 않는다. **실패하면 `up -d`를 하지 않고** 아래 표를 본다. **7번을 6번보다 먼저 하지 않는다**(`git pull` 뒤 `up -d --build` 한 번으로 올리지 않는다). 새 앱이 옛 DB에 붙으면, 새 표·열·값(예: 저장본 종류)을 쓰는 버전에서는 학생의 자동 저장까지 실패할 수 있다.
+6. `docker compose run --rm --build migrate`. app 이미지에는 Prisma CLI가 없어 `migrate` 서비스로 돌린다. `--build`를 빼지 않는다. 마지막 줄은 `DB 권한을 맞췄습니다`다. worker가 쓰는 권한이 바뀐 배포에서 이 단계를 빠뜨리면 worker가 `DB 권한이 없습니다`로 시작하지 않는다. **그 밖의 배포에서는 다섯 서비스가 `Up`이고 `/api/health`도 정상이라 알아차리기 어렵다**(연습에서 `migrate` 없이 올리니 학생의 자동 저장과 저장본 목록이 500이었다). **실패하면 `up -d`를 하지 않고** 아래 표를 본다. **7번을 6번보다 먼저 하지 않는다**(`git pull` 뒤 `up -d --build` 한 번으로 올리지 않는다). 새 앱이 옛 DB에 붙으면, 새 표·열·값(예: 저장본 종류)을 쓰는 버전에서는 학생의 자동 저장까지 실패할 수 있다.
 7. `docker compose up -d`. **`Caddyfile`이 바뀐 배포는 이어서 `docker compose up -d --force-recreate caddy`를 실행한다.** 파일만 바뀌면 `up -d`는 caddy를 다시 띄우지 않아 옛 설정이 계속 적용된다(2026-12-28 로컬 연습에서 확인).
-8. `docker compose ps`(다섯 서비스 `Up`), `docker compose logs worker`의 `worker ready`, `/api/health`, 교사·학생 로그인을 확인한다.
+8. `docker compose ps`(다섯 서비스 `Up`), `docker compose logs worker`의 `worker ready`, `/api/health`, 교사·학생 로그인을 확인한다. `/api/health`는 스키마가 맞는지 보지 않는다. 학생 자료를 건드리지 않는 확인은 `docker compose run --rm --build migrate pnpm exec prisma migrate status`이고 `Database schema is up to date!`가 나와야 한다. 가상 학생이 있으면 시트 한 칸을 **두 번** 저장해 본다(두 번째는 값을 바꾼다. 시트를 처음 만드는 저장은 `migrate`가 빠져도 성공한다). 시간표나 마감으로 닫혀 있으면 저장이 거절된다.
 
 `20261107090000_remove_teacher_totp`가 아직 적용되지 않은 DB는 4번을 반드시 지킨다. 옛 앱이 DELETE 뒤에 넣은 비밀번호만 통과한 세션 행이 정식 세션과 구별되지 않게 된다. 이 마이그레이션은 저장된 TOTP 비밀을 지운다. 적용 뒤 `teachers` 표에 `totp_` 열이 없어야 한다.
 
@@ -306,7 +306,7 @@ docker compose logs --since 2027-03-02T10:00:00 --until 2027-03-02T11:00:00 cadd
 교사가 화면에서 처리한다. 명단에서 ① 학생이 원하면 먼저 '내 작성 자료 내려받기'를 안내하고 ② 비활성화한 뒤 ③ '삭제'에서 건수를 보고 "번호 이름"을 입력한다. 되돌릴 수 없다.
 - **운영 노트**(서버와 백업 밖): 삭제가 끝나면 화면과 owner 알림에 학생 uuid와 날짜가 나온다. 노트에는 **그 둘만** 적는다(이름·번호·강좌·담당 교사는 적지 않는다). 삭제 전에 만든 백업이 서버(`backups/`와 그 아래의 `before-update-*`·`before-restore`)와 서버 밖 저장소 모두에서 **실제로 사라진 것을 보고** 그 줄을 지운다(날짜 계산만으로 지우지 않는다. 버전 보존을 쓰면 이전 버전까지 본다).
 - **남는 것**: 지운 자료는 그동안의 암호화 백업(서버 DB 30개·파일 7개, 서버 밖은 30일(안내에 적은 값), 4절 7번의 수명 규칙)에만 남는다. 교사가 이미 받은 xlsx·zip과 AI 제공자에게 보낸 질문은 지워지지 않는다. 파일은 보통 바로 지워지고, 실패하면 자동으로 다시 지우며 하루 남짓 걸릴 수 있다. 컨테이너 로그는 지우지 못하며 크기 제한(서비스마다 20MB 10개)으로 밀려난다.
-- **스크립트 실행**: app 이미지에는 `scripts`와 `tsx`가 없으므로 일회성 `migrate` 서비스로 돌린다. 이 서비스는 `.env` 전체를 받고 파일 볼륨(`/data/files`)을 마운트해 사진 파일까지 지운다. 항상 `--build`를 붙인다. 이 스크립트를 이 서비스에서 돌려 본 적은 없다(**미확인**).
+- **스크립트 실행**: app 이미지에는 `scripts`와 `tsx`가 없으므로 일회성 `migrate` 서비스로 돌린다. 이 서비스는 `.env` 전체를 받고 파일 볼륨(`/data/files`)을 마운트해 사진 파일까지 지운다. 항상 `--build`를 붙인다. 로컬 연습(2026-12-30)에서 이 서비스로 돌렸다(같은 uuid를 두 번: `지움 1`, 이어서 `없음 1`).
   - DB 계정은 `.env`의 `DATABASE_URL`(소유자 계정)이다. app·worker는 각자의 계정을 쓴다(ADR 0030). 행 삭제·수정만 하고 스키마는 바꾸지 않는다.
   ```
   docker compose run --rm --build migrate node --import tsx scripts/reapply-erasures.ts <학생 uuid>...

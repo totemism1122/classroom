@@ -1,8 +1,10 @@
 # 배포 연습 순서표 (두 번째)
 
-`docs/deploy-checklist.md`를 실제 Docker로 다시 해 보는 순서다. 첫 연습(#182·#183) 뒤에 DB 계정 분리(#198), 변환 전용 컨테이너(#211), 보관 기간(#216), 사진 정보 지우기(#215), 과제별 마감(#166)이 들어갔다. 남은 기능이 병합된 뒤에 한다. **아직 실행하지 않았다.**
+`docs/deploy-checklist.md`를 실제 Docker로 다시 해 보는 순서다. 첫 연습(#182·#183) 뒤에 DB 계정 분리(#198), 변환 전용 컨테이너(#211), 보관 기간(#216), 사진 정보 지우기(#215), 과제별 마감(#166)이 들어갔다.
 
-표시: ★는 1분이 넘을 것으로 보는 단계다. 시간의 "실측"은 2026-12-28 첫 연습(arm64 맥, 작은 가상 자료)의 값이고 "추정"은 재지 않은 값이다. 연습하면서 실제 값을 적는다.
+2026-12-30에 로컬에서 한 번 실행했다(Docker Desktop, arm64 맥, 가상 자료, 로그인·입력은 API). 한 것: 1절(처음 배포), 2절 대신 `116e777`에서 점검표 8절로 업데이트, 3절(백업·복원·재삭제), 4절 대신 `116e777`로 "복원" 되돌리기와 다시 올리기, 5절(변환·사진·보관 정리). **하지 않은 것: 브라우저 화면 조작, `57953db`에서 올리기(2절), "코드만" 되돌리기(4절 1번).** 2·4절의 `57953db` 순서는 아직 실행한 적이 없다.
+
+표시: ★는 1분이 넘을 것으로 보는 단계다. 시간의 "실측"은 로컬 연습(arm64 맥, 작은 가상 자료. 2026-12-28 첫 연습, "실측 2초 안"은 2026-12-30)의 값이고 "추정"은 재지 않은 값이다. 연습하면서 실제 값을 적는다.
 
 ## 0. 규칙과 준비
 - **가상 자료만 쓴다.** 학생 이름은 `가상01` 같은 값, 파일은 `scripts/fixtures`와 아래에서 만드는 사진만 쓴다. `ANTHROPIC_API_KEY`는 비운다.
@@ -75,7 +77,7 @@ docker compose run --rm -T --no-deps app sh -c 'cd /data/files && find . -type f
 | 4 | `docker compose up -d db` 뒤 점검표 5절 3번의 `pg_isready` 대기 | 준비됨 | `logs db` | 30초 |
 | 5 | `./scripts/restore.sh --identity ~/classroom-drill/key.txt --files <files-*.age> <db-*.age>` → `restore` 입력 | `DB 복원 완료`, `파일 복원 완료`, `DB 권한을 맞췄습니다` | `[restore]` 줄. 실패 때 DB는 그대로다 | ★ 1분 안팎(migrate 빌드 포함, 복원만은 실측 4초) |
 | 6 | 행 수·해시를 `restore-`로 저장해 `bk-`와 비교 | 같다. 지운 `가상03`이 **되살아나 있다** | | 30초 |
-| 7 | `docker compose run --rm --build migrate node --import tsx scripts/reapply-erasures.ts <uuid>` | `다시 지웠습니다`, `지움 1, 없음 0` | `SESSION_SECRET`·`FILES_DIR` 값 | ★ 1분 안팎(추정, 이 서비스에서 처음 실행) |
+| 7 | `docker compose run --rm --build migrate node --import tsx scripts/reapply-erasures.ts <uuid>` | `다시 지웠습니다`, `지움 1, 없음 0` | `SESSION_SECRET`·`FILES_DIR` 값 | ★ 1분 안팎(실측 2초 안) |
 | 8 | 7번을 한 번 더 | `없는 학생이라 건너뜁니다`, 종료 코드 0 | | 30초 |
 | 9 | `docker compose up -d` | 다섯 서비스 `Up`, 교사·남은 학생 로그인, 첨부 내려받기, `가상03` 코드는 거부 | `logs app`·`logs worker` | ★ 5분(직접 조작) |
 | 10 | 실패 경로: app이 떠 있는 채 `restore.sh`, 틀린 비밀키 | 둘 다 거부, DB 그대로 | | 1분 |
@@ -101,8 +103,8 @@ docker compose run --rm -T --no-deps app sh -c 'cd /data/files && find . -type f
 |---|---|---|---|---|
 | 1 | 교사 화면에서 `scripts/fixtures`의 docx·xlsx를 올리고 점검표 6절의 SQL | 둘 다 `ready`, converter가 다시 `Up` | `logs converter`·`logs worker` | ★ 2분 |
 | 2 | 변환본 pdf를 열어 한글을 눈으로 본다 | 글자가 깨지지 않음 | converter 이미지의 글꼴 | ★ 2분 |
-| 3 | `docker compose stop converter` 뒤 docx를 올림 → `docker compose up -d converter` | `변환기가 응답하지 않습니다`, queued → 나중에 `ready` | `logs worker` | ★ 10분(정리 주기) |
-| 4 | (**#215 병합 뒤**) 아래 "가상 사진"을 학생 시트에 첨부하고 아래 "남은 촬영 정보 확인"을 실행. 내려받은 사진·사진 zip도 `grep -c SECRET-` | `없음`, 0. 사진은 바르게 보임 | `logs app` | ★ 3분 |
+| 3 | `docker compose stop converter` 뒤 docx를 올림 → `docker compose up -d converter` | 올린 지 1분 뒤 `변환기가 응답하지 않습니다`, queued → converter를 올리면 `ready` | `logs worker` | ★ 10분(정리 주기) |
+| 4 | 아래 "가상 사진"을 학생 시트에 첨부하고 아래 "남은 촬영 정보 확인"을 실행. 내려받은 사진·사진 zip도 `grep -c SECRET-` | `없음`, 0. 사진은 바르게 보임 | `logs app` | ★ 3분 |
 | 5 | 아래 "오래된 행"을 넣고 "보관 정리"를 실행 | 출력의 `audit`·`login_attempts`가 1 이상, 다시 세면 0, 작업 기록에 `audit.prune`의 화면 이름이 생김 | 출력의 `보존 정리 실패(...)`, `migrate` 여부 | 30초 |
 | 6 | `docker compose exec -T db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "select name, cron, timezone from pgboss.schedule"'` | `file-maintenance` 10분, `retention-prune` `30 3 * * *` Asia/Seoul | `logs worker` | 10초 |
 
