@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { putJson } from "@/lib/api-client";
 import { courseLabel } from "@/lib/format";
 import { useHydrated } from "@/lib/use-hydrated";
@@ -28,6 +28,10 @@ export function AiSettingsPanel({ course, initial }: Props) {
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<PanelMessageValue>(null);
   const hydrated = useHydrated();
+  const latest = useRef({ enabled, extraPrompt }); // 저장 응답이 올 때의 입력값
+  useEffect(() => {
+    latest.current = { enabled, extraPrompt };
+  }, [enabled, extraPrompt]);
 
   const length = [...extraPrompt.trim()].length;
   const tooLong = length > saved.extraPromptMax;
@@ -40,9 +44,11 @@ export function AiSettingsPanel({ course, initial }: Props) {
     const result = await putJson<CourseAiSettings>(`/api/admin/courses/${course.id}/ai/settings`, { enabled, extraPrompt });
     if (result.ok) {
       setSaved(result.data);
-      setEnabled(result.data.enabled);
-      setExtraPrompt(result.data.extraPrompt);
-      setMessage({ kind: "ok", text: "AI 설정을 저장했습니다." });
+      // 저장하는 사이 더 고친 것은 덮지 않는다(이슈 246).
+      setEnabled((current) => (current === enabled ? result.data.enabled : current));
+      setExtraPrompt((current) => (current === extraPrompt ? result.data.extraPrompt : current));
+      const edited = latest.current.enabled !== enabled || latest.current.extraPrompt !== extraPrompt;
+      setMessage({ kind: "ok", text: `AI 설정을 저장했습니다.${edited ? " 저장하는 동안 고친 내용은 아직 저장하지 않았습니다." : ""}` });
     } else setMessage({ kind: "error", text: result.message ?? "AI 설정을 저장하지 못했습니다. 다시 시도해 주세요." });
     setBusy(false);
   };

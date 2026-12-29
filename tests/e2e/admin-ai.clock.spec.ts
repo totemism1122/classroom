@@ -49,6 +49,21 @@ async function openProblems(page: Page, courseId: string): Promise<void> {
   await expect(page.getByTestId("problem-surface")).toBeVisible();
 }
 
+/** `url`로 가는 `method` 요청을 `release()`까지 붙잡는다. `held`는 요청이 붙잡힌 뒤 끝난다(이슈 246). */
+async function holdRequest(page: Page, url: string, method: string): Promise<{ held: Promise<void>; release: () => void }> {
+  let arrived = () => {};
+  let release = () => {};
+  const held = new Promise<void>((resolve) => (arrived = resolve));
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  await page.route(url, async (route) => {
+    if (route.request().method() !== method) return route.fallback();
+    arrived();
+    await gate;
+    await route.continue();
+  });
+  return { held, release };
+}
+
 async function ask(page: Page, text: string): Promise<void> {
   const panel = page.getByTestId("ai-panel");
   await expect(panel).toBeVisible();
@@ -273,4 +288,51 @@ test("이번 달 남은 수업일이 0이면 학교 전체 AI 화면이 0일과 
   await page.goto("/admin/ai/global");
   await expect(page.getByTestId("remaining-days")).toHaveText("0일");
   await expect(page.getByText("이번 달 남은 수업일이 없어 오늘 상한이 0이라 AI 질문이 막힙니다")).toBeVisible();
+});
+
+const AI_SAVED_WITH_EDITS = "AI 설정을 저장했습니다. 저장하는 동안 고친 내용은 아직 저장하지 않았습니다.";
+
+for (const edited of ["지침", "스위치"] as const) {
+  test(`AI 설정 저장 중 고친 ${edited}: 고친 것은 남고, 아직 저장하지 않았다고 알린다`, async ({ page }) => {
+    const { teacher, course } = await seedCourse({ aiEnabled: false });
+    await loginAsTeacher(page, teacher);
+    await page.goto(`/admin/courses/${course.id}/ai/settings`);
+    const prompt = page.getByLabel("교사 추가 지침");
+    const toggle = page.getByRole("switch", { name: "이 강좌에서 AI 질문 켜기" });
+    const save = page.getByRole("button", { name: "저장" });
+    await toggle.check();
+    await prompt.fill("보낸 지침");
+    const request = await holdRequest(page, "**/ai/settings", "PUT");
+    await save.click();
+    await request.held;
+    if (edited === "지침") await prompt.fill("보낸 지침에 더 쓴 말");
+    else await toggle.uncheck();
+    request.release();
+    // 화면 읽기에 읽히는 자리(role=status)에 같은 문장이 간다.
+    await expect(page.getByRole("status").filter({ hasText: AI_SAVED_WITH_EDITS })).toHaveText(AI_SAVED_WITH_EDITS);
+    await expect(prompt).toHaveValue(edited === "지침" ? "보낸 지침에 더 쓴 말" : "보낸 지침");
+    await expect(toggle).toBeChecked({ checked: edited === "지침" });
+    await expect(save).toBeEnabled();
+  });
+}
+
+test("휴업일을 더하는 사이 쓴 다음 휴업일 이름은 남는다", async ({ page }) => {
+  const owner = await createTeacherAccount("active", "owner");
+  await ensureSchoolYear(SCHOOL_YEAR);
+  await loginAsTeacher(page, owner);
+  await page.goto("/admin/courses");
+  const section = page.getByTestId(`closures-${SCHOOL_YEAR}`);
+  await section.getByRole("button", { name: "휴업일 관리" }).click();
+  const form = section.getByRole("form", { name: `${SCHOOL_YEAR}학년도 휴업일 더하기` });
+  const name = form.getByLabel("이름");
+  await name.fill(`${TEST_CLOSURE_PREFIX}${crypto.randomUUID().slice(0, 6)}`);
+  await form.getByLabel("시작일").fill(addDays(WEEKDAY.date, 1));
+  await form.getByLabel("종료일").fill(addDays(WEEKDAY.date, 1));
+  const request = await holdRequest(page, "**/closures", "POST");
+  await form.getByRole("button", { name: "휴업일 더하기" }).click();
+  await request.held;
+  await name.fill("다음 휴업일");
+  request.release();
+  await expect(section.getByRole("status").filter({ hasText: "휴업일을 더했습니다." })).toHaveText("휴업일을 더했습니다. 더하는 동안 고친 내용은 아직 더하지 않았습니다.");
+  await expect(name).toHaveValue("다음 휴업일");
 });
