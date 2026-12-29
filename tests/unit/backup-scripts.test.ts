@@ -131,6 +131,7 @@ case "$*" in
   *"ps db --format"*) echo "\${FAKE_PROJECT:-classroom}" ;;
   *printf*) printf classroom ;;
   *pg_dump*) echo "PGDMP-BODY" ;;
+  *"run --rm --build migrate"*) exit "\${FAKE_MIGRATE_RC:-0}" ;;
   *"-t _prisma_migrations"*) cat > /dev/null; printf 'COPY public._prisma_migrations (migration_name, finished_at, rolled_back_at) FROM stdin;\\nm1\\t2026-01-01\\t\\\\N\\n\\\\.\\n' ;;
   *to_regclass*) echo t ;;
   *_prisma_migrations*) echo m1 ;;
@@ -631,6 +632,29 @@ esac`,
       expect(logged()).not.toContain("pg_restore");
       // 재시작을 반복하는 restarting 상태도 실행 중으로 본다.
       expect(logged()).toContain("ps --status running --status restarting -q app worker");
+    });
+
+    // ADR 0030: 복원(--no-privileges)은 app·worker 계정의 권한을 되살리지 않는다.
+    it("docker 모드는 복원에 성공하면 migrate를 스스로 실행한다", () => {
+      const result = restore(["--yes", "--identity", identity, dump], { BACKUP_MODE: "docker" });
+      expect(result.status, result.stderr).toBe(0);
+      const calls = logged();
+      expect(calls).toContain("docker compose run --rm --build migrate");
+      expect(calls.indexOf("run --rm --build migrate")).toBeGreaterThan(calls.indexOf("exec pg_restore"));
+    });
+
+    it("migrate가 실패하면 app·worker를 켜지 말라고 알리고 실패한다", () => {
+      const result = restore(["--yes", "--identity", identity, dump], { BACKUP_MODE: "docker", FAKE_MIGRATE_RC: "1" });
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain("app·worker를 켜지 말");
+      expect(result.stderr).toContain("docker compose run --rm --build migrate");
+    });
+
+    it("local 모드는 migrate를 실행하지 않고 안내만 한다", () => {
+      const result = restore(["--yes", "--identity", identity, dump]);
+      expect(result.status, result.stderr).toBe(0);
+      expect(logged()).not.toContain("docker");
+      expect(result.stderr).toContain("pnpm db:deploy");
     });
 
     it("확인 화면에 이 컴퓨터 이름, 복원 대상, 실제 DB 이름을 보여 준다", () => {
