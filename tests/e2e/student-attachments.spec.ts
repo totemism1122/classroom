@@ -65,8 +65,8 @@ test("올린 사진에서 촬영 정보는 지워지고, 돌려 찍은 사진은
     expect(expected.size, `방향 ${orientation}`).toBe(orientation < 5 ? "16x8" : "8x16");
     expect(await oriented(page, stripMetadata("image/jpeg", photoJpeg(orientation))!, "image/jpeg"), `JPEG 방향 ${orientation}`).toEqual(expected);
     expect(await oriented(page, stripMetadata("image/png", photoPng(orientation))!, "image/png"), `PNG 방향 ${orientation}`).toEqual(expected);
-    // 시험 WebP는 단색이라 크기만 본다
-    expect((await oriented(page, stripMetadata("image/webp", photoWebp(orientation))!, "image/webp")).size, `WebP 방향 ${orientation}`).toBe(expected.size);
+    // Chromium은 WebP의 EXIF 방향을 원본에서도 적용하지 않는다. 그래서 WebP는 원본과 같은지 본다(시험 WebP는 단색이라 크기만 가려진다).
+    expect(await oriented(page, stripMetadata("image/webp", photoWebp(orientation))!, "image/webp"), `WebP 방향 ${orientation}`).toEqual(await oriented(page, photoWebp(orientation), "image/webp"));
   }
 });
 
