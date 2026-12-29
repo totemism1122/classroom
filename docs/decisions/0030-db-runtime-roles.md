@@ -1,5 +1,5 @@
 # 0030 app·worker의 DB 계정에서 superuser 권한 빼기 (2026-12-29)
-상태: 제안 (이슈 198, 구현은 리뷰 뒤)
+상태: 채택 (이슈 198, 2026-12-29 사용자 승인)
 
 ## 문제
 `postgres` 이미지의 `POSTGRES_USER`는 superuser이고 app과 worker가 이 계정(`DATABASE_URL`)으로 접속한다. worker는 올라온 문서를 LibreOffice로 여는 곳이라, 뚫리면 `COPY ... FROM PROGRAM`으로 db 컨테이너에서 명령을 실행하고 모든 표를 읽을 수 있다. app 컨테이너도 `env_file: .env`로 superuser 비밀번호를 받는다.
