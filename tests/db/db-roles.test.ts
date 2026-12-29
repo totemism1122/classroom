@@ -125,7 +125,9 @@ const WORKER_PUBLIC: Record<string, string> = {
   "public.materials": "SELECT UPDATE(body_html,render_version,updated_at)",
   "public.entry_attachments": "SELECT(id,storage_key)",
   "public.audit_log": "DELETE INSERT SELECT(created_at,id)",
-  "public.notifications": "DELETE SELECT(id,read_at)",
+  "public.notifications": "DELETE SELECT(created_at,id,read_at)",
+  "public.sessions": "DELETE SELECT(expires_at,id,revoked_at)",
+  "public.remember_tokens": "DELETE SELECT(expires_at,id,revoked_at)",
   "public.ai_messages": "DELETE SELECT(created_at,id,thread_id)",
   "public.ai_threads": "DELETE SELECT(created_at,id)",
 };
@@ -159,7 +161,9 @@ async function expectWorkerReadsNoStudentData(client: PrismaClient) {
     ai_threads: ["created_at", "id"],
     audit_log: ["created_at", "id"],
     entry_attachments: ["id", "storage_key"],
-    notifications: ["id", "read_at"],
+    notifications: ["created_at", "id", "read_at"],
+    remember_tokens: ["expires_at", "id", "revoked_at"],
+    sessions: ["expires_at", "id", "revoked_at"],
   });
 }
 
@@ -270,6 +274,12 @@ describe("거부 확인", () => {
     await denied(worker, `SELECT * FROM students`);
     await denied(worker, `SELECT * FROM sheet_entries`);
     await denied(worker, `SELECT data_json FROM sheet_entry_versions`);
+    await denied(worker, `SELECT token_hash FROM sessions`);
+    await denied(worker, `SELECT student_id FROM sessions`);
+    await denied(worker, `SELECT selector FROM remember_tokens`);
+    await denied(worker, `SELECT validator_hash, prev_validator_hash FROM remember_tokens`);
+    await denied(worker, `SELECT key FROM login_attempts`);
+    await denied(worker, `UPDATE sessions SET revoked_at = NULL`);
     await denied(worker, `UPDATE file_blobs SET original_name = 'x'`);
     await denied(worker, `TRUNCATE audit_log`);
     await denied(worker, `SELECT * FROM _prisma_migrations`);
@@ -346,6 +356,9 @@ async function seed() {
   writeStored(oldAttachment.storageKey);
   const longAgo = new Date(Date.now() - 400 * DAY);
   await owner.auditLog.create({ data: { actorType: "system", action: "test.old", createdAt: longAgo } });
+  await owner.notification.create({ data: { teacherId: teacher.id, kind: "test", body: "unread", createdAt: longAgo } });
+  await owner.session.create({ data: { tokenHash: "roles-old", studentId: student.id, expiresAt: longAgo } });
+  await owner.rememberToken.create({ data: { studentId: student.id, selector: "roles-old", validatorHash: "v", expiresAt: longAgo, hardExpiresAt: longAgo } });
   await owner.notification.create({ data: { teacherId: teacher.id, kind: "test", body: "b", readAt: longAgo } });
   const thread = await owner.aiThread.create({ data: { courseId: course.id, studentId: student.id, createdAt: longAgo } });
   await owner.aiMessage.create({ data: { threadId: thread.id, courseId: course.id, studentId: student.id, role: "user", content: "q", createdAt: longAgo } });
@@ -397,7 +410,7 @@ describe("worker 계정으로 실제 정리·보존·변환·백필", () => {
     } finally {
       await boss.stop({ graceful: true, timeout: 10_000 });
     }
-    expect(await pruneRetention()).toEqual({ audit: 1, notifications: 1, ai_messages: 1, ai_threads: 1 });
+    expect(await pruneRetention()).toEqual({ audit: 1, notifications: 1, unread_notifications: 1, sessions: 1, remember_tokens: 1, ai_messages: 1, ai_threads: 1 });
     expect(await backfillRenders()).toEqual({ problems: 1, materials: 1, failed: 0 });
 
     expect(errors.mock.calls).toEqual([]);

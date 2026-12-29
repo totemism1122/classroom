@@ -30,7 +30,10 @@ export const WORKER_GRANTS: TableGrant[] = [
   { table: "materials", select: true, update: ["body_html", "render_version", "updated_at"] },
   { table: "entry_attachments", select: ["id", "storage_key"] },
   { table: "audit_log", select: ["id", "created_at"], insert: true, delete: true },
-  { table: "notifications", select: ["id", "read_at"], delete: true },
+  { table: "notifications", select: ["id", "read_at", "created_at"], delete: true },
+  // 끝난 로그인 정리(이슈 216). 토큰 해시·selector·validator·학생 id는 읽지 못한다.
+  { table: "sessions", select: ["id", "expires_at", "revoked_at"], delete: true },
+  { table: "remember_tokens", select: ["id", "expires_at", "revoked_at"], delete: true },
   { table: "ai_messages", select: ["id", "created_at", "thread_id"], delete: true },
   { table: "ai_threads", select: ["id", "created_at"], delete: true },
 ];
