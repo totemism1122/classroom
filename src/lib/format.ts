@@ -9,6 +9,22 @@ export function formatSeoulDateTime(iso: string | null): string {
   return `${p.date} ${String(p.hour).padStart(2, "0")}:${String(p.minute).padStart(2, "0")}`;
 }
 
+/** 과제 마감의 한국 시각 "4월 12일 10:00". */
+export function formatDeadline(iso: string): string {
+  const p = seoulParts(new Date(iso));
+  const [, month, day] = p.date.split("-").map(Number);
+  return `${month}월 ${day}일 ${String(p.hour).padStart(2, "0")}:${String(p.minute).padStart(2, "0")}`;
+}
+
+/** 남은 시간 "2일 3시간", "3시간 5분", "4분 9초". */
+export function formatRemaining(ms: number): string {
+  const seconds = Math.max(0, Math.ceil(ms / 1000));
+  const [d, h, m] = [Math.floor(seconds / 86_400), Math.floor(seconds / 3600) % 24, Math.floor(seconds / 60) % 60];
+  if (d > 0) return `${d}일 ${h}시간`;
+  if (h > 0) return `${h}시간 ${m}분`;
+  return m > 0 ? `${m}분 ${seconds % 60}초` : `${seconds}초`;
+}
+
 /** "7번 홍길동". 이름이 없으면(null·빈 문자열) "7번". */
 export const studentLabel = (s: { number: number; name: string | null }) => `${s.number}번${s.name ? ` ${s.name}` : ""}`;
 

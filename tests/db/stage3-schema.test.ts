@@ -85,7 +85,7 @@ const note = (entryId: string, studentId: string, teacherId: string, over: Parti
 describe("열 목록과 열거형", () => {
   it("3단계 표 다섯 개의 열이 ADR 0022와 같다 (sheet_entries·versions·attachments·notes에 course_id는 없다)", async () => {
     expect(await columnsOf("sheet_templates")).toEqual(
-      ["archived_at", "copied_from_id", "course_id", "created_at", "id", "mode", "published", "schema_json", "title", "updated_at", "version"],
+      ["archived_at", "copied_from_id", "course_id", "created_at", "due_at", "id", "mode", "published", "schema_json", "title", "updated_at", "version"],
     );
     expect(await columnsOf("sheet_entries")).toEqual(
       [

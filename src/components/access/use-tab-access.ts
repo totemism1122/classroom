@@ -23,9 +23,20 @@ const statusOf = (data: StudentAccess, key: AccessKey) => (key === "assessmentSe
 
 export type AccessPoll = { data: StudentAccess | null; receivedAtMs: number };
 
-/** 다음에 서버에 묻기까지의 시간: 보는 탭 중 가장 가까운 것 기준 */
-export function delayFor(data: StudentAccess, tabs: readonly AccessKey[], receivedAtMs: number): number {
+/** 과제 마감을 "그 시각에 닫히는 탭"처럼 본 표본. 마감이 없으면 null. 판정은 서버가 하고 화면은 남은 시간만 어림한다. */
+export function deadlineSample(data: StudentAccess, templateId: string, receivedAtMs: number): TabSample | null {
+  const at = data.deadlines?.[templateId];
+  if (at === undefined) return null;
+  const sample = toSample(data.now, { open: true, closesAt: at, opensAt: null }, receivedAtMs);
+  if (!sample) return null;
+  return { ...sample, open: sample.closesAtMs !== null && sample.closesAtMs > sample.serverNowMs };
+}
+
+/** 다음에 서버에 묻기까지의 시간: 보는 탭(과 보는 과제의 마감) 중 가장 가까운 것 기준 */
+export function delayFor(data: StudentAccess, tabs: readonly AccessKey[], receivedAtMs: number, templateId?: string): number {
+  const due = templateId === undefined ? null : deadlineSample(data, templateId, receivedAtMs);
   return Math.min(
+    due?.open ? nextCheckDelayMs(due, receivedAtMs, POLL_OPEN_MS) : Number.POSITIVE_INFINITY,
     ...tabs.map((tab) => {
       const sample = toSample(data.now, statusOf(data, tab), receivedAtMs);
       // 수행평가 진행 상태는 "진행 아님"이 평상시라 시작을 몰라도 느리게 묻는다(늦게 알아도 서버의 423이 막는다).
@@ -37,8 +48,8 @@ export function delayFor(data: StudentAccess, tabs: readonly AccessKey[], receiv
   );
 }
 
-/** 이 강좌의 access 응답을 따라간다. `tabs`는 경계 직후 다시 묻는 시점을 정할 탭들이다(비어 있으면 묻지 않는다). */
-export function useAccessPoll(courseId: string, tabs: readonly AccessKey[]): AccessPoll {
+/** 이 강좌의 access 응답을 따라간다. `tabs`(와 과제의 마감)는 경계 직후 다시 묻는 시점을 정한다(tabs가 비어 있으면 묻지 않는다). */
+export function useAccessPoll(courseId: string, tabs: readonly AccessKey[], templateId?: string): AccessPoll {
   const [poll, setPoll] = useState<AccessPoll>({ data: null, receivedAtMs: 0 });
   const tabKey = tabs.join(",");
 
@@ -53,7 +64,7 @@ export function useAccessPoll(courseId: string, tabs: readonly AccessKey[]): Acc
       },
       onData: setPoll,
       onUnauthorized: () => {}, // 세션이 끝났다: 더 묻지 않는다(다음 이동 때 화면 가드가 로그인으로 보낸다. 새로 고침으로 끼어들면 진행 중인 이동을 끊는다)
-      nextDelay: (next) => delayFor(next.data!, watched, next.receivedAtMs),
+      nextDelay: (next) => delayFor(next.data!, watched, next.receivedAtMs, templateId),
     });
     poller.start();
     const onVisible = () => document.visibilityState === "visible" && poller.refresh();
@@ -64,7 +75,7 @@ export function useAccessPoll(courseId: string, tabs: readonly AccessKey[]): Acc
       window.removeEventListener("online", onVisible);
       document.removeEventListener("visibilitychange", onVisible);
     };
-  }, [courseId, tabKey]);
+  }, [courseId, tabKey, templateId]);
 
   return poll;
 }
@@ -77,11 +88,11 @@ export type TabAccess = {
   opensAtMs: number | null;
 };
 
-/** 한 탭(또는 수행평가 진행 상태)의 서버 기준 상태. tab이 null이면 묻지 않고 unknown이다. phase는 경계 순간에만 바뀌어(초마다 다시 그리지 않는다) 표 화면이 그때만 다시 그려진다. */
-export function useTabAccess(courseId: string, tab: AccessKey | null): TabAccess {
-  const tabs = useMemo(() => (tab === null ? [] : [tab]), [tab]);
-  const { data, receivedAtMs } = useAccessPoll(courseId, tabs);
-  const sample = useMemo(() => (data && tab !== null ? toSample(data.now, statusOf(data, tab), receivedAtMs) : null), [data, receivedAtMs, tab]);
+/** 보는 과제의 마감 상태(ADR 0027). 마감이 없거나 모르면 null. */
+export type DeadlineAccess = { phase: TabAccess["phase"] };
+
+/** 표본의 화면 상태. 경계 순간에만 바뀐다(초마다 다시 그리지 않는다). */
+function usePhase(sample: TabSample | null): TabView | null {
   const [view, setView] = useState<TabView | null>(null);
 
   useEffect(() => {
@@ -89,6 +100,7 @@ export function useTabAccess(courseId: string, tab: AccessKey | null): TabAccess
     let timer: ReturnType<typeof setTimeout> | undefined;
     const apply = () => {
       const now = performance.now();
+      // 이미 지난 마감의 표본은 open=false·opensAt 없음이라 viewAt이 closed를 준다.
       const next = viewAt(sample, now);
       setView((prev) => (prev && prev.phase === next.phase && prev.opensAtMs === next.opensAtMs ? prev : next)); // 같은 상태면 다시 그리지 않는다
       const delay = nextPhaseDelayMs(sample, now);
@@ -98,5 +110,24 @@ export function useTabAccess(courseId: string, tab: AccessKey | null): TabAccess
     return () => clearTimeout(timer);
   }, [sample]);
 
-  return { phase: view?.phase ?? "unknown", sample, opensAtMs: view?.opensAtMs ?? null };
+  return sample ? view : null;
+}
+
+/** 한 탭(또는 수행평가 진행 상태)의 서버 기준 상태. tab이 null이면 묻지 않고 unknown이다. templateId를 주면 그 과제의 마감도 따라간다. 표 화면은 phase가 바뀔 때만 다시 그려진다. */
+export function useTabAccess(courseId: string, tab: AccessKey | null, templateId?: string): TabAccess & { deadline: DeadlineAccess | null; poll: AccessPoll } {
+  const tabs = useMemo(() => (tab === null ? [] : [tab]), [tab]);
+  const poll = useAccessPoll(courseId, tabs, templateId);
+  const { data, receivedAtMs } = poll;
+  const sample = useMemo(() => (data && tab !== null ? toSample(data.now, statusOf(data, tab), receivedAtMs) : null), [data, receivedAtMs, tab]);
+  const dueSample = useMemo(() => (data && templateId !== undefined ? deadlineSample(data, templateId, receivedAtMs) : null), [data, receivedAtMs, templateId]);
+  const view = usePhase(sample);
+  const due = usePhase(dueSample);
+
+  return {
+    phase: view?.phase ?? "unknown",
+    sample,
+    opensAtMs: view?.opensAtMs ?? null,
+    deadline: dueSample ? { phase: due?.phase ?? "unknown" } : null,
+    poll,
+  };
 }

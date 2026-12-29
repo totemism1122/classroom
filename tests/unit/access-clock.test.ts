@@ -92,3 +92,16 @@ describe("기기 시계를 쓰지 않는다 (이슈 145)", () => {
     expect(offenders).toEqual([]);
   });
 });
+
+describe("타이머 지연 상한", () => {
+  // setTimeout은 2^31-1ms(약 24.8일)를 넘는 지연을 즉시 실행해 끝없이 돈다.
+  const HOUR = 3_600_000;
+  const far = "2027-04-01T01:00:00.000Z"; // 30일 뒤
+
+  it.each([
+    ["마감·종료가 먼 열림", status({ closesAt: far })],
+    ["다음 열림이 먼 닫힘", status({ open: false, opensAt: far })],
+  ])("%s은 한 시간 뒤에 다시 계산한다", (_name, input) => {
+    expect(nextPhaseDelayMs(toSample("2027-03-02T01:00:00.000Z", input, 0)!, 0)).toBe(HOUR);
+  });
+});

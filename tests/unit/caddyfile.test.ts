@@ -44,7 +44,7 @@ describe("Caddyfile 전역 설정", () => {
 
   // ADR 0029: 접근 로그를 켜지 않아도 Caddy 로그(그림 중단 warn, 오류)에는 요청이 남는다. 요청 헤더는 통째로 지운다(Next-Url·
   // Next-Router-State-Tree·Referer·X-Student-Id에 id가 실린다). 주소는 문항·학생을 알 수 있는 값만 가리고 기능 이름은 남긴다.
-  const PATTERN = "([?&](?:problemId|name|cursor|blob|row)=)[^/?&]+|(/(?:problems|images|students|entries|attachments|threads|notes)/)[0-9a-fA-F]+-[0-9a-fA-F-]+";
+  const PATTERN = "([?&](?:problemId|name|cursor|blob|row)=)[^/?&]+|(/(?:problems|images|students|entries|attachments|threads|notes|extensions)/)[0-9a-fA-F]+-[0-9a-fA-F-]+";
   const FILTER = ["    format filter {", "      request>headers delete", `      request>uri regexp "${PATTERN}" "$1$2-"`, "    }"];
   const global = /^\{\n([\s\S]*?)\n\}$/m.exec(caddyfile)?.[1] ?? "";
   const masked = (uri: string) => uri.replace(new RegExp(PATTERN, "g"), "$1$2-");
@@ -57,6 +57,7 @@ describe("Caddyfile 전역 설정", () => {
     expect(masked(`/api/courses/c1/entries/${ID}/attachments?column=c&row=${ID}&name=1%EB%B2%88.jpg`)).toBe("/api/courses/c1/entries/-/attachments?column=c&row=-&name=-");
     expect(masked(`/api/admin/courses/c1/problem-images?blob=${ID}`)).toBe("/api/admin/courses/c1/problem-images?blob=-");
     expect(masked("/api/admin/courses/c1/ai/threads?cursor=abc&limit=2")).toBe("/api/admin/courses/c1/ai/threads?cursor=-&limit=2");
+    expect(masked(`/api/admin/courses/c1/templates/t1/extensions/${ID}`)).toBe("/api/admin/courses/c1/templates/t1/extensions/-");
     // 기능 이름은 남는다(어느 기능의 장애인지 알아야 한다)
     for (const uri of [
       "/api/admin/courses/c1/units/u1/problems/import?mode=commit",
@@ -77,7 +78,7 @@ describe("Caddyfile 전역 설정", () => {
 
   it("src/app의 모든 동적 조각이 분류돼 있고, 가릴 id는 실제 주소에서 가려진다", () => {
     // `[id]`는 뜻이 앞 조각에 달려 있어 `앞 조각/[id]`로 분류한다.
-    const hidden = ["[attachmentId]", "[blobId]", "[entryId]", "[noteId]", "[problemId]", "[threadId]", "students/[id]"];
+    const hidden = ["[attachmentId]", "[blobId]", "[entryId]", "[noteId]", "[problemId]", "[studentId]", "[threadId]", "students/[id]"];
     const kept = [
       "[closureId]", "[courseId]", "[fileId]", "[materialId]", "[mode]", "[tab]", "[templateId]", "[unitId]",
       "materials/[id]", "notifications/[id]", "school-years/[id]", "teachers/[id]", "templates/[id]", "units/[id]",

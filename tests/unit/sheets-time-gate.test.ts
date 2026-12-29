@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { createTimeGate } from "@/components/sheets/time-gate";
+import { combinePhase, createTimeGate } from "@/components/sheets/time-gate";
 
 // 종료·재개 처리(이슈 145 리뷰): 닫히면 저장을 기다리지 않고 바로 잠그고, 다시 열리면 언제나 보관분을 보낸다.
 
@@ -47,5 +47,20 @@ describe("createTimeGate", () => {
     gate.apply("closed");
     gate.apply("closed");
     expect(s.flush).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("combinePhase: 탭 시간과 과제 마감", () => {
+  it.each([
+    ["open", null, "open"],
+    ["unknown", null, "unknown"],
+    ["open", "closed", "closed"],
+    ["closed", "open", "closed"],
+    ["open", "closing", "closing"],
+    ["closing", "open", "closing"],
+    ["unknown", "closed", "closed"],
+    ["open", "open", "open"],
+  ] as const)("탭 %s + 마감 %s = %s", (tab, deadline, expected) => {
+    expect(combinePhase(tab, deadline)).toBe(expected);
   });
 });

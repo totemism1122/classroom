@@ -12,6 +12,10 @@ export type PendingRecord = {
   courseId: string;
   templateId: string;
   changes: PendingChanges;
+  /** 이 변경이 올라타 있는 서버 버전(엔트리가 없으면 0, ADR 0027 6절). 처음 보관할 때 정하고 자기 저장이 성공했을 때만 올린다. */
+  baseVersion?: number;
+  /** 마감으로 거부됐다: 서버가 마감 전이라고 할 때만 다시 본다. */
+  deadlineRejected?: boolean;
   /** 마지막으로 바뀐 시각(ms). 7일 정리의 기준이다. */
   updatedAt: number;
 };

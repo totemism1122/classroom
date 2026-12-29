@@ -3,6 +3,7 @@ import { db } from "@/lib/db";
 import { formatClock, fromDateColumn, fromTimeColumn, seoulParts, toDateColumn, toTimeColumn } from "@/lib/time";
 import { record } from "@/modules/audit";
 import { assertWritable, loadOwnCourse, lockCourse } from "@/modules/courses/scope";
+import { studentDeadlines } from "./deadlines";
 import { ACCESS_TABS, accessStatuses, type AccessStatuses, type AccessTab } from "./index";
 import type { WindowInput } from "./input";
 import type { OverrideMode } from "./rules";
@@ -28,21 +29,29 @@ async function windowsByTab(courseId: string): Promise<Record<AccessTab, ClockWi
   return result;
 }
 
-export type StudentAccess = AccessStatuses & { now: string; windows: Record<AccessTab, ClockWindow[]> };
+type CourseAccess = AccessStatuses & { now: string; windows: Record<AccessTab, ClockWindow[]> };
+/** deadlines: 게시·미보관 과제의 내 마감(연장 반영, templateId → ISO). 수행평가 탭이 닫혀 있으면 빈 객체(ADR 0027 6절). */
+export type StudentAccess = CourseAccess & { deadlines: Record<string, string> };
 
 /** 학생 `GET courses/:courseId/access`: 탭별 지금 열림 여부·다음 경계 시각, 수행평가 진행 상태와 시간표 요약. 호출부가 requireStudent(courseId)를 통과한 courseId만 넘긴다. */
-export async function studentAccess(courseId: string, now: Date): Promise<StudentAccess> {
+export async function studentAccess(courseId: string, studentId: string, now: Date): Promise<StudentAccess> {
+  const data = await courseAccess(courseId, now);
+  return { ...data, deadlines: data.tabs.assessment.open ? await studentDeadlines(courseId, studentId) : {} };
+}
+
+/** 학생·교사 응답의 공통 부분(강좌 설정). */
+async function courseAccess(courseId: string, now: Date): Promise<CourseAccess> {
   const [statuses, windows] = await Promise.all([accessStatuses(courseId, now), windowsByTab(courseId)]);
   return { now: now.toISOString(), ...statuses, windows };
 }
 
-export type TeacherAccess = StudentAccess & { overrides: OverrideView[]; manualOpens: ManualOpenView[] };
+export type TeacherAccess = CourseAccess & { overrides: OverrideView[]; manualOpens: ManualOpenView[] };
 
 /** 교사 `GET admin/courses/:courseId/access`. 날짜 예외는 오늘(KST) 이후만, 수동 열기는 아직 유효한 것만 돌려준다(지난 것은 판정이 무시한다). */
 export async function teacherAccess(teacherId: string, courseId: string, now: Date): Promise<TeacherAccess> {
   await loadOwnCourse(teacherId, courseId);
   const [base, overrides, manualOpens] = await Promise.all([
-    studentAccess(courseId, now),
+    courseAccess(courseId, now),
     db.accessOverride.findMany({
       where: { courseId, course: { teacherId }, onDate: { gte: toDateColumn(seoulParts(now).date) } },
       select: { tab: true, onDate: true, mode: true },

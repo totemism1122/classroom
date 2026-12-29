@@ -7,6 +7,8 @@ export const WARN_BEFORE_MS = 60_000;
 /** 경계 직후 서버에 다시 묻기까지의 여유(서버 시각이 경계를 확실히 지난 뒤) */
 const CHECK_SLACK_MS = 300;
 const MIN_CHECK_MS = 1_000;
+/** 화면 상태 타이머의 상한. setTimeout은 2^31ms(약 24.8일)를 넘는 지연을 즉시 실행해 끝없이 돌기 때문에, 먼 경계는 나눠 기다린다. */
+const MAX_PHASE_DELAY_MS = 3_600_000;
 
 export type TabStatusInput = { open: boolean; closesAt: string | null; opensAt: string | null };
 
@@ -55,9 +57,13 @@ export function viewAt(sample: TabSample, monoNowMs: number): TabView {
   return { phase: "closed", remainingMs: null, opensAtMs: sample.opensAtMs };
 }
 
-/** 화면 상태(phase)가 바뀌는 순간까지의 시간. 더 바뀔 일이 없으면 null(다음 변화는 서버에 다시 물어야 안다). */
+/** 화면 상태(phase)가 바뀌는 순간까지의 시간(상한이 있어 먼 경계는 다시 불러 계산한다). 더 바뀔 일이 없으면 null(다음 변화는 서버에 다시 물어야 안다). */
 export function nextPhaseDelayMs(sample: TabSample, monoNowMs: number): number | null {
-  const now = estimatedNow(sample, monoNowMs);
+  const delay = untilPhaseChangeMs(sample, estimatedNow(sample, monoNowMs));
+  return delay === null ? null : Math.min(delay, MAX_PHASE_DELAY_MS);
+}
+
+function untilPhaseChangeMs(sample: TabSample, now: number): number | null {
   if (sample.open) {
     if (sample.closesAtMs === null) return null;
     const warnAt = sample.closesAtMs - WARN_BEFORE_MS;
