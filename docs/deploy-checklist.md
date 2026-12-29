@@ -243,6 +243,8 @@ Apple Silicon(arm64) 맥의 Docker Desktop에서 잰 값이다. **amd64 서버�
 | 기동 직후 메모리 | app 54MB, caddy 14MB, db 43MB, worker 141MB |
 | docx·xlsx 변환을 포함한 최대(cgroup `memory.peak`, 파일 캐시 포함) | app 204MB, caddy 40MB, db 93MB, worker 546MB(상한 1.5GB). 작은 예시 파일 기준이라 큰 문서는 더 쓴다 |
 
+위 표의 worker 값은 LibreOffice가 worker 안에 있을 때의 것이다. converter로 나눈 뒤(ADR 0032)는 CI(amd64)에서 쟀다: 이미지 worker 1.13GB·converter 765MB, 대기 중 worker 130MiB·converter 29MiB, 44MiB docx 변환 최대 converter 266MiB(상한 1.5GB)·worker 275MiB(상한 512MiB). 서버에서는 **미확인**이다.
+
 4GB 서버에서 직접 빌드: 빈 서버의 첫 빌드는 위 조건에서 성공했다. **서비스가 떠 있는 상태의 업데이트 빌드는 재지 않았다.** 빌드 최대(약 3.1GB)에 실행 중인 컨테이너(위 값)와 OS를 더하면 4GB에 거의 차므로, 서버에 스왑 2GB를 두고 수업이 없는 시간에 빌드한다.
 
 ## 13. 장애가 났을 때: Caddy 오류 로그 (이슈 204)
