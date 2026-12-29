@@ -2,6 +2,8 @@
 
 운영 서버(VPS)에 올릴 때와 학기마다 확인하는 절차. 보안 점검표는 ARCHITECTURE.md 7절, 운영 원칙은 기획서 탭 4("백업은 자동, 복구는 학기마다 한 번 연습").
 
+실제 Docker로 하는 연습의 순서표는 `docs/deploy-rehearsal.md`에 있다.
+
 ## 0. 첫 배포 (빈 서버에서 교사 로그인까지)
 1~6단계는 2026-12-28 로컬 연습(Docker Desktop, arm64, `SITE_DOMAIN=classroom.localhost`, 빈 볼륨)에서 교사 로그인까지 확인했으나, 그 뒤에 바뀐 DB 계정 분리(ADR 0030)의 `migrate` 서비스 명령(3·5단계)과 8절의 순서는 **Docker에서 아직 돌려 보지 않았다(미확인)**. **실제 서버(amd64, 공인 도메인·인증서, 방화벽)에서는 아직 실행해 보지 않았다.** 모두 저장소 폴더에서 실행한다.
 
@@ -34,7 +36,7 @@
    docker compose run --rm --build migrate pnpm teacher:create
    ```
    `.env not found. Continuing without it.`는 정상이다(값은 compose가 환경변수로 넘긴다). `owner 교사를 만들었습니다`가 나오면 된다. owner 복구(`--recover <이메일>`)도 `docker compose run --rm --build migrate pnpm teacher:create --recover <이메일>`로 한다(복구는 연습하지 않았다).
-6. `https://<도메인>/`에서 교사 로그인(이메일·비밀번호)을 확인한다. 연습에서는 로그인 API(`/api/auth/teacher`)가 200이었고, `docker compose down` 뒤 `docker compose up -d` 한 번으로 다시 떠서 같은 계정으로 로그인됐다(서버 재부팅은 미확인).
+6. `https://<도메인>/`에서 교사 로그인(이메일·비밀번호)을 확인한다. 연습에서는 로그인 API(`/api/auth/teacher`)가 200이었고, `docker compose down` 뒤 `docker compose up -d` 한 번으로 다시 떠서 같은 계정으로 로그인됐다(서버 재부팅은 미확인). `curl -s https://<도메인>/api/health`는 `{"status":"ok"}`여야 한다. 상태 감시에 이 주소를 쓴다(app과 DB 연결만 본다. worker·converter·백업은 보지 않는다).
 7. **학생에게 열기 전에** 3절(접속 IP), 4절(백업), 9절(AI 응답)을 마친다.
 
 **로컬에서 다시 연습할 때**: `.env`에 `SITE_DOMAIN=classroom.localhost`, `COMPOSE_PROJECT_NAME`(개발 환경과 다른 이름)을 두고, 커밋하지 않는 override 파일에 `caddy.ports: !override ["127.0.0.1:80:80", "127.0.0.1:443:443"]`를 넣어 `COMPOSE_FILE`로 함께 읽는다. 인증서는 Caddy 내부 CA라서 `docker compose cp caddy:/data/caddy/pki/authorities/local/root.crt .` 뒤 `curl --cacert root.crt`를 쓴다. 볼륨을 지우면 CA가 새로 만들어지므로 다시 복사한다.
@@ -141,6 +143,8 @@ DB 백업에는 pg-boss 큐 스키마(`pgboss`)를 담지 않는다(이슈 183).
 
 보존 기간과 백업(ADR 0023): 정리 잡이 지운 감사 기록(1년)·읽은 알림(90일)·읽지 않은 알림(1년)·끝난 로그인 세션과 「이 기기 기억」(30일)·로그인 실패·횟수 기록(90일)·AI 기록(1년)은 백업 보관 기간 동안 백업에만 남는다. 백업을 복구하면 지운 행이 되살아나지만 다음 날 03:30 KST 정리 잡이 다시 지운다.
 
+**손으로 따로 받은 백업**(`backups/before-update-*`, `backups/before-restore`)은 `backup.sh`의 보관 개수 정리가 닿지 않는다. 업데이트·복구를 확인하면 바로 지운다. **늦어도 `files-*`는 7일, `db-*`는 30일** 안에 지운다(개인정보 처리 안내의 값). 훅을 썼다면 서버 밖에도 올라가며 거기서는 수명 규칙이 지운다. 남겨 두면 지운 학생 자료가 백업에만 남는 기간(14절)이 지켜지지 않는다.
+
 **2주마다 점검**: 외부 저장소에 어제 날짜 백업이 있는지, 서버의 `backups/` 크기가 보관 개수에 맞게 유지되는지(정리가 멈추지 않았는지) 본다. 이 점검이 빠지면 실패한 cron을 모른 채 지나간다.
 
 ## 5. 복구 리허설 (학기 1회, 30분)
@@ -174,7 +178,7 @@ DB 백업에는 pg-boss 큐 스키마(`pgboss`)를 담지 않는다(이슈 183).
    - **옛 백업으로 되돌리면 그 뒤에 올라온 파일은 DB에 기록이 없어 worker 정리가 지운다.** worker를 켜기 전에 현재 볼륨을 백업해 둔다(위 2번의 백업에 파일 볼륨이 들어 있다).
 5. docker 모드의 `restore.sh`는 복원에 성공하면 `docker compose run --rm --build migrate`를 스스로 실행한다(마이그레이션, pg-boss 스키마, app·worker 계정 권한). 마지막에 `DB 권한을 맞췄습니다`가 보여야 한다. 실패하면 app·worker를 켜지 말고 원인을 고친 뒤 같은 명령을 실행한다. 복원한 DB에는 이 단계 전까지 두 계정의 권한이 없거나 어긋나 있다(`--clean`이면 app은 정상으로 보이고 worker만 시작하지 못한다). 빈 서버에서도 이 명령이 계정을 만든다.
 6. **앱을 열기 전에** 운영 노트의 삭제 목록을 다시 적용한다(14절 "복구 뒤 재적용", 5번의 마이그레이션 뒤). 복원은 지웠던 학생을 되살린다. 리허설은 운영 노트에 줄이 있을 때만 한다.
-7. `docker compose up -d` 로 전체를 올리고 확인한다: 학생 코드 로그인, 교사 로그인(이메일·비밀번호), 강좌·명단 열람, 파일이 있으면 내려받기, `docker compose logs worker`의 `worker ready`, 교사 화면에서 docx 하나를 올려 변환되는지.
+7. `docker compose up -d` 로 전체를 올리고 확인한다: `/api/health`, `docker compose ps`의 다섯 서비스, 학생 코드 로그인, 교사 로그인(이메일·비밀번호), 강좌·명단 열람, 파일이 있으면 내려받기, `docker compose logs worker`의 `worker ready`, 교사 화면에서 docx 하나를 올려 변환되는지.
 8. 소요 시간과 막힌 곳을 운영 노트에 적는다. 새 서버로 옮기는 실제 장애 복구 목표는 DNS 변경 포함 1시간이다.
 9. **뒷정리를 한다.** 받아 온 비밀키 사본을 지운다(원본 보관처 두 곳은 그대로 둔다).
    - 리허설이면 `docker compose ls`로 프로젝트 이름을 확인하고, **리허설 폴더에서만** `docker compose down -v`를 실행한다. 이어서 그 폴더의 `.env` 사본과 받은 백업 파일을 지운다.
@@ -208,26 +212,48 @@ docx·xlsx는 converter 컨테이너의 LibreOffice가 pdf 변환본을 만들�
 - 확인 SQL: `SELECT count(*) FROM problems WHERE render_version <> <RENDER_VERSION>;` 와 `materials`가 0이어야 한다.
 - 서버 로그에 `render_busy`(503)가 반복되면 렌더 대기열(8)이 찬 것이다. 한 교사가 아주 복잡한 글을 연달아 저장하고 있는지 본다(시간 제한 1.5초가 지나면 그 글은 400 `markdown_too_expensive`로 거절된다).
 
-## 8. 마이그레이션이 든 배포의 순서 (ADR 0021, ADR 0030)
-평소 업데이트도 같은 순서다: `git pull` → `docker compose build` → `docker compose stop app worker` → `docker compose run --rm --build migrate` → `docker compose up -d`.
+## 8. 업데이트와 되돌리기 (ADR 0021, ADR 0030)
+서비스 이름은 `docker-compose.yml`의 `caddy`·`app`·`worker`·`converter`·`db`이고, `migrate`는 일회성 명령용이다. 이 순서는 Docker에서 아직 돌려 보지 않았다(**미확인**).
 
-**계정 분리 전에 만든 DB에 적용할 때**: `.env`에 `APP_DB_PASSWORD`·`WORKER_DB_PASSWORD`를 넣고 아래 순서를 그대로 한다.
+### 업데이트
+**수업이 없는 시간에 한다.** 4번부터 7번까지 사이트가 닫힌다.
+1. **`git switch`·`git pull` 전에** 지금 커밋을 적는다(`git rev-parse --short HEAD`, 아래의 `<이전 커밋>`).
+2. `git pull`. `git diff <이전 커밋> -- .env.example`을 보고 새 변수를 `.env`에 **먼저** 채운다. compose의 필수 변수가 비면 `stop`을 포함한 모든 `docker compose` 명령이 거부한다(계정 분리 전 버전에서 올릴 때: `APP_DB_PASSWORD`·`WORKER_DB_PASSWORD`).
+3. `docker compose build`. 옛 앱이 떠 있는 채로 만든다(12절의 메모리).
+4. `docker compose stop app worker`. db·caddy는 둔다(이 동안 caddy는 502를 낸다). **옛 앱이 떠 있는 동안 마이그레이션을 적용하지 않는다.**
+5. **앱을 멈춘 뒤에** 백업을 따로 받는다: `BACKUP_DIR="$PWD/backups/before-update-<이전 커밋>" ./scripts/backup.sh`. `완료`와 `db-*`·`files-*` 두 파일을 확인한다. 되돌릴 때 이 백업을 쓴다(앱이 떠 있을 때 받은 백업을 쓰면 그 뒤에 학생이 쓴 글이 사라진다). **백업이 실패하면 여기서 멈추고** `docker compose start app worker`로 멈춰 둔 옛 컨테이너를 다시 연다. `up -d`는 3번의 새 이미지로 띄우므로 쓰지 않는다. 이어서 아래 표의 2번째 줄로 작업 폴더와 이미지를 이전 커밋으로 돌린다.
+6. `docker compose run --rm --build migrate`. app 이미지에는 Prisma CLI가 없어 `migrate` 서비스로 돌린다. `--build`를 빼지 않는다. 마지막 줄은 `DB 권한을 맞췄습니다`다. 이 단계를 빠뜨리면 worker가 `DB 권한이 없습니다`로 시작하지 않는다. **실패하면 `up -d`를 하지 않고** 아래 표를 본다.
+7. `docker compose up -d`. **`Caddyfile`이 바뀐 배포는 이어서 `docker compose up -d --force-recreate caddy`를 실행한다.** 파일만 바뀌면 `up -d`는 caddy를 다시 띄우지 않아 옛 설정이 계속 적용된다(2026-12-28 로컬 연습에서 확인).
+8. `docker compose ps`(다섯 서비스 `Up`), `docker compose logs worker`의 `worker ready`, `/api/health`, 교사·학생 로그인을 확인한다.
 
-**계정 분리 전 버전으로 되돌릴 때**: 먼저 `docker compose exec db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SELECT id, command, status FROM pgboss.bam WHERE status <> '\''completed'\''"'`가 0행인지 본다. 옛 코드는 superuser로 접속해 남은 명령을 실행한다. 0행이 아니면 되돌리지 말고 내용을 확인한다. 0행이면 코드와 compose를 이전 버전으로 돌린다(소유자 계정은 그대로다).
+`20261107090000_remove_teacher_totp`가 아직 적용되지 않은 DB는 4번을 반드시 지킨다. 옛 앱이 DELETE 뒤에 넣은 비밀번호만 통과한 세션 행이 정식 세션과 구별되지 않게 된다. 이 마이그레이션은 저장된 TOTP 비밀을 지운다. 적용 뒤 `teachers` 표에 `totp_` 열이 없어야 한다.
 
-**converter가 없는 버전으로 되돌릴 때**(ADR 0032 이전): 코드와 compose를 이전 버전으로 돌린 뒤 `docker compose build && docker compose up -d --remove-orphans`. `--remove-orphans`를 빼면 converter 컨테이너가 남는다. queued였던 파일은 이전 worker가 변환한다.
+### 되돌리기
+이 문서는 `git switch`를 하기 전에 따로 열어 둔다(전환하면 저장소의 문서도 옛것이 된다). 시작하기 전에 본다.
+- **삭제 재적용 스크립트가 없는 버전으로는 운영을 되돌리지 않는다.** `git cat-file -e <이전 커밋>:scripts/reapply-erasures.ts`가 오류 없이 끝나야 한다. 없으면 복원 뒤에 지운 학생을 다시 지울 수 없다.
+- **계정 분리(ADR 0030) 전 버전으로 되돌릴 때**: 먼저 `docker compose exec db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SELECT id, command, status FROM pgboss.bam WHERE status <> '\''completed'\''"'`가 0행인지 본다. 옛 코드는 superuser로 접속해 남은 명령을 실행한다. 0행이 아니면 되돌리지 말고 내용을 확인한다. 그 버전에는 `migrate` 서비스가 없으므로 아래의 `migrate` 대신 그 커밋의 점검표를 따른다.
 
-`20261107090000_remove_teacher_totp`는 `sessions.mfa_pending`이 켜진 행을 먼저 지운 뒤 열을 삭제한다. **옛 앱이 떠 있는 동안 적용하면 안 된다**: DELETE 뒤에 옛 앱이 넣은 비밀번호만 통과한 세션 행은 열이 삭제되면 정식 세션과 구별되지 않게 되고, 옛 코드는 사라진 열을 읽다가 실패한다. 반드시 이 순서로 한다. 서비스 이름은 `docker-compose.yml`의 `app`·`worker`·`converter`·`db`·`caddy`다.
-1. 백업을 먼저 받는다(4절). 이 마이그레이션은 되돌릴 수 없다(저장된 TOTP 비밀이 삭제된다).
-2. 새 이미지를 만든다: `docker compose build`.
-3. 옛 앱과 worker를 멈춘다(db·caddy는 둔다. 이 동안 caddy는 502를 낸다): `docker compose stop app worker`.
-4. 마이그레이션·pg-boss 스키마·DB 권한을 적용한다(app 이미지에는 Prisma CLI가 없어 `migrate` 서비스로 돌린다). `--build`를 빼지 않는다.
-   ```
-   docker compose run --rm --build migrate
-   ```
-   옛 버전 데이터가 있는 DB를 올리는 것은 **미확인**.
-5. 새 이미지를 기동한다: `docker compose up -d`. **`Caddyfile`이 바뀐 배포는 이어서 `docker compose up -d --force-recreate caddy`를 실행한다.** 파일만 바뀌면 `up -d`는 caddy를 다시 띄우지 않아 옛 설정이 계속 적용된다(2026-12-28 로컬 연습에서 확인).
-6. 확인한다: `docker compose exec db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "\d teachers"'`에 `totp_` 열이 없고 `password_changed_at`이 있어야 한다. 교사 로그인(이메일·비밀번호)이 되는지 본다.
+**업데이트를 어디까지 했는지**로 고른다. `<이전 커밋>`은 업데이트 전에 돌던 버전이어야 한다. `git reflog -10`에서 이번 업데이트의 `git switch master`·`git pull`보다 앞의 커밋인지 확인한다. 되돌린 뒤에 다시 한 업데이트라면 pull 바로 앞 줄이 아니라 가장 최근 `checkout: moving from <커밋> to master`의 `<커밋>`이다. `before-update-<커밋>` 폴더 이름은 1번에서 적은 값이라 1번을 잘못 적은 것은 잡지 못한다.
+
+| 어디까지 했나 | DB | 할 일 |
+|---|---|---|
+| 1~3번(`build` 실패 포함) | 그대로 | **복원하지 않는다.** 앱은 옛 컨테이너로 돌고 있다. `git switch --detach <이전 커밋>` → `docker compose build`(다음 `up -d`가 새 이미지를 띄우지 않게) |
+| 4·5번(멈춘 뒤, `migrate` 전) | 그대로 | **복원하지 않는다.** `git switch --detach <이전 커밋>` → `docker compose build`(이미지가 새것으로 바뀌어 빼면 안 된다) → `docker compose up -d` |
+| 6번 `migrate` 실패 | 일부가 바뀌었을 수 있다 | `up -d`를 하지 않는다. 원인을 고쳐 같은 명령을 다시 실행한다. **포기할 때만** 아래 "`migrate`를 포기할 때"를 본다 |
+| 6번 성공 뒤부터 | 새 스키마 | `git diff --stat <이전 커밋> HEAD -- prisma/migrations`를 본다. 차이가 없으면 "코드만", 있으면 "복원" |
+
+**`migrate`를 포기할 때**: `docker compose exec db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SELECT migration_name, finished_at, rolled_back_at FROM _prisma_migrations ORDER BY started_at DESC LIMIT 15"'`의 이름을 `git ls-tree --name-only <이전 커밋> prisma/migrations/`와 견준다. 이전 커밋에 없는 줄이 **하나라도 있으면(끝나지 않은 실패 줄 포함)** "복원", 없으면 표의 4·5번 줄대로 한다. 다만 pg-boss 버전이 바뀐 배포(`git diff <이전 커밋> HEAD -- package.json pnpm-lock.yaml`에 `pg-boss` 줄이 있다. `package.json`이 범위(`^`)라 lock 파일만 바뀌어도 오른다)에서 6번이 실패했으면 `_prisma_migrations`에 새 줄이 없어도 "복원"으로 간다(`pgboss` 스키마의 변경은 거기에 남지 않는다). 실패한 줄이 남으면 Prisma는 재실행을 거부한다(P3009). 남은 변경을 확인하지 않고 줄을 지우거나 해결 처리하지 않는다.
+
+**코드만**: `git switch --detach <이전 커밋>` → `docker compose build` → `docker compose stop app worker` → `docker compose run --rm --build migrate` → `docker compose up -d --remove-orphans`.
+
+**복원** (마이그레이션을 거꾸로 돌리는 명령은 없어 업데이트 5번의 백업을 복원한다. **그 백업 뒤에 입력된 자료는 사라진다**):
+1. 지금 커밋을 적고 `docker compose stop app worker`. 지금 상태를 받아 둔다: `BACKUP_DIR="$PWD/backups/before-restore" ./scripts/backup.sh`. 두 파일과 `완료`를 확인한 뒤에 다음으로 간다.
+2. `git switch --detach <이전 커밋>` → `docker compose build`.
+3. 비밀키를 잠깐 가져와, DB를 지우기 전에 `before-update-<이전 커밋>`의 두 파일이 열리는지 본다: `age -d -i <비밀키> <파일> > /dev/null`(파일마다).
+4. 5절 4번의 방법으로 DB를 새로 만들고(dropdb·createdb) 그 두 파일을 `--clean` 없이 복원한다. 끝나면 비밀키 사본을 지운다.
+5. 삭제 목록을 다시 적용한다(14절). 그 뒤 `docker compose up -d --remove-orphans`, `Caddyfile`이 달라졌으면 `--force-recreate caddy`.
+
+`--remove-orphans`를 빼면 이전 버전에 없는 서비스(예: ADR 0032 이전의 converter)의 컨테이너가 남는다. queued였던 파일은 이전 worker가 변환한다. 다시 최신으로 갈 때는 `git switch master` **전에** 지금 커밋을 적는다(업데이트 1번). 그다음 `git switch master`를 하고 2번부터 한다.
 
 ## 9. AI 응답 SSE와 Caddy 압축 (ADR 0024)
 - [ ] 운영 배포 뒤 학생 질문 하나로 확인한다. Caddy의 `encode zstd gzip`이 AI 응답(`text/event-stream`, `Cache-Control: no-transform`)을 버퍼링하지 않아야 한다. 글자가 조금씩 나오면 정상이고, 한 번에 나오면 Caddyfile에서 event-stream을 encode 대상에서 뺀다. 로컬 연습(2026-12-28)은 API 키 없이 해서 **미확인**.
@@ -272,7 +298,7 @@ docker compose logs --since 2027-03-02T10:00:00 --until 2027-03-02T11:00:00 cadd
 
 ## 14. 학생 개인 삭제 요청 (ADR 0028)
 교사가 화면에서 처리한다. 명단에서 ① 학생이 원하면 먼저 '내 작성 자료 내려받기'를 안내하고 ② 비활성화한 뒤 ③ '삭제'에서 건수를 보고 "번호 이름"을 입력한다. 되돌릴 수 없다.
-- **운영 노트**(서버와 백업 밖): 삭제가 끝나면 화면과 owner 알림에 학생 uuid와 날짜가 나온다. 노트에는 **그 둘만** 적는다(이름·번호·강좌·담당 교사는 적지 않는다). 삭제 전에 만든 백업이 서버(`backups/`)와 서버 밖 저장소 모두에서 **실제로 사라진 것을 보고** 그 줄을 지운다(날짜 계산만으로 지우지 않는다. 버전 보존을 쓰면 이전 버전까지 본다).
+- **운영 노트**(서버와 백업 밖): 삭제가 끝나면 화면과 owner 알림에 학생 uuid와 날짜가 나온다. 노트에는 **그 둘만** 적는다(이름·번호·강좌·담당 교사는 적지 않는다). 삭제 전에 만든 백업이 서버(`backups/`와 그 아래의 `before-update-*`·`before-restore`)와 서버 밖 저장소 모두에서 **실제로 사라진 것을 보고** 그 줄을 지운다(날짜 계산만으로 지우지 않는다. 버전 보존을 쓰면 이전 버전까지 본다).
 - **남는 것**: 지운 자료는 그동안의 암호화 백업(서버 DB 30개·파일 7개, 서버 밖은 30일(안내에 적은 값), 4절 7번의 수명 규칙)에만 남는다. 교사가 이미 받은 xlsx·zip과 AI 제공자에게 보낸 질문은 지워지지 않는다. 파일은 보통 바로 지워지고, 실패하면 자동으로 다시 지우며 하루 남짓 걸릴 수 있다. 컨테이너 로그는 지우지 못하며 크기 제한(서비스마다 20MB 10개)으로 밀려난다.
 - **스크립트 실행**: app 이미지에는 `scripts`와 `tsx`가 없으므로 일회성 `migrate` 서비스로 돌린다. 이 서비스는 `.env` 전체를 받고 파일 볼륨(`/data/files`)을 마운트해 사진 파일까지 지운다. 항상 `--build`를 붙인다. 이 스크립트를 이 서비스에서 돌려 본 적은 없다(**미확인**).
   - DB 계정은 `.env`의 `DATABASE_URL`(소유자 계정)이다. app·worker는 각자의 계정을 쓴다(ADR 0030). 행 삭제·수정만 하고 스키마는 바꾸지 않는다.
