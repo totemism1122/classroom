@@ -1,14 +1,17 @@
-import { mkdir, readFile, rename, rm, rmdir, stat, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rename, rm, rmdir, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { test as baseTest, TestInfo } from "@playwright/test";
 
 // 워커·프로젝트가 나눠 쓰는 공유 상태(AI 전역 설정, 프로젝트별 시험 시계)를 파일 잠금 하나로 지키는 도구.
 // - 잠금에는 주인(워커·시험 고유 id)과 만료 시각(그 시험의 제한 시간 + 여유)을 적고, 풀 때는 내 것일 때만 지운다. 죽은 워커가 남긴 잠금은 만료 시각이 지나면 버린다.
+// - 기다리는 순서는 온 순서다(#283). 죽은 워커의 순번은 DEAD_TICKET_MS 뒤에 치운다.
 // - 기다리는 시간에는 상한(WAIT_MAX_MS)이 있고, 기다린 만큼 시험 제한 시간을 늘린다(기다림이 시험 본 시간을 깎지 않는다).
 
 export const WAIT_MAX_MS = 10 * 60_000;
 const STALE_MARGIN_MS = 30_000;
 const POLL_MS = 250;
+// 대기자는 순번 파일을 POLL_MS마다 다시 쓴다. 이만큼 안 쓰였으면 죽은 워커의 것이다.
+const DEAD_TICKET_MS = 10_000;
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 type Owner = { id: string; expiresAt: number };
@@ -58,22 +61,48 @@ export function createFileLock(lockDir: string, label: string): FileLock {
 
   const owns = async (id: string) => (await readOwner())?.id === id;
 
+  // 순번 파일 이름은 온 시각 순이다(같은 시각이면 pid·호출 순). 맨 앞 대기자만 잠금을 시도한다.
+  const queueDir = `${lockDir}.queue`;
+  let arrivals = 0;
+  const newTicket = () => `${String(Date.now()).padStart(13, "0")}-${process.pid}-${String(arrivals++).padStart(6, "0")}`;
+
+  // 내 순번을 다시 써서 살아 있음을 알리고, 앞에 살아 있는 대기자가 없는지 본다.
+  async function isMyTurn(ticket: string): Promise<boolean> {
+    await mkdir(queueDir, { recursive: true });
+    await writeFile(join(queueDir, ticket), "");
+    for (const ahead of (await readdir(queueDir)).sort()) {
+      if (ahead >= ticket) break;
+      const age = await ageOf(join(queueDir, ahead));
+      if (age === null) continue;
+      if (age <= DEAD_TICKET_MS) return false;
+      await rm(join(queueDir, ahead), { force: true });
+    }
+    return true;
+  }
+
   return {
     dir: lockDir,
     owns,
     async acquire(id, holdMs) {
+      const ticket = newTicket();
       const deadline = Date.now() + WAIT_MAX_MS;
-      for (;;) {
-        try {
-          await mkdir(lockDir);
-          await writeFile(ownerFile, JSON.stringify({ id, expiresAt: Date.now() + holdMs + STALE_MARGIN_MS } satisfies Owner));
-          return;
-        } catch (error) {
-          if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      try {
+        for (;;) {
+          if (await isMyTurn(ticket)) {
+            try {
+              await mkdir(lockDir);
+              await writeFile(ownerFile, JSON.stringify({ id, expiresAt: Date.now() + holdMs + STALE_MARGIN_MS } satisfies Owner));
+              return;
+            } catch (error) {
+              if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+            }
+          }
+          if (Date.now() > deadline) throw new Error(`${label} 잠금을 ${WAIT_MAX_MS / 60_000}분 안에 잡지 못했습니다(${lockDir}).`);
+          await dropIfStale();
+          await sleep(POLL_MS);
         }
-        if (Date.now() > deadline) throw new Error(`${label} 잠금을 ${WAIT_MAX_MS / 60_000}분 안에 잡지 못했습니다(${lockDir}).`);
-        await dropIfStale();
-        await sleep(POLL_MS);
+      } finally {
+        await rm(join(queueDir, ticket), { force: true });
       }
     },
     async release(id) {
