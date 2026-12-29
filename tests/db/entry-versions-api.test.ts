@@ -86,7 +86,7 @@ describe("저장본 목록·미리 보기", () => {
       ],
     });
     const res = await preview(s.entry.id, s.periodic.id);
-    expect(await json(res)).toEqual({ version: 5, savedAt: "2026-12-01T00:00:00.000Z", rows: [{ id: "r1", cells: { memo: "v1" } }], skipped: [], rowNotes: {}, tooManyRows: false, tooLarge: false });
+    expect(await json(res)).toEqual({ version: 5, savedAt: "2026-12-01T00:00:00.000Z", rows: [{ id: "r1", cells: { memo: "v1" } }], skipped: [], rowNotes: {}, changedCells: [{ rowId: "r1", key: "memo" }], removedRows: [], addedRows: 0, reordered: false, tooManyRows: false, tooLarge: false });
     expect(await db.sheetEntry.findUniqueOrThrow({ where: { id: s.entry.id } })).toMatchObject({ version: 5, dataJson: rows("지금") });
   });
 
@@ -247,5 +247,44 @@ describe("되돌리기", () => {
     expect((await restore(s.entry.id, s.periodic.id, 5)).status).toBe(200);
     expect(((await entryOf(s.entry.id)).dataJson as { rows: { id: string }[] }).rows.map((r) => r.id)).toEqual(["r1", "r2"]);
     expect(await db.entryAttachment.count({ where: { id: file.id } })).toBe(1);
+  });
+});
+
+describe("되돌리기의 방어(ADR 0035)", () => {
+  const scope = () => ({ studentId: world.studentA1.id, courseId: world.courseA.id });
+  const restore = (entryId: string, versionId: string, student = world.studentA1.id) =>
+    call(restorePost, "POST", `/api/courses/${world.courseA.id}/entries/${entryId}/versions/${versionId}/restore`, {
+      as: st1,
+      empty: true,
+      params: { courseId: world.courseA.id, entryId, versionId },
+      headers: { "x-student-id": student, "if-match": '"5"' },
+    });
+
+  it("내 다른 표의 저장본 id로는 볼 수도 되돌릴 수도 없다", async () => {
+    const [mine, other] = [await seed(), await seed()];
+    expect((await preview(mine.entry.id, other.periodic.id)).status).toBe(403);
+    expect((await restore(mine.entry.id, other.periodic.id)).status).toBe(403);
+  });
+
+  it("지금 version의 저장본이 이미 있으면 그것이 직전 상태다: 새로 남기지 않고 되돌린다", async () => {
+    const s = await seed();
+    await db.sheetEntryVersion.create({ data: { entryId: s.entry.id, studentId: world.studentA1.id, version: 5, reason: "periodic", dataJson: rows("지금") as never, teacherJson: {}, status: "draft" } });
+    await expect(restoreVersion(scope(), s.entry.id, s.periodic.id, 5)).resolves.toMatchObject({ version: 6 });
+    expect(await db.sheetEntryVersion.count({ where: { entryId: s.entry.id, reason: "restore" } })).toBe(0);
+  });
+
+  it("화면이 기대하는 학생이 아니면 미리 보기와 되돌리기 모두 거절하고 DB는 그대로다", async () => {
+    const s = await seed();
+    const other = world.studentA2.id;
+    expect(await errorCode(await preview(s.entry.id, s.periodic.id, { student: other }))).toBe("session_changed");
+    expect(await errorCode(await restore(s.entry.id, s.periodic.id, other))).toBe("session_changed");
+    expect((await db.sheetEntry.findUniqueOrThrow({ where: { id: s.entry.id } })).version).toBe(5);
+  });
+
+  it("미리 보기는 바뀌는 칸·지워지는 행을 말하고 숨긴 열은 세지 않는다", async () => {
+    const s = await seed();
+    await db.sheetEntry.update({ where: { id: s.entry.id }, data: { dataJson: { rows: [{ id: "r1", cells: { memo: "지금", hid: "다른 숨김" } }, { id: "r2", cells: { memo: "새 행" } }] } as never } });
+    const body = await json<Record<string, unknown>>(await preview(s.entry.id, s.periodic.id));
+    expect(body).toMatchObject({ changedCells: [{ rowId: "r1", key: "memo" }], removedRows: [2], addedRows: 0, reordered: false });
   });
 });

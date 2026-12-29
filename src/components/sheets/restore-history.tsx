@@ -49,8 +49,8 @@ type Props = {
   /** 남은 변경을 먼저 저장한다. 끝내지 못하면 이유를 돌려준다 */
   saveFirst: () => Promise<string | null>;
   onRestored: (entry: EntryView) => void;
-  /** 서버의 지금 내용을 읽어 기준을 맞춘다. 읽지 못하면 false */
-  reread: () => Promise<boolean>;
+  /** 서버의 지금 내용을 읽어 기준을 맞춘다. 읽지 못하면 그 까닭 */
+  reread: () => Promise<string | null>;
   onSessionChanged: () => void;
 };
 
@@ -91,21 +91,21 @@ export function RestoreHistory(props: Props) {
 function RestoreDialog({ courseId, studentId, entryId, columns, rowsOf, editable, saveFirst, onRestored, reread, onSessionChanged, onClose }: Props & { onClose: (notice?: string) => void }) {
   const [versions, setVersions] = useState<VersionItem[] | null>(null);
   const [preview, setPreview] = useState<(VersionPreview & { id: string }) | null>(null);
-  const [busy, setBusy] = useState(true); // 열리자마자 목록을 읽는다
+  const [busy, setBusy] = useState<"read" | "write" | null>("read"); // 열리자마자 목록을 읽는다
   const [error, setError] = useState<string | null>(null);
   // 서버의 지금 내용을 아직 읽지 못했다: 읽을 때까지 창이 입력을 막는다.
-  const [stale, setStale] = useState<string | null>(null);
-  const locked = busy || stale !== null;
+  const [stale, setStale] = useState<{ message: string; failed: string | null } | null>(null);
+  // 읽는 동안에는 닫을 수 있다(늦게 온 답은 창과 함께 버려진다). 되돌리는 중과 지금 내용을 읽기 전에는 막는다.
   const close = () => {
-    if (!locked) onClose();
+    if (busy !== "write" && stale === null) onClose();
   };
   const { sectionRef, onKeyDown } = useDialogFocus(close);
 
-  const run = async (action: () => Promise<void>) => {
-    setBusy(true);
+  const run = async (kind: "read" | "write", action: () => Promise<void>) => {
+    setBusy(kind);
     setError(null);
     await action();
-    setBusy(false);
+    setBusy(null);
   };
   useEffect(() => {
     void (async () => {
@@ -113,26 +113,33 @@ function RestoreDialog({ courseId, studentId, entryId, columns, rowsOf, editable
       const result = await fetchVersions(courseId, studentId, entryId);
       if (result.ok) setVersions(result.data.versions);
       else setError(result.message ?? "저장본을 불러오지 못했습니다.");
-      setBusy(false);
+      setBusy(null);
     })();
     // eslint-disable-next-line react-hooks/exhaustive-deps -- 열릴 때 한 번만
   }, []);
 
+  // 누른 단추가 없어지거나 잠기면 초점이 body로 빠져 Esc와 Tab이 듣지 않는다: 창으로 옮긴다.
+  useEffect(() => {
+    sectionRef.current?.focus();
+  }, [busy, preview, stale, sectionRef]);
+
   const show = (versionId: string) =>
-    run(async () => {
+    run("read", async () => {
       const result = await fetchVersion(courseId, studentId, entryId, versionId);
       if (result.ok) setPreview({ ...result.data, id: versionId });
       else setError(result.message ?? "저장본을 불러오지 못했습니다.");
     });
 
   const catchUp = async (message: string) => {
-    setStale(message);
-    if (await reread()) onClose(message);
+    setStale({ message, failed: null });
+    const failed = await reread();
+    if (failed === null) onClose(message);
+    else setStale({ message, failed });
   };
 
   const restore = (target: VersionPreview & { id: string }) => {
     if (!window.confirm("이 시각의 내용으로 바꿀까요? 사진은 바뀌지 않습니다. 지금 내용도 저장본으로 남습니다.")) return;
-    void run(async () => {
+    void run("write", async () => {
       const blocked = await saveFirst();
       if (blocked) return setError(blocked);
       const result = await restoreEntry(courseId, studentId, entryId, target.id, target.version);
@@ -163,13 +170,23 @@ function RestoreDialog({ courseId, studentId, entryId, columns, rowsOf, editable
         )}
         {stale !== null ? (
           <>
-            <p role="alert">{busy ? "최신 내용을 불러오는 중입니다." : "최신 내용을 불러오지 못했습니다. 연결을 확인하고 다시 불러와 주세요."}</p>
-            <button type="button" disabled={busy} onClick={() => void run(() => catchUp(stale))} className={BTN_PRIMARY}>
+            <p role="alert">{stale.failed ?? "최신 내용을 불러오는 중입니다."}</p>
+            <button type="button" disabled={busy !== null} onClick={() => void run("write", () => catchUp(stale.message))} className={BTN_PRIMARY}>
               다시 불러오기
             </button>
           </>
         ) : preview ? (
           <>
+            <p data-testid="restore-summary" className="font-semibold">
+              지워지는 행 {preview.removedRows.length}개, 바뀌는 칸 {preview.changedCells.length}개
+            </p>
+            {preview.removedRows.length > 0 && (
+              <p role="alert" className="rounded border border-danger p-3 font-semibold text-danger">
+                지금의 {preview.removedRows.join(", ")}번째 행이 지워집니다.
+              </p>
+            )}
+            {preview.addedRows > 0 && <p>지운 행 {preview.addedRows}개가 다시 생깁니다.</p>}
+            {preview.reordered && <p>행의 순서가 바뀝니다.</p>}
             {preview.tooManyRows && <p role="alert" className="text-danger">행이 500개를 넘어 되돌릴 수 없습니다.</p>}
             {preview.tooLarge && <p role="alert" className="text-danger">내용이 너무 커서 되돌릴 수 없습니다.</p>}
             {preview.skipped.length > 0 && (
@@ -189,12 +206,16 @@ function RestoreDialog({ courseId, studentId, entryId, columns, rowsOf, editable
                 <li key={row.id} className="rounded border border-line p-3">
                   <p className="font-semibold">{i + 1}번째 행</p>
                   <dl>
-                    {columns.map((column) => (
-                      <div key={column.key} className="flex gap-2">
-                        <dt className="shrink-0 text-fg-muted">{column.label}</dt>
-                        <dd className="min-w-0 whitespace-pre-wrap break-words">{shownValue(column, row.cells[column.key])}</dd>
-                      </div>
-                    ))}
+                    {columns.map((column) => {
+                      const changed = preview.changedCells.some((c) => c.rowId === row.id && c.key === column.key);
+                      return (
+                        <div key={column.key} data-changed={changed || undefined} className={`flex gap-2 ${changed ? "rounded bg-accent-soft px-2" : ""}`}>
+                          <dt className="shrink-0 text-fg-muted">{column.label}</dt>
+                          <dd className="min-w-0 whitespace-pre-wrap break-words">{shownValue(column, row.cells[column.key])}</dd>
+                          {changed && <dd className="ml-auto shrink-0 font-semibold text-accent">바뀜</dd>}
+                        </div>
+                      );
+                    })}
                   </dl>
                   {preview.rowNotes[row.id] && <p className="text-fg-muted">{ROW_NOTE[preview.rowNotes[row.id]]}</p>}
                 </li>
@@ -203,11 +224,14 @@ function RestoreDialog({ courseId, studentId, entryId, columns, rowsOf, editable
             {rows.length === 0 && <p>행이 없습니다.</p>}
             {!editable && <p className="text-fg-muted">지금은 쓸 수 없는 상태라 보기만 할 수 있습니다.</p>}
             <div className="flex flex-wrap justify-end gap-3">
-              <button type="button" disabled={busy} onClick={() => setPreview(null)} className={BTN}>
+              <button type="button" disabled={busy !== null} onClick={() => setPreview(null)} className={BTN}>
                 목록으로
               </button>
-              <button type="button" disabled={busy || !editable || preview.tooManyRows || preview.tooLarge} onClick={() => restore(preview)} className={BTN_PRIMARY}>
-                {busy ? "되돌리는 중…" : "이 내용으로 되돌리기"}
+              <button type="button" disabled={busy === "write"} onClick={close} className={BTN}>
+                닫기
+              </button>
+              <button type="button" disabled={busy !== null || !editable || preview.tooManyRows || preview.tooLarge} onClick={() => restore(preview)} className={BTN_PRIMARY}>
+                {busy === "write" ? "되돌리는 중…" : "이 내용으로 되돌리기"}
               </button>
             </div>
           </>
@@ -219,7 +243,7 @@ function RestoreDialog({ courseId, studentId, entryId, columns, rowsOf, editable
             <ul className="flex flex-col gap-2">
               {versions?.map((v) => (
                 <li key={v.id}>
-                  <button type="button" disabled={busy} onClick={() => void show(v.id)} className={`${BTN} w-full justify-start`}>
+                  <button type="button" disabled={busy !== null} onClick={() => void show(v.id)} className={`${BTN} w-full justify-start`}>
                     {formatSeoulDateTime(v.savedAt)}
                     {v.submitted ? " · 제출할 때" : v.beforeRestore ? " · 되돌리기 직전" : ""}
                   </button>

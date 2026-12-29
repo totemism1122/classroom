@@ -40,6 +40,10 @@ export async function previewRestore(scope: Scope, entry: EntryRow, versionId: s
     rows: visibleRows(plan.schema, plan.result, plan.states),
     skipped: plan.skipped.map(({ rowNumber, label, reason }) => ({ rowNumber, label, reason })),
     rowNotes: plan.rowNotes,
+    changedCells: plan.changes.cells.map(({ rowId, key }) => ({ rowId, key })),
+    removedRows: plan.removedRows,
+    addedRows: plan.changes.rows.add.length,
+    reordered: plan.reordered,
     tooManyRows: plan.tooManyRows,
     tooLarge: plan.tooLarge,
   };

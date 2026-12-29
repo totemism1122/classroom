@@ -352,20 +352,26 @@ export function StudentSheet({ courseId, studentId, student, template: initialTe
     return restoreBlocked(saver.getSnapshot(), uploadingRef.current > 0);
   };
   const onRestored = (view: EntryView) => {
+    // 답이 늦는 사이 더 새 내용을 읽었으면(다른 탭의 「담기」) 이 답은 옛것이다.
+    if (saver && view.version < saver.getSnapshot().entry.version) return;
     saver?.setConfirmed(confirmedOf(view));
     setNotes(view.notes);
     setMissing(new Set());
     setSubmitMessage(null);
   };
+  // 지금 내용을 읽어 화면을 맞춘다. 읽지 못했으면 까닭을 돌려준다.
   const reread = async () => {
     const fetched = await fetchMyEntries(courseId, studentId);
-    if (fetched.kind === "session_changed") saver?.stopForSessionChange();
-    else if (fetched.kind !== "ok") return false;
-    else {
-      const found = fetched.entries.find((e) => e.template.id === templateId);
-      if (found) onRestored(found.entry);
+    if (fetched.kind === "session_changed") {
+      saver?.stopForSessionChange();
+      return null;
     }
-    return true;
+    if (fetched.kind === "unauthorized") return "로그인이 끝났습니다. 화면을 새로 고쳐 다시 로그인해 주세요.";
+    if (fetched.kind !== "ok") return "최신 내용을 불러오지 못했습니다. 연결을 확인하고 다시 불러와 주세요.";
+    const found = fetched.entries.find((e) => e.template.id === templateId);
+    if (!found) return "표가 닫혀 있어 지금 내용을 읽지 못했습니다. 다시 열린 뒤 불러와 주세요.";
+    onRestored(found.entry);
+    return null;
   };
 
   const dialogRow = openLong ? rows.find((r) => r.id === openLong.rowId) : undefined;

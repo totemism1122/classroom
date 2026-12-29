@@ -104,3 +104,82 @@ test("보내지 못한 글이 있으면 되돌리지 않는다", async ({ page }
   await expect(cell(page, 1, "이름")).toHaveValue("못 보낸 글");
   expect(JSON.stringify((await readEntry(seed.assessmentId, student.id))!.dataJson)).toContain("나중 글");
 });
+
+test("되돌리기 답이 늦는 사이 담기 알림으로 더 새 내용을 읽었으면, 늦은 답으로 덮지 않는다", async ({ page }) => {
+  page.on("dialog", (d) => void d.accept());
+  const { seed, student, entryId } = await prepare(page);
+  let release = () => {};
+  const held = new Promise<void>((resolve) => (release = resolve));
+  await page.route("**/restore", async (route) => {
+    const response = await route.fetch(); // 서버는 이미 되돌렸다
+    await held;
+    await route.fulfill({ response });
+  });
+  await pick(page, DATE);
+  await apply(page);
+  await expect.poll(async () => JSON.stringify((await readEntry(seed.assessmentId, student.id))!.dataJson)).toContain("처음 글");
+  // 다른 탭의 「담기」처럼: 서버에 행이 늘고 알림이 온다
+  await db.sheetEntry.update({ where: { id: entryId }, data: { version: { increment: 1 }, dataJson: { rows: [{ id: "r1", cells: { name: "처음 글" } }, { id: "r2", cells: { name: "담긴 행" } }] } } });
+  await page.evaluate((change) => new BroadcastChannel("classroom-entry").postMessage(change), { studentId: student.id, templateId: seed.assessmentId });
+  await expect(cell(page, 2, "이름")).toHaveValue("담긴 행");
+  release();
+  await expect(dialog(page)).toHaveCount(0);
+  await expect(cell(page, 2, "이름")).toHaveValue("담긴 행");
+});
+
+test("저장본을 고른 직후에도, 목록으로 돌아온 뒤에도 Esc로 닫히고, 미리 보기는 바뀌는 것을 말한다", async ({ page }) => {
+  const { seed, entryId } = await prepare(page);
+  // 지워지는 행은 늘리는 표에서만 생긴다
+  const template = await db.sheetTemplate.findUniqueOrThrow({ where: { id: seed.assessmentId } });
+  await db.sheetTemplate.update({ where: { id: seed.assessmentId }, data: { schemaJson: { ...(template.schemaJson as object), rowMode: "growable", rowCount: undefined } } });
+  await db.sheetEntry.update({ where: { id: entryId }, data: { version: { increment: 1 }, dataJson: { rows: [{ id: "r1", cells: { name: "나중 글" } }, { id: "r2", cells: { name: "새 행" } }] } } });
+  await page.reload();
+  await expect(cell(page, 2, "이름")).toHaveValue("새 행");
+  await pick(page, DATE);
+  await expect(dialog(page).getByTestId("restore-summary")).toHaveText("지워지는 행 1개, 바뀌는 칸 1개");
+  await expect(dialog(page).getByRole("alert")).toContainText("지금의 2번째 행이 지워집니다.");
+  await expect(dialog(page).locator("[data-changed]")).toContainText(["처음 글"]);
+  await expect(dialog(page).getByRole("button", { name: "닫기", exact: true })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(dialog(page)).toHaveCount(0);
+
+  await pick(page, DATE);
+  await dialog(page).getByRole("button", { name: "목록으로" }).click();
+  await page.keyboard.press("Escape");
+  await expect(dialog(page)).toHaveCount(0);
+});
+
+test("목록·미리 보기 요청이 멈춰도 닫을 수 있고, 늦게 온 답은 버린다", async ({ page }) => {
+  await prepare(page);
+  for (const pattern of [/\/versions$/, /\/versions\/[^/]+$/]) {
+    let release = () => {};
+    const held = new Promise<void>((resolve) => (release = resolve));
+    await page.route(pattern, async (route) => {
+      await held;
+      await route.continue();
+    });
+    await page.getByRole("button", { name: "이전 저장본" }).click();
+    if (String(pattern).includes("[^/]")) await dialog(page).getByRole("button", { name: DATE }).first().click();
+    await page.keyboard.press("Escape");
+    await expect(dialog(page)).toHaveCount(0);
+    const late = page.waitForResponse(pattern);
+    release();
+    await late;
+    await expect(dialog(page)).toHaveCount(0);
+    await page.unroute(pattern);
+  }
+});
+
+test("답을 잃은 뒤 다시 읽지 못하면 까닭을 그대로 말한다", async ({ page }) => {
+  page.on("dialog", (d) => void d.accept());
+  await prepare(page);
+  await page.route("**/restore", (route) => route.abort("internetdisconnected"));
+  await pick(page, DATE);
+  await page.route("**/entries/mine", (route) => route.fulfill({ status: 401, contentType: "application/json", body: JSON.stringify({ error: { code: "unauthorized", message: "로그인이 필요합니다." } }) }));
+  await apply(page);
+  await expect(dialog(page)).toContainText("로그인이 끝났습니다.");
+  await page.unroute("**/entries/mine");
+  await page.route("**/entries/mine", (route) => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ entries: [], closedTabs: ["assessment"] }) }));
+  await dialog(page).getByRole("button", { name: "다시 불러오기" }).click();
+  await expect(dialog(page)).toContainText("표가 닫혀 있어 지금 내용을 읽지 못했습니다.");
+});

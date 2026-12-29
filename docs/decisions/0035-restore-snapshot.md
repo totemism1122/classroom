@@ -44,7 +44,7 @@
 | 경로(`/api/courses/:courseId/entries/:entryId` 아래) | 응답 | 시간 검사 |
 |---|---|---|
 | `GET versions` | `{ versions: [{ id, savedAt, submitted, beforeRestore }] }`. `periodic`·`submit`·`restore` 저장본, 새것부터. `beforeRestore`(`restore` 저장본)는 화면에 "되돌리기 직전"이라고 보인다 | `closedSheetTabs`(수행평가만 423, 포트폴리오는 시간 밖에도 읽는다) |
-| `GET versions/:versionId` | `{ version, savedAt, rows, skipped, rowNotes, tooManyRows, tooLarge }` | 위와 같다 |
+| `GET versions/:versionId` | `{ version, savedAt, rows, skipped, rowNotes, tooManyRows, tooLarge, changedCells, removedRows, addedRows, reordered }` | 위와 같다 |
 | `POST versions/:versionId/restore` | `{ entry }`와 `ETag`(PATCH와 같다) | `isOpen`(423) |
 
 - `rows`는 **되돌린 결과**(학생 열만), `version`은 지금 엔트리의 것이다. `skipped`는 `{ rowNumber, label, reason }`이고 **보이는 열만** 넣는다. `rowNotes`는 행별 `kept`·`recreated` 표시이며, 숨긴 열 때문에 남긴 행은 이유를 드러내지 않고 "이 행은 남습니다"만 보인다.

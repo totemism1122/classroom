@@ -91,3 +91,12 @@ describe("planRestore", () => {
     expect(plan(data(), data(["a", { memo: "x" }]))).toMatchObject({ tooManyRows: false, tooLarge: false });
   });
 });
+
+describe("planRestore의 미리 보기 요약", () => {
+  it("지워지는 행은 지금의 번호로, 순서 바뀜은 남는 행끼리만 본다", () => {
+    const removed = plan(data(["a", { memo: "1" }], ["gone", { memo: "2" }], ["b", { memo: "3" }]), data(["a", { memo: "1" }], ["b", { memo: "3" }]));
+    expect([removed.removedRows, removed.reordered]).toEqual([[2], false]);
+    const moved = plan(data(["a", { memo: "1" }], ["b", { memo: "2" }]), data(["b", { memo: "2" }], ["c", { memo: "3" }], ["a", { memo: "1" }]));
+    expect([moved.removedRows, moved.reordered]).toEqual([[], true]);
+  });
+});

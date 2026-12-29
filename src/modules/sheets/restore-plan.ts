@@ -67,12 +67,18 @@ export function planRestore(schema: TemplateSchema, current: EntryData, target: 
       if (hasPhoto(now.get(id)!)) rowNotes[id] = "photo";
     } else if (hasPhoto(old.get(id) ?? {})) rowNotes[id] = "recreated";
   }
+  // 지워지는 행의 지금 번호와, 남는 행끼리의 순서가 바뀌는지(미리 보기가 말한다).
+  const currentIds = [...now.keys()];
+  const removedRows = changes.rows.remove.map((id) => currentIds.indexOf(id) + 1).sort((a, b) => a - b);
+  const reordered = growable && canonical(currentIds.filter((id) => result.rows.some((r) => r.id === id))) !== canonical(result.rows.map((r) => r.id).filter((id) => now.has(id)));
   const numberOf = (rowId: string) => (growable ? result.rows.findIndex((r) => r.id === rowId) + 1 : Number(rowId.slice(1)));
   return {
     changes,
     result,
     skipped: skipped.map((s): Skipped => ({ ...s, rowNumber: numberOf(s.rowId) })),
     rowNotes,
+    removedRows,
+    reordered,
     tooManyRows: growable && result.rows.length > LIMITS.growableRows,
     tooLarge: jsonbTextBytes(result) > LIMITS.entryDataBytes,
   };

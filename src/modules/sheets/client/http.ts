@@ -123,6 +123,11 @@ export type VersionPreview = {
   rows: RowData[];
   skipped: { rowNumber: number; label: string; reason: string }[];
   rowNotes: Record<string, "kept" | "recreated" | "photo">;
+  changedCells: { rowId: string; key: string }[];
+  /** 지워지는 행의 지금 번호 */
+  removedRows: number[];
+  addedRows: number;
+  reordered: boolean;
   tooManyRows: boolean;
   tooLarge: boolean;
 };
