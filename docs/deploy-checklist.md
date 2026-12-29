@@ -233,7 +233,7 @@ docx·xlsx는 converter 컨테이너의 LibreOffice가 pdf 변환본을 만들�
 - **삭제 재적용 스크립트가 없는 버전으로는 운영을 되돌리지 않는다.** `git cat-file -e <이전 커밋>:scripts/reapply-erasures.ts`가 오류 없이 끝나야 한다. 없으면 복원 뒤에 지운 학생을 다시 지울 수 없다.
 - **계정 분리(ADR 0030) 전 버전으로 되돌릴 때**: 먼저 `docker compose exec db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SELECT id, command, status FROM pgboss.bam WHERE status <> '\''completed'\''"'`가 0행인지 본다. 옛 코드는 superuser로 접속해 남은 명령을 실행한다. 0행이 아니면 되돌리지 말고 내용을 확인한다. 그 버전에는 `migrate` 서비스가 없으므로 아래의 `migrate` 대신 그 커밋의 점검표를 따른다.
 
-**업데이트를 어디까지 했는지**로 고른다. `<이전 커밋>`은 업데이트 전에 돌던 버전이어야 한다. 5번까지 했다면 `ls -td backups/before-update-*`의 맨 앞 폴더 이름과 같은지, 그 전이면 `git reflog -5`로 `git pull` 전의 커밋인지 확인한다.
+**업데이트를 어디까지 했는지**로 고른다. `<이전 커밋>`은 업데이트 전에 돌던 버전이어야 한다. `git reflog -10`에서 이번 업데이트의 `git switch master`·`git pull`보다 앞의 커밋인지 확인한다. 되돌린 뒤에 다시 한 업데이트라면 pull 바로 앞 줄이 아니라 가장 최근 `checkout: moving from <커밋> to master`의 `<커밋>`이다. `before-update-<커밋>` 폴더 이름은 1번에서 적은 값이라 1번을 잘못 적은 것은 잡지 못한다.
 
 | 어디까지 했나 | DB | 할 일 |
 |---|---|---|
@@ -242,7 +242,7 @@ docx·xlsx는 converter 컨테이너의 LibreOffice가 pdf 변환본을 만들�
 | 6번 `migrate` 실패 | 일부가 바뀌었을 수 있다 | `up -d`를 하지 않는다. 원인을 고쳐 같은 명령을 다시 실행한다. **포기할 때만** 아래 "`migrate`를 포기할 때"를 본다 |
 | 6번 성공 뒤부터 | 새 스키마 | `git diff --stat <이전 커밋> HEAD -- prisma/migrations`를 본다. 차이가 없으면 "코드만", 있으면 "복원" |
 
-**`migrate`를 포기할 때**: `docker compose exec db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SELECT migration_name, finished_at, rolled_back_at FROM _prisma_migrations ORDER BY started_at DESC LIMIT 15"'`의 이름을 `git ls-tree --name-only <이전 커밋> prisma/migrations/`와 견준다. 이전 커밋에 없는 줄이 **하나라도 있으면(끝나지 않은 실패 줄 포함)** "복원", 없으면 표의 4·5번 줄대로 한다. 다만 pg-boss 버전이 바뀐 배포(`git diff <이전 커밋> HEAD -- package.json`에 `pg-boss` 줄이 있다)에서 6번이 실패했으면 `_prisma_migrations`에 새 줄이 없어도 "복원"으로 간다(`pgboss` 스키마의 변경은 거기에 남지 않는다). 실패한 줄이 남으면 Prisma는 재실행을 거부한다(P3009). 남은 변경을 확인하지 않고 줄을 지우거나 해결 처리하지 않는다.
+**`migrate`를 포기할 때**: `docker compose exec db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SELECT migration_name, finished_at, rolled_back_at FROM _prisma_migrations ORDER BY started_at DESC LIMIT 15"'`의 이름을 `git ls-tree --name-only <이전 커밋> prisma/migrations/`와 견준다. 이전 커밋에 없는 줄이 **하나라도 있으면(끝나지 않은 실패 줄 포함)** "복원", 없으면 표의 4·5번 줄대로 한다. 다만 pg-boss 버전이 바뀐 배포(`git diff <이전 커밋> HEAD -- package.json pnpm-lock.yaml`에 `pg-boss` 줄이 있다. `package.json`이 범위(`^`)라 lock 파일만 바뀌어도 오른다)에서 6번이 실패했으면 `_prisma_migrations`에 새 줄이 없어도 "복원"으로 간다(`pgboss` 스키마의 변경은 거기에 남지 않는다). 실패한 줄이 남으면 Prisma는 재실행을 거부한다(P3009). 남은 변경을 확인하지 않고 줄을 지우거나 해결 처리하지 않는다.
 
 **코드만**: `git switch --detach <이전 커밋>` → `docker compose build` → `docker compose stop app worker` → `docker compose run --rm --build migrate` → `docker compose up -d --remove-orphans`.
 
