@@ -23,7 +23,8 @@ function unsentWarning(outcome: FlushOutcome | "timeout"): string | null {
 
 export function warningFor(outcome: FlushOutcome | "timeout"): string | null {
   const lost = outcome !== "timeout" && outcome.lost > 0 ? `표에서 빠진 글 ${outcome.lost}개는 서버에 저장되지 않았고 이 기기에만 7일 동안 남습니다. 필요하면 먼저 복사하세요.` : null;
-  const parts = [unsentWarning(outcome), lost].filter((part) => part !== null);
+  const unkept = outcome !== "timeout" && outcome.lostUnsaved ? "표에서 빠진 글 중 이 기기에도 저장하지 못한 것이 있습니다. 로그아웃하면 사라지니 먼저 복사하세요." : null;
+  const parts = [unsentWarning(outcome), lost, unkept].filter((part) => part !== null);
   return parts.length > 0 ? `${parts.join(" ")} 로그아웃할까요?` : null;
 }
 

@@ -62,7 +62,6 @@ function world(store: PendingStore = createMemoryStore()) {
       transport,
       store: options.store ?? store,
       revalidate: async (changes) => checkColumns(changes),
-      validate: (changes) => checkColumns(changes),
       alive: locks ? async () => new Set(alive) : undefined,
       unlock: () => void alive.delete(writer),
       checkDeadline: async () => (server.net ? { kind: "found", entry: confirmed(), duePassed: server.closed === "deadline" } : { kind: "unreachable" }),
@@ -770,7 +769,7 @@ const texts = (cells: Cells) => Object.values(cells).flatMap((row) => Object.val
  */
 async function sequence(seed: number, locks: boolean, single = false): Promise<string[]> {
   const pick = random(seed + 1);
-  const server = { version: 1, rows: { r1: {}, r2: {} } as Cells, status: "draft" as Confirmed["status"], net: true, lose: false, closed: null as null | "closed" | "deadline", gone: new Set<string>() };
+  const server = { version: 1, rows: { r1: {}, r2: {} } as Cells, status: "draft" as Confirmed["status"], net: true, lose: false, closed: null as null | "closed" | "deadline", gone: new Set<string>(), cols: new Set(["x", "y"]) };
   const store = createMemoryStore();
   const alive = new Set<string>();
   const allowed = new Set<unknown>();
@@ -785,12 +784,12 @@ async function sequence(seed: number, locks: boolean, single = false): Promise<s
   };
   // 없어진 열의 값은 서버에 남지만 학생 화면에는 보내지 않는다
   const entry = (): Confirmed => ({ id: "e1", version: server.version, status: server.status, rows: Object.entries(server.rows).map(([id, cells]) => ({ id, cells: Object.fromEntries(Object.entries(cells).filter(([key]) => !server.gone.has(key))) })) });
-  const checkColumns = (changes: PendingChanges) => {
+  const checkColumns = (changes: PendingChanges, known = server.cols) => {
     const kept = { ...emptyChanges(), addRows: changes.addRows, removeRows: changes.removeRows };
     const dropped = [];
     for (const [rowId, row] of Object.entries(changes.cells))
       for (const [key, value] of Object.entries(row)) {
-        if (server.gone.has(key)) dropped.push({ rowId, key, label: key, text: String(value), reason: "열이 없어졌습니다." });
+        if (server.gone.has(key) || !known.has(key)) dropped.push({ rowId, key, label: key, text: String(value), reason: "열이 없어졌습니다." });
         else kept.cells[rowId] = { ...kept.cells[rowId], [key]: value };
       }
     return { changes: kept, dropped };
@@ -798,6 +797,8 @@ async function sequence(seed: number, locks: boolean, single = false): Promise<s
 
   const open = () => {
     const writer = `w${++writers}`;
+    // 이 탭이 아는 열. 열이 더해져도 양식을 다시 읽기 전에는 모른다(낡은 양식)
+    const known = new Set(server.cols);
     let dead = false;
     // 멈춘 탭은 깨어날 때까지 요청도 보관소 접근도 나아가지 않는다
     let frozen: Promise<void> | null = null;
@@ -844,8 +845,11 @@ async function sequence(seed: number, locks: boolean, single = false): Promise<s
       confirmed: entry(),
       transport: { createFirst: (_t, body) => patch("e1", server.version, body), patch },
       store: own,
-      revalidate: async (changes) => checkColumns(changes),
-      validate: (changes) => checkColumns(changes),
+      revalidate: async (changes) => {
+        if (!server.net) return null;
+        for (const key of server.cols) known.add(key);
+        return checkColumns(changes);
+      },
       alive: locks ? async () => new Set(alive) : undefined,
       unlock: () => void alive.delete(writer),
       checkDeadline: async () => {
@@ -858,11 +862,12 @@ async function sequence(seed: number, locks: boolean, single = false): Promise<s
       recheckMs: NEVER,
       now: () => ++clock,
     });
-    const inner = saver as unknown as { chain: Promise<void>; unconfirmed(): PendingChanges; lost: { stored: boolean; value: { text: string } }[] };
+    const inner = saver as unknown as { chain: Promise<void>; unconfirmed(): PendingChanges; lost: { stored: boolean; value: { key: string; text: string } }[] };
     return {
       writer,
       saver,
       inner,
+      known,
       screen: (): Cells => Object.fromEntries(saver.getSnapshot().rows.map((r) => [r.id, r.cells])),
       isFrozen: () => frozen !== null,
       /** 탭이 멈춘다. 브라우저가 잠금을 풀 수도 있다(깨어나도 다시 잡지 않는다). */
@@ -894,6 +899,9 @@ async function sequence(seed: number, locks: boolean, single = false): Promise<s
   const lost = async () => {
     for (const tab of tabs) if (!tab.isFrozen()) await tab.inner.chain;
     const there = new Set<unknown>([...texts(server.rows), ...(await unsent()), ...allowed]);
+    const set = [...tabs.flatMap((tab) => tab.inner.lost.map((l) => l.value)), ...(await store.listForStudent(S)).flatMap((r) => (r.lost ? [r.lost] : []))];
+    const wrong = set.filter((v) => !server.gone.has(v.key)).map((v) => `멀쩡한 글을 떼어 냄: ${v.key}=${v.text}`);
+    if (wrong.length > 0) return wrong;
     return [...written].filter((v) => !there.has(v));
   };
 
@@ -901,7 +909,7 @@ async function sequence(seed: number, locks: boolean, single = false): Promise<s
     const i = pick(tabs.length);
     const tab = tabs[i];
     // 탭 하나: 쓰기·행 추가·삭제·다시 보내기·끊김·새로 고침·답 잃음만 한다(마감의 버전 비교는 ADR 0027대로라 뺀다)
-    const action = single ? [0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 16, 17][pick(13)] : pick(21);
+    const action = single ? [0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 16, 17][pick(13)] : pick(22);
     log.push(`${step}:${tab.writer}:${action} net=${server.net} v=${server.version} ${server.status} ${server.closed} srv=${JSON.stringify(server.rows)}`);
     const kept = await store.listForStudent(S); // 화면을 읽고 고치는 사이에는 기다리지 않는다
     const rowIds = Object.keys(tab.screen());
@@ -909,7 +917,7 @@ async function sequence(seed: number, locks: boolean, single = false): Promise<s
     if (tab.isFrozen()) {
       if (action === 18) tab.wake();
     } else if (action <= 3 && rowId) {
-      const key = ["x", "y"][pick(2)];
+      const key = [...tab.known][pick(tab.known.size)];
       // 가끔은 전에 있던 글로 되돌린다
       const before = (past[`${rowId}.${key}`] ??= []);
       const value = before.length > 0 && pick(3) === 0 ? before[pick(before.length)] : `글${++count}.`; // 끝 표시: 한 글이 다른 글의 앞부분이 되지 않게
@@ -967,6 +975,9 @@ async function sequence(seed: number, locks: boolean, single = false): Promise<s
     } else if (action === 20) {
       for (const d of tab.saver.getSnapshot().dropped) allowed.add(d.text);
       tab.saver.closeDropped();
+    } else if (action === 21 && !server.cols.has("z")) {
+      server.cols.add("z");
+      server.version++;
     }
     for (let n = pick(12); n > 0; n--) await Promise.resolve();
     const gone = await lost();

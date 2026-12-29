@@ -65,8 +65,7 @@ export function StudentSheet({ courseId, studentId, student, template: initialTe
   // 열린 긴 글 창. 창의 글을 여기에도 둔다: 창을 연 채 그 열이 없어지면 셀 값이 표에서 빠지기 때문이다(이슈 207).
   const [openLong, setOpenLong] = useState<{ rowId: string; key: string; label: string; text: string } | null>(null);
   const [goneLong, setGoneLong] = useState<DroppedValue | null>(null);
-  // 지금 양식과, 화면이 본 적 있는 열 이름·행 번호(양식에서 빠진 값의 이름을 잇는다)
-  const templateRef = useRef(initialTemplate);
+  // 화면이 본 적 있는 열 이름·행 번호(양식에서 빠진 값의 이름을 잇는다)
   const known = useRef<Known>({ labels: {}, rowNumbers: {} });
   const [openImage, setOpenImage] = useState<{ rowId: string; key: string } | null>(null);
   const [openProblem, setOpenProblem] = useState<{ rowId: string; key: string; kind: "pick" | "view" } | null>(null);
@@ -114,7 +113,6 @@ export function StudentSheet({ courseId, studentId, student, template: initialTe
           const fresh = await reloadTemplate();
           return fresh ? dropInvalidChanges(fresh, changes, known.current) : null;
         },
-        validate: (changes: PendingChanges) => dropInvalidChanges(templateRef.current, changes, known.current),
       };
       const held = getPendingSync().acquire(
         studentId,
@@ -341,7 +339,6 @@ export function StudentSheet({ courseId, studentId, student, template: initialTe
     setOpenLong(null);
   }
   useEffect(() => {
-    templateRef.current = template;
     for (const column of template.columns) known.current.labels[column.key] = column.label;
     rows.forEach((row, i) => (known.current.rowNumbers[row.id] = i + 1));
   }, [template, rows]);
@@ -443,7 +440,7 @@ export function StudentSheet({ courseId, studentId, student, template: initialTe
           </ul>
         </div>
       )}
-      <DroppedValues values={droppedValues} unsaved={snapshot.lostUnsaved} focus={goneLong} onClose={() => saver?.closeDropped()} />
+      <DroppedValues values={droppedValues} unsaved={snapshot.lostUnsaved} focus={goneLong} onFocused={() => setGoneLong(null)} onClose={() => saver?.closeDropped()} />
       {submitMessage && (
         <p role="alert" data-testid="submit-message" className={`rounded border p-3 ${missing.size > 0 || !snapshot.readOnly ? "border-danger text-danger" : "border-line text-fg"}`}>
           {submitMessage}
