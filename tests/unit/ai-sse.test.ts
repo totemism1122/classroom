@@ -48,4 +48,15 @@ describe("AI 응답 SSE 해석", () => {
     expect(quotaText({ remaining: 27, blocked: "monthly_budget" })).toContain("다음 달");
     expect(quotaText({ remaining: 27, blocked: "no_school_days" })).toContain("수업일");
   });
+
+  it("질문이 겹쳐 저장돼도 답의 수만큼 뒤의 질문부터 답이 있다고 본다(같은 대화 안에서만)", () => {
+    const marks = (rows: string[]) => {
+      const messages = rows.map((r) => ({ role: r[0] === "q" ? "user" : "assistant", threadId: r.slice(1) }));
+      return messages.map((_, i) => isUnanswered(messages, i));
+    };
+    expect(marks(["q", "q", "a"])).toEqual([true, false, false]);
+    expect(marks(["q", "q", "a", "a"])).toEqual([false, false, false, false]);
+    expect(marks(["q1", "q2", "a2"])).toEqual([true, false, false]);
+    expect(marks(["q1", "a2"])).toEqual([true, false]);
+  });
 });
