@@ -71,8 +71,16 @@ test("붙여넣어 8자가 되고 곧바로 Enter를 눌러도 한 번만 제출
   const student = await createStudent();
   await page.goto("/login");
   const requests = countLoginRequests(page);
+  // 로그인 요청을 Enter를 누를 때까지 붙잡는다. 붙잡지 않으면 응답이 먼저 와 화면이 넘어가고, Enter는 사라진 입력란을 기다리다 시간을 넘긴다(이슈 186).
+  let release = () => {};
+  const held = new Promise<void>((resolve) => (release = resolve));
+  await page.route("**/api/auth/student**", async (route) => {
+    await held;
+    await route.continue();
+  });
   await codeInput(page).fill(student.code); // 붙여넣기와 같다: 한 번에 8자
   await codeInput(page).press("Enter"); // 요청 중에 제출 시도
+  release();
   await page.waitForURL(`**/courses/${student.courseId}`);
   expect(requests.count()).toBe(1);
 });

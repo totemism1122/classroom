@@ -43,16 +43,20 @@ type UploadInput = {
   name: string;
   file: Blob;
   onProgress?: (fraction: number) => void;
+  /** 서버가 바빠 다시 보내기를 기다리기 시작하고(true) 끝낼 때(false) */
+  onWaiting?: (waiting: boolean) => void;
   signal?: AbortSignal;
 };
 
 /** 서버 오류를 학생에게 보일 문장으로. 서버 메시지가 이미 안내문이면 그대로 쓴다. */
 function failure(status: number, code: string | null, message: string | null): Extract<UploadResult, { kind: "error" }> {
   const text = (() => {
+    if (code === "timeout") return "사진을 보내는 데 시간이 너무 오래 걸려 멈췄습니다. 인터넷 연결을 확인하고 다시 올려 주세요.";
     if (status === 0) return "인터넷 연결이 끊겨 올리지 못했습니다. 연결 후 다시 올려 주세요.";
     if (status === 401) return "로그인이 끝났습니다. 다시 로그인한 뒤 올려 주세요.";
     if (status === 429) return message ?? "잠시 뒤에 다시 올려 주세요.";
     if (status === 413) return "사진이 5MB보다 큽니다. 더 작은 사진을 골라 주세요.";
+    if (code === "deadline_passed") return "과제 마감이 지났습니다.";
     if (status === 423) return "지금은 작성할 수 있는 시간이 아닙니다.";
     if (status >= 500) return "서버에 문제가 있어 올리지 못했습니다. 잠시 뒤 다시 올려 주세요.";
     return message ?? "사진을 올리지 못했습니다.";
@@ -69,19 +73,39 @@ function parseBody(text: string): UploadBody | null {
   }
 }
 
-/** 사진 한 장 올리기. fetch는 업로드 진행률을 주지 못해 XMLHttpRequest를 쓴다. */
-export function uploadAttachment({ path, studentId, column, row, name, file, onProgress, signal }: UploadInput): Promise<UploadResult> {
+/** 서버가 전체 상한으로 바쁠 때(429 `upload_busy`) 스스로 다시 보내기 전에 기다리는 시간. 다른 429는 다시 보내지 않는다. */
+const BUSY_RETRY_MS = [3_000, 6_000];
+/** 응답이 이만큼 없으면 끝낸다. 서버의 받는 시간 제한(120초)보다 길게 둔다. */
+const UPLOAD_TIMEOUT_MS = 150_000;
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+/** 사진 한 장 올리기. 서버가 바쁘면 두 번까지 다시 보낸다(ADR 0031). */
+export async function uploadAttachment(input: UploadInput, wait: (ms: number) => Promise<void> = sleep): Promise<UploadResult> {
+  for (const delay of BUSY_RETRY_MS) {
+    const result = await sendAttachment(input);
+    if (result.kind === "ok" || result.code !== "upload_busy" || input.signal?.aborted) return result;
+    input.onWaiting?.(true);
+    await wait(delay);
+    input.onWaiting?.(false);
+  }
+  return sendAttachment(input);
+}
+
+/** 한 번 보내기. fetch는 업로드 진행률을 주지 못해 XMLHttpRequest를 쓴다. */
+function sendAttachment({ path, studentId, column, row, name, file, onProgress, signal }: UploadInput): Promise<UploadResult> {
   return new Promise((resolve) => {
     const xhr = new XMLHttpRequest();
     const query = new URLSearchParams({ column, row, name });
     xhr.open("POST", `${path}?${query.toString()}`);
     xhr.setRequestHeader("X-Student-Id", studentId);
     xhr.setRequestHeader("Content-Type", "application/octet-stream");
+    xhr.timeout = UPLOAD_TIMEOUT_MS;
     xhr.upload.onprogress = (event) => {
       if (event.lengthComputable) onProgress?.(event.loaded / event.total);
     };
     xhr.onerror = () => resolve(failure(0, "network", null));
     xhr.onabort = () => resolve(failure(0, "aborted", null));
+    xhr.ontimeout = () => resolve(failure(0, "timeout", null));
     xhr.onload = () => {
       const body = parseBody(xhr.responseText);
       if (xhr.status === 201 && body?.attachment) return resolve({ kind: "ok", attachment: body.attachment, entry: body.entry });

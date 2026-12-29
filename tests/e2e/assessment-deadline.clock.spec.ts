@@ -1,8 +1,10 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { expect, test } from "@playwright/test";
 import { createTestDb } from "../db/helpers";
 import { loginAsTeacher, newGuestContext } from "./support/admin";
 import { exclusiveClock, serverClockNow, setServerClock } from "./support/clock";
-import { ASSESSMENT_TITLE, loginStudent, openGrid, pendingDump, readEntry, saveState, seedSheetCourse, type SheetSeed } from "./support/sheets";
+import { ASSESSMENT_TITLE, holdUploads, loginStudent, openGrid, pendingDump, readEntry, saveState, seedSheetCourse, uploadAndClose, type SheetSeed } from "./support/sheets";
 
 // 이슈 166(ADR 0027): 수행평가 과제별 마감. 학생이 남은 시간을 보고, 정각에 잠기며, 마감에 거부된 기기 보관분은 남았다가 교사가 연장하면 보낸다.
 // 서버 시계는 시험 시계(ADR 0025)다. 시간표는 두지 않아 탭은 늘 열려 있고 마감만 본다. 학년도는 다른 spec과 겹치지 않게 2085를 쓴다.
@@ -185,4 +187,27 @@ test("마감이 지난 제출은 연장 시각을 함께 정해야 재작성이 
   await expect(teacher.getByTestId("panel-message")).toContainText("재작성을 허용했습니다");
   expect((await readEntry(seed.assessmentId, seed.students[0].id))?.status).toBe("draft");
   await context.close();
+});
+
+test("올리는 중에 마감이 지나면 제출은 잠겨 확인창이 없고, 늦게 닿은 사진은 마감 때문에 거절됐다고 알린다", async ({ page }, info) => {
+  const seed = await seedSheetCourse(1, YEAR);
+  await setDue(seed, new Date(serverClockNow(info).getTime() + 45_000));
+  const release = await holdUploads(page);
+  const asked: string[] = [];
+  page.on("dialog", (d) => {
+    asked.push(d.message());
+    void d.dismiss();
+  });
+  await loginStudent(page, seed.students[0].code, seed.courseId);
+  await openGrid(page, seed.courseId, "assessment", seed.assessmentId);
+  await page.getByLabel(NAME_CELL, { exact: true }).fill("마감 전에 쓴 값");
+  await expect(saveState(page)).toHaveAttribute("data-state", "saved", { timeout: 20_000 });
+  await uploadAndClose(page, readFileSync(join(import.meta.dirname, "..", "fixtures", "files", "sample.png")));
+
+  await expect(page.getByTestId("deadline-banner")).toBeVisible({ timeout: 90_000 });
+  await expect(page.getByRole("button", { name: "제출" })).toBeDisabled();
+  expect(await release()).toBe(423);
+  await expect(page.getByTestId("submit-message")).toContainText("a.png 사진을 올리지 못했습니다. 과제 마감이 지났습니다.");
+  expect(asked).toEqual([]);
+  expect(await serverData(seed)).not.toContain("photo");
 });
