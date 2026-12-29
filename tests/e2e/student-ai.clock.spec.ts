@@ -3,6 +3,7 @@ import { toTimeColumn } from "../../src/lib/time";
 import { createTestDb } from "../db/helpers";
 import { currentSchoolYear, exclusiveAiGlobal } from "./support/ai-e2e";
 import { exclusiveClock, setServerClock } from "./support/clock";
+import { traceInputs } from "./support/input-trace";
 import { addStudentsTo, createCourseFor, createTeacherAccount, createUnitFor, ensureSchoolYear } from "./support/fixtures";
 
 // 이슈 #149: 문항 옆 AI 질문 창. 앱은 SDK로 가짜 Anthropic 서버(tests/e2e/support/fake-anthropic.ts, 하네스가 ANTHROPIC_BASE_URL을 돌려 둔다)를 부른다.
@@ -161,6 +162,7 @@ test("답을 받던 중 끊겼는데 서버가 기록했으면 저장된 대화�
 
 test("답을 받던 중 끊겼고 기록이 확인되지 않으면 기록에서 확인하라고만 안내하고 다시 보내기는 없다", async ({ page }) => {
   const s = await seed(true);
+  await traceInputs(page, "#ai-question"); // 이슈 241 진단
   await openProblems(page, s);
   // 서버에 닿지 않은 채 첫 조각만 온 응답: 기록이 생기지 않는다. 몇 번 다시 확인한 뒤(약 12초) 안내만 남긴다.
   await page.route("**/ai/ask", (route) => route.fulfill({ status: 200, headers: { "content-type": "text/event-stream" }, body: 'data: {"type":"text","text":"맞는 부분은"}\n\n' }));
