@@ -1,4 +1,5 @@
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { GET as courseGet, PATCH as coursePatch, DELETE as courseDelete } from "@/app/api/admin/courses/[courseId]/route";
@@ -16,6 +17,7 @@ import { POST as rememberRoute } from "@/app/api/auth/remember/route";
 import { POST as studentLogin } from "@/app/api/auth/student/route";
 import { GET as me } from "@/app/api/me/route";
 import { db } from "@/lib/db";
+import { eraseStudent, previewErasure } from "@/modules/courses/erasure";
 import * as audit from "@/modules/audit";
 import { deleteCourse, getCourse, updateCourse } from "@/modules/courses/courses";
 import { applyRoster, previewRoster } from "@/modules/courses/roster";
@@ -29,6 +31,7 @@ import { errorCode, json, jsonRequest, rememberOf, routeCaller, sessionOf, setCo
 import { makeCourse, makeSchoolYear, makeTeacher, whilePasswordChangePending } from "./support/builders";
 import { expectOtherTeacherForbidden, type IsolationRoute } from "./support/isolation";
 import { resetRows } from "./support/reset";
+import { seedAi, seedWork } from "./support/student-data";
 
 // 코드 충돌을 만들어 보려고 실제 구현을 감싼다.
 vi.mock("@/modules/auth/code", async (importOriginal) => {
@@ -64,13 +67,17 @@ let sB: string; // 교사 B(teacher) 세션
 const base = (courseId: string) => `/api/admin/courses/${courseId}/students`;
 const asTeacher = async (teacherId: string) => (await createSession({ teacherId })).token;
 
+const filesDir = mkdtempSync(join(tmpdir(), "classroom-courses-"));
+
 beforeAll(() => {
+  vi.stubEnv("FILES_DIR", filesDir);
   vi.stubEnv("CODE_PEPPER", TEST_CODE_PEPPER);
   vi.stubEnv("SESSION_SECRET", TEST_SESSION_SECRET);
 });
 afterAll(async () => {
   await db.$disconnect();
   vi.unstubAllEnvs();
+  rmSync(filesDir, { recursive: true, force: true });
 });
 beforeEach(async () => {
   await resetRows();
@@ -462,8 +469,8 @@ describe("재발급·이동·상태 변경", () => {
   }
   const reissue = (courseId: string, id: string, as = sA) =>
     call(reissueRoute, "POST", `${base(courseId)}/${id}/reissue`, { as, params: { courseId, id } });
-  const move = (courseId: string, id: string, targetCourseId: unknown, as = sA) =>
-    call(moveRoute, "POST", `${base(courseId)}/${id}/move`, { as, body: { targetCourseId }, params: { courseId, id } });
+  const move = (courseId: string, id: string, targetCourseId: unknown, as = sA, number?: unknown) =>
+    call(moveRoute, "POST", `${base(courseId)}/${id}/move`, { as, body: { targetCourseId, number }, params: { courseId, id } });
   const patch = (courseId: string, id: string, body: unknown, as = sA) =>
     call(studentPatch, "PATCH", `${base(courseId)}/${id}`, { as, body, params: { courseId, id } });
 
@@ -531,7 +538,49 @@ describe("재발급·이동·상태 변경", () => {
     expect(again.status).toBe(200);
     expect((await json<{ courseId: string }>(again)).courseId).toBe(cA2.id);
     const [log] = await db.auditLog.findMany({ where: { action: "student.move" } });
-    expect(log).toMatchObject({ courseId: cA1.id, meta: { number: 1, fromCourseId: cA1.id, toCourseId: cA2.id } });
+    expect(log).toMatchObject({ courseId: cA1.id, meta: { number: 1, previousNumber: 1, fromCourseId: cA1.id, toCourseId: cA2.id } });
+  });
+
+  it("이동: 새 번호를 주면 그 번호로 옮기고 작성한 글·사진·AI 대화·코드는 그대로다. 개인 삭제는 작업 기록의 옛·새 번호를 지운다", async () => {
+    const s = await loggedInStudent();
+    await call(studentsCreate, "POST", base(cA2.id), { as: sA, body: { number: 1 }, params: { courseId: cA2.id } });
+    const work = await seedWork({ studentId: s.id, courseId: cA1.id, teacherId: tA.id });
+    await seedAi({ studentId: s.id, courseId: cA1.id, entryId: work.entry.id, question: "질문", answer: "답" });
+    const mine = async () => ({
+      entries: await db.sheetEntry.findMany({ where: { studentId: s.id } }),
+      versions: await db.sheetEntryVersion.findMany({ where: { studentId: s.id } }),
+      photos: await db.entryAttachment.findMany({ where: { studentId: s.id } }),
+      notes: await db.cellNote.findMany({ where: { studentId: s.id } }),
+      messages: await db.aiMessage.findMany({ where: { studentId: s.id }, orderBy: { createdAt: "asc" } }),
+      codeHash: (await db.student.findUniqueOrThrow({ where: { id: s.id } })).codeHash,
+    });
+    const before = await mine();
+
+    const res = await move(cA1.id, s.id, cA2.id, sA, 7);
+    expect(res.status).toBe(200);
+    expect((await json<{ student: { number: number } }>(res)).student.number).toBe(7);
+    expect(await mine()).toEqual(before);
+    expect((await json<{ courseId: string }>(await loginWith(s.code))).courseId).toBe(cA2.id);
+    const logged = async () => (await db.auditLog.findFirstOrThrow({ where: { action: "student.move" } })).meta;
+    expect(await logged()).toMatchObject({ number: 7, previousNumber: 1 });
+
+    await db.student.update({ where: { id: s.id }, data: { status: "inactive" } });
+    const scope = { teacherId: tA.id, courseId: cA2.id };
+    await eraseStudent(scope, s.id, (await previewErasure(scope, s.id)).confirmText);
+    expect(await logged()).toEqual({ fromCourseId: cA1.id, toCourseId: cA2.id });
+  });
+
+  it("이동: 새 번호가 이미 있으면(비활성 학생 포함) 409, 범위 밖·정수가 아니면 400, 남의 강좌는 번호를 줘도 403", async () => {
+    const s = await loggedInStudent();
+    const taken = await json<Issued>(await call(studentsCreate, "POST", base(cA2.id), { as: sA, body: { number: 5 }, params: { courseId: cA2.id } }));
+    await db.student.update({ where: { id: taken.student.id }, data: { status: "inactive" } });
+    const res = await move(cA1.id, s.id, cA2.id, sA, 5);
+    expect(res.status).toBe(409);
+    expect(await errorCode(res)).toBe("number_taken");
+    for (const bad of [0, 100, 1.5, "2", null]) expect((await move(cA1.id, s.id, cA2.id, sA, bad)).status).toBe(400);
+    expect((await move(cA1.id, s.id, cB1.id, sA, 2)).status).toBe(403);
+    expect(await db.student.findUniqueOrThrow({ where: { id: s.id } })).toMatchObject({ courseId: cA1.id, number: 1 });
+    expect((await meAs(s.session)).status).toBe(200);
   });
 
   it("이동: 대상 강좌에 같은 번호가 있으면 409이고 아무것도 바뀌지 않는다 (세션도 유지)", async () => {

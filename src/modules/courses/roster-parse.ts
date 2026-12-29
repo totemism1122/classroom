@@ -5,6 +5,13 @@
 export const MIN_STUDENT_NUMBER = 1;
 export const MAX_STUDENT_NUMBER = 99;
 export const MAX_NAME_LENGTH = 30;
+
+/** 강좌를 옮길 때 넣어 둘 번호(이슈 192). 지금 번호가 비어 있으면 그대로, 아니면 가장 작은 빈 번호. 빈 번호가 없으면 undefined. */
+export function suggestStudentNumber(taken: readonly number[], current: number): number | undefined {
+  const used = new Set(taken);
+  if (!used.has(current)) return current;
+  for (let n = MIN_STUDENT_NUMBER; n <= MAX_STUDENT_NUMBER; n++) if (!used.has(n)) return n;
+}
 /** 명단 요청 본문(붙여넣기 JSON·xlsx 바이트)의 상한. 서버가 막고, 화면도 올리기 전에 안내한다. */
 export const ROSTER_MAX_BYTES = 1024 * 1024;
 /** 한 번에 읽는 데이터 줄 수(빈 줄·머리글 제외, 오류 줄 포함). 번호가 1~99이므로 이를 넘으면 중복이 있거나 잘못된 파일이다. */
