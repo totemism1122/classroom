@@ -14,8 +14,6 @@ type Props = { templateId: string; initialDueAt: string | null; initialPassed: b
 export function DeadlineText({ templateId, initialDueAt, initialPassed, data, receivedAtMs }: Props) {
   const at = data ? (data.deadlines[templateId] ?? null) : initialDueAt;
   const sample = data ? deadlineSample(data, templateId, receivedAtMs) : null;
-  const [last, setLast] = useState(initialDueAt);
-  if (at !== null && at !== last) setLast(at);
   const [mono, setMono] = useState<number | null>(null);
   useEffect(() => {
     if (at === null) return;
@@ -24,13 +22,7 @@ export function DeadlineText({ templateId, initialDueAt, initialPassed, data, re
     const timer = setInterval(tick, 1000);
     return () => clearInterval(timer);
   }, [at]);
-  if (at === null) {
-    return last === null ? null : (
-      <span aria-hidden className="invisible text-head font-normal">
-        마감 {formatDeadline(last)}
-      </span>
-    );
-  }
+  if (at === null) return initialDueAt === null ? null : <span aria-hidden className="text-head font-normal">&nbsp;</span>;
   const remaining = sample && mono !== null ? (viewAt(sample, mono).remainingMs ?? 0) : null;
   const passed = sample ? remaining === 0 : initialPassed;
   return (
