@@ -94,7 +94,7 @@ export const saveState = (page: Page) => page.getByTestId("save-status");
 /** 저장됨이 될 때까지 기다린다(자동 저장은 2초 디바운스). */
 export const expectSaved = (page: Page) => expect(saveState(page)).toHaveAttribute("data-state", "saved", { timeout: 20_000 });
 
-/** 이 기기의 오프라인 보관소(IndexedDB)에 있는 보관분의 키 목록. */
+/** 이 기기의 오프라인 보관소(IndexedDB)에 있는 보관 행의 `학생/템플릿` 목록(행마다 하나, 뒤의 저장기 id는 뗀다). */
 export function pendingKeys(page: Page): Promise<string[]> {
   return page.evaluate(
     () =>
@@ -105,7 +105,7 @@ export function pendingKeys(page: Page): Promise<string[]> {
           const req = open.result.transaction("pending").objectStore("pending").getAllKeys();
           req.onsuccess = () => {
             open.result.close();
-            resolve(req.result as string[]);
+            resolve((req.result as string[]).map((key) => key.split("/").slice(0, 2).join("/")));
           };
           req.onerror = () => reject(req.error);
         };

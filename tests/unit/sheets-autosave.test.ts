@@ -35,6 +35,9 @@ function make(options: { transport: SaveTransport; confirmed?: Confirmed; store?
 beforeEach(() => vi.useFakeTimers());
 afterEach(() => vi.useRealTimers());
 
+/** 서버의 지금 상태를 읽은 답(보관 행을 이어받기 전에 묻는다). */
+const reads = (current: ReturnType<typeof entry>) => async () => ({ kind: "found" as const, entry: current, duePassed: false });
+
 describe("자동 저장: 디바운스와 셀 이탈", () => {
   it("변경 2초 뒤에 바뀐 셀만 If-Match 버전과 함께 보낸다", async () => {
     const { transport, calls } = fakeTransport([ok(entry({ version: 2, rows: [{ id: "r1", cells: { a: "안녕" } }] }))]);
@@ -162,16 +165,40 @@ describe("첫 저장", () => {
 });
 
 describe("409 version_conflict: 병합", () => {
-  it("current 위에 자기 변경을 다시 적용해 새 버전으로 바로 다시 보낸다", async () => {
-    const current = entry({ version: 5, rows: [{ id: "r1", cells: { a: "다른 곳", z: "남의 셀" } }] });
+  it("다른 칸이 바뀐 것이면 current 위에 자기 변경을 다시 적용해 새 버전으로 바로 다시 보낸다", async () => {
+    const current = entry({ version: 5, rows: [{ id: "r1", cells: { z: "남의 셀" } }] });
     const { transport, calls } = fakeTransport((_c, n) => (n === 0 ? { kind: "conflict", current } : ok(entry({ version: 6 }))));
     const { saver } = make({ transport });
     saver.edit((p) => setCell(p, "r1", "a", "내 값"));
     saver.blur();
     await saver.settled();
     expect(calls.map((c) => c.version)).toEqual([1, 5]);
-    expect(calls[1].body).toEqual({ cells: [{ rowId: "r1", key: "a", value: "내 값" }] }); // 같은 셀이면 자기 값이 이긴다
+    expect(calls[1].body).toEqual({ cells: [{ rowId: "r1", key: "a", value: "내 값" }] }); // 겹치지 않으면 묻지 않는다
     expect(saver.getSnapshot()).toMatchObject({ state: "saved", message: null, entry: { version: 6 } });
+  });
+
+  it("같은 칸이 바뀌었으면 말없이 덮지 않고 묻는다", async () => {
+    const current = entry({ version: 5, rows: [{ id: "r1", cells: { a: "다른 곳" } }] });
+    const { transport, calls } = fakeTransport(() => ({ kind: "conflict", current }));
+    const { saver } = make({ transport });
+    saver.edit((p) => setCell(p, "r1", "a", "내 값"));
+    saver.blur();
+    await saver.settled();
+    expect(calls).toHaveLength(1);
+    expect(saver.getSnapshot()).toMatchObject({ choice: true, state: "conflict", message: MESSAGES.choiceDraft });
+  });
+
+  it("답을 못 받은 내 저장이 서버에 있으면 묻지 않는다", async () => {
+    const applied = entry({ version: 2, rows: [{ id: "r1", cells: { a: "첫" } }] });
+    const results: SendResult[] = [{ kind: "offline", message: "끊김" }, { kind: "conflict", current: applied }, ok(entry({ version: 3 }))];
+    const { transport } = fakeTransport(() => results.shift()!);
+    const { saver } = make({ transport });
+    saver.edit((p) => setCell(p, "r1", "a", "첫"));
+    await saver.flush();
+    saver.edit((p) => setCell(p, "r1", "a", "첫 번째"));
+    await saver.flush();
+    expect(saver.getSnapshot()).toMatchObject({ choice: false, state: "saved" });
+    expect(results).toEqual([]);
   });
 
   it("충돌 중에 낸 변경도 함께 다시 보낸다", async () => {
@@ -372,9 +399,13 @@ describe("오프라인·보관", () => {
 
   it("보관분으로 시작하면 서버 내용 위에 올려 다시 보낸다", async () => {
     const { transport, calls } = fakeTransport([ok(entry({ version: 2 }))]);
-    const saver = new Autosaver({ studentId: S, courseId: C, templateId: T, confirmed: entry({ rows: [{ id: "r1", cells: { a: "서버" } }] }), pending: setCell(emptyChanges(), "r1", "b", "보관"), transport, store: createMemoryStore() });
-    expect(saver.getSnapshot()).toMatchObject({ state: "dirty", unsaved: true, rows: [{ id: "r1", cells: { a: "서버", b: "보관" } }] });
-    await saver.flush();
+    const store = createMemoryStore();
+    await store.put({ studentId: S, courseId: C, templateId: T, changes: setCell(emptyChanges(), "r1", "b", "보관"), updatedAt: 1 });
+    const saver = new Autosaver({ studentId: S, courseId: C, templateId: T, confirmed: entry({ rows: [{ id: "r1", cells: { a: "서버" } }] }), transport, store, checkDeadline: reads(entry({ rows: [{ id: "r1", cells: { a: "서버" } }] })) });
+    const done = saver.flush();
+    await vi.advanceTimersByTimeAsync(0);
+    await done;
+    expect(saver.getSnapshot()).toMatchObject({ state: "saved", unsaved: false });
     expect(calls[0].body).toEqual({ cells: [{ rowId: "r1", key: "b", value: "보관" }] });
   });
 });
@@ -422,7 +453,8 @@ describe("쓸 수 없는 상태", () => {
     const store = createMemoryStore();
     await store.put({ studentId: S, courseId: C, templateId: T, changes: setCell(emptyChanges(), "r1", "a", "옛"), updatedAt: 1 });
     const { transport } = fakeTransport([ok(entry())]);
-    const saver = new Autosaver({ studentId: S, courseId: C, templateId: T, confirmed: entry({ status: "submitted" }), pending: setCell(emptyChanges(), "r1", "a", "옛"), transport, store });
+    const saver = new Autosaver({ studentId: S, courseId: C, templateId: T, confirmed: entry({ status: "submitted" }), transport, store, checkDeadline: reads(entry({ status: "submitted" })) });
+    await saver.flush();
     await saver.settled();
     expect(saver.getSnapshot()).toMatchObject({ state: "locked", readOnly: true });
     expect(await store.get(S, T)).toBeNull();

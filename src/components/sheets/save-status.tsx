@@ -15,12 +15,13 @@ const LABEL: Record<SaveState, string> = {
   locked: "읽기 전용",
   rejected: "저장하지 못했습니다",
   session_changed: "다른 학생으로 로그인됨",
+  elsewhere: "다른 탭에 저장 전 글이 있습니다",
 };
 
 export function SaveStatus({ snapshot, onRetry }: { snapshot: SaveSnapshot; onRetry: () => void }) {
   const { state, message } = snapshot;
   const bad = state === "conflict" || state === "rejected" || state === "closed" || state === "session_changed";
-  const tone = bad ? "text-danger" : state === "offline" ? "text-warning" : "text-fg-muted";
+  const tone = bad ? "text-danger" : state === "offline" || state === "elsewhere" ? "text-warning" : "text-fg-muted";
   const Icon = state === "saved" ? CheckCircle2 : state === "saving" || state === "dirty" ? Loader2 : state === "offline" ? CloudOff : state === "locked" ? Lock : AlertTriangle;
   // 마감에 거부된 것은 closed의 문구만 달리한다(ADR 0027 6절). 「다시 시도」는 서버가 마감 전이라고 할 때만 보내므로 두지 않는다.
   const deadline = message === MESSAGES.deadline;

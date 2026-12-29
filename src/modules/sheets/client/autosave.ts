@@ -16,8 +16,8 @@
 //   409 session_changed(다른 탭에서 학생이 바뀜)는 저장기를 멈추고 보관분은 지우지 않는다(ADR 0022 M1). 그 밖의 400·413은 rejected(보관 유지, 다음 변경 때 다시 시도).
 // - 시스템은 제출하지 않는다. 제출은 UI가 따로 부른다.
 
-import { applyChanges, countChanges, emptyChanges, isEmptyChanges, mergeChanges, removeAttachmentIds, removeProblemRefs, toBody, type ChangeBody, type PendingChanges, type RowData } from "./changes";
-import type { PendingStore } from "./offline-store";
+import { applyChanges, changesNothing, countChanges, emptyChanges, isEmptyChanges, mergeChanges, sameCell, addSent, removeAttachmentIds, removeProblemRefs, toBody, type ChangeBody, type PendingChanges, type RowData, type SentValues } from "./changes";
+import type { PendingRecord, PendingStore } from "./offline-store";
 
 export type EntryStatus = "empty" | "draft" | "submitted" | "graded";
 
@@ -45,7 +45,7 @@ export interface SaveTransport {
   patch(entryId: string, version: number, body: ChangeBody, signal?: AbortSignal): Promise<SendResult>;
 }
 
-export type SaveState = "saved" | "dirty" | "saving" | "offline" | "conflict" | "closed" | "locked" | "rejected" | "session_changed";
+export type SaveState = "saved" | "dirty" | "saving" | "offline" | "conflict" | "closed" | "locked" | "rejected" | "session_changed" | "elsewhere";
 
 /** 템플릿이 바뀌어 맞지 않게 된 미전송 값(사용자 결정 P). 화면이 잠깐 보여 준 뒤 버린다. */
 export type DroppedValue = { rowId: string; key: string; label: string; text: string; reason: string; /** 사진 칸이면 "photo", 문항 칸이면 "problem"(화면이 따로 안내한다) */ kind?: "photo" | "problem" };
@@ -78,12 +78,18 @@ export type AutosaveOptions = {
   courseId: string;
   templateId: string;
   confirmed: Confirmed;
-  /** 이 기기에 보관돼 있던 변경(있으면 다시 보낸다) */
-  pending?: PendingChanges;
   transport: SaveTransport;
-  /** pending과 함께 보관돼 있던 값 */
-  stored?: { baseVersion?: number; deadlineRejected?: boolean; updatedAt?: number };
-  /** 마감에 거부된 보관분을 다시 보기 전에 서버에 묻는다. */
+  /** 보관 행의 주인(탭마다 다르다) */
+  writer?: string;
+  /** 주인 잠금을 잡은 뒤 이행한다: 그 전에는 쓰지 않는다. */
+  ready?: Promise<void>;
+  /** 저장을 영영 멈췄다: 잠금을 놓아 다른 탭이 내 행을 이어받게 한다. */
+  unlock?: () => void;
+  /** 살아 있는 저장기들. 없으면 남의 행은 모두 주인이 끝난 것이다. */
+  alive?: () => Promise<Set<string>>;
+  /** 살아 있는 다른 탭의 글이 있을 때 다시 보는 간격. 기기 안에서만 본다. */
+  recheckMs?: number;
+  /** 서버의 지금 상태를 읽는다. 마감에 거부된 보관분을 다시 보기 전과, 보관 행을 이어받거나 지우기 전에 부른다. 없거나 읽지 못하면 행을 그대로 둔다. */
   checkDeadline?: () => Promise<DeadlineCheck>;
   /** 보관 저장소. 없으면(IndexedDB 불가) 보관 없이 동작한다. */
   store: PendingStore | null;
@@ -106,6 +112,8 @@ const discardedNotice = (n: number) => (n > 0 ? `보내지 못한 변경 ${n}개
 export const MESSAGES = {
   conflict: "다른 곳에서 바뀌었습니다. 내 변경은 이 기기에 보관해 두었습니다.",
   closed: "지금은 작성할 수 있는 시간이 아닙니다. 내 변경은 이 기기에 보관해 두었습니다.",
+  elsewhere: "다른 탭에 아직 저장하지 않은 글이 있습니다. 그 탭을 확인하세요.",
+  choiceDraft: "이 기기에 남은 글과 지금 저장된 내용이 다릅니다. 올릴지 버릴지 골라 주세요.",
   submitted: "제출한 기록은 선생님이 재작성을 허용하기 전에는 고칠 수 없습니다.",
   stale: "표가 바뀌어 저장하지 못했습니다. 새로 고친 뒤 다시 시도하세요.",
   offline: "인터넷에 연결되지 않아 이 기기에 보관해 두었습니다. 연결되면 다시 보냅니다.",
@@ -137,6 +145,12 @@ export class Autosaver {
   private persistQueued = false;
   private chain: Promise<void> = Promise.resolve();
   private disposed = false;
+  /** 칸마다 고치기 시작할 때 서버에 있던 값 */
+  private base: PendingChanges["cells"] = {};
+  /** 지금 대기 글(보관 행 하나)의, 보냈지만 답을 받지 못한 값. 서버에 이 값이 있으면 남이 바꾼 것이 아니다. */
+  private sent: SentValues = {};
+  private recheckTimer: ReturnType<typeof setTimeout> | null = null;
+  private discardedRows = 0;
   private signal: AbortSignal | undefined;
   private notice: string | null = null;
   private dropped: DroppedValue[] = [];
@@ -147,21 +161,14 @@ export class Autosaver {
   constructor(options: AutosaveOptions) {
     this.o = { debounceMs: 2000, offlineRetryMs: 15_000, maxConflicts: 3, ...options };
     this.confirmed = options.confirmed;
-    this.pending = options.pending ?? emptyChanges();
-    this.baseVersion = options.stored?.baseVersion ?? null;
-    this.deadlineRejected = options.stored?.deadlineRejected ?? false;
-    this.written = options.stored?.updatedAt === undefined ? null : { json: this.fingerprint(this.pending), updatedAt: options.stored.updatedAt };
+    this.pending = emptyChanges();
+    this.baseVersion = null;
+    this.deadlineRejected = false;
+    this.written = null;
+    this.chain = options.ready ?? Promise.resolve();
     if (isLockedStatus(this.confirmed.status)) {
-      this.notice = discardedNotice(countChanges(this.pending));
-      this.pending = emptyChanges();
       this.state = "locked";
       this.message = MESSAGES.submitted;
-      this.forget();
-    } else if (!isEmptyChanges(this.pending)) {
-      this.state = this.deadlineRejected ? "closed" : "dirty";
-      if (this.deadlineRejected) this.message = MESSAGES.deadline;
-    } else {
-      this.deadlineRejected = false;
     }
     this.snap = this.build();
   }
@@ -208,7 +215,13 @@ export class Autosaver {
   /** 변경을 더한다. 쓸 수 없는 상태면 false. 2초 뒤(마지막 변경 기준) 저장한다. */
   edit(change: (p: PendingChanges) => PendingChanges): boolean {
     if (this.state === "locked" || this.state === "session_changed" || this.choice || this.disposed) return false;
+    const removed = this.pending.removeRows;
+    const had = this.pending.addRows;
     this.pending = change(this.pending);
+    // 보냈지만 답을 못 받은 추가 행은 서버에 있을 수 있어, 지우면 삭제도 보낸다(없는 행 삭제는 서버가 건너뛴다).
+    this.pending.removeRows.push(...had.filter((id) => this.sent[id] && !this.pending.addRows.includes(id)));
+    this.markBase();
+    this.markRemoved(this.pending.removeRows.filter((id) => !removed.includes(id)));
     this.conflicts = 0;
     if (this.state !== "offline" && this.state !== "saving") this.state = "dirty";
     this.message = this.state === "offline" ? this.message : null;
@@ -226,6 +239,7 @@ export class Autosaver {
   /** 지금 저장한다. 진행 중이면 그것이 끝난 뒤 한 번 더 돈다. 끝나면(성공·실패 모두) 이행한다. */
   flush(signal?: AbortSignal): Promise<void> {
     this.clearDebounce();
+    this.clearRecheck();
     if (this.state === "session_changed") return this.running ?? Promise.resolve();
     if (this.running) {
       this.flushAgain = true;
@@ -242,7 +256,9 @@ export class Autosaver {
   /** 충돌·거부로 멈춘 뒤 다시 시도(사용자 동작·온라인 복귀). */
   retry(signal?: AbortSignal): Promise<void> {
     this.conflicts = 0;
-    if (this.state === "locked" || this.state === "session_changed") return Promise.resolve();
+    if (this.state === "session_changed") return Promise.resolve();
+    // 탭이 멈춰 있던 사이 다른 탭이 내 행을 이어받았어도, 아직 확인받지 못한 내 글은 다시 둔다.
+    if (!isEmptyChanges(this.unconfirmed())) this.persist();
     return this.flush(signal);
   }
 
@@ -252,6 +268,7 @@ export class Autosaver {
     this.clearRetry();
     this.choice = false;
     this.persist();
+    if (this.o.unlock) void this.chain.then(this.o.unlock);
     this.set("session_changed", MESSAGES.sessionChanged);
   }
 
@@ -269,6 +286,7 @@ export class Autosaver {
       this.notice = discardedNotice(countChanges(this.unconfirmed()));
       this.pending = emptyChanges();
       this.inflight = emptyChanges();
+      this.sent = {};
       this.choice = false;
       this.forget();
       this.set("locked", MESSAGES.submitted);
@@ -280,6 +298,7 @@ export class Autosaver {
   dispose(): void {
     this.disposed = true;
     this.clearDebounce();
+    this.clearRecheck();
     this.clearRetry();
     if (this.droppedTimer !== null) clearTimeout(this.droppedTimer);
     this.droppedTimer = null;
@@ -297,6 +316,10 @@ export class Autosaver {
   private clearDebounce(): void {
     if (this.debounceTimer !== null) clearTimeout(this.debounceTimer);
     this.debounceTimer = null;
+  }
+  private clearRecheck(): void {
+    if (this.recheckTimer !== null) clearTimeout(this.recheckTimer);
+    this.recheckTimer = null;
   }
   private clearRetry(): void {
     if (this.retryTimer !== null) clearTimeout(this.retryTimer);
@@ -339,14 +362,16 @@ export class Autosaver {
           this.baseVersion = null;
           this.deadlineRejected = false;
           this.written = null;
-          await store.remove(this.o.studentId, this.o.templateId);
+          this.base = {};
+          this.sent = {};
+          await store.remove(this.o.studentId, this.o.templateId, this.o.writer);
           return;
         }
         // 내용이 그대로면 updatedAt을 바꾸지 않는다(거부가 반복돼도 7일 정리가 걸리게).
         const json = this.fingerprint(all);
         const updatedAt = this.written?.json === json ? this.written.updatedAt : (this.o.now ?? Date.now)();
         this.written = { json, updatedAt };
-        await store.put({ studentId: this.o.studentId, courseId: this.o.courseId, templateId: this.o.templateId, changes: all, baseVersion: this.baseVersion ?? this.confirmed.version, deadlineRejected: this.deadlineRejected, updatedAt });
+        await store.put({ studentId: this.o.studentId, courseId: this.o.courseId, templateId: this.o.templateId, writer: this.o.writer, changes: all, base: this.base, sent: this.sent, baseVersion: this.baseVersion ?? this.confirmed.version, deadlineRejected: this.deadlineRejected, updatedAt });
       })
       .catch(() => {
         this.persistQueued = false; // IndexedDB를 쓸 수 없어도 저장은 계속된다
@@ -362,12 +387,20 @@ export class Autosaver {
     this.persist();
   }
 
+  // ---- 서버의 지금 상태 ----
+
+  /** 서버를 읽는다. 읽지 못했거나 이미 아는 것보다 낮은 버전(늦게 온 답)이면 unreachable이다. */
+  private async readServer(): Promise<DeadlineCheck> {
+    const unreachable: DeadlineCheck = { kind: "unreachable" };
+    const read = (await this.o.checkDeadline?.().catch(() => unreachable)) ?? unreachable;
+    return read.kind === "found" && read.entry.version < this.confirmed.version ? unreachable : read;
+  }
+
   // ---- 전송 ----
 
   /** 마감에 거부된 보관분을 지금 보내도 되는가. 마감 전이고 서버 버전이 baseVersion과 같을 때만이다. */
   private async releaseHeld(): Promise<boolean> {
-    const unreachable: DeadlineCheck = { kind: "unreachable" };
-    const found = (await this.o.checkDeadline?.().catch(() => unreachable)) ?? unreachable;
+    const found = await this.readServer();
     if (this.disposed) return false;
     if (found.kind === "session_changed") {
       this.stopForSessionChange();
@@ -391,8 +424,11 @@ export class Autosaver {
       return false;
     }
     if (found.entry.version !== this.baseVersion) {
-      this.holdForChoice();
-      return false;
+      if (!changesNothing(this.confirmed.rows, this.pending)) {
+        this.holdForChoice();
+        return false;
+      }
+      this.dropPending(); // 서버에 이미 있는 내용이다. 이어서 남은 보관 행을 본다.
     }
     return true;
   }
@@ -410,9 +446,9 @@ export class Autosaver {
     if (!this.disposed) this.retryTimer = setTimeout(() => void this.flush(), this.o.offlineRetryMs);
   }
 
-  private holdForChoice(): void {
+  private holdForChoice(state: SaveState = "closed", message: string = MESSAGES.choice): void {
     this.choice = true;
-    this.set("closed", MESSAGES.choice);
+    this.set(state, message);
   }
 
   /** 올리기: 지금의 서버 내용 위에 보관분을 얹어 보낸다. */
@@ -420,6 +456,7 @@ export class Autosaver {
     if (!this.choice) return Promise.resolve();
     this.choice = false;
     this.deadlineRejected = false;
+    this.rebase(); // 지금 서버 값을 덮기로 골랐다
     this.baseVersion = this.confirmed.version;
     this.conflicts = 0;
     this.persist();
@@ -429,30 +466,188 @@ export class Autosaver {
   /** 버리기: 보관분을 지우고 서버 내용을 보인다. */
   async discardMine(): Promise<void> {
     if (!this.choice) return;
+    this.dropPending();
+    await this.flush(); // 남은 보관 행이 있으면 이어받는다
+    await this.chain;
+  }
+
+  private dropPending(): void {
     this.choice = false;
     this.pending = emptyChanges();
+    this.base = {};
+    this.sent = {};
     this.deadlineRejected = false; // 보관소가 없으면 persist가 초기화하지 않는다
     this.baseVersion = null;
     this.persist();
     this.set("saved");
-    await this.chain;
   }
 
   private async drain(): Promise<void> {
-    if (this.deadlineRejected && !isEmptyChanges(this.pending) && !(await this.releaseHeld())) return;
     for (;;) {
-      do {
-        this.flushAgain = false;
-        await this.sendAll();
-      } while (this.flushAgain && !isEmptyChanges(this.pending) && this.state !== "locked" && !this.deadlineRejected);
+      this.flushAgain = false;
+      if (this.deadlineRejected && !isEmptyChanges(this.pending) && !(await this.releaseHeld())) return;
+      this.askIfOverwrites();
+      await this.sendAll();
       await this.chain; // 보관 쓰기까지 끝난 뒤에 마무리한다(그 사이 들어온 flush 요청을 놓치지 않는다)
-      if (!(this.flushAgain && !isEmptyChanges(this.pending) && this.state !== "locked" && !this.deadlineRejected)) break;
+      if (this.flushAgain && !isEmptyChanges(this.pending) && this.state !== "locked" && !this.deadlineRejected) continue;
+      if (this.state !== "session_changed" && isEmptyChanges(this.pending)) {
+        // 남은 보관 행이 없어야 「저장됨」이다. 잠긴 기록의 남은 행도 여기서 정리한다.
+        const { took, busy, blocked } = await this.takeOver();
+        if (took) continue;
+        if (!isEmptyChanges(this.pending)) break; // 보는 동안 새로 썼다
+        if (blocked || this.state === "locked" || this.choice) break;
+        if (!busy) this.set("saved");
+        else {
+          this.set("elsewhere", MESSAGES.elsewhere);
+          if (!this.disposed) this.recheckTimer = setTimeout(() => void this.flush(), this.o.recheckMs ?? 5_000);
+        }
+      }
+      break;
     }
-    if (!isEmptyChanges(this.pending) && (this.state === "dirty" || this.state === "saved")) {
+    // 서버를 읽는 동안 쓴 글은 아직 「저장 중」일 수 있다: 다시 예약한다.
+    if (!isEmptyChanges(this.pending) && (this.state === "dirty" || this.state === "saved" || this.state === "saving")) {
       this.state = "dirty";
       this.emit();
       this.schedule();
     }
+  }
+
+  // ---- 이어받기(ADR 0022, 이슈 237) ----
+
+  /** 이 저장기가 제출·채점 때문에 버린 보관 변경 수 */
+  get discarded(): number {
+    return this.discardedRows;
+  }
+
+  private serverValue(rowId: string, key: string): unknown {
+    return this.confirmed.rows.find((r) => r.id === rowId)?.cells[key] ?? null;
+  }
+
+  private markBase(): void {
+    for (const [rowId, cells] of Object.entries(this.pending.cells))
+      for (const key of Object.keys(cells)) {
+        if (this.base[rowId]?.[key] === undefined) this.base[rowId] = { ...this.base[rowId], [key]: this.serverValue(rowId, key) };
+      }
+  }
+
+  private markRemoved(rowIds: string[]): void {
+    for (const rowId of rowIds) this.base[rowId] = { ...this.confirmed.rows.find((r) => r.id === rowId)?.cells, ...this.base[rowId] };
+  }
+
+  /** 지금의 서버 값을 고치기 시작한 값으로 삼는다. */
+  private rebase(): void {
+    this.base = {};
+    this.markBase();
+    this.markRemoved(this.pending.removeRows);
+  }
+
+  /**
+   * 내 대기 글이 없을 때, 주인이 끝난 행 하나를 내 행으로 옮겨 온다. 옮기거나 지우기 전에 서버의 지금 상태를 읽고 그것과만 비교한다.
+   * busy는 지금 손대지 못한 행이 남았다는 뜻이고, blocked는 서버를 읽지 못해 그대로 두었다는 뜻이다.
+   */
+  private async takeOver(): Promise<{ took: boolean; busy: boolean; blocked: boolean }> {
+    const found = { took: false, busy: false, blocked: false };
+    const { store, studentId, templateId } = this.o;
+    if (!store || this.disposed) return found;
+    const me = this.o.writer ?? "";
+    try {
+      await this.chain;
+      // 행을 먼저 읽고 누가 살아 있는지 본 뒤에 서버를 읽는다: 그때 이미 끝난 주인의 저장은 모두 서버 상태에 들어 있다.
+      const rows = (await store.listForStudent(studentId)).filter((r) => r.templateId === templateId);
+      if (rows.length === 0) return found;
+      const alive = this.o.alive ? await this.o.alive().catch(() => null) : new Set<string>();
+      const dead = new Map(rows.filter((r) => (r.writer ?? "") === me || (alive !== null && !alive.has(r.writer ?? ""))).map((r) => [r.key, JSON.stringify(r)]));
+      if (dead.size === 0) return { ...found, busy: true };
+      if (!(await this.readForTakeOver())) return { ...found, blocked: true };
+      await store.transact(studentId, templateId, (current) => {
+        const put: PendingRecord[] = [];
+        const remove: string[] = [];
+        for (const row of current.sort((a, b) => a.updatedAt - b.updatedAt)) {
+          if (dead.get(row.key) !== JSON.stringify(row)) {
+            found.busy = true; // 살아 있는 탭의 행이거나, 서버를 읽기 전에 본 것과 다르다
+            continue;
+          }
+          if (this.state === "locked") {
+            this.discardedRows += countChanges(row.changes);
+            this.notice = discardedNotice(this.discardedRows);
+            remove.push(row.key);
+            continue;
+          }
+          if (found.took || !isEmptyChanges(this.unconfirmed())) continue;
+          if (!row.deadlineRejected && changesNothing(this.confirmed.rows, row.changes)) {
+            remove.push(row.key); // 서버에 이미 있는 내용이다
+            continue;
+          }
+          if ((row.writer ?? "") !== me) remove.push(row.key);
+          this.load(row);
+          put.push({ ...row, writer: this.o.writer });
+          found.took = true;
+        }
+        return { put, remove };
+      });
+    } catch {
+      return { took: false, busy: false, blocked: false }; // 보관소를 쓸 수 없다
+    }
+    if (this.state === "locked") this.emit();
+    return found;
+  }
+
+  /** 서버의 지금 상태를 새 기준으로 삼는다. 읽지 못하면 false(행을 그대로 두고 이유를 보인다). */
+  private async readForTakeOver(): Promise<boolean> {
+    const read = await this.readServer();
+    if (this.disposed) return false;
+    if (read.kind === "session_changed") {
+      this.stopForSessionChange();
+      return false;
+    }
+    if (!isEmptyChanges(this.unconfirmed())) return false; // 읽는 동안 새로 썼다
+    if (read.kind !== "found") {
+      if (this.state === "locked") return false;
+      if (read.kind === "unreachable") this.goOffline(MESSAGES.unchecked);
+      else if (read.kind === "unauthorized") this.set("offline", MESSAGES.loggedOut);
+      else this.set("closed", MESSAGES.closed);
+      return false;
+    }
+    this.confirmed = read.entry;
+    // 잠긴 채 열려 있던 화면도 재작성이 허용됐으면 풀린다.
+    if (isLockedStatus(read.entry.status)) this.set("locked", MESSAGES.submitted);
+    else if (this.state === "locked") this.set("saved");
+    else this.emit();
+    return true;
+  }
+
+  private load(row: PendingRecord): void {
+    this.pending = row.changes;
+    this.base = structuredClone(row.base ?? {});
+    this.sent = structuredClone(row.sent ?? {});
+    this.baseVersion = row.baseVersion ?? null;
+    this.deadlineRejected = row.deadlineRejected ?? false;
+    this.written = { json: this.fingerprint(row.changes), updatedAt: row.updatedAt };
+    this.state = this.deadlineRejected ? "closed" : "dirty";
+    this.message = this.deadlineRejected ? MESSAGES.deadline : null;
+    this.emit(); // 바로 보인다: 화면에 없는 글 위에 새로 쓰는 일이 없게
+  }
+
+  /**
+   * 서버의 지금 값이 고치기 시작할 때의 값(base), 내 값, 답을 못 받은 내 값(sent) 어느 것과도 다른 칸을 덮게 되면(지우는 행 포함) 묻는다.
+   * 그 사이 다른 탭·기기가 바꾼 것이다. 이어받은 행과 내 행을 같은 규칙으로 본다.
+   */
+  private askIfOverwrites(): boolean {
+    if (this.choice || this.deadlineRejected) return false;
+    const moved = this.baseVersion !== null && this.baseVersion !== this.confirmed.version;
+    const notMine = (rowId: string, key: string) => !this.sent[rowId]?.[key]?.some((v) => sameCell(v, this.serverValue(rowId, key)));
+    const changed = (rowId: string, key: string) => !sameCell(this.serverValue(rowId, key), this.base[rowId]?.[key] ?? null) && notMine(rowId, key);
+    const overwrites = Object.entries(this.pending.cells).some(([rowId, cells]) =>
+      Object.entries(cells).some(([key, mine]) => !sameCell(this.serverValue(rowId, key), mine) && (this.base[rowId]?.[key] === undefined ? moved && notMine(rowId, key) : changed(rowId, key))),
+    );
+    const removes = this.pending.removeRows.some((rowId) => {
+      const row = this.confirmed.rows.find((r) => r.id === rowId);
+      const before = this.base[rowId];
+      if (!row) return false;
+      return before ? Object.keys({ ...before, ...row.cells }).some((key) => changed(rowId, key)) : moved;
+    });
+    if (overwrites || removes) this.holdForChoice("conflict", MESSAGES.choiceDraft);
+    return overwrites || removes;
   }
 
   private async send(): Promise<SendResult> {
@@ -473,14 +668,16 @@ export class Autosaver {
     let stale = 0;
     let revalidated = false;
     for (;;) {
-      if (isEmptyChanges(this.pending)) {
-        if (this.state !== "locked") this.set("saved");
-        return;
-      }
+      if (isEmptyChanges(this.pending)) return;
       this.inflight = this.pending;
       this.pending = emptyChanges();
       this.set("saving");
+      // 답을 받기 전에 닫혀도 남게, 보내기 전에 행에 적는다. 서버가 분명히 답하면(받지 않았으면) 되돌린다.
+      const sentBefore = this.sent;
+      this.sent = addSent(this.sent, this.inflight);
+      this.persist();
       const result = await this.send();
+      if (result.kind !== "offline") this.sent = sentBefore;
 
       if (result.kind === "ok") {
         this.confirmed = result.entry;
@@ -488,9 +685,11 @@ export class Autosaver {
         this.conflicts = 0;
         this.deadlineRejected = false;
         this.baseVersion = isEmptyChanges(this.pending) ? null : result.entry.version;
+        this.sent = {};
+        this.rebase();
         this.persist();
         if (isLockedStatus(result.entry.status)) return this.set("locked", MESSAGES.submitted);
-        if (isEmptyChanges(this.pending)) return this.set("saved");
+        if (isEmptyChanges(this.pending)) return;
         this.state = "dirty";
         this.emit();
         if (!this.flushAgain) return;
@@ -511,9 +710,11 @@ export class Autosaver {
           return this.set("locked", MESSAGES.submitted);
         }
         if (this.deadlineRejected) {
+          if (changesNothing(this.confirmed.rows, this.pending)) return this.dropPending();
           this.persist(); // 마감에 거부됐던 내용은 다시 얹지 않는다
           return this.holdForChoice();
         }
+        if (this.askIfOverwrites()) return this.persist();
         if (this.conflicts >= this.o.maxConflicts) {
           this.persist();
           return this.set("conflict", MESSAGES.conflict);
