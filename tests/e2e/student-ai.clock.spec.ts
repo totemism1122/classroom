@@ -206,7 +206,10 @@ test("수행평가가 시작되면 질문이 잠기고 이유가 보이며, 끝�
 
 test("평가 때문에 거부된 안내는 한 번만 보이고 평가가 끝나면 지워지며, 다른 안내는 남는다", async ({ page }) => {
   const s = await seed(true);
+  // AI 창은 대화 기록을 받은 뒤에야 평가 상태를 묻는다. 그 응답을 먼저 받아야 아래의 "화면이 아직 모르는" 순서가 된다(다음 확인은 30초 뒤, 이슈 231).
+  const panelAsked = page.waitForResponse((res) => res.url().endsWith("/access") && (res.request().headers().referer ?? "").endsWith("/problems"));
   await openProblems(page, s);
+  await panelAsked;
   const panel = page.getByTestId("ai-panel");
   const message = panel.getByText("수행평가 시간에는 AI에게 질문할 수 없습니다.");
   const blocked = panel.getByTestId("ai-assessment-blocked");
