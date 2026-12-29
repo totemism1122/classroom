@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { CourseAccessCard } from "@/components/access/course-access-card";
+import { MyWorkDownload } from "@/components/access/my-work-download";
 import { LoginNotice } from "@/components/auth/login-notice";
 import { studentLabel } from "@/lib/format";
 import { parseNotice } from "@/lib/notice-kinds";
@@ -44,6 +45,7 @@ export default async function CourseHomePage({
         ))}
       </ul>
       <CourseAccessCard courseId={courseId} />
+      <MyWorkDownload courseId={courseId} />
     </>
   );
 }

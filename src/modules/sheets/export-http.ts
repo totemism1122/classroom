@@ -6,10 +6,9 @@ import { record } from "@/modules/audit";
 import { invalid } from "@/modules/courses/input";
 import { contentDisposition } from "@/modules/files/serve";
 import { loadExport, type ExportData, type ExportOptions } from "./export-data";
-import { openImageZip } from "./export-images";
+import { exportImages, openImageZip } from "./export-images";
 import { jsonNoStore } from "@/modules/courses/http";
 import { assertExportSize, buildExportXlsx } from "./export-xlsx";
-import { exportImages } from "./export-images";
 
 // 내보내기 라우트의 공용 부분(이슈 112, ADR 0022 2절 '이슈 112' 판단): 쿼리 옵션, 응답 헤더, 교사당 동시 생성 제한, 감사.
 
@@ -70,7 +69,7 @@ function fileName(data: ExportData, suffix: string, ext: string): string {
 const audit = (teacherId: string, courseId: string, templateId: string, action: "sheet.export" | "sheet.export_images", meta: { layout?: string; teacherColumns?: boolean; hidden: boolean }) =>
   record({ actorType: "teacher", actorId: teacherId, courseId, action, target: templateId, meta });
 
-const downloadHeaders = (type: string, name: string) => ({
+export const downloadHeaders = (type: string, name: string) => ({
   "Content-Type": type,
   "Content-Disposition": contentDisposition(false, name),
   "Cache-Control": "private, no-store",
@@ -117,7 +116,7 @@ export async function imagesZipResponse(teacherId: string, courseId: string, tem
   let zip: Readable | null = null;
   try {
     const data = await loadExport(teacherId, courseId, templateId, options);
-    zip = await openImageZip(data);
+    zip = await openImageZip(exportImages(data));
     if (!zip) throw await noImagesFor(teacherId, courseId, templateId, options);
     await audit(teacherId, courseId, templateId, "sheet.export_images", { hidden: data.options.hidden });
     finished(zip, release); // 다 보냈거나 연결이 끊기면 해제

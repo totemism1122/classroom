@@ -131,7 +131,7 @@ refuse_clean() {
   log "     그 폴더에 db-*와 files-* 두 파일이 생기고 '완료'가 나온 것을 확인한 뒤에만 다음으로 갑니다."
   log "  3) docker compose exec -T db sh -c 'dropdb --force -U \"\$POSTGRES_USER\" --maintenance-db=postgres \"\$POSTGRES_DB\" && createdb -U \"\$POSTGRES_USER\" --maintenance-db=postgres \"\$POSTGRES_DB\"'"
   log "  4) 같은 복원 명령을 --clean 없이 실행"
-  log "  5) 앱을 올리기 전에 pnpm db:deploy (0절 3번의 classroom-migrate 이미지)"
+  log "  5) 앱을 올리기 전에 pnpm db:deploy (0절 3번의 classroom-migrate 이미지), 이어서 삭제 목록 재적용 (14절)"
   die "거부했습니다. 아무것도 바꾸지 않았습니다."
 }
 require_same_schema() {
@@ -167,3 +167,4 @@ if [ -n "$files_backup" ]; then
   age -d -i "$identity" "$files_backup" | restore_files || die "파일 복원 실패. DB는 이미 백업 시점으로 바뀌었고 파일은 일부만 풀렸을 수 있습니다. app·worker를 켜지 말고 원인을 고친 뒤 같은 명령을 --clean으로 다시 실행하세요."
   log "파일 복원 완료"
 fi
+log "앱을 열기 전에: 마이그레이션 뒤 운영 노트의 삭제 목록을 다시 적용하세요 (docs/deploy-checklist.md 14절)."

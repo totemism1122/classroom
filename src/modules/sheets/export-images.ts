@@ -30,11 +30,11 @@ function lazyStored(key: string): Readable {
 }
 
 /** 디스크에 있는 사진만 zip 스트림으로 만든다. 디스크에 없는 파일은 건너뛰고 서버 로그에만 남긴다. 하나도 없으면 null. */
-export async function openImageZip(data: ExportData): Promise<Readable | null> {
+export async function openImageZip(images: ExportImage[]): Promise<Readable | null> {
   const zip = new JSZip();
   const opened: Readable[] = [];
   let count = 0;
-  for (const image of exportImages(data)) {
+  for (const image of images) {
     try {
       await fileSize(image.storageKey);
     } catch (error) {

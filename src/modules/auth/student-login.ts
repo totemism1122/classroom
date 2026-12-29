@@ -14,6 +14,7 @@ import {
   clearDevice,
   limitKey,
   limitTarget,
+  studentLimitTarget,
   bump,
   studentIpTarget,
   type Lock,
@@ -93,7 +94,7 @@ async function decideTrust(
   at: Date,
 ): Promise<boolean> {
   if (alreadyTrusted) return true;
-  const [issued] = await bump([limitTarget("student:trust-issue", studentId, TRUST_ISSUE_RULE, "trust-issue")], at, tx);
+  const [issued] = await bump([studentLimitTarget("student:trust-issue", studentId, TRUST_ISSUE_RULE, "trust-issue")], at, tx);
   return issued.failCount <= TRUST_ISSUE_MAX;
 }
 
