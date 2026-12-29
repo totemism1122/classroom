@@ -11,7 +11,7 @@ import type { TabAccess } from "./use-tab-access";
 
 /** 다음 열림 안내문. 열리는 시각을 모르면(8일 안에 열리지 않음) 시각 없이 안내한다. */
 export function opensAtText(opensAtMs: number | null): string {
-  return opensAtMs !== null ? `다음에 열리는 시각: ${formatSeoulDateTime(new Date(opensAtMs).toISOString())}` : "선생님이 열어 주시면 이어서 쓸 수 있습니다.";
+  return opensAtMs !== null ? `다음에 열리는 시각: ${formatSeoulDateTime(new Date(opensAtMs).toISOString())}` : "선생님이 열어 주시면 다시 열립니다.";
 }
 
 /** 종료·마감 1분 전에 덧붙일 말. 더 쓸 수 없는 기록(제출·채점·다른 학생)이면 null. */
@@ -19,7 +19,9 @@ export function closingAdvice(snapshot: SaveSnapshot): string | null {
   if (snapshot.choice) return "그 전에 올리거나 버려 주세요.";
   const { status } = snapshot.entry;
   if (status === "submitted" || status === "graded" || snapshot.state === "locked" || snapshot.state === "session_changed") return null;
-  return "쓰고 있는 내용은 자동으로 저장합니다.";
+  // 끊김·거부 상태에서 마감을 맞으면 저장되지 않으므로, 잘 저장되고 있을 때만 저장한다고 말한다.
+  const saving = snapshot.state === "saved" || snapshot.state === "dirty" || snapshot.state === "saving";
+  return saving ? "쓰고 있는 내용은 자동으로 저장합니다." : "아직 서버에 저장되지 않은 내용이 있습니다. 저장 상태를 확인하세요.";
 }
 
 function Countdown({ sample }: { sample: TabSample }) {

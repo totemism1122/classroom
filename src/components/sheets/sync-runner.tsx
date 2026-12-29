@@ -16,8 +16,8 @@ const LOGOUT_FLUSH_MS = 5000;
 const DEADLINE_NOTE = "마감이 지난 과제는 선생님이 연장해야 올릴 수 있습니다.";
 
 export function warningFor(outcome: FlushOutcome | "timeout"): string | null {
-  if (outcome === "timeout" || outcome.unknown) return `남은 변경을 확인하지 못했습니다. 이 기기에 보관된 내용이 있을 수 있고, 같은 번호로 다시 로그인할 때 보냅니다. ${DEADLINE_NOTE} 로그아웃할까요?`;
-  if (outcome.remaining > 0) return `아직 서버에 보내지 못한 내용이 이 기기에 보관되어 있습니다. 이대로 로그아웃하면 같은 번호로 다시 로그인할 때 보냅니다. ${DEADLINE_NOTE} 로그아웃할까요?`;
+  if (outcome === "timeout" || outcome.unknown) return `남은 변경을 확인하지 못했습니다. 이 기기에 보관된 내용이 있을 수 있고, 같은 번호로 다시 로그인할 때 다시 보냅니다. ${DEADLINE_NOTE} 로그아웃할까요?`;
+  if (outcome.remaining > 0) return `아직 서버에 보내지 못한 내용이 이 기기에 보관되어 있습니다. 이대로 로그아웃하면 같은 번호로 다시 로그인할 때 다시 보냅니다. ${DEADLINE_NOTE} 로그아웃할까요?`;
   return null;
 }
 

@@ -108,12 +108,12 @@ export const MESSAGES = {
   closed: "지금은 작성할 수 있는 시간이 아닙니다. 내 변경은 이 기기에 보관해 두었습니다.",
   submitted: "제출한 기록은 선생님이 재작성을 허용하기 전에는 고칠 수 없습니다.",
   stale: "표가 바뀌어 저장하지 못했습니다. 새로 고친 뒤 다시 시도하세요.",
-  offline: "인터넷에 연결되지 않아 이 기기에 보관해 두었습니다. 연결되면 자동으로 저장합니다.",
+  offline: "인터넷에 연결되지 않아 이 기기에 보관해 두었습니다. 연결되면 다시 보냅니다.",
   sessionChanged: "다른 학생으로 로그인되어 있습니다. 새로 고침하세요. 내 변경은 이 기기에 보관해 두었습니다.",
   invalid: "표가 바뀌어 저장하지 못했습니다. 새로 고친 뒤 다시 시도하세요.",
   deadline: "마감이 지나 서버에 저장되지 않았습니다. 이 기기에만 남아 있습니다.",
   unchecked: "서버에 확인하지 못해 이 기기에 보관해 두었습니다. 잠시 뒤 자동으로 다시 확인합니다.",
-  loggedOut: "로그인이 끝났습니다. 내용은 이 기기에 보관했고, 다시 로그인하면 저장합니다.",
+  loggedOut: "로그인이 끝났습니다. 내용은 이 기기에 보관했고, 다시 로그인하면 다시 보냅니다.",
   loggedOutHeld: "로그인이 끝났습니다. 다시 로그인하면 마감을 다시 확인합니다. 쓴 내용은 이 기기에 남아 있습니다.",
   choice: "이 기기에 올리지 못한 내용이 있는데 그 뒤 서버의 내용이 달라졌습니다. 올리거나 버려 주세요.",
 } as const;
@@ -529,7 +529,7 @@ export class Autosaver {
           await this.o.refreshTemplate();
         } catch {
           this.persist();
-          return this.set("offline", this.offlineText(MESSAGES.offline));
+          return this.goOffline(MESSAGES.offline);
         }
         continue;
       }

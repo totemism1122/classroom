@@ -1,13 +1,13 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { closingAdvice, TabAccessBanner } from "@/components/access/tab-access-banner";
+import { closingAdvice, opensAtText, TabAccessBanner } from "@/components/access/tab-access-banner";
 import { cancelWarning, extensionSavedText, PAST_DUE_CONFIRM } from "@/components/admin/past-input";
 import { DeadlineText } from "@/components/sheets/deadline-text";
 import { warningFor } from "@/components/sheets/sync-runner";
 import { toSample } from "@/lib/access-clock";
 import type { StudentAccess } from "@/modules/access/settings";
-import type { SaveSnapshot } from "@/modules/sheets/client/autosave";
+import { MESSAGES, type SaveSnapshot } from "@/modules/sheets/client/autosave";
 
 // 마감 문구가 그 상태에서 사실인지 본다(ADR 0027).
 const DUE = "2027-04-12T01:00:00.000Z"; // KST 10:00
@@ -43,13 +43,31 @@ describe("과제의 마감 표시", () => {
   });
 });
 
+describe("저장을 약속하지 않는 문구", () => {
+  it("끊김·로그인 끝남은 다시 보낸다고만 한다(마감 뒤에는 저장되지 않는다)", () => {
+    expect(MESSAGES.offline).toBe("인터넷에 연결되지 않아 이 기기에 보관해 두었습니다. 연결되면 다시 보냅니다.");
+    expect(MESSAGES.loggedOut).toBe("로그인이 끝났습니다. 내용은 이 기기에 보관했고, 다시 로그인하면 다시 보냅니다.");
+  });
+
+  it("열리는 시각을 모를 때 이어서 쓸 수 있다고 하지 않는다", () => {
+    expect(opensAtText(null)).toBe("선생님이 열어 주시면 다시 열립니다.");
+  });
+});
+
+const UNSAVED = "아직 서버에 저장되지 않은 내용이 있습니다. 저장 상태를 확인하세요.";
+
 describe("종료·마감 1분 전 안내", () => {
   const snapshot = (over: { choice?: boolean; state?: SaveSnapshot["state"]; status?: string }) =>
     ({ choice: over.choice ?? false, state: over.state ?? "saved", entry: { status: over.status ?? "draft" } }) as SaveSnapshot;
 
   it.each([
     [{}, "쓰고 있는 내용은 자동으로 저장합니다."],
-    [{ state: "offline" as const }, "쓰고 있는 내용은 자동으로 저장합니다."],
+    [{ state: "dirty" as const }, "쓰고 있는 내용은 자동으로 저장합니다."],
+    [{ state: "saving" as const }, "쓰고 있는 내용은 자동으로 저장합니다."],
+    [{ state: "offline" as const }, UNSAVED],
+    [{ state: "conflict" as const }, UNSAVED],
+    [{ state: "closed" as const }, UNSAVED],
+    [{ state: "rejected" as const }, UNSAVED],
     [{ choice: true, state: "closed" as const }, "그 전에 올리거나 버려 주세요."],
     [{ status: "submitted" }, null],
     [{ status: "graded" }, null],
