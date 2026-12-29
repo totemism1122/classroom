@@ -47,7 +47,7 @@ ADR 0009·0018(15행)·0022·0024의 "학생을 빼는 방법은 inactive뿐"은
 - **알림**: 본문에 학생의 번호·이름이 들어 있다(`duplicate-session.ts`, `remember.ts`의 `studentLabel`). 조건은 강좌 소유가 아니라 `{ studentId, teacherId(받는 교사 = 세션 교사) }`다. 지운 강좌의 알림은 `course_id`가 NULL이라 `course: { teacherId }`에 걸리지 않고, 학생 삭제로 `student_id`까지 NULL이 되면 "개인 알림" 범위에 다시 들어와 이름이 든 본문이 보인다(`scopeOf`, 이슈 146 메모). 이동은 같은 교사 안이라 받는 사람은 늘 그 교사다.
 - `login_attempts`: 학생 id로 만든 키는 `student:trust-issue`, `student:attachment-upload`와 7절의 내려받기 한도다. 학생 키를 만드는 함수 하나를 두고 각 한도와 삭제가 함께 쓴다. IP·기기 키는 학생과 연결할 수 없어 둔다.
 - 대상이 아닌 것: 업로드 `.tmp`는 무작위 이름이라 학생과 연결되지 않고 worker가 24시간 뒤 지운다. pg-boss 작업에는 `blobId`(교사 자료)만 있다(`convert-queue.ts`).
-- **컨테이너 로그**: Caddy 접근 로그는 켜 두지 않았다(`Caddyfile`). app·worker의 `console.error`에는 저장 키와, 500 오류라면 쿼리 값(학생 id나 입력)이 섞일 수 있다(`src/lib/errors.ts`). 이 절차는 로그를 지우지 못한다. 지금 `docker-compose.yml`에는 로그 크기 제한이 없으므로 서비스마다 `max-size 10m`·`max-file 5`를 둔다.
+- **컨테이너 로그**: Caddy 접근 로그는 켜 두지 않았다(`Caddyfile`). app·worker의 `console.error`에는 저장 키와, 500 오류라면 쿼리 값(학생 id나 입력)이 섞일 수 있다(`src/lib/errors.ts`). 이 절차는 로그를 지우지 못한다. 지금 `docker-compose.yml`에는 로그 크기 제한이 없으므로 서비스마다 `max-size 10m`·`max-file 5`를 둔다. (구현 시점에는 이슈 204가 먼저 `20m`·`10`으로 두었고 그 값을 따른다.)
 - `ai_usage_daily`: 학생 열이 없다. 그대로 둔다. 삭제가 예산을 되살리지 않는다(절대 규칙 6, ADR 0024 1절).
 - 새 학생 데이터 표가 생기면 빠뜨리지 않게, 시험이 스키마에서 `students`를 가리키는 외래키와 `student_id` 열을 읽어 삭제 목록과 대조한다.
 - **학생 행**: 지운다. 번호 자리는 비고 교사가 다시 만들 수 있다(새 id·새 코드). 학생이 0명이 되면 강좌 삭제 조건(`deleteCourse`)에 영향을 준다. 명단 파일을 다시 올리면 그 번호·이름이 다시 생기므로 화면에서 알린다.
@@ -75,7 +75,7 @@ ADR 0009·0018(15행)·0022·0024의 "학생을 빼는 방법은 inactive뿐"은
 - **재적용**: `scripts/reapply-erasures.ts <uuid>...`가 3~5절의 삭제를 다시 한다. 운영 노트에 있는 uuid의 재적용에서는 비활성 검사와 확인 입력은 건너뛰고(복구된 행은 active일 수 있다), 없는 id는 건너뛰며, owner 알림은 만들지 않는다. 운영자가 서버 셸에서 세션 없이 실행하므로 조건은 학생 id다.
 - **첫 삭제로 쓸 때**(비활성 교사의 학생 등, 노트에 아직 없는 uuid): 같은 스크립트를 첫 삭제 모드로 돌린다. 표별 건수를 보여 주고 "번호 이름"(이름이 없으면 번호) 확인 입력이 맞아야 지운다. 커밋 뒤 uuid와 날짜를 출력하고 운영자가 운영 노트에 적는다. 비활성 검사는 하지 않는다(비활성 교사의 학생은 화면에서 비활성화할 수 없고, 세션·remember는 삭제가 함께 지운다).
   - uuid 찾기: 서버에서 `docker compose exec db psql`로 `students`를 `courses`·`teachers`와 이어 담당 교사 이메일·강좌·번호로 조회하고 `students.id`를 쓴다. 조회 결과(이름 등)는 노트에 옮기지 않는다. 같은 사람이 여러 강좌에 있으면 강좌마다 찾는다(1절).
-  - app 이미지는 standalone이라 `scripts`와 `tsx`가 없고(`Dockerfile:46-48`), worker에는 `SESSION_SECRET`이 없다(`docker-compose.yml`). **빌드 단계 이미지**(`build`)를 compose의 기본 네트워크에 붙이고 파일 볼륨을 마운트해 `DATABASE_URL`·`FILES_DIR`·`SESSION_SECRET`(`login_attempts` 키 계산)을 주고 돌린다. 이 실행 방식은 이슈 182에서 확인 중이며 아직 검증되지 않았다.
+  - app 이미지는 standalone이라 `scripts`와 `tsx`가 없고(`Dockerfile:46-48`), worker에는 `SESSION_SECRET`이 없다(`docker-compose.yml`). **빌드 단계 이미지**(`build`)를 compose의 기본 네트워크에 붙이고 파일 볼륨을 마운트해 `DATABASE_URL`·`FILES_DIR`·`SESSION_SECRET`(`login_attempts` 키 계산)을 주고 돌린다. 빌드 단계 이미지에서 tsx 스크립트를 실행하는 것은 이슈 182의 로컬 연습(`pnpm teacher:create`)에서 확인했다. 이 재적용 스크립트를 배포 이미지에서 파일 볼륨을 마운트해 돌리는 것은 아직 확인하지 않았다.
 - 복구 순서: **복원 → 마이그레이션 → 재적용 → 앱 열기.** `docs/deploy-checklist.md` 5절에 넣고 `restore.sh`가 끝에 알린다.
 - 교사가 이미 내려받은 xlsx·zip과 AI 제공자에게 보낸 질문은 이 절차가 지우지 못한다. 전자는 처리 순서 문서에 적고, 후자는 개인정보 안내의 전송 범위에 따른다.
 

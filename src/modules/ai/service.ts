@@ -221,3 +221,11 @@ export async function listMyThreads(student: { studentId: string; courseId: stri
     messages: t.messages.map((m) => ({ id: m.id, role: m.role, content: m.content, createdAt: m.createdAt.toISOString() })),
   }));
 }
+
+/** 내 AI 대화 전부(내려받기, ADR 0028 7절): 강좌를 옮기기 전 것도 내 것이다. 비용·토큰은 읽지 않는다. 대화·시각 순. */
+export const listAllMyMessages = (studentId: string) =>
+  db.aiMessage.findMany({
+    where: { studentId },
+    orderBy: [{ thread: { createdAt: "asc" } }, { threadId: "asc" }, { createdAt: "asc" }, { id: "asc" }],
+    select: { threadId: true, role: true, content: true, createdAt: true, course: { select: { subject: true, grade: true, classNo: true } } },
+  });

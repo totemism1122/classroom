@@ -50,6 +50,14 @@ export function limitTarget(kind: string, value: string, rule: LimitRule, scope:
 /** 학생 로그인의 IP 키(실패 횟수·잠금). 로그인과 교사의 잠금 확인·해제(ADR 0016)가 같은 키를 쓰도록 한 곳에서 만든다. ip는 normalizeIp를 거친 값(clientIp의 결과). */
 export const studentIpTarget = (ip: string): LimitTarget => limitTarget("student:ip", ip, IP_RULE, "ip");
 
+// 학생 id로 만드는 키의 종류. 각 한도는 studentLimitTarget으로만 만들고, 학생 삭제(ADR 0028 3절)는 studentLimitKeys로 같은 키를 지운다.
+const STUDENT_LIMIT_KINDS = ["student:trust-issue", "student:attachment-upload", "student:self-export"] as const;
+
+export const studentLimitTarget = (kind: (typeof STUDENT_LIMIT_KINDS)[number], studentId: string, rule: LimitRule, scope: string): LimitTarget =>
+  limitTarget(kind, studentId, rule, scope);
+
+export const studentLimitKeys = (studentId: string): string[] => STUDENT_LIMIT_KINDS.map((kind) => limitKey(kind, studentId));
+
 export type Lock = { retryAfterSeconds: number };
 
 /** 잠겨 있는 대상이 있으면 가장 늦게 풀리는 시각까지의 남은 초를 돌려준다. 없으면 null. */
