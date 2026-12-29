@@ -102,6 +102,7 @@ enum EntryVersionReason {
   periodic
   grade
   regrade
+  restore
 
   @@map("entry_version_reason")
 }
