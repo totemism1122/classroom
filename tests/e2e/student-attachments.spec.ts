@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Page, type Route } from "@playwright/test";
 import { stripMetadata } from "../../src/modules/files/strip-metadata";
 import { createTestDb } from "../db/helpers";
 import { exifTags, leaked, photoJpeg, photoPng, photoWebp } from "../support/photo";
@@ -149,6 +149,48 @@ test("올리는 응답이 오지 않아도 확인을 거쳐 제출할 수 있고
   const entry = (await readEntry(seed.assessmentId, student.id))!;
   expect(JSON.stringify(entry.dataJson)).not.toContain("photo");
   expect(await readAttachments(entry.id)).toEqual([]);
+});
+
+test("올라가는 사진과 다른 탭의 글이 함께 있으면 확인창 하나에 둘 다 알리고, 저장하는 동안에는 버튼이 저장 중임을 알린다", async ({ page, context }) => {
+  const seed = await seedSheetCourse();
+  const [student] = seed.students;
+  const writes = /\/api\/courses\/[^/]+\/(entries\/[^/]+|templates\/[^/]+\/entry)$/;
+  await loginStudent(page, student.code, seed.courseId);
+  await openGrid(page, seed.courseId, "assessment", seed.assessmentId);
+  await page.route(writes, (route) => (route.request().method() === "GET" ? route.continue() : route.abort("internetdisconnected")));
+  await cell(page, 1, "이름").fill("끊긴 탭의 글");
+  await cell(page, 1, "점수").focus();
+  await expect(saveState(page)).toHaveAttribute("data-state", "offline", { timeout: 20_000 });
+
+  const second = await context.newPage();
+  await holdUploads(second);
+  const asked: string[] = [];
+  second.on("dialog", (d) => {
+    asked.push(d.message());
+    void d.dismiss();
+  });
+  await openGrid(second, seed.courseId, "assessment", seed.assessmentId);
+  await cell(second, 1, "이름").fill("홍길동");
+  await cell(second, 2, "이름").fill("김철수");
+  await cell(second, 1, "점수").focus();
+  await expect(saveState(second)).toHaveAttribute("data-state", "elsewhere", { timeout: 20_000 });
+  await uploadAndClose(second, fixture("sample.png"));
+
+  // 저장 응답이 늦으면 확인창이 뜨기 전까지 저장 중임을 보인다
+  const held: Route[] = [];
+  await second.route(writes, (route) => (route.request().method() === "GET" ? route.continue() : void held.push(route)));
+  await cell(second, 2, "이름").fill("김영희");
+  await second.getByRole("button", { name: "제출" }).click();
+  await expect(second.getByRole("button", { name: "저장하는 중…" })).toBeDisabled();
+  expect(asked).toHaveLength(0);
+  await expect.poll(() => held.length).toBeGreaterThan(0);
+  await second.unroute(writes);
+  await held[0].continue();
+
+  await expect.poll(() => asked.length).toBe(1);
+  expect(asked[0]).toContain(UPLOADING);
+  expect(asked[0]).toContain("다른 탭에 저장하지 않은 글이 있습니다.");
+  await expect(second.getByRole("button", { name: "제출" })).toBeEnabled();
 });
 
 test("응답이 끝내 오지 않으면 시간 제한으로 끝나 실패를 알리고, 제출은 평소처럼 묻는다", async ({ page }) => {

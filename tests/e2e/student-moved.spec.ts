@@ -70,3 +70,28 @@ test("오프라인으로 쓴 뒤 반을 옮기면 새 반 화면에서 그 글�
   expect(dialogs.join()).toContain("원래 반으로 돌아가도 보낼 수 없습니다");
   await expect.poll(() => pendingKeys(page)).toEqual([]);
 });
+
+test("사진·체크처럼 보여 줄 글이 없어도 옮긴 반 화면에서 알린다", async ({ page }) => {
+  const seed = await seedSheetCourse();
+  const [student] = seed.students;
+  const target = await createCourseFor(seed.teacher.id, await ensureSchoolYear(2088), { classNo: 2 });
+  page.on("dialog", (dialog) => void dialog.accept());
+  await loginStudent(page, student.code, seed.courseId);
+  await openGrid(page, seed.courseId, "assessment", seed.assessmentId);
+  await page.route(/\/api\/courses\/[^/]+\/(entries\/[^/]+|templates\/[^/]+\/entry)$/, (route) => (route.request().method() === "GET" ? route.continue() : route.abort("internetdisconnected")));
+  await cell(page, 1, "확인").check();
+  await cell(page, 1, "점수").focus();
+  await expect(saveState(page)).toHaveAttribute("data-state", "offline", { timeout: 20_000 });
+  await page.getByRole("button", { name: "로그아웃" }).click();
+  await page.waitForURL("**/login");
+
+  const db = createTestDb();
+  try {
+    await db.student.update({ where: { id: student.id }, data: { courseId: target.id } });
+  } finally {
+    await db.$disconnect();
+  }
+
+  await loginStudent(page, student.code, target.id);
+  await expect(page.getByTestId("moved-drafts")).toContainText("사진, 체크 표시, 고른 문항이 저장됐는지 확인하지 못했습니다.");
+});

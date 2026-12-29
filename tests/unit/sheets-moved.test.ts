@@ -127,7 +127,7 @@ describe("옛 반 글의 안내", () => {
 
   it("글 없이 사진·체크만 남은 상자는 따로 말하고, 닫기 확인은 보이지 않는 것도 지워진다고 말한다", () => {
     const { message } = movedNotice([record({ changes: setCell(emptyChanges(), "r1", "done", true) })]);
-    expect(message).toBe("이전 반에서 넣은 사진이나 체크 표시가 저장됐는지 확인하지 못했습니다. 선생님께 말하세요.");
+    expect(message).toBe("이전 반에서 넣은 사진, 체크 표시, 고른 문항이 저장됐는지 확인하지 못했습니다. 선생님께 말하세요.");
     expect(MOVED_CLOSE_CONFIRM).toContain("보이지 않는 사진·체크 표시도 함께 지워집니다");
   });
 

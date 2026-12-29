@@ -19,7 +19,7 @@ export function movedNotice(records: PendingRecord[]) {
   const values = movedValues(shown);
   const written = () => ["이전에 듣던 반에 쓴 글입니다. 저장됐는지 확인하지 못한 글입니다.", hidden ? "사진, 체크 표시, 고른 문항은 여기 보이지 않습니다." : null, expiryText(Math.min(...shown.map((r) => r.updatedAt)))].filter(Boolean).join(" ");
   // 보일 글이 없으면 복사할 것도 없다.
-  const message = values.length > 0 ? written() : "이전 반에서 넣은 사진이나 체크 표시가 저장됐는지 확인하지 못했습니다. 선생님께 말하세요.";
+  const message = values.length > 0 ? written() : "이전 반에서 넣은 사진, 체크 표시, 고른 문항이 저장됐는지 확인하지 못했습니다. 선생님께 말하세요.";
   return { shown, values, hidden, message };
 }
 
