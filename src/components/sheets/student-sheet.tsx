@@ -365,20 +365,18 @@ export function StudentSheet({ courseId, studentId, student, template: initialTe
 
   return (
     <div onFocusCapture={onFocusCapture} className="flex flex-col gap-4">
-      <header className="flex flex-wrap items-start justify-between gap-3">
-        <div className="min-w-0">
+      <header className="flex items-start gap-3 max-sm:flex-wrap">
+        <div className="min-w-0 max-w-[50%] max-sm:max-w-full max-sm:flex-1">
           <p className="text-head font-normal text-fg-muted">{MODE_LABEL[template.mode]}</p>
           <h1 className="break-words text-2xl font-semibold">{template.title}</h1>
         </div>
-        <div className="flex flex-wrap items-center gap-3">
-          <SaveStatus snapshot={snapshot} onRetry={() => void saver?.retry()} />
-          {submittable && (
-            <button type="button" onClick={() => void submit()} disabled={disabled || submitting} className={BTN_PRIMARY}>
-              <Send aria-hidden className="size-4" />
-              제출
-            </button>
-          )}
-        </div>
+        <SaveStatus snapshot={snapshot} onRetry={() => void saver?.retry()} />
+        {submittable && (
+          <button type="button" onClick={() => void submit()} disabled={disabled || submitting} className={`${BTN_PRIMARY} shrink-0`}>
+            <Send aria-hidden className="size-4" />
+            제출
+          </button>
+        )}
       </header>
 
       <DeadlineText templateId={templateId} initialDueAt={dueAt} initialPassed={duePassed} data={access.poll.data} receivedAtMs={access.poll.receivedAtMs} />
