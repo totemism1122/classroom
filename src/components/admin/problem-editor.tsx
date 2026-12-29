@@ -3,6 +3,7 @@
 import { ImagePlus, Save } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { patchJson, postBytes, postJson } from "@/lib/api-client";
 import { DIFFICULTIES, DIFFICULTY_LABEL } from "@/lib/difficulty";
 import { useHydrated } from "@/lib/use-hydrated";
@@ -123,14 +124,15 @@ export function ProblemEditor({ course, unit, problem, initialDifficulty }: Prop
   const insertAtCaret = (field: Field, text: string) => {
     const el = textareas.current[field];
     const value = el?.value ?? "";
-    const start = Math.min(el?.selectionStart ?? value.length, value.length);
-    const end = Math.min(el?.selectionEnd ?? start, value.length);
-    const caret = start + text.length;
-    setMd((current) => ({ ...current, [field]: `${value.slice(0, start)}${text}${value.slice(end)}` }));
-    requestAnimationFrame(() => {
-      el?.focus();
-      el?.setSelectionRange(caret, caret);
-    });
+    const at = Math.min(el?.selectionEnd ?? value.length, value.length); // 선택해 둔 글은 남기고 그 뒤에 넣는다
+    const caret = at + text.length;
+    // 값이 화면에 반영된 뒤에 커서를 둔다(반영 전에 두면 커서가 글 끝으로 간다).
+    flushSync(() => setMd((current) => ({ ...current, [field]: `${value.slice(0, at)}${text}${value.slice(at)}` })));
+    if (!el) return;
+    // 올리는 사이 다른 칸으로 옮겨 갔으면 초점을 뺏지 않는다(쓰던 글이 이 칸에 섞인다). 커서는 늘 둔다(두지 않으면 글 끝으로 밀린다).
+    const active = document.activeElement;
+    if (active === document.body || el.parentElement?.contains(active)) el.focus();
+    el.setSelectionRange(caret, caret);
   };
 
   const upload = async (field: Field, file: File) => {

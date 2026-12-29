@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { createTestDb } from "../db/helpers";
 import { loginAsTeacher } from "./support/admin";
-import { createCourseFor, createTeacherAccount, ensureSchoolYear } from "./support/fixtures";
+import { createCourseFor, createTeacherAccount, createUnitFor, ensureSchoolYear } from "./support/fixtures";
 
 // 문항 편집기 화면 E2E (이슈 #52, ADR 0018). iPad 1024×768과 크롬북 1366×768 모두에서 돈다.
 // 소단원 생성 → 수식과 그림이 있는 문항 입력 → 미리보기에 KaTeX 렌더 → 저장 → 목록 반영 → 다시 열기, 이탈 경고,
@@ -373,4 +373,97 @@ test("다른 교사의 소단원·문항 화면은 403 화면이고, 내 강좌�
     await page.goto(`/admin/courses/${course.id}${path}`);
     await expect(page.getByRole("heading", { name: "접근 권한이 없습니다" }), path).toBeVisible();
   }
+});
+
+test("그림을 올리는 사이 다른 칸으로 옮겨 쓰면, 올린 뒤에도 글은 그 칸에 남는다", async ({ page }) => {
+  const teacher = await createTeacherAccount("active");
+  const course = await createCourseFor(teacher.id, await ensureSchoolYear(YEAR));
+  const unit = await createUnitFor(course.id);
+  await loginAsTeacher(page, teacher);
+  await page.goto(`/admin/courses/${course.id}/units/${unit.id}/problems/new?difficulty=low`);
+  let release = () => {};
+  const held = new Promise<void>((resolve) => (release = resolve));
+  await page.route("**/problem-images?name=*", async (route) => {
+    await held;
+    await route.continue();
+  });
+  const body = page.getByLabel("문항 본문", { exact: true });
+  const answer = page.getByLabel("정답", { exact: true });
+  await body.fill("본문 ");
+  await page.locator('input[aria-label="그림 파일 (문항 본문)"]').setInputFiles({ name: "sample.png", mimeType: "image/png", buffer: fixture("sample.png") });
+  await body.pressSequentially("이어 쓴 글 "); // 올리는 사이 본문을 더 쓴다: 그림은 지금 커서 자리에 들어가야 한다
+  await answer.click();
+  await answer.pressSequentially("앞 ");
+  release();
+  await expect(body).toHaveValue(/^본문 이어 쓴 글 !\[[^\]]*\]\(blob:[0-9a-f-]{36}\)$/);
+  await page.keyboard.type("뒤");
+  await expect(answer).toHaveValue("앞 뒤");
+  await expect(body).not.toHaveValue(/뒤/);
+});
+
+test("그림을 올리고 그 칸에 머물러 있으면 커서는 넣은 그림 바로 뒤에 있다", async ({ page }) => {
+  const teacher = await createTeacherAccount("active");
+  const course = await createCourseFor(teacher.id, await ensureSchoolYear(YEAR));
+  const unit = await createUnitFor(course.id);
+  await loginAsTeacher(page, teacher);
+  await page.goto(`/admin/courses/${course.id}/units/${unit.id}/problems/new?difficulty=low`);
+  const body = page.getByLabel("문항 본문", { exact: true });
+  await body.fill("앞뒤");
+  await body.press("ArrowLeft"); // "앞|뒤"
+  await page.locator('input[aria-label="그림 파일 (문항 본문)"]').setInputFiles({ name: "sample.png", mimeType: "image/png", buffer: fixture("sample.png") });
+  await expect(body).toHaveValue(BLOB_MARKDOWN);
+  await expect(body).toBeFocused();
+  await page.keyboard.type("!");
+  await expect(body).toHaveValue(/^앞!\[[^\]]*\]\(blob:[0-9a-f-]{36}\)!뒤$/);
+});
+
+/** 그림 올리기 응답을 `release()`까지 붙잡는다. */
+async function holdUploads(page: Page): Promise<() => void> {
+  let release = () => {};
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  await page.route("**/problem-images?name=*", async (route) => {
+    await gate;
+    await route.continue();
+  });
+  return release;
+}
+
+async function openNewProblem(page: Page): Promise<void> {
+  const teacher = await createTeacherAccount("active");
+  const course = await createCourseFor(teacher.id, await ensureSchoolYear(YEAR));
+  const unit = await createUnitFor(course.id);
+  await loginAsTeacher(page, teacher);
+  await page.goto(`/admin/courses/${course.id}/units/${unit.id}/problems/new?difficulty=low`);
+}
+
+const IMAGE = "!\\[[^\\]]*\\]\\(blob:[0-9a-f-]{36}\\)";
+const pickImage = (page: Page) => page.locator('input[aria-label="그림 파일 (문항 본문)"]').setInputFiles({ name: "sample.png", mimeType: "image/png", buffer: fixture("sample.png") });
+
+test("그림 두 장을 겹쳐 올리고 다른 칸으로 옮겨도 두 장 다 커서 자리에 들어가고, 돌아와 이어 쓰면 그 뒤에 써진다", async ({ page }) => {
+  await openNewProblem(page);
+  const release = await holdUploads(page);
+  const body = page.getByLabel("문항 본문", { exact: true });
+  const answer = page.getByLabel("정답", { exact: true });
+  await body.fill("앞뒤");
+  await body.press("ArrowLeft"); // "앞|뒤"
+  await pickImage(page);
+  await pickImage(page);
+  await answer.click();
+  release();
+  await expect(body).toHaveValue(new RegExp(`^앞${IMAGE}${IMAGE}뒤$`));
+  await expect(answer).toBeFocused();
+  await body.focus(); // Tab으로 돌아온 것처럼 커서 자리를 그대로 둔 채 초점만 준다
+  await page.keyboard.type("!");
+  await expect(body).toHaveValue(new RegExp(`^앞${IMAGE}${IMAGE}!뒤$`));
+});
+
+test("올리는 사이 본문 글을 선택해 두어도 글은 남고 그림은 선택 끝에 들어간다", async ({ page }) => {
+  await openNewProblem(page);
+  const release = await holdUploads(page);
+  const body = page.getByLabel("문항 본문", { exact: true });
+  await body.fill("앞뒤");
+  await pickImage(page);
+  await body.selectText();
+  release();
+  await expect(body).toHaveValue(new RegExp(`^앞뒤${IMAGE}$`));
 });
