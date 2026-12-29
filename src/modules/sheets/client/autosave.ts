@@ -640,6 +640,7 @@ export class Autosaver {
           return this.set("locked", MESSAGES.submitted);
         }
         if (this.deadlineRejected) {
+          if (changesNothing(this.confirmed.rows, this.pending)) return this.dropPending();
           this.persist(); // 마감에 거부됐던 내용은 다시 얹지 않는다
           return this.holdForChoice();
         }

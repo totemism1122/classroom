@@ -302,6 +302,23 @@ describe("마감에 거부된 글이 서버 내용과 같을 때(이슈 224)", (
   });
 });
 
+describe("마감에 거부된 글을 보내다 409가 난 경우(이슈 224)", () => {
+  it("서버에 같은 글이 있으면 묻지 않고 지운다", async () => {
+    const store = createMemoryStore();
+    const rows = (x: string) => [{ id: "r1", cells: { x } }];
+    const results: SendResult[] = [{ kind: "deadline", message: MESSAGES.deadline }, { kind: "conflict", current: { id: "e1", version: 2, status: "draft", rows: rows("내 글") } }];
+    const patch = async () => results.shift()!;
+    const saver = new Autosaver({ studentId: S, courseId: C, templateId: T, confirmed: { id: "e1", version: 1, status: "draft", rows: [] }, transport: { createFirst: patch, patch }, store, debounceMs: NEVER, checkDeadline: async () => ({ kind: "found", entry: { id: "e1", version: 1, status: "draft", rows: [] }, duePassed: false }) });
+    saver.edit((p) => setCell(p, "r1", "x", "내 글"));
+    await saver.flush();
+    await saver.retry();
+    await saver.settled();
+    expect(results).toEqual([]);
+    expect(saver.getSnapshot()).toMatchObject({ state: "saved", choice: false, unsaved: false });
+    expect(await store.listForStudent(S)).toEqual([]);
+  });
+});
+
 describe("저장기 잠금", () => {
   it("잠금을 잡기 전에는 행을 쓰지 않는다", async () => {
     const store = createMemoryStore();
