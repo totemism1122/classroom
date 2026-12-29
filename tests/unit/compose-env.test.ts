@@ -111,7 +111,7 @@ describe("docker-compose.yml migrate 서비스 (ADR 0030)", () => {
   });
 
   // `docker compose build`는 꺼진 프로필의 서비스를 빌드하지 않는다: --build가 없으면 옛 이미지(옛 마이그레이션·권한 목록)가 돈다.
-  it.each(["docs/deploy-checklist.md", "scripts/restore.sh"])("%s의 migrate 실행에는 모두 --build가 있다", (path) => {
+  it.each(["docs/deploy-checklist.md", "docs/deploy-rehearsal.md", "scripts/restore.sh"])("%s의 migrate 실행에는 모두 --build가 있다", (path) => {
     const runs = read(path).match(/docker compose run [^\n`]*\bmigrate\b/g) ?? [];
     expect(runs.length).toBeGreaterThan(0);
     for (const line of runs) expect(line).toContain("--build");
