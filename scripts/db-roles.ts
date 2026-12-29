@@ -3,7 +3,7 @@
 // 비밀번호는 APP_DB_PASSWORD·WORKER_DB_PASSWORD에서 읽고 출력하지 않는다.
 import { PrismaPg } from "@prisma/adapter-pg";
 import { PrismaClient, type Prisma } from "@/generated/prisma/client";
-import { APP_ROLE, CLEANUP_FUNCTION, DML, PGBOSS_TABLES, WORKER_GRANTS, WORKER_ROLE, type TableGrant } from "@/lib/db-roles";
+import { APP_ROLE, CLEANUP_FUNCTIONS, DML, PGBOSS_TABLES, WORKER_GRANTS, WORKER_ROLE, type TableGrant } from "@/lib/db-roles";
 
 /** compose가 비밀번호를 DATABASE_URL에 그대로 끼워 넣으므로 URL에서 뜻이 있는 글자는 받지 않는다. */
 function password(name: string): string {
@@ -60,7 +60,7 @@ async function apply(tx: Prisma.TransactionClient, logins: [string, string][]): 
   await run(`ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ${DML.join(", ")} ON TABLES TO ${APP_ROLE}`);
 
   for (const grant of WORKER_GRANTS) await run(workerGrant(grant));
-  await run(`GRANT EXECUTE ON FUNCTION ${CLEANUP_FUNCTION} TO ${WORKER_ROLE}`);
+  await run(`GRANT EXECUTE ON FUNCTION ${CLEANUP_FUNCTIONS.join(", ")} TO ${WORKER_ROLE}`);
 
   // pgboss에는 기본 권한을 걸지 않는다: pg-boss가 새로 만든 표는 목록에 더하기 전까지 거부된다.
   await run(`GRANT ${DML.join(", ")} ON ${PGBOSS_TABLES.map((table) => `pgboss.${table}`).join(", ")} TO ${roles}`);

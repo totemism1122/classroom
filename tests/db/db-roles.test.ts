@@ -125,7 +125,7 @@ const WORKER_PUBLIC: Record<string, string> = {
   "public.materials": "SELECT UPDATE(body_html,render_version,updated_at)",
   "public.entry_attachments": "SELECT(id,storage_key)",
   "public.audit_log": "DELETE INSERT SELECT(created_at,id)",
-  "public.notifications": "DELETE SELECT(id,read_at)",
+  "public.notifications": "DELETE SELECT(created_at,id,read_at)",
   "public.ai_messages": "DELETE SELECT(created_at,id,thread_id)",
   "public.ai_threads": "DELETE SELECT(created_at,id)",
 };
@@ -159,7 +159,7 @@ async function expectWorkerReadsNoStudentData(client: PrismaClient) {
     ai_threads: ["created_at", "id"],
     audit_log: ["created_at", "id"],
     entry_attachments: ["id", "storage_key"],
-    notifications: ["id", "read_at"],
+    notifications: ["created_at", "id", "read_at"],
   });
 }
 
@@ -174,18 +174,20 @@ describe("권한 (scripts/db-roles.ts)", () => {
 
   it("함수·스키마·DB 권한: 정리 함수는 worker만 실행하고 누구도 객체를 만들지 못한다", async () => {
     const [row] = await owner.$queryRawUnsafe<Record<string, boolean>[]>(`SELECT
-      has_function_privilege('${WORKER}', 'public.cleanup_orphan_attachments(timestamptz)', 'EXECUTE') AS worker_exec,
-      has_function_privilege('${APP}', 'public.cleanup_orphan_attachments(timestamptz)', 'EXECUTE') AS app_exec,
-      EXISTS (SELECT 1 FROM pg_proc p, aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a WHERE p.proname = 'cleanup_orphan_attachments' AND a.grantee = 0) AS public_exec,
       has_schema_privilege('${APP}', 'public', 'CREATE') OR has_schema_privilege('${APP}', 'pgboss', 'CREATE') AS app_create,
       has_schema_privilege('${WORKER}', 'public', 'CREATE') OR has_schema_privilege('${WORKER}', 'pgboss', 'CREATE') AS worker_create,
       has_database_privilege('${APP}', current_database(), 'CREATE') OR has_database_privilege('${APP}', current_database(), 'TEMPORARY') AS app_db,
       has_database_privilege('${WORKER}', current_database(), 'CREATE') OR has_database_privilege('${WORKER}', current_database(), 'TEMPORARY') AS worker_db,
       EXISTS (SELECT 1 FROM pg_database d, aclexplode(d.datacl) a WHERE d.datname = current_database() AND a.grantee = 0) AS public_db,
       EXISTS (SELECT 1 FROM pg_proc WHERE pronamespace = 'pgboss'::regnamespace AND prosecdef) AS pgboss_definer`);
-    expect(row).toEqual({ worker_exec: true, app_exec: false, public_exec: false, app_create: false, worker_create: false, app_db: false, worker_db: false, public_db: false, pgboss_definer: false });
-    const [fn] = await owner.$queryRawUnsafe<{ prosecdef: boolean; proconfig: string[] }[]>(`SELECT prosecdef, proconfig FROM pg_proc WHERE proname = 'cleanup_orphan_attachments'`);
-    expect(fn).toEqual({ prosecdef: true, proconfig: ["search_path=public, pg_temp"] });
+    expect(row).toEqual({ app_create: false, worker_create: false, app_db: false, worker_db: false, public_db: false, pgboss_definer: false });
+    const functions = await owner.$queryRawUnsafe<Record<string, unknown>[]>(`SELECT p.proname::text AS name, p.prosecdef, p.proconfig,
+        has_function_privilege('${WORKER}', p.oid, 'EXECUTE') AS worker_exec,
+        has_function_privilege('${APP}', p.oid, 'EXECUTE') AS app_exec,
+        EXISTS (SELECT 1 FROM aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a WHERE a.grantee = 0) AS public_exec
+      FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname LIKE 'cleanup\\_%' ORDER BY p.proname`);
+    const fn = { prosecdef: true, proconfig: ["search_path=public, pg_temp"], worker_exec: true, app_exec: false, public_exec: false };
+    expect(functions).toEqual(["cleanup_ended_remember_tokens", "cleanup_ended_sessions", "cleanup_orphan_attachments", "cleanup_stale_login_attempts"].map((name) => ({ name, ...fn })));
   });
 
   it("역할 속성은 로그인뿐이고 다른 역할에 속하지 않는다", async () => {
@@ -270,6 +272,17 @@ describe("거부 확인", () => {
     await denied(worker, `SELECT * FROM students`);
     await denied(worker, `SELECT * FROM sheet_entries`);
     await denied(worker, `SELECT data_json FROM sheet_entry_versions`);
+    await denied(worker, `SELECT token_hash FROM sessions`);
+    await denied(worker, `SELECT id, expires_at FROM sessions`);
+    await denied(worker, `SELECT selector FROM remember_tokens`);
+    await denied(worker, `SELECT id, expires_at FROM remember_tokens`);
+    await denied(worker, `DELETE FROM sessions`);
+    await denied(worker, `DELETE FROM remember_tokens`);
+    await denied(worker, `SELECT id, window_started_at, locked_until FROM login_attempts`);
+    await denied(worker, `DELETE FROM login_attempts`);
+    await denied(worker, `UPDATE login_attempts SET fail_count = 0`);
+    await denied(worker, `SELECT key FROM login_attempts`);
+    await denied(worker, `UPDATE sessions SET revoked_at = NULL`);
     await denied(worker, `UPDATE file_blobs SET original_name = 'x'`);
     await denied(worker, `TRUNCATE audit_log`);
     await denied(worker, `SELECT * FROM _prisma_migrations`);
@@ -301,6 +314,9 @@ describe("거부 확인", () => {
     await denied(app, `TRUNCATE students`);
     await denied(app, `SELECT * FROM _prisma_migrations`);
     await denied(app, `SELECT cleanup_orphan_attachments(now())`);
+    await denied(app, `SELECT cleanup_ended_sessions(now(), 1)`);
+    await denied(app, `SELECT cleanup_ended_remember_tokens(now(), 1)`);
+    await denied(app, `SELECT cleanup_stale_login_attempts()`);
     await denied(app, `SELECT * FROM pgboss.bam`);
   });
 });
@@ -346,6 +362,10 @@ async function seed() {
   writeStored(oldAttachment.storageKey);
   const longAgo = new Date(Date.now() - 400 * DAY);
   await owner.auditLog.create({ data: { actorType: "system", action: "test.old", createdAt: longAgo } });
+  await owner.loginAttempt.create({ data: { key: "roles-old", windowStartedAt: longAgo } });
+  await owner.notification.create({ data: { teacherId: teacher.id, kind: "test", body: "unread", createdAt: longAgo } });
+  await owner.session.create({ data: { tokenHash: "roles-old", studentId: student.id, expiresAt: longAgo } });
+  await owner.rememberToken.create({ data: { studentId: student.id, selector: "roles-old", validatorHash: "v", expiresAt: longAgo, hardExpiresAt: longAgo } });
   await owner.notification.create({ data: { teacherId: teacher.id, kind: "test", body: "b", readAt: longAgo } });
   const thread = await owner.aiThread.create({ data: { courseId: course.id, studentId: student.id, createdAt: longAgo } });
   await owner.aiMessage.create({ data: { threadId: thread.id, courseId: course.id, studentId: student.id, role: "user", content: "q", createdAt: longAgo } });
@@ -397,7 +417,7 @@ describe("worker 계정으로 실제 정리·보존·변환·백필", () => {
     } finally {
       await boss.stop({ graceful: true, timeout: 10_000 });
     }
-    expect(await pruneRetention()).toEqual({ audit: 1, notifications: 1, ai_messages: 1, ai_threads: 1 });
+    expect(await pruneRetention()).toEqual({ audit: 1, notifications: 1, unread_notifications: 1, sessions: 1, remember_tokens: 1, login_attempts: 1, ai_messages: 1, ai_threads: 1 });
     expect(await backfillRenders()).toEqual({ problems: 1, materials: 1, failed: 0 });
 
     expect(errors.mock.calls).toEqual([]);
@@ -408,6 +428,29 @@ describe("worker 계정으로 실제 정리·보존·변환·백필", () => {
     expect((await owner.problem.findUniqueOrThrow({ where: { id: seeded.problem.id } })).bodyHtml).toContain("<strong>");
     expect((await owner.material.findUniqueOrThrow({ where: { id: seeded.material.id } })).bodyHtml).toContain("<strong>");
   }, 120_000);
+
+  it.each([
+    ["cleanup_ended_sessions", "session"],
+    ["cleanup_ended_remember_tokens", "rememberToken"],
+  ] as const)("%s는 어떤 인자로도 살아 있거나 끝난 지 30일이 안 된 행을 지우지 않는다", async (fn, table) => {
+    const student = await owner.student.findFirstOrThrow();
+    const at = (days: number) => new Date(Date.now() + days * DAY);
+    const make = (expiresAt: Date, revokedAt: Date | null = null) =>
+      table === "session"
+        ? owner.session.create({ data: { tokenHash: crypto.randomUUID(), studentId: student.id, expiresAt, revokedAt } })
+        : owner.rememberToken.create({ data: { studentId: student.id, selector: crypto.randomUUID(), validatorHash: "v", expiresAt, hardExpiresAt: at(90), revokedAt } });
+    const ids = async () => (await (table === "session" ? owner.session : (owner.rememberToken as unknown as typeof owner.session)).findMany({ select: { id: true } })).map((r) => r.id);
+    const kept = [await make(at(1)), await make(at(-29)), await make(at(1), at(-29))];
+    const ended = [await make(at(-31)), await make(at(1), at(-31))];
+    const call = async (cutoff: string, limit: string) => (await worker.$queryRawUnsafe<{ n: number }[]>(`SELECT ${fn}(${cutoff}, ${limit}) AS n`))[0].n;
+
+    expect(await call("now() - interval '60 days'", "100")).toBe(0); // 호출자의 더 이른 기준은 그대로 따른다
+    expect(await call("now() + interval '10 years'", "1")).toBe(1); // 묶음 크기
+    for (const [cutoff, limit] of [["'infinity'", "NULL"], ["NULL", "NULL"], ["now() + interval '10 years'", "-1"]]) await call(cutoff, limit).catch(() => {});
+    const left = await ids();
+    expect(left).toEqual(expect.arrayContaining(kept.map((r) => r.id)));
+    for (const row of ended) expect(left).not.toContain(row.id);
+  });
 });
 
 describe("app 계정의 큐", () => {
@@ -487,6 +530,7 @@ describe("worker 시작 검사", () => {
     ["표 권한", `REVOKE DELETE ON audit_log FROM ${WORKER}`, "public.audit_log"],
     ["열 권한", `REVOKE UPDATE (preview_key) ON file_blobs FROM ${WORKER}`, "preview_key"],
     ["함수 권한", `REVOKE EXECUTE ON FUNCTION cleanup_orphan_attachments(timestamptz) FROM ${WORKER}`, "cleanup_orphan_attachments"],
+    ["세션 정리 함수 권한", `REVOKE EXECUTE ON FUNCTION cleanup_ended_sessions(timestamptz, int) FROM ${WORKER}`, "cleanup_ended_sessions"],
     ["큐 권한", `REVOKE INSERT ON pgboss.schedule FROM ${WORKER}`, "pgboss.schedule"],
   ])("%s이 하나라도 없으면 이유를 남기고 종료한다", async (_label, revoke, mention) => {
     await owner.$executeRawUnsafe(revoke);

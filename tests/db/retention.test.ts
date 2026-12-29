@@ -1,7 +1,9 @@
 import { PgBoss } from "pg-boss";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { db } from "@/lib/db";
+import { TRUST_ISSUE_RULE, bump, studentLimitTarget } from "@/modules/auth/rate-limit";
 import { RETENTION_BATCH_SIZE, RETENTION_CRON, RETENTION_MAX_BATCHES, RETENTION_QUEUE, RETENTION_TZ, RETENTION_TARGETS, pruneRetention, startRetention } from "../../worker/src/retention";
+import { TEST_SESSION_SECRET } from "../support/test-secrets";
 import { makeWorld, type World } from "./support/builders";
 import { resetDb, resetRuntime } from "./support/reset";
 
@@ -13,11 +15,13 @@ const ago = (days: number, extraMs = 0) => new Date(NOW.getTime() - days * DAY -
 let world: World;
 
 beforeAll(async () => {
+  vi.stubEnv("SESSION_SECRET", TEST_SESSION_SECRET);
   await resetDb();
   world = await makeWorld();
 });
 afterAll(async () => {
   await db.$disconnect();
+  vi.unstubAllEnvs();
 });
 beforeEach(async () => {
   await resetRuntime();
@@ -49,11 +53,14 @@ describe("보존 정리: 경계", () => {
     expect(left).toEqual(expect.arrayContaining([edge.id, fresh.id]));
   });
 
-  it("읽지 않은 알림은 아무리 오래돼도 지우지 않는다", async () => {
-    const unread = await note({ createdAt: ago(1000), readAt: null });
+  it("읽지 않은 알림은 만든 지 365일을 넘긴 것만 지운다", async () => {
+    const old = await note({ createdAt: ago(365, 1), readAt: null });
+    const edge = await note({ createdAt: ago(365, -1), readAt: null });
     const result = await pruneRetention(NOW);
-    expect(await db.notification.findUnique({ where: { id: unread.id } })).not.toBeNull();
-    expect(result.notifications).toBe(0);
+    expect(result).toMatchObject({ notifications: 0, unread_notifications: 1 });
+    const left = (await db.notification.findMany()).map((r) => r.id);
+    expect(left).not.toContain(old.id);
+    expect(left).toContain(edge.id);
   });
 
   it("알림은 created_at이 아니라 read_at 기준이다(오래전 생겼어도 최근에 읽었으면 남는다)", async () => {
@@ -81,13 +88,13 @@ describe("보존 정리: 배치와 기록", () => {
     await pruneRetention(NOW);
     const rows = await pruneRows();
     expect(rows).toHaveLength(1);
-    expect(rows[0]).toMatchObject({ actorType: "system", actorId: null, courseId: null, meta: { audit: 2, notifications: 1, ai_messages: 0, ai_threads: 0 } });
+    expect(rows[0]).toMatchObject({ actorType: "system", actorId: null, courseId: null, meta: { audit: 2, notifications: 1, unread_notifications: 0, sessions: 0, remember_tokens: 0, login_attempts: 0, ai_messages: 0, ai_threads: 0 } });
   });
 
   it("지운 행이 없으면 audit.prune을 남기지 않는다", async () => {
     await audit(ago(1));
     const result = await pruneRetention(NOW);
-    expect(result).toEqual({ audit: 0, notifications: 0, ai_messages: 0, ai_threads: 0 });
+    expect(result).toEqual({ audit: 0, notifications: 0, unread_notifications: 0, sessions: 0, remember_tokens: 0, login_attempts: 0, ai_messages: 0, ai_threads: 0 });
     expect(await pruneRows()).toHaveLength(0);
   });
 
@@ -110,7 +117,7 @@ describe("보존 정리: 배치와 기록", () => {
     expect(await db.aiThread.findUnique({ where: { id: t.id } })).toBeNull(); // 실패한 대상 뒤의 대상도 지운다
     const rows = await pruneRows();
     expect(rows).toHaveLength(1);
-    expect(rows[0].meta).toEqual({ audit: 1, notifications: 2, ai_messages: 0, ai_threads: 1 });
+    expect(rows[0].meta).toEqual({ audit: 1, notifications: 2, unread_notifications: 0, sessions: 0, remember_tokens: 0, login_attempts: 0, ai_messages: 0, ai_threads: 1 });
   });
 
   it("기본값: 한 문장 5,000행, 대상마다 최대 20회(ADR 0023 4절)", () => {
@@ -119,11 +126,107 @@ describe("보존 정리: 배치와 기록", () => {
   });
 
   it("표·열 이름은 소문자와 밑줄뿐이다(SQL에 그대로 넣는 값이다)", () => {
-    for (const { table, column } of RETENTION_TARGETS) expect([table, column]).toEqual([expect.stringMatching(/^[a-z_]+$/), expect.stringMatching(/^[a-z_]+$/)]);
+    for (const target of RETENTION_TARGETS) {
+      const names = "ownerFunction" in target ? [target.ownerFunction] : "staleFunction" in target ? [target.staleFunction] : [target.table, ...target.columns];
+      for (const name of names) expect(name).toMatch(/^[a-z_]+$/);
+    }
   });
 
   it("정리 대상 목록의 이름이 audit.prune meta의 키다", () => {
-    expect(RETENTION_TARGETS.map((t) => t.name)).toEqual(["audit", "notifications", "ai_messages", "ai_threads"]);
+    expect(RETENTION_TARGETS.map((t) => t.name)).toEqual(["audit", "notifications", "unread_notifications", "sessions", "remember_tokens", "login_attempts", "ai_messages", "ai_threads"]);
+  });
+});
+
+describe("보존 정리: 로그인 세션과 「이 기기 기억」(이슈 216)", () => {
+  // 이 두 대상의 소유자 함수는 기준을 DB의 지금 − 30일로도 묶는다. 그래서 미래의 NOW 대신 실제 지금을 쓴다.
+  const BASE = new Date();
+  const ago = (days: number, extraMs = 0) => new Date(BASE.getTime() - days * DAY - extraMs);
+  const later = new Date(BASE.getTime() + DAY);
+  const session = (over: { expiresAt: Date; revokedAt?: Date; teacher?: true }) =>
+    db.session.create({
+      data: {
+        tokenHash: `h-${crypto.randomUUID()}`,
+        ...(over.teacher ? { teacherId: world.teacherA.id } : { studentId: world.studentA1.id }),
+        expiresAt: over.expiresAt,
+        revokedAt: over.revokedAt ?? null,
+      },
+    });
+  const remember = (over: { expiresAt?: Date; revokedAt?: Date }) =>
+    db.rememberToken.create({
+      data: {
+        studentId: world.studentA1.id,
+        selector: `s-${crypto.randomUUID()}`,
+        validatorHash: "v",
+        expiresAt: over.expiresAt ?? later,
+        hardExpiresAt: later, // DB 제약: expires_at <= hard_expires_at
+        revokedAt: over.revokedAt ?? null,
+      },
+    });
+
+  it("세션은 만료 또는 폐기한 지 30일을 넘긴 것만 지운다(교사 세션도 같다)", async () => {
+    const gone = [
+      await session({ expiresAt: ago(30, 1_000) }),
+      await session({ expiresAt: later, revokedAt: ago(30, 1_000) }),
+      await session({ expiresAt: ago(30, 1_000), teacher: true }),
+    ];
+    const kept = [
+      await session({ expiresAt: later }), // 살아 있다
+      await session({ expiresAt: ago(30, -60_000) }),
+      await session({ expiresAt: later, revokedAt: ago(30, -60_000) }),
+      await session({ expiresAt: later, teacher: true }),
+    ];
+    const result = await pruneRetention(BASE);
+    expect(result.sessions).toBe(gone.length);
+    expect((await db.session.findMany()).map((r) => r.id).sort()).toEqual(kept.map((r) => r.id).sort());
+  });
+
+  it("기억한 기기는 만료 또는 폐기한 때부터 30일을 넘긴 것만 지운다", async () => {
+    const gone = [await remember({ expiresAt: ago(30, 1_000) }), await remember({ revokedAt: ago(30, 1_000) })];
+    const kept = [await remember({}), await remember({ expiresAt: ago(30, -60_000) }), await remember({ revokedAt: ago(30, -60_000) })];
+    const result = await pruneRetention(BASE);
+    expect(result.remember_tokens).toBe(gone.length);
+    expect((await db.rememberToken.findMany()).map((r) => r.id).sort()).toEqual(kept.map((r) => r.id).sort());
+  });
+
+  it("많은 행은 묶음으로 나눠 지우고, 다시 돌리면 남은 것이 없고 살아 있는 것은 그대로다", async () => {
+    const live = await session({ expiresAt: later });
+    await db.session.createMany({ data: Array.from({ length: 250 }, (_, i) => ({ tokenHash: `bulk-${i}-${crypto.randomUUID()}`, studentId: world.studentA1.id, expiresAt: ago(40) })) });
+    expect((await pruneRetention(BASE, { batchSize: 100 })).sessions).toBe(250);
+    expect((await pruneRetention(BASE, { batchSize: 100 })).sessions).toBe(0);
+    expect((await db.session.findMany()).map((r) => r.id)).toEqual([live.id]);
+    expect(await pruneRows()).toHaveLength(1);
+  });
+});
+
+describe("보존 정리: 로그인 실패·횟수 제한 기록(이슈 216)", () => {
+  // 소유자 함수가 DB의 지금으로 재므로 실제 시각을 쓴다.
+  const at = (days: number, extraMs = 0) => new Date(Date.now() - days * DAY - extraMs);
+  const row = (windowStartedAt: Date, lockedUntil: Date | null = null) =>
+    db.loginAttempt.create({ data: { key: crypto.randomUUID(), failCount: 3, windowStartedAt, lockedUntil } });
+  const ids = async () => (await db.loginAttempt.findMany()).map((r) => r.id).sort();
+
+  it("창을 시작한 지 90일이 지나고 잠겨 있지 않은 행만 지운다. 두 번 돌려도 같다", async () => {
+    await row(at(90, 1_000));
+    await row(at(400), at(1));
+    const kept = [await row(at(90, -60_000)), await row(at(1)), await row(at(400), at(-1))];
+    expect((await pruneRetention(new Date())).login_attempts).toBe(2);
+    expect((await pruneRetention(new Date())).login_attempts).toBe(0);
+    expect(await ids()).toEqual(kept.map((r) => r.id).sort());
+  });
+
+  it("신뢰 기기 발급 상한(90일 창)은 창이 끝나기 전에 풀리지 않고, 지운 뒤의 횟수는 행이 남아 있을 때와 같다", async () => {
+    const target = studentLimitTarget("student:trust-issue", world.studentA1.id, TRUST_ISSUE_RULE, "trust-issue");
+    const issue = async (when: Date) => (await bump([target], when))[0].failCount;
+    const started = at(89);
+    for (let i = 0; i < TRUST_ISSUE_RULE.max; i++) await issue(started);
+    await pruneRetention(new Date());
+    expect(await issue(new Date())).toBe(TRUST_ISSUE_RULE.max + 1); // 잠겨 있다
+
+    // 창과 잠금이 모두 지난 행: 지우지 않았을 때도 1부터 다시 센다.
+    await db.loginAttempt.update({ where: { key: target.key }, data: { windowStartedAt: at(91), lockedUntil: at(1) } });
+    await pruneRetention(new Date());
+    expect(await db.loginAttempt.count()).toBe(0);
+    expect(await issue(new Date())).toBe(1);
   });
 });
 

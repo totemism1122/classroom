@@ -40,7 +40,7 @@ const toAttachmentView = (a: AttachmentRow): AttachmentView => ({ id: a.id, colu
 export const STUDENT_QUOTA_BYTES = 100 * 1024 * 1024;
 /** 학생당 분당 업로드(사용자 결정 R). */
 export const UPLOADS_PER_MINUTE = 20;
-const UPLOAD_RULE: LimitRule = { max: UPLOADS_PER_MINUTE, windowMs: 60_000, lockMs: 60_000 };
+export const UPLOAD_RULE: LimitRule = { max: UPLOADS_PER_MINUTE, windowMs: 60_000, lockMs: 60_000 };
 /** 학생당 동시에 받는 사진 수(ADR 0031). 사진은 메모리에 받으므로 느린 요청이 쌓이지 않게 묶는다. 화면은 한 장씩 올린다. */
 export const UPLOADS_IN_FLIGHT = 4;
 /** 모든 학생을 합친 상한(ADR 0031). 30명 학급이 한 장씩 올리는 것은 걸리지 않는다. */
