@@ -1,5 +1,6 @@
 "use client";
 
+import { useState } from "react";
 import { AlertTriangle, CheckCircle2, CloudOff, Loader2, Lock } from "lucide-react";
 import { MESSAGES, type SaveSnapshot, type SaveState } from "@/modules/sheets/client/autosave";
 
@@ -29,18 +30,29 @@ export function SaveStatus({ snapshot, onRetry }: { snapshot: SaveSnapshot; onRe
   // offline 중에서 인터넷이 끊긴 것이 아닌 것은 라벨을 달리한다.
   const offline = message === MESSAGES.unchecked ? "서버에 확인하지 못함 · 이 기기에 보관 중" : message === MESSAGES.loggedOut || message === MESSAGES.loggedOutHeld ? "로그인 끝남 · 이 기기에 보관 중" : LABEL.offline;
   const label = snapshot.choice ? "올리기·버리기를 골라 주세요" : deadline ? message : state === "offline" ? offline : LABEL[state];
+  const trouble = message && !deadline && !snapshot.choice && state !== "saved" ? message : null;
+  // 다시 보내는 동안에는 직전 안내의 자리를 보이지 않게 남긴다. 줄이 사라졌다 나타나면 누르던 것이 움직인다(이슈 248).
+  const retrying = state === "saving" || state === "dirty";
+  const [held, setHeld] = useState<{ message: string | null; canRetry: boolean }>({ message: null, canRetry: false });
+  if (!retrying && (held.message !== trouble || held.canRetry !== canRetry)) setHeld({ message: trouble, canRetry });
+  const line = retrying ? held : { message: trouble, canRetry };
+  const hidden = retrying ? "invisible" : "";
+  // 「제출」과 같은 줄에서 남는 폭만 쓴다. 안내가 길어지면 이 안에서 줄을 바꾼다.
   return (
-    <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-      <p role="status" data-testid="save-status" data-state={state} className={`inline-flex items-center gap-2 text-head ${tone}`}>
-        <Icon aria-hidden className={`size-4 shrink-0 ${state === "saving" ? "animate-spin motion-reduce:animate-none" : ""}`} />
-        {label}
-      </p>
-      {message && !deadline && !snapshot.choice && state !== "saved" && <p className={`text-head font-normal ${tone}`}>{message}</p>}
-      {canRetry && (
-        <button type="button" onClick={onRetry} className="inline-flex min-h-touch items-center rounded border border-line-strong bg-bg px-4 text-head hover:bg-accent-soft">
-          다시 시도
-        </button>
-      )}
+    <div className="flex min-w-0 flex-1 basis-0 flex-col items-end gap-1 text-right max-md:order-last max-md:basis-full">
+      <div className="flex min-h-touch flex-wrap items-center justify-end gap-x-3 gap-y-1">
+        {/* 「다시 시도」를 앞에 둔다: 보이지 않는 동안에도 상태 글자가 「제출」 옆에 붙어 있다 */}
+        {line.canRetry && (
+          <button type="button" onClick={onRetry} className={`inline-flex min-h-touch items-center rounded border border-line-strong bg-bg px-4 text-head hover:bg-accent-soft ${hidden}`}>
+            다시 시도
+          </button>
+        )}
+        <p role="status" data-testid="save-status" data-state={state} className={`inline-flex items-center gap-2 text-head ${tone}`}>
+          <Icon aria-hidden className={`size-4 shrink-0 ${state === "saving" ? "animate-spin motion-reduce:animate-none" : ""}`} />
+          {label}
+        </p>
+      </div>
+      {line.message && <p className={`text-head font-normal ${tone} ${hidden}`}>{line.message}</p>}
     </div>
   );
 }
