@@ -13,6 +13,7 @@ export default async function AdminPanelLayout({ children }: { children: React.R
     // 학교 전체 AI 설정은 owner에게만 보인다(화면·API 모두 owner 가드, ADR 0024)
     ...(me.role === "owner" ? [{ key: "ai", label: "학교 전체 AI", icon: "ai", href: "/admin/ai/global" } satisfies NavItem] : []),
     { key: "audit", label: "감사 기록", icon: "audit", href: "/admin/audit" },
+    { key: "account", label: "내 계정", icon: "account", href: "/admin/account" },
   ];
   return (
     <AppShell title="교사 관리자" nav={nav} account={{ primary: me.email, secondary: me.role === "owner" ? "관리 교사" : "교사" }} logoutTo="/admin/login" headerEnd={<NotificationBell />}>
