@@ -260,6 +260,14 @@ describe("연장 확인의 결과 세 가지", () => {
     expect(saver.getSnapshot()).toMatchObject({ state: "session_changed", choice: false });
   });
 
+  it("선택 화면에서 이미 제출된 것을 알면 선택을 거둔다", async () => {
+    const { t, saver } = await chosen();
+    t.server.value = found(entry({ version: 3, status: "submitted" }));
+    await saver.retry();
+    await saver.settled();
+    expect(saver.getSnapshot()).toMatchObject({ state: "locked", choice: false, message: MESSAGES.submitted });
+  });
+
   it("조회 결과를 네 갈래로 나눈다", () => {
     const mine = { template: { id: T }, duePassed: false, entry: { id: "e1", templateId: T, version: 1, status: "draft", data: { rows: [] }, teacher: {}, notes: [] } } as unknown as MyEntry;
     expect(toDeadlineCheck({ kind: "ok", entries: [mine] }, T)).toMatchObject({ kind: "found", duePassed: false, entry: { id: "e1", version: 1 } });
