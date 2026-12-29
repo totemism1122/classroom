@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { PrivacyLink } from "@/components/shell/privacy-link";
 import { AuthCard } from "@/components/auth/auth-card";
 import { StudentLoginForm } from "@/components/auth/student-login-form";
 import { redirectSignedInStudent } from "@/modules/auth/page-guards";
@@ -10,6 +11,7 @@ export default async function StudentLoginPage() {
   return (
     <AuthCard title="학생 로그인">
       <StudentLoginForm />
+      <PrivacyLink />
     </AuthCard>
   );
 }

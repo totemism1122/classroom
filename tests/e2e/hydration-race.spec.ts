@@ -574,10 +574,15 @@ test("학생 로그인 화면은 확인 중에서 폼으로 바뀌어도 버튼�
       const el = document.activeElement as HTMLElement | null;
       return el === null || el === document.body ? "body" : `${el.tagName}|${el.getAttribute("type")}|${el.getAttribute("href")}|${el.id}`;
     });
-    expect(active).toMatch(/^(body|BUTTON\|button\|null\|)$/); // 본문이거나 "다른 학생으로 로그인"뿐
+    // 본문, "다른 학생으로 로그인", 개인정보 처리 안내 링크(이슈 185: 입력 수단이 아니고 늘 있다)뿐
+    expect(active).toMatch(/^(body|BUTTON\|button\|null\||A\|null\|\/privacy\|)$/);
   }
 
   await trackSwitchButton(page);
+  const privacy = page.getByRole("link", { name: "개인정보 처리 안내" });
+  await page.evaluate(() => document.fonts.ready);
+  await privacy.evaluate((el) => el.setAttribute("data-mark", "1"));
+  const privacyBefore = (await privacy.boundingBox())!;
   const answered = page.waitForResponse((response) => response.url().endsWith("/api/auth/remember"));
   releaseRemember();
   await answered;
@@ -586,6 +591,10 @@ test("학생 로그인 화면은 확인 중에서 폼으로 바뀌어도 버튼�
   expect(await sameSwitchButton(page)).toBe(true);
   expect(await switchButtonRects(page)).toHaveLength(1);
   await expect(code).toBeFocused();
+  // 안내 링크도 같은 요소·같은 자리다(누르는 사이에 화면이 바뀌어도 눌림이 유실되지 않는다, 이슈 #78)
+  await expect(privacy).toHaveAttribute("data-mark", "1");
+  const privacyAfter = (await privacy.boundingBox())!;
+  expect([privacyAfter.x, privacyAfter.y]).toEqual([privacyBefore.x, privacyBefore.y]);
 });
 
 // 터치(tap) 경로 동작 확인: 탭하는 순간 remember 응답을 풀어 줘도 로그아웃되고 입력란이 열린다. 터치 기기가 아닌 프로젝트(크롬북)에서는 건너뛴다.
