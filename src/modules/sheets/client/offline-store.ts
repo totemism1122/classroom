@@ -5,7 +5,7 @@
 // - 마지막으로 바뀐 지 7일이 지난 보관분은 지운다.
 // 저장소 계층을 인터페이스(PendingStore)로 나눠 자동 저장 시험은 메모리 구현을 쓴다. IndexedDB 구현은 fake-indexeddb로 따로 시험한다.
 
-import type { PendingChanges } from "./changes";
+import type { PendingChanges, SentValues } from "./changes";
 
 export type PendingRecord = {
   key: string;
@@ -17,6 +17,8 @@ export type PendingRecord = {
   changes: PendingChanges;
   /** 칸마다 고치기 시작할 때 서버에 있던 값(rowId → key, 없었으면 null) */
   base?: PendingChanges["cells"];
+  /** 이 행의 값 중 보냈지만 답을 받지 못한 것. 행과 함께 옮겨 가고 지워진다. */
+  sent?: SentValues;
   /** 이 변경이 올라타 있는 서버 버전(엔트리가 없으면 0, ADR 0027 6절). 처음 보관할 때 정하고 자기 저장이 성공했을 때만 올린다. */
   baseVersion?: number;
   /** 마감으로 거부됐다: 서버가 마감 전이라고 할 때만 다시 본다. */

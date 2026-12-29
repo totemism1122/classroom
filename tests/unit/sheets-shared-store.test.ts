@@ -2,7 +2,7 @@
 import { IDBFactory } from "fake-indexeddb";
 import { describe, expect, it, vi } from "vitest";
 import { Autosaver, MESSAGES, type Confirmed, type SaveTransport, type SendResult } from "@/modules/sheets/client/autosave";
-import { addRow, emptyChanges, removeRow, setCell, type ChangeBody, type PendingChanges } from "@/modules/sheets/client/changes";
+import { addRow, addSent, emptyChanges, MAX_SENT, removeRow, setCell, type ChangeBody, type PendingChanges } from "@/modules/sheets/client/changes";
 import { PendingSync } from "@/modules/sheets/client/sync";
 import { createIndexedDbStore, createMemoryStore, type PendingStore } from "@/modules/sheets/client/offline-store";
 import { browserWriterLocks } from "@/modules/sheets/client/writer-locks";
@@ -382,6 +382,194 @@ describe("이어받기 전에 서버의 지금 상태를 읽는다(이슈 237 �
   });
 });
 
+describe("보냈지만 답을 모르는 값은 보관 행이 칸마다 갖는다(이슈 237 재리뷰)", () => {
+  /** 답을 골라 잃을 수 있는 서버 하나와 탭 하나. r1 한 행만 쓴다. */
+  function single(options: { store?: PendingStore; cells?: Record<string, unknown> } = {}) {
+    const server = { version: 1, cells: { ...options.cells } as Record<string, unknown>, removed: false, mode: "ok" as "ok" | "lose" | "down" };
+    const store = options.store ?? createMemoryStore();
+    const view = (value: unknown) => (typeof value === "object" && value !== null ? { ...value, state: "open", summary: "요약" } : value);
+    const entry = (): Confirmed => ({ id: "e1", version: server.version, status: "draft", rows: server.removed ? [] : [{ id: "r1", cells: Object.fromEntries(Object.entries(server.cells).map(([k, v]) => [k, view(v)])) }] });
+    const patch = async (_id: string, version: number, body: ChangeBody): Promise<SendResult> => {
+      if (server.mode === "down") return { kind: "offline", message: "끊김" };
+      if (version !== server.version) return { kind: "conflict", current: entry() };
+      for (const { key, value } of body.cells) server.cells[key] = value;
+      if (body.rows?.remove) server.removed = true;
+      server.version++;
+      return server.mode === "lose" ? { kind: "offline", message: "답을 못 받음" } : { kind: "ok", entry: entry() };
+    };
+    let writers = 0;
+    const open = () => new Autosaver({ studentId: S, courseId: C, templateId: T, writer: `s${++writers}`, confirmed: entry(), transport: { createFirst: (_t, body) => patch("e1", server.version, body), patch }, store, checkDeadline: async () => ({ kind: "found", entry: entry(), duePassed: false }), debounceMs: NEVER, offlineRetryMs: NEVER, recheckMs: NEVER });
+    const send = async (saver: Autosaver, change: (p: PendingChanges) => PendingChanges) => {
+      saver.edit(change);
+      await saver.flush();
+      await saver.settled();
+    };
+    return { server, store, open, send, entry };
+  }
+  const put = (key: string, value: unknown) => (p: PendingChanges) => setCell(p, "r1", key, value);
+  const fine = { choice: false, state: "saved", unsaved: false };
+
+  it("답을 잃고 더 쓴 뒤 또 끊겨도 묻지 않는다", async () => {
+    const w = single();
+    const a = w.open();
+    w.server.mode = "lose";
+    await w.send(a, put("x", "1"));
+    w.server.mode = "down";
+    await w.send(a, put("x", "12"));
+    w.server.mode = "ok";
+    await a.retry();
+    expect(a.getSnapshot()).toMatchObject(fine);
+    expect(w.server.cells.x).toBe("12");
+  });
+
+  it("답을 잃고 더 쓴 뒤 새로 고쳐도 묻지 않고, 확인되면 행과 함께 비운다", async () => {
+    const w = single();
+    const a = w.open();
+    w.server.mode = "lose";
+    await w.send(a, put("x", "1"));
+    w.server.mode = "down";
+    await w.send(a, put("x", "12"));
+    expect((await w.store.listForStudent(S))[0].sent).toEqual({ r1: { x: ["1", "12"] } });
+    a.dispose();
+    w.server.mode = "ok";
+    const again = w.open();
+    await again.flush();
+    await again.settled();
+    expect(again.getSnapshot()).toMatchObject(fine);
+    expect(w.server.cells.x).toBe("12");
+    expect(await w.store.listForStudent(S)).toEqual([]);
+  });
+
+  it("답을 잃고 그 행을 지운 뒤 또 끊겨도 묻지 않는다", async () => {
+    const w = single();
+    const a = w.open();
+    w.server.mode = "lose";
+    await w.send(a, put("x", "1"));
+    w.server.mode = "down";
+    await w.send(a, (p) => removeRow(p, "r1"));
+    w.server.mode = "ok";
+    await a.retry();
+    expect(a.getSnapshot()).toMatchObject(fine);
+    expect(w.server.removed).toBe(true);
+  });
+
+  it("답을 잃은 추가 행을 지우면 삭제를 보낸다(지운 행이 되살아나 다시 묻지 않는다)", async () => {
+    const w = single();
+    const a = w.open();
+    w.server.mode = "lose";
+    await w.send(a, (p) => setCell(addRow(p, "n1"), "n1", "x", "1"));
+    w.server.mode = "down";
+    await a.retry();
+    await w.send(a, (p) => removeRow(p, "n1"));
+    expect((await w.store.listForStudent(S))[0].changes.removeRows).toEqual(["n1"]);
+  });
+
+  it("문항 칸은 id로 비교한다: 서버가 덧붙인 값이 있어도 묻지 않는다", async () => {
+    const w = single();
+    const a = w.open();
+    w.server.mode = "lose";
+    await w.send(a, put("q", { id: "p1" }));
+    w.server.mode = "ok";
+    await w.send(a, put("q", { id: "p2" }));
+    expect(a.getSnapshot()).toMatchObject(fine);
+    expect(w.server.cells.q).toEqual({ id: "p2" });
+  });
+
+  it("서버가 받지 않았다고 분명히 답한 값은 기억하지 않는다", async () => {
+    const w = single();
+    const a = w.open();
+    w.server.version++; // 409
+    w.server.cells.y = "다른 칸";
+    await w.send(a, put("x", "1"));
+    w.server.mode = "down";
+    await w.send(a, put("x", "2"));
+    expect((await w.store.listForStudent(S))[0].sent).toEqual({ r1: { x: ["2"] } });
+  });
+
+  it("끝난 저장의 값을 기억해 두었다가 이어받은 다른 행을 판정하지 않는다(답만 잃음 → 제출 → 재작성 허용)", async () => {
+    const w = single();
+    const b = w.open();
+    w.server.mode = "lose";
+    await w.send(b, put("x", "B의 글"));
+    b.setConfirmed({ ...w.entry(), status: "submitted" });
+    await b.settled();
+    w.server.mode = "ok";
+    w.server.version++; // 재작성 허용
+    await w.store.put({ studentId: S, courseId: C, templateId: T, writer: "dead", changes: setCell(emptyChanges(), "r1", "x", "A의 이른 글"), base: { r1: { x: null } }, baseVersion: 1, updatedAt: 1 });
+    await b.flush();
+    expect(b.getSnapshot()).toMatchObject({ choice: true, message: MESSAGES.choiceDraft });
+    expect(w.server.cells.x).toBe("B의 글");
+  });
+
+  it("행의 값은 그 행의 판정에만 쓰고 이어받을 때 함께 옮겨 간다", async () => {
+    const w = single({ cells: { x: "보냈던 글" } });
+    await w.store.put({ studentId: S, courseId: C, templateId: T, writer: "dead", changes: setCell(emptyChanges(), "r1", "x", "더 쓴 글"), base: { r1: { x: null } }, sent: { r1: { x: ["보냈던 글"] } }, baseVersion: 0, updatedAt: 1 });
+    w.server.mode = "down";
+    const a = w.open();
+    await a.flush();
+    await a.settled();
+    expect(a.getSnapshot().choice).toBe(false);
+    expect((await w.store.listForStudent(S))[0].sent).toEqual({ r1: { x: ["보냈던 글", "더 쓴 글"] } });
+  });
+
+  it("보낸 값은 겹치지 않게 상한까지만 기억하고, 넘어 잊은 값이 서버에 있으면 묻는다", () => {
+    let sent = {};
+    for (let n = 0; n <= MAX_SENT; n++) sent = addSent(addSent(sent, setCell(emptyChanges(), "r1", "x", `${n}`)), setCell(emptyChanges(), "r1", "x", `${n}`));
+    expect(sent).toEqual({ r1: { x: Array.from({ length: MAX_SENT }, (_, n) => `${n + 1}`) } });
+  });
+
+  it("서버를 읽는 동안 쓴 글은 다시 예약해 보낸다(「저장 중…」에 머물지 않는다)", async () => {
+    vi.useFakeTimers();
+    try {
+      const store = createMemoryStore();
+      let version = 1;
+      const patch = vi.fn(async (): Promise<SendResult> => ({ kind: "ok", entry: { id: "e1", version: ++version, status: "draft", rows: [] } }));
+      let answer = () => {};
+      const saver = new Autosaver({ studentId: S, courseId: C, templateId: T, writer: "me", alive: async () => new Set(), confirmed: { id: "e1", version: 1, status: "draft", rows: [] }, transport: { createFirst: patch, patch }, store, checkDeadline: () => new Promise((resolve) => (answer = () => resolve({ kind: "found", entry: { id: "e1", version, status: "draft", rows: [] }, duePassed: false }))) });
+      await store.put({ studentId: S, courseId: C, templateId: T, writer: "dead", changes: setCell(emptyChanges(), "r1", "y", "남은 글"), updatedAt: 1 });
+      saver.edit(put("x", "첫"));
+      void saver.flush();
+      await vi.advanceTimersByTimeAsync(0); // 보내고 나서 남은 행을 보려고 서버를 읽는 중
+      saver.edit(put("x", "읽는 동안"));
+      await vi.advanceTimersByTimeAsync(2_000); // 읽는 것이 늦어 저장 시각이 먼저 왔다
+      answer();
+      await vi.advanceTimersByTimeAsync(2_000);
+      answer();
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(patch.mock.calls.length).toBeGreaterThanOrEqual(2);
+      expect(saver.getSnapshot().state).not.toBe("saving");
+      saver.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("늦게 온 낮은 버전의 서버 읽기는 무시한다(낡은 draft로 잠금이 풀리지 않는다)", async () => {
+    const store = createMemoryStore();
+    await store.put({ studentId: S, courseId: C, templateId: T, writer: "dead", changes: setCell(emptyChanges(), "r1", "x", "남은 글"), updatedAt: 1 });
+    const saver = new Autosaver({ studentId: S, courseId: C, templateId: T, confirmed: { id: "e1", version: 3, status: "submitted", rows: [] }, transport: {} as SaveTransport, store, checkDeadline: async () => ({ kind: "found", entry: { id: "e1", version: 2, status: "draft", rows: [] }, duePassed: false }) });
+    await saver.flush();
+    expect(saver.getSnapshot().state).toBe("locked");
+    expect(await store.listForStudent(S)).toHaveLength(1);
+  });
+
+  it("서버를 읽는 동안 바뀐 행은 이번에는 다루지 않는다", async () => {
+    const store = createMemoryStore();
+    const row = { studentId: S, courseId: C, templateId: T, writer: "owner", updatedAt: 1 };
+    await store.put({ ...row, changes: setCell(emptyChanges(), "r1", "x", "읽기 전") });
+    const patch = vi.fn(async (): Promise<SendResult> => ({ kind: "offline", message: "끊김" }));
+    const saver = new Autosaver({ studentId: S, courseId: C, templateId: T, writer: "me", recheckMs: NEVER, confirmed: { id: "e1", version: 1, status: "draft", rows: [] }, transport: { createFirst: patch, patch }, store, checkDeadline: async () => {
+      await store.put({ ...row, changes: setCell(emptyChanges(), "r1", "x", "읽는 동안") });
+      return { kind: "found", entry: { id: "e1", version: 1, status: "draft", rows: [] }, duePassed: false };
+    } });
+    await saver.flush();
+    expect(patch).not.toHaveBeenCalled();
+    expect(saver.getSnapshot().state).toBe("elsewhere");
+    expect(await store.listForStudent(S)).toMatchObject([{ writer: "owner" }]);
+    saver.dispose();
+  });
+});
+
 describe("마감에 거부된 글이 서버 내용과 같을 때(이슈 224)", () => {
   async function same(closed: "deadline" | null) {
     const w = world();
@@ -556,6 +744,9 @@ function random(seed: number) {
 }
 
 type Cells = Record<string, Record<string, unknown>>;
+type Sent = Record<string, Record<string, unknown[]>>;
+/** 답을 못 받은 값들을 칸 모양으로 */
+const history = (sent: Sent): Cells[] => Array.from({ length: 10 }, (_, n) => Object.fromEntries(Object.entries(sent).map(([id, row]) => [id, Object.fromEntries(Object.entries(row).map(([key, values]) => [key, values[n]]))])));
 const texts = (cells: Cells) => Object.values(cells).flatMap((row) => Object.values(row));
 
 /**
@@ -563,9 +754,9 @@ const texts = (cells: Cells) => Object.values(cells).flatMap((row) => Object.val
  * 학생이 쓴 글은 언제나 서버의 지금 값·보관소·살아 있는 탭의 아직 보내지 않은 글 가운데 하나에 있어야 한다.
  * 없어져도 되는 것은 학생이 그 글을 본 상태에서 고치거나 지웠을 때, 「올리기」로 덮거나 「버리기」한 때, 제출로 올라가지 않게 된 때뿐이다.
  */
-async function sequence(seed: number, locks: boolean): Promise<string[]> {
+async function sequence(seed: number, locks: boolean, single = false): Promise<string[]> {
   const pick = random(seed + 1);
-  const server = { version: 1, rows: { r1: {}, r2: {} } as Cells, status: "draft" as Confirmed["status"], net: true, closed: null as null | "closed" | "deadline" };
+  const server = { version: 1, rows: { r1: {}, r2: {} } as Cells, status: "draft" as Confirmed["status"], net: true, lose: false, closed: null as null | "closed" | "deadline" };
   const store = createMemoryStore();
   const alive = new Set<string>();
   const allowed = new Set<unknown>();
@@ -583,10 +774,17 @@ async function sequence(seed: number, locks: boolean): Promise<string[]> {
   const open = () => {
     const writer = `w${++writers}`;
     let dead = false;
+    // 멈춘 탭은 깨어날 때까지 요청도 보관소 접근도 나아가지 않는다
+    let frozen: Promise<void> | null = null;
+    let thaw = () => {};
+    const awake = async () => {
+      while (frozen) await frozen;
+    };
     if (locks) alive.add(writer);
     const gone = () => new Promise<never>(() => {});
     const patch = async (_id: string, version: number, body: ChangeBody): Promise<SendResult> => {
       await tick(pick(6));
+      await awake();
       if (dead && pick(2)) return gone(); // 닫힌 탭의 요청은 닿지 않았을 수 있다
       if (!server.net) return { kind: "offline", message: "끊김" };
       if (server.closed === "closed") return { kind: "closed", message: "닫힘" };
@@ -597,14 +795,16 @@ async function sequence(seed: number, locks: boolean): Promise<string[]> {
       for (const { rowId, key, value } of body.cells) (server.rows[rowId] ??= {})[key] = value;
       for (const id of body.rows?.remove ?? []) delete server.rows[id];
       server.version++;
+      // 저장은 됐는데 답만 잃는다
+      if (server.lose && !dead && pick(3) === 0) return { kind: "offline", message: "답을 못 받음" };
       return { kind: "ok", entry: entry() };
     };
     // 닫힌 탭은 보관소를 더 건드리지 않는다
     const own: PendingStore = {
       ...store,
-      put: async (r) => (dead ? undefined : store.put(r)),
-      remove: async (...args) => (dead ? undefined : store.remove(...args)),
-      transact: async (s, t, change) => (dead ? undefined : store.transact(s, t, change)),
+      put: async (r) => (await awake(), dead ? undefined : store.put(r)),
+      remove: async (...args) => (await awake(), dead ? undefined : store.remove(...args)),
+      transact: async (s, t, change) => (await awake(), dead ? undefined : store.transact(s, t, change)),
     };
     const saver = new Autosaver({
       studentId: S,
@@ -618,6 +818,7 @@ async function sequence(seed: number, locks: boolean): Promise<string[]> {
       unlock: () => void alive.delete(writer),
       checkDeadline: async () => {
         await tick(pick(6));
+        await awake();
         return server.net ? { kind: "found", entry: entry(), duePassed: server.closed === "deadline" } : { kind: "unreachable" };
       },
       debounceMs: NEVER,
@@ -631,6 +832,16 @@ async function sequence(seed: number, locks: boolean): Promise<string[]> {
       saver,
       inner,
       screen: (): Cells => Object.fromEntries(saver.getSnapshot().rows.map((r) => [r.id, r.cells])),
+      isFrozen: () => frozen !== null,
+      /** 탭이 멈춘다. 브라우저가 잠금을 풀 수도 있다(깨어나도 다시 잡지 않는다). */
+      freeze: (unlock: boolean) => {
+        frozen = new Promise<void>((resolve) => (thaw = resolve));
+        if (unlock) alive.delete(writer);
+      },
+      wake: () => {
+        frozen = null;
+        thaw();
+      },
       /** graceful=false: 보내는 중에 닫는다(보관 쓰기까지만 끝났다) */
       close: async (graceful: boolean) => {
         if (graceful) await saver.settled();
@@ -642,30 +853,33 @@ async function sequence(seed: number, locks: boolean): Promise<string[]> {
     };
   };
 
-  const tabs = [open(), open(), open()];
+  const tabs = single ? [open()] : [open(), open(), open()];
   const unsent = async () => [...tabs.flatMap((tab) => texts(tab.inner.unconfirmed().cells)), ...(await store.listForStudent(S)).flatMap((r) => texts(r.changes.cells))];
   const lost = async () => {
-    for (const tab of tabs) await tab.inner.chain;
+    for (const tab of tabs) if (!tab.isFrozen()) await tab.inner.chain;
     const there = new Set<unknown>([...texts(server.rows), ...(await unsent()), ...allowed]);
     return [...written].filter((v) => !there.has(v));
   };
 
   for (let step = 0; step < 60; step++) {
-    const i = pick(3);
+    const i = pick(tabs.length);
     const tab = tabs[i];
-    const action = pick(17);
+    // 탭 하나: 쓰기·행 추가·삭제·다시 보내기·끊김·새로 고침·답 잃음만 한다(마감의 버전 비교는 ADR 0027대로라 뺀다)
+    const action = single ? [0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 16, 17][pick(13)] : pick(19);
     log.push(`${step}:${tab.writer}:${action} net=${server.net} v=${server.version} ${server.status} ${server.closed} srv=${JSON.stringify(server.rows)}`);
     const kept = await store.listForStudent(S); // 화면을 읽고 고치는 사이에는 기다리지 않는다
     const rowIds = Object.keys(tab.screen());
     const rowId = rowIds[pick(Math.max(rowIds.length, 1))];
-    if (action <= 3 && rowId) {
+    if (tab.isFrozen()) {
+      if (action === 18) tab.wake();
+    } else if (action <= 3 && rowId) {
       const key = ["x", "y"][pick(2)];
       // 가끔은 전에 있던 글로 되돌린다
       const before = (past[`${rowId}.${key}`] ??= []);
       const value = before.length > 0 && pick(3) === 0 ? before[pick(before.length)] : `글${++count}`;
       before.push(value);
       // 누군가 이 값에서 고치기 시작한 글(이나 답을 못 받은 같은 글)이 남아 있으면, 되돌려 쓴 것은 값으로는 가릴 수 없어(안 바뀐 것으로 본다) 덮여도 된다.
-      const bases = [...tabs.map((t) => (t.saver as unknown as { base: Cells }).base), ...tabs.map((t) => (t.saver as unknown as { unanswered: Cells }).unanswered), ...kept.map((r) => r.base ?? {})];
+      const bases = [...tabs.map((t) => (t.saver as unknown as { base: Cells }).base), ...tabs.flatMap((t) => history((t.saver as unknown as { sent: Sent }).sent)), ...kept.flatMap((r) => history(r.sent ?? {})), ...kept.map((r) => r.base ?? {})];
       const hidden = bases.some((base) => base[rowId]?.[key] === value);
       const seen = tab.screen()[rowId]?.[key];
       log.push(`   write ${rowId}.${key}=${value}`);
@@ -685,10 +899,11 @@ async function sequence(seed: number, locks: boolean): Promise<string[]> {
     } else if (action <= 7) void tab.saver.retry();
     else if (action === 8) server.net = !server.net;
     else if (action === 9) server.closed = server.closed ? null : pick(2) ? "closed" : "deadline";
-    else if (action === 10 || action === 11) {
+    else if ((action === 10 || action === 11) && (!single || server.net)) {
       await tab.close(action === 10);
       tabs[i] = open();
       void tabs[i].saver.retry();
+      if (single) await tabs[i].saver.settled(); // 화면은 남은 글을 이어받은 뒤에 입력을 받는다
     } else if ((action === 12 || action === 13) && tab.saver.getSnapshot().choice) {
       const mine = tab.inner.unconfirmed();
       if (action === 12) {
@@ -708,11 +923,16 @@ async function sequence(seed: number, locks: boolean): Promise<string[]> {
       server.status = "draft";
       server.version++;
     } else if (action === 16) await tab.saver.settled();
+    else if (action === 17) server.lose = !server.lose;
+    else if (action === 18) tab.freeze(pick(2) === 0);
     for (let n = pick(12); n > 0; n--) await Promise.resolve();
     const gone = await lost();
     if (gone.length > 0) return [...gone, ...log];
+    if (single && tabs[0].saver.getSnapshot().choice) return ["거짓 질문", ...log];
   }
+  for (const tab of tabs) tab.wake();
   for (const tab of tabs) await tab.saver.settled();
+  if (single && tabs[0].saver.getSnapshot().choice) return ["거짓 질문", ...log];
   const gone = await lost();
   return gone.length > 0 ? [...gone, ...log] : [];
 }
@@ -723,5 +943,9 @@ describe("임의 순서: 학생이 쓴 글이 서버·보관소·보내지 않�
     ["Web Locks 없음", false],
   ])("%s", async (_name, locks) => {
     for (let seed = 0; seed < 12000; seed++) expect(await sequence(seed, locks), `seed ${seed}`).toEqual([]);
+  }, 240_000);
+
+  it("탭 하나만 쓰면 묻는 일이 없다", async () => {
+    for (let seed = 0; seed < 4000; seed++) expect(await sequence(seed, true, true), `seed ${seed}`).toEqual([]);
   }, 240_000);
 });
