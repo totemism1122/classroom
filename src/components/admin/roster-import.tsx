@@ -16,7 +16,8 @@ const XLSX_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.s
 type Props = {
   courseId: string;
   disabled: boolean;
-  onApplied: (result: RosterResult) => void;
+  /** unseen: 확정 응답의 이름 변경 중 미리보기에 없던 것(미리보기 뒤에 명단이 바뀐 경우) */
+  onApplied: (result: RosterResult, unseen: RosterResult["renamed"]) => void;
 };
 
 export function RosterImport({ courseId, disabled: parentDisabled, onApplied }: Props) {
@@ -28,6 +29,7 @@ export function RosterImport({ courseId, disabled: parentDisabled, onApplied }: 
   const [file, setFile] = useState<{ name: string; bytes: ArrayBuffer } | null>(null);
   const readToken = useRef(0);
   const [preview, setPreview] = useState<RosterPreview | null>(null);
+  const [renameConfirmed, setRenameConfirmed] = useState(false);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [fileInputKey, setFileInputKey] = useState(0);
@@ -67,6 +69,7 @@ export function RosterImport({ courseId, disabled: parentDisabled, onApplied }: 
     setPending(true);
     setError(null);
     setPreview(null);
+    setRenameConfirmed(false);
     const result = await send<RosterPreview & { mode: string }>("preview");
     setPending(false);
     if (!result.ok) {
@@ -89,8 +92,14 @@ export function RosterImport({ courseId, disabled: parentDisabled, onApplied }: 
     setFile(null);
     setFileInputKey((k) => k + 1);
     setPreview(null);
-    onApplied(result.data);
+    const unseen = result.data.renamed.filter((r) => r.from !== null && !changedNames.some((c) => c.number === r.number && c.from === r.from));
+    onApplied(result.data, unseen);
   };
+
+  // 빈 자리에 이름 붙이기(from 없음)와 이미 있는 학생의 이름 변경을 나눈다. 뒤쪽은 막지 않되 한 번 더 확인받는다(이슈 192)
+  const named = preview?.renamed.filter((r) => r.from === null) ?? [];
+  const changedNames = preview?.renamed.filter((r) => r.from !== null) ?? [];
+  const needsConfirm = changedNames.length > 0 && !renameConfirmed;
 
   return (
     <section aria-labelledby="roster-heading" className={CARD}>
@@ -139,7 +148,7 @@ export function RosterImport({ courseId, disabled: parentDisabled, onApplied }: 
       {preview && (
         <div aria-label="명단 미리보기" role="region" className="mt-4 flex flex-col gap-3">
           <p data-testid="roster-summary" className="font-semibold">
-            새 번호 {preview.added.length}명 · 이름 붙임·변경 {preview.renamed.length}명 · 변경 없음 {preview.unchanged}명 · 명단에 없는 번호 {preview.missing.length}개
+            새 번호 {preview.added.length}명 · 이름 붙임 {named.length}명 · 이름 변경 {changedNames.length}명 · 변경 없음 {preview.unchanged}명 · 명단에 없는 번호 {preview.missing.length}개
           </p>
           {preview.issues.length > 0 && (
             <div role="alert" className="rounded border border-danger p-3">
@@ -153,17 +162,27 @@ export function RosterImport({ courseId, disabled: parentDisabled, onApplied }: 
               </ul>
             </div>
           )}
-          {preview.renamed.length > 0 && (
-            <PreviewTable caption="이름이 붙거나 바뀌는 번호 (코드는 그대로)" heads={["번호", "지금", "바뀔 이름"]}>
-              {preview.renamed.map((r) => (
-                <tr key={r.number}>
-                  <td className={TD}>{r.number}</td>
-                  <td className={TD}>{r.from ?? "(이름 없음)"}</td>
-                  <td className={TD}>{r.to}</td>
-                </tr>
+          {changedNames.length > 0 && (
+            <div className="rounded border border-danger p-3">
+              <div role="alert" className="mb-2">
+                <p className="font-semibold text-danger">이미 있는 학생의 이름이 바뀝니다.</p>
+                <p className="mt-1">새 학생이라면 아직 쓰지 않은 번호를 쓰세요. 기록과 코드는 이전 학생의 것이 그대로 남습니다.</p>
+              </div>
+              <PreviewTable caption="이름이 바뀌는 학생" heads={["번호", "지금", "바뀔 이름"]}>
+                {changedNames.map((r) => (
+                  <RenameRow key={r.number} row={r} />
+                ))}
+              </PreviewTable>
+            </div>
+          )}
+          {named.length > 0 && (
+            <PreviewTable caption="이름이 붙는 번호 (코드는 그대로)" heads={["번호", "지금", "붙일 이름"]}>
+              {named.map((r) => (
+                <RenameRow key={r.number} row={r} />
               ))}
             </PreviewTable>
           )}
+          {named.some((r) => r.inactive) && <p className="text-danger">비활성 번호는 로그인할 수 없습니다. 활성화하거나 다른 번호를 쓰세요.</p>}
           {preview.added.length > 0 && (
             <PreviewTable caption="새로 추가되는 번호 (코드가 새로 발급됩니다)" heads={["번호", "이름"]}>
               {preview.added.map((r) => (
@@ -184,14 +203,33 @@ export function RosterImport({ courseId, disabled: parentDisabled, onApplied }: 
               ))}
             </PreviewTable>
           )}
+          {preview.canApply && changedNames.length > 0 && (
+            <label className="flex min-h-touch items-center gap-2 font-semibold">
+              <input type="checkbox" checked={renameConfirmed} disabled={disabled || pending} onChange={(event) => setRenameConfirmed(event.target.checked)} className="size-5" />
+              위 {changedNames.length}명의 이름이 바뀌는 것이 맞습니다 (같은 학생의 이름을 고치는 경우).
+            </label>
+          )}
           <div>
-            <button type="button" onClick={runApply} disabled={disabled || pending || !preview.canApply} className={BTN_PRIMARY}>
+            <button type="button" onClick={runApply} disabled={disabled || pending || !preview.canApply || needsConfirm} className={BTN_PRIMARY}>
               이 명단으로 확정
             </button>
           </div>
         </div>
       )}
     </section>
+  );
+}
+
+function RenameRow({ row }: { row: RosterPreview["renamed"][number] }) {
+  return (
+    <tr>
+      <td className={TD}>{row.number}</td>
+      <td className={TD}>
+        {row.from ?? "(이름 없음)"}
+        {row.inactive && <span className="ml-2 rounded border border-line px-2 text-head font-normal text-fg-muted">비활성</span>}
+      </td>
+      <td className={TD}>{row.to}</td>
+    </tr>
   );
 }
 

@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { parse } from "yaml";
 import { describe, expect, it } from "vitest";
@@ -39,7 +39,94 @@ describe("Caddyfile 문법 형태", () => {
 describe("Caddyfile 전역 설정", () => {
   it("맨 앞의 전역 블록에서 HTTP/1.1·2만 켠다", () => {
     const code = caddyfile.split("\n").filter((line) => line.trim() !== "" && !line.trim().startsWith("#"));
-    expect(code.slice(0, 5)).toEqual(["{", "  servers {", "    protocols h1 h2", "  }", "}"]);
+    expect(code.slice(0, 4)).toEqual(["{", "  servers {", "    protocols h1 h2", "  }"]);
+  });
+
+  // ADR 0029: 접근 로그를 켜지 않아도 Caddy 로그(그림 중단 warn, 오류)에는 요청이 남는다. 요청 헤더는 통째로 지운다(Next-Url·
+  // Next-Router-State-Tree·Referer·X-Student-Id에 id가 실린다). 주소는 문항·학생을 알 수 있는 값만 가리고 기능 이름은 남긴다.
+  const PATTERN = "([?&](?:problemId|name|cursor|blob|row)=)[^/?&]+|(/(?:problems|images|students|entries|attachments|threads|notes)/)[0-9a-fA-F]+-[0-9a-fA-F-]+";
+  const FILTER = ["    format filter {", "      request>headers delete", `      request>uri regexp "${PATTERN}" "$1$2-"`, "    }"];
+  const global = /^\{\n([\s\S]*?)\n\}$/m.exec(caddyfile)?.[1] ?? "";
+  const masked = (uri: string) => uri.replace(new RegExp(PATTERN, "g"), "$1$2-");
+  const ID = "44444444-4444-4444-8444-444444444444";
+
+  it("기본 로그가 요청 헤더를 지우고 주소의 식별값을 가린다", () => {
+    expect(global).toContain(["  log default {", ...FILTER, "  }"].join("\n"));
+    expect(masked(`/api/courses/c1/problems/${ID}/images/${ID}?x=1`)).toBe("/api/courses/c1/problems/-/images/-?x=1");
+    expect(masked(`/api/courses/c1/ai/threads/mine?problemId=${ID}&x=1`)).toBe("/api/courses/c1/ai/threads/mine?problemId=-&x=1");
+    expect(masked(`/api/courses/c1/entries/${ID}/attachments?column=c&row=${ID}&name=1%EB%B2%88.jpg`)).toBe("/api/courses/c1/entries/-/attachments?column=c&row=-&name=-");
+    expect(masked(`/api/admin/courses/c1/problem-images?blob=${ID}`)).toBe("/api/admin/courses/c1/problem-images?blob=-");
+    expect(masked("/api/admin/courses/c1/ai/threads?cursor=abc&limit=2")).toBe("/api/admin/courses/c1/ai/threads?cursor=-&limit=2");
+    // 기능 이름은 남는다(어느 기능의 장애인지 알아야 한다)
+    for (const uri of [
+      "/api/admin/courses/c1/units/u1/problems/import?mode=commit",
+      "/api/admin/courses/c1/units/u1/problems/order",
+      "/api/admin/courses/c1/units/u1/problems/template.xlsx",
+      "/api/admin/courses/c1/students/roster?mode=commit",
+      "/api/courses/c1/entries/mine",
+    ]) {
+      expect(masked(uri)).toBe(uri);
+    }
+  });
+
+  // 새 라우트·쿼리가 생기면 여기서 실패한다: 가릴 값인지 남겨도 되는 값인지 먼저 정하고, 가릴 값이면 필터에도 넣는다.
+  const SRC = join(import.meta.dirname, "..", "..", "src");
+  const sources = readdirSync(SRC, { recursive: true, encoding: "utf8" })
+    .map((file) => file.replaceAll("\\", "/"))
+    .filter((file) => /\.tsx?$/.test(file) && !file.startsWith("generated/"));
+
+  it("src/app의 모든 동적 조각이 분류돼 있고, 가릴 id는 실제 주소에서 가려진다", () => {
+    // `[id]`는 뜻이 앞 조각에 달려 있어 `앞 조각/[id]`로 분류한다.
+    const hidden = ["[attachmentId]", "[blobId]", "[entryId]", "[noteId]", "[problemId]", "[threadId]", "students/[id]"];
+    const kept = [
+      "[closureId]", "[courseId]", "[fileId]", "[materialId]", "[mode]", "[tab]", "[templateId]", "[unitId]",
+      "materials/[id]", "notifications/[id]", "school-years/[id]", "teachers/[id]", "templates/[id]", "units/[id]",
+    ];
+    const found = new Set<string>();
+    for (const file of sources.filter((f) => /^app\/.*\/(route\.ts|page\.tsx)$/.test(f))) {
+      const parts = file.slice("app".length).split("/").slice(0, -1).filter((part) => !part.startsWith("("));
+      const keys = parts.map((part, i) => (part === "[id]" ? `${parts[i - 1]}/[id]` : part));
+      const logged = masked(parts.map((part) => (part.startsWith("[") ? ID : part)).join("/")).split("/");
+      parts.forEach((part, i) => {
+        if (!part.startsWith("[")) return;
+        found.add(keys[i]);
+        expect(hidden.includes(keys[i]) || kept.includes(keys[i]), `${file}: ${keys[i]} 분류 없음`).toBe(true);
+        expect(logged[i], `${file}: ${keys[i]}`).toBe(hidden.includes(keys[i]) ? "-" : ID);
+      });
+    }
+    expect([...found].sort()).toEqual([...hidden, ...kept].sort());
+  });
+
+  it("코드가 쓰는 모든 쿼리 이름이 분류돼 있고, 가릴 값은 실제 주소에서 가려진다", () => {
+    const hidden = ["blob", "cursor", "name", "problemId", "row"];
+    // h·v·dnt·enablejsapi·rel은 YouTube·Vimeo 주소의 것이다.
+    const kept = [
+      "action", "archived", "check", "column", "courseId", "date", "difficulty", "dnt", "enablejsapi", "from", "h", "hidden", "kind",
+      "layout", "limit", "mode", "notice", "rel", "scope", "tab", "teacherColumns", "to", "unread", "v", "variant",
+    ];
+    // 서버가 읽는 이름(.get("x"), one("x"), flag(url, "x"))과 화면이 주소에 붙이는 이름(?x= &x= URLSearchParams({ x }))
+    const reads = /(?:\b(?:searchParams|params|query)\.(?:get|getAll|has)|\bone|\bflag)\((?:url, )?"(\w+)"/g;
+    const writes = /[?&](\w+)=/g;
+    const found = new Set<string>();
+    for (const file of sources) {
+      const text = readFileSync(join(SRC, file), "utf8");
+      for (const match of [...text.matchAll(reads), ...text.matchAll(writes)]) found.add(match[1]);
+      for (const [, body] of text.matchAll(/new URLSearchParams\(\{([^}]*)\}/g)) {
+        for (const entry of body.split(",")) found.add(entry.split(":")[0].trim());
+      }
+    }
+    expect([...found].sort()).toEqual([...hidden, ...kept].sort());
+    for (const name of hidden) expect(masked(`/a?${name}=${ID}`)).toBe(`/a?${name}=-`);
+    for (const name of kept) expect(masked(`/a?${name}=1`)).toBe(`/a?${name}=1`);
+  });
+
+  // 이슈 204: handle_errors가 있으면 Caddy는 502·413 오류를 debug로 낮춰 적어 기본 로그에서 빠진다. 그 로거만 debug까지 받는다.
+  it("오류 로거가 http.log.error를 debug까지 남기고 같은 필터를 쓴다", () => {
+    expect(global).toContain(["  log errors {", "    level DEBUG", "    include http.log.error", ...FILTER, "  }"].join("\n"));
+  });
+
+  it("접근 로그를 켜지 않는다: log 지시문은 전역 블록의 둘뿐이다", () => {
+    expect(caddyfile.split("\n").filter((line) => /^\s*log(\s|$)/.test(line))).toEqual(["  log default {", "  log errors {"]);
   });
 });
 

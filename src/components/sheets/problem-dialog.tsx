@@ -6,7 +6,7 @@ import type { ProblemDifficulty } from "@/generated/prisma/enums";
 import { useDialogFocus } from "./use-dialog-focus";
 
 // 문항 창(ADR 0022 이슈 110): 연습문제 칸을 눌러 문항을 고르거나(pick), 칸의 문항을 펼쳐 본다(view).
-// 둘 다 2단계 문항 화면(ProblemBrowser)을 그대로 쓴다: 워터마크·흐림·캡처 억제·DOM에 현재 1문항·열람 기록·해설은 공개된 난이도만.
+// 둘 다 2단계 문항 화면(ProblemBrowser)을 그대로 쓴다: 워터마크·흐림·캡처 억제·DOM에 현재 1문항·해설은 공개된 난이도만.
 // 고르면 부른 쪽이 셀 값 `{id}`를 일반 셀 변경으로 보내고 창을 닫는다.
 
 type Props = {

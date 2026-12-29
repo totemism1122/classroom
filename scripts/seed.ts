@@ -121,7 +121,7 @@ async function main() {
     await clearStage4Seed(tx, previousIds); // AI 질답은 학생·강좌·엔트리를 RESTRICT로 가리키므로 가장 먼저 지운다
     // 시트 데이터는 학생·강좌를 지우기 전에 먼저(외래 키 RESTRICT): 첨부 → 엔트리 → 템플릿. 첨부 파일은 커밋한 뒤에 지운다.
     const sheetKeys = await clearSheetSeed(tx, previousIds, { year: SEED_YEAR, emails: SEED_EMAILS });
-    // 이전 시드의 수업 내용을 자식부터 지운다(문항을 지우면 그림 참조·열람 기록이 따라 지워진다).
+    // 이전 시드의 수업 내용을 자식부터 지운다(문항을 지우면 그림 참조가 따라 지워진다).
     // 지운 참조 행(첨부·문항 그림)이 가리키던 blob만 해제 절차(releaseBlob)로 지운다: 참조 행을 지운 같은 트랜잭션에서 하고, 저장 파일은 커밋한 뒤에 지운다.
     const attached = await tx.materialFile.findMany({ where: { material: { courseId: { in: previousIds } }, blobId: { not: null } }, select: { blobId: true } });
     const drawn = await tx.problemImage.findMany({ where: { problem: { unit: { courseId: { in: previousIds } } } }, select: { blobId: true } });

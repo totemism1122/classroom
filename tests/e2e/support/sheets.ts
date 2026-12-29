@@ -246,14 +246,3 @@ export async function changeProblem(problemId: string, change: { published?: boo
     await db.$disconnect();
   }
 }
-
-/** 학생이 이 문항을 본 시간의 합(ms). 1분 안의 열람은 한 행에 합쳐지므로 행 수가 아니라 체류 시간으로 늘었는지 본다. */
-export async function problemViewDwell(studentId: string, problemId: string): Promise<number> {
-  const db = createTestDb();
-  try {
-    const sum = await db.problemView.aggregate({ where: { studentId, problemId }, _sum: { dwellMs: true } });
-    return sum._sum.dwellMs ?? 0;
-  } finally {
-    await db.$disconnect();
-  }
-}

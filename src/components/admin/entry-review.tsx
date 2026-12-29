@@ -287,7 +287,7 @@ export function EntryReview({ course, template, initial, prevHref, nextHref, pos
             className={INPUT}
           />
         </label>
-        <p className="min-w-0 flex-1 text-head font-normal text-fg-muted">총점과 teacherOnly 열(교사 전용)은 학생에게 보이지 않습니다. 0~{LIMITS.scoreMax}, 소수 둘째 자리까지.</p>
+        <p className="min-w-0 flex-1 text-head font-normal text-fg-muted">총점과 교사 전용 열은 학생에게 보이지 않습니다. 0~{LIMITS.scoreMax}, 소수 둘째 자리까지.</p>
         {scoreValue === undefined && (
           <p role="alert" className="w-full text-danger">
             총점은 0 이상 {LIMITS.scoreMax} 이하, 소수 둘째 자리까지의 숫자여야 합니다.

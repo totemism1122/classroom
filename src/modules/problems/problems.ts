@@ -272,8 +272,8 @@ export async function updateProblem(teacherId: string, courseId: string, unitId:
 }
 
 /**
- * 삭제. 열람 기록(problem_views)과 그림 참조(problem_images)는 FK CASCADE로 함께 지워지고, 그 그림의 blob은 해제 절차를 밟는다.
- * audit에는 문항 id와 지운 열람 기록 수만 남긴다(번호·이름은 남기지 않는다, ADR 0018 1절).
+ * 삭제. 그림 참조(problem_images)는 FK CASCADE로 함께 지워지고, 그 그림의 blob은 해제 절차를 밟는다.
+ * audit에는 문항 id만 남긴다(ADR 0018 1절).
  */
 export async function deleteProblem(teacherId: string, courseId: string, unitId: string, problemId: string): Promise<void> {
   assertWritable(await loadOwnCourse(teacherId, courseId));
@@ -283,11 +283,10 @@ export async function deleteProblem(teacherId: string, courseId: string, unitId:
       await findOwnUnit(tx, teacherId, courseId, unitId);
       await lockProblem(tx, unitId, problemId);
       const images = await tx.problemImage.findMany({ where: { problemId }, select: { blobId: true } });
-      const deletedViews = await tx.problemView.count({ where: { problemId, problem: { unit: { course: { teacherId } } } } });
       await tx.problem.delete({ where: { id: problemId } });
       const keys: ReleasedBlob[] = [];
       for (const blobId of uniqueBlobIds(images.map((image) => image.blobId))) keys.push(...(await releaseBlob(tx, blobId)));
-      await record({ actorType: "teacher", actorId: teacherId, courseId, action: "problem.delete", target: problemId, meta: { deletedViews } }, tx);
+      await record({ actorType: "teacher", actorId: teacherId, courseId, action: "problem.delete", target: problemId }, tx);
       return keys;
     }),
   );

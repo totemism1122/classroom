@@ -20,7 +20,6 @@ const FIELDS: Record<string, Kind> = {
   "Material.createdAt": real("자료 목록 표시용"),
   "Material.updatedAt": real("자료 목록 표시용"),
   "FileBlob.createdAt": real("고아 파일 청소는 worker(실제 시각)가 mtime·createdAt으로 한다. worker는 시험 시계 대상이 아니다(ADR 0025 6절)"),
-  "ProblemView.openedAt": explicit("views.ts: 열람 병합 창을 at 기준으로 계산해 openedAt을 명시한다"),
   "SheetTemplate.createdAt": real("템플릿 목록 표시용"),
   "SheetTemplate.updatedAt": real("템플릿 목록 표시용"),
   "SheetDueExtension.createdAt": real("기록용. now()와 비교하지 않는다(판정은 untilAt)"),

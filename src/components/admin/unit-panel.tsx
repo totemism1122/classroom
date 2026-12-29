@@ -284,7 +284,7 @@ export function UnitPanel({ course, unit: initialUnit, initialProblems }: Props)
         onConfirm={confirmDelete}
         onCancel={() => setPending(null)}
       >
-        <p>문항과 학생의 열람 기록이 함께 지워지고, 되돌릴 수 없습니다.</p>
+        <p>문항이 지워지고, 되돌릴 수 없습니다.</p>
       </ConfirmDialog>
 
       <ConfirmDialog open={pending?.kind === "unit"} title="소단원을 지울까요?" confirmLabel="삭제" danger pending={busy} onConfirm={confirmDelete} onCancel={() => setPending(null)}>
