@@ -37,18 +37,37 @@ services:
   worker:
     logging: *logging
     build: { context: ., dockerfile: worker/Dockerfile }
-    # .env 전체를 주지 않는다: soffice가 문서 안 링크로 /proc/<pid>/environ을 읽어도 비밀(SESSION_SECRET·API 키 등)이 없도록 필요한 값만 넘긴다(ADR 0018 3절).
+    # .env 전체를 주지 않는다: 필요한 값만 넘긴다(ADR 0018 3절).
     environment:
       # 학생이 쓴 내용은 읽지 못하는 계정(ADR 0030).
       DATABASE_URL: postgresql://classroom_worker:${WORKER_DB_PASSWORD:?WORKER_DB_PASSWORD가 필요합니다}@db:5432/${POSTGRES_DB:?POSTGRES_DB가 필요합니다}
       FILES_DIR: ${FILES_DIR:-/data/files}
+      # 문서 변환은 converter에게 교환 폴더로 맡긴다(ADR 0032).
+      CONVERTER_DIR: /exchange
       TZ: Asia/Seoul
-    volumes: ["files:/data/files"]
+    volumes: ["files:/data/files", "exchange:/exchange"]
     depends_on: [db]
-    # soffice 한 건이 수백 MB를 쓴다. app·db와 4GB를 나누므로 상한을 둔다.
-    mem_limit: 1536m
-    # 외부로 나가는 길이 없는 internal 네트워크에만 붙인다(문서 안 외부 링크·이미지 요청 차단). DB는 두 네트워크에 붙어 worker가 닿는다.
+    mem_limit: 512m
+    # 외부로 나가는 길이 없는 internal 네트워크에만 붙인다. DB는 두 네트워크에 붙어 worker가 닿는다.
     networks: [worker_net]
+    restart: unless-stopped
+  # LibreOffice(ADR 0032). 올라온 문서를 여는 곳이라 파일 볼륨·DB 비밀번호·네트워크를 주지 않는다. worker와는 exchange 볼륨으로만 주고받는다.
+  # 작업 한 건을 끝내면 종료하고 다시 뜬다(정상). cap_add를 늘리려면 ADR을 먼저 고친다.
+  converter:
+    logging: *logging
+    build: { context: ., dockerfile: converter/Dockerfile }
+    network_mode: none
+    read_only: true
+    tmpfs: ["/tmp:size=512m"]
+    cap_drop: [ALL]
+    cap_add: [SETUID, SETGID, KILL, DAC_OVERRIDE]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 256
+    # tmpfs 사용량도 여기에 들어간다. 스왑은 512MiB까지.
+    mem_limit: 1536m
+    memswap_limit: 2g
+    environment: { TZ: Asia/Seoul }
+    volumes: ["exchange:/exchange"]
     restart: unless-stopped
   # 일회성 운영 명령(ADR 0030): `docker compose run --rm --build migrate [명령]`. 기본 명령은 마이그레이션과 DB 권한 맞추기다.
   # 소유자 비밀번호를 받으므로 상시 띄우지 않는다. `up`·`build`는 이 프로필을 건너뛰므로 항상 --build를 붙인다.
@@ -82,4 +101,4 @@ services:
 networks:
   default: {}
   worker_net: { internal: true }
-volumes: { caddy_data: {}, caddy_config: {}, files: {}, pgdata: {} }
+volumes: { caddy_data: {}, caddy_config: {}, exchange: {}, files: {}, pgdata: {} }

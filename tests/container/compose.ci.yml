@@ -1,0 +1,5 @@
+# CI 전용 덧씌움: 미리 빌드한 이미지를 쓰고, 시험 러너가 DB에 붙도록 loopback에만 연다. 격리 설정은 docker-compose.yml 그대로다.
+services:
+  converter: { image: classroom-ci-converter }
+  worker: { image: classroom-ci-worker }
+  db: { ports: ["127.0.0.1:5432:5432"] }

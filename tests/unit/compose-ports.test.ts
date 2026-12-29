@@ -10,16 +10,16 @@ const compose = parse(readFileSync(join(import.meta.dirname, "..", "..", "docker
 };
 
 describe("docker-compose.yml 포트 노출", () => {
-  it("서비스는 caddy, app, worker, db와 일회성 migrate다 (늘면 이 검사를 다시 본다)", () => {
-    expect(Object.keys(compose.services).sort()).toEqual(["app", "caddy", "db", "migrate", "worker"]);
+  it("서비스는 caddy, app, worker, converter, db와 일회성 migrate다 (늘면 이 검사를 다시 본다)", () => {
+    expect(Object.keys(compose.services).sort()).toEqual(["app", "caddy", "converter", "db", "migrate", "worker"]);
   });
 
-  it.each(["db", "app", "worker", "migrate"])("%s는 호스트로 포트를 열지 않는다", (name) => {
+  it.each(["db", "app", "worker", "converter", "migrate"])("%s는 호스트로 포트를 열지 않는다", (name) => {
     expect(compose.services[name].ports, `${name}.ports`).toBeUndefined();
   });
 
-  it.each(["db", "app", "worker", "migrate"])("%s는 호스트 네트워크를 쓰지 않는다 (ports 없이도 호스트에 열리는 것을 막는다)", (name) => {
-    expect(compose.services[name].network_mode, `${name}.network_mode`).toBeUndefined();
+  it.each(["db", "app", "worker", "converter", "migrate"])("%s는 호스트 네트워크를 쓰지 않는다 (ports 없이도 호스트에 열리는 것을 막는다)", (name) => {
+    expect([undefined, "none"], `${name}.network_mode`).toContain(compose.services[name].network_mode); // none은 네트워크가 아예 없다(converter)
   });
 
   it("외부 포트는 caddy의 80·443뿐이다", () => {
