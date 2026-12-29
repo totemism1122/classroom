@@ -87,7 +87,8 @@ export function assertNoSecrets(meta: unknown, path = "meta", depth = 0): void {
 export async function record(event: AuditEvent, client: Pick<Prisma.TransactionClient, "auditLog"> = db): Promise<void> {
   assertNoSecrets(event.meta);
   assertNoSecrets(event.target, "target");
-  await client.auditLog.create({
+  // createMany: create는 RETURNING *라 INSERT만 가진 계정(worker, ADR 0030)에서 거부된다.
+  await client.auditLog.createMany({
     data: {
       actorType: event.actorType,
       actorId: event.actorId,
