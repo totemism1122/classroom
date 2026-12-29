@@ -48,9 +48,10 @@ worker는 결과를 믿지 않는다. 링크를 따라가지 않고 열어 일�
 ### 메모리
 tmpfs 사용량은 컨테이너 메모리 상한에 들어간다.
 - `mem_limit: 1536m`, `memswap_limit: 2g`(스왑은 512MiB까지. 지정하지 않으면 1536MiB까지 써서 서버 스왑 2GB의 대부분을 한 문서가 가져갈 수 있다).
-- `/tmp`의 하한은 입력 50MiB + 출력 200MiB + 프로필·LibreOffice 임시 파일(미측정)이다. 512MiB로 둔다. 가득 차도 soffice와 감시 프로세스에 1GiB가 남는다(`/dev/shm` 기본 64MiB 포함).
+- `/tmp`의 하한은 입력 50MiB + 출력 200MiB + 프로필·LibreOffice 임시 파일이다. 512MiB로 둔다. 가득 차도 soffice와 감시 프로세스에 1GiB가 남는다(`/dev/shm` 기본 64MiB 포함).
 - 상한 합은 2GiB(converter 1536m + worker 512m)이고, app·db·caddy의 측정 최대 합계는 약 340MB다(deploy-checklist 12절).
-- 값은 상한 크기 문서로 CI에서 재고 확정한다. worker의 `mem_limit`은 512m로 낮춘다(실측으로 확정).
+- worker의 `mem_limit`은 512m로 낮춘다.
+- CI 실측(amd64 러너, 잡음 그림으로 만든 44MiB docx): 11초에 `ready`(pdf 12MiB), converter `memory.peak` 266MiB(tmpfs·shm 56MiB, 스왑 0), worker 최대 275MiB. 위 상한을 그대로 둔다. 쪽이 많은 문서·큰 xlsx는 재지 않았다.
 
 ### 개발과 운영
 `Converter` 인터페이스는 그대로다. `CONVERTER_DIR`이 있으면 교환 폴더, 없으면 `soffice`를 직접 실행한다(맥 개발·단위 시험, 격리 없음). 운영 이미지의 worker는 `CONVERTER_DIR`이 없으면 시작을 거부한다. 변환 대상(docx·xlsx)은 그대로다.
@@ -72,10 +73,10 @@ tmpfs 사용량은 컨테이너 메모리 상한에 들어간다.
 ## 운영에 달라지는 것
 - 상시 서비스가 4개에서 5개가 된다. 첫 배포·업데이트 명령은 같다. 기존 `files`·`pgdata`는 바꾸지 않고 `exchange`는 백업하지 않는다. DB 스키마·API 변화 없음.
 - converter는 변환할 때마다 종료하고 다시 뜬다(정상).
-- 문서 하나가 보이기까지 확인 간격만큼 최대 2초쯤 늘어난다. 잇따라 올리면 다음 문서는 이전 컨테이너의 10초와 재시작을 기다려 한 건에 10초 남짓이 걸린다(재시작 시간 미측정).
+- 문서 하나가 보이기까지 확인 간격만큼 최대 2초쯤 늘어난다. 잇따라 올리면 다음 문서는 이전 컨테이너의 10초가 차기를 기다려 한 건에 최대 10초 남짓이 걸린다(CI에서 연이은 작은 문서는 2.5초, 5.4초. 재시작 자체는 0.1초 미만).
 - 변환 중에 converter만 다시 만들면 그 문서는 `failed`가 된다. 평소 순서(worker를 먼저 멈춤)로 배포하면 몇 분 뒤(큐 만료 5분) 다시 변환된다.
 - 되돌릴 때는 `docker compose up -d --build --remove-orphans`(converter 컨테이너가 남지 않게).
-- 이미지는 3개(+ migrate). LibreOffice 층이 옮겨 가는 것이라 디스크 증가는 작고, 대기 중 메모리는 감시 프로세스만큼(40~60MB) 늘 것으로 추정한다(둘 다 미측정).
+- 이미지는 3개(+ migrate). CI(amd64)에서 worker 1.13GB, converter 765MB다. 대기 중 메모리는 worker 130MiB, converter 29MiB다.
 - 구현 PR에서 고칠 문서: ADR 0018 3절, ARCHITECTURE 1절, deploy-checklist(0절의 "`Restarting`이 없다"에서 converter 예외, 6절에 converter 확인·꺼짐 항목, 12절 자원).
 
 ## 시험 계획 (구현 PR)
@@ -88,9 +89,11 @@ CI `soffice` 작업에서 compose로 운영 이미지의 converter·worker·db�
 - 단위 시험: 교환 규칙(가짜 soffice), compose 정적 검사.
 
 ## 확인한 것과 못 한 것
-확인(코드·공식 문서): 현재 uid·볼륨·환경·네트워크, 큐 만료·시간 제한·크기 상한. internal 네트워크의 게이트웨이 접근, 재시작 간격과 10초 규칙, tmpfs가 컨테이너 정지 때 사라지고 메모리 상한에 들어감, `memswap`을 지정하지 않으면 상한만큼 스왑 사용, 마지막 프로세스가 끝나면 IPC 객체 소멸, `no-new-privileges`와 `setuid` 호출, sticky 폴더 삭제 조건(`CAP_FOWNER`), seccomp 기본 프로필.
+확인(코드·공식 문서): 이 결정 전의 uid·볼륨·환경·네트워크, 큐 만료·시간 제한·크기 상한. internal 네트워크의 게이트웨이 접근, 재시작 간격과 10초 규칙, tmpfs가 컨테이너 정지 때 사라지고 메모리 상한에 들어감, `memswap`을 지정하지 않으면 상한만큼 스왑 사용, 마지막 프로세스가 끝나면 IPC 객체 소멸, `no-new-privileges`와 `setuid` 호출, sticky 폴더 삭제 조건(`CAP_FOWNER`), seccomp 기본 프로필.
 
-못 함(Docker를 켜지 않았다. CI로 확인): 현재 구성에서 soffice가 environ을 읽는 것(Linux 권한 규칙에서 추론), 이 제한과 `network_mode: none`에서의 변환 성공, 재시작 뒤 tmpfs·`/dev/shm`·IPC·프로세스가 실제로 새것인 것, 새 볼륨의 소유자 초기화, 메모리·재시작 시간·이미지 크기, amd64 서버.
+확인(구현 CI, `tests/container`): 이 제한과 `network_mode: none`에서 docx·xlsx 변환. soffice 자리의 대역은 uid 1003·capability 0이고 학생 첨부(경로 없음)·`/exchange`·environ·db·외부·감시 프로세스 신호·루트 파일 시스템 쓰기에 모두 실패했다(같은 대역이 worker에서는 첨부를 읽고 db에 붙는다). 프로세스·`/tmp`·`/dev/shm`·SysV IPC를 남기고 지울 수 없는 파일과 512MiB를 채운 뒤에도 다음 작업은 빈 상태에서 성공했다. 변환 중 converter 강제 종료는 `failed`, worker 재시작과 converter 정지는 다시 시도해 `ready`. 새 `exchange` 볼륨의 소유자도 맞게 만들어졌다. worker 재시작 시험은 큐 만료 300초를 기다리지 않고 작업의 시작 시각을 당겼다.
+
+못 함: 이 결정 전 구성에서 soffice가 worker의 environ을 읽는 것(Linux 권한 규칙에서 추론), 실제 서버(2vCPU·4GB)의 값, 실행 중인 서버를 이 버전으로 올리는 것과 되돌리기, POSIX mqueue 잔존(SysV만 확인).
 
 ## 참고 문서
 - Docker: [재시작 정책](https://docs.docker.com/reference/cli/docker/container/run/) · [internal 네트워크](https://docs.docker.com/reference/cli/docker/network/create/) · [tmpfs](https://docs.docker.com/engine/storage/tmpfs/) · [메모리 상한](https://docs.docker.com/engine/containers/resource_constraints/) · [seccomp 기본 프로필](https://raw.githubusercontent.com/moby/profiles/main/seccomp/default.json)

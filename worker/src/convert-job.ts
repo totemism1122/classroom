@@ -3,16 +3,12 @@ import { copyFile, lstat, mkdir, open, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { db } from "@/lib/db";
 import { commitTemp, filesRoot, newStorageKey, pathForKey, removeStored } from "@/modules/files/storage";
+import { ConverterUnavailableError, MAX_PREVIEW_BYTES } from "./exchange.ts";
 import type { Converter } from "./soffice";
 
 // 변환 작업 한 건(ADR 0018 3절): queued인 docx·xlsx를 pdf로 바꿔 preview_key를 채우고 ready로 바꾼다. 실패는 failed(원본 다운로드만 제공).
 // 상태 전이는 모두 `WHERE status = 'queued'` 조건부 UPDATE다: 변환하는 사이 blob이 지워지거나 상태가 바뀌었으면 아무것도 덮어쓰지 않고, 쓴 변환본도 지운다.
-// 변환 자체의 실패(시간 초과·soffice 오류·출력 이상)는 결정적이라 재시도하지 않고 failed로 끝낸다. 예외로 던지는 것은 DB 오류뿐이고 pg-boss가 재시도한다.
-
-/** 변환 한 번의 시간 제한. 큐 만료(CONVERT_QUEUE_OPTIONS.expireInSeconds)보다 충분히 짧아야 한다. */
-export const CONVERT_TIMEOUT_MS = 120_000;
-/** 변환본 크기 상한. 원본 상한(50MiB)의 몇 배를 넘는 출력은 이상으로 본다. */
-export const MAX_PREVIEW_BYTES = 200 * 1024 * 1024;
+// 변환 자체의 실패(시간 초과·soffice 오류·출력 이상·변환 중 converter 중단)는 재시도하지 않고 failed로 끝낸다. 예외로 던지는 것은 DB 오류와 converter가 접수하지 않은 경우뿐이고 pg-boss가 재시도한다.
 
 const OOXML = "application/vnd.openxmlformats-officedocument";
 const EXTENSION_BY_MIME: Record<string, "docx" | "xlsx"> = {
@@ -71,6 +67,7 @@ export async function convertBlob(blobId: string, converter: Converter): Promise
     try {
       await converter(paths);
     } catch (error) {
+      if (error instanceof ConverterUnavailableError) throw error; // blob은 queued로 남는다(ADR 0032)
       return await markFailed(blobId, error instanceof Error ? error.message : String(error));
     }
     if (!(await looksLikePdf(outputPath).catch(() => false))) return await markFailed(blobId, "변환 결과가 올바른 pdf가 아닙니다.");

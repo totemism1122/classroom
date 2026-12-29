@@ -1,0 +1,4 @@
+# converter의 soffice 자리에 시험용 대역을 붙인다. 운영 코드에는 시험용 스위치가 없다.
+services:
+  converter:
+    volumes: ["./tests/container/soffice-probe.cjs:/usr/local/bin/soffice:ro"]

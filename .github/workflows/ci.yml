@@ -40,8 +40,11 @@ jobs:
   # check 잡에는 soffice가 없어 그 시험이 건너뛰어지므로, 변환이 실제로 도는지는 이 잡이 보증한다.
   soffice:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 40
     env:
+      DATABASE_URL: postgresql://classroom:ci-only-owner@127.0.0.1:5432/classroom
+      APP_DB_PASSWORD: ci-only-app
+      WORKER_DB_PASSWORD: ci-only-worker
       # worker 이미지와 같은 패키지. 목록을 바꾸면 캐시 키가 바뀐다.
       SOFFICE_PACKAGES: libreoffice-writer libreoffice-calc
       SOFFICE_DEB_DIR: /home/runner/soffice-debs
@@ -81,6 +84,45 @@ jobs:
       - run: pnpm test tests/unit/worker-soffice.test.ts
         env:
           REQUIRE_SOFFICE: "1"
+      # 여기부터 실제 compose 설정의 db·worker·converter로 격리와 변환을 확인한다(ADR 0032). 운영 이미지의 LibreOffice(bookworm)로 돈다.
+      - uses: docker/setup-buildx-action@v3
+      - name: converter 이미지 빌드
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: converter/Dockerfile
+          load: true
+          tags: classroom-ci-converter
+          cache-from: type=gha,scope=converter
+          cache-to: type=gha,scope=converter,mode=max
+      - name: worker 이미지 빌드
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: worker/Dockerfile
+          load: true
+          tags: classroom-ci-worker
+          cache-from: type=gha,scope=worker
+      - name: db 기동과 마이그레이션
+        run: |
+          # CI 안에서만 쓰는 값이다(러너와 함께 사라진다).
+          {
+            echo SITE_DOMAIN=classroom.localhost
+            echo POSTGRES_USER=classroom
+            echo POSTGRES_PASSWORD=ci-only-owner
+            echo POSTGRES_DB=classroom
+            echo APP_DB_PASSWORD=ci-only-app
+            echo WORKER_DB_PASSWORD=ci-only-worker
+          } > .env
+          docker compose -f docker-compose.yml -f tests/container/compose.ci.yml up -d --wait db
+          pnpm db:deploy
+      - run: pnpm exec vitest run -c vitest.container.config.ts
+      - name: 컨테이너 로그(실패했을 때)
+        if: failure()
+        run: docker compose -f docker-compose.yml -f tests/container/compose.ci.yml logs --no-color
+      - name: 이미지 크기
+        if: ${{ !cancelled() }}
+        run: docker images --format '{{.Repository}} {{.Size}}'
 
   e2e:
     runs-on: ubuntu-24.04
@@ -158,3 +200,11 @@ jobs:
           push: false
           cache-from: type=gha,scope=worker
           cache-to: type=gha,scope=worker,mode=max
+      - name: converter 이미지 빌드
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: converter/Dockerfile
+          push: false
+          cache-from: type=gha,scope=converter
+          cache-to: type=gha,scope=converter,mode=max

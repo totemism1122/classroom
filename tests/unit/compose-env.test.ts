@@ -73,7 +73,8 @@ describe("docker-compose.yml 환경변수 (ADR 0030)", () => {
       for (const m of read(file).matchAll(/\benv\.([A-Z][A-Z0-9_]*)|\benv\[["']([A-Z][A-Z0-9_]*)["']\]/g)) found.add(m[1] ?? m[2]);
     }
     expect([...found]).toEqual(expect.arrayContaining(["SESSION_SECRET", "CODE_PEPPER", "SITE_DOMAIN", "FILES_DIR"]));
-    expect([...found].filter((key) => !APP_GETS.includes(key) && !NOT_FROM_COMPOSE.includes(key))).toEqual([]);
+    const workerGets = Object.keys(services.worker.environment ?? {}); // app에는 주지 않는 것(CONVERTER_DIR)
+    expect([...found].filter((key) => !APP_GETS.includes(key) && !workerGets.includes(key) && !NOT_FROM_COMPOSE.includes(key))).toEqual([]);
   });
 });
 
