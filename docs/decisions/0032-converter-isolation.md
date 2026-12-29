@@ -41,7 +41,7 @@ worker는 결과를 믿지 않는다. 링크를 따라가지 않고 열어 일�
 |---|---|
 | 60초 안에 `accepted`가 없음 | worker가 로그 한 줄(`변환기가 응답하지 않습니다`)을 남기고 예외. blob은 `queued`로 남아 재시도·재등록된다 |
 | `accepted` 뒤 150초 안에 결과가 없음 | `failed` |
-| 접수 뒤 converter가 죽음(메모리 초과, 배포 등) | 다음 시작 때 `accepted`만 있고 결과가 없는 작업에 "중단됨"을 남긴다. worker는 `failed`로 끝낸다(다시 시도하면 메모리를 터뜨리는 문서가 되풀이된다) |
+| 접수 뒤 converter만 죽거나 다시 만들어짐(메모리 초과 등, worker는 대기 중) | 다음 시작 때 `accepted`만 있고 결과가 없는 작업에 "중단됨"을 남긴다. worker는 `failed`로 끝낸다(다시 시도하면 메모리를 터뜨리는 문서가 되풀이된다) |
 | worker만 재시작해 작업 폴더가 사라짐 | converter는 soffice를 죽이고 조용히 버린 뒤 종료한다 |
 | converter가 24시간 넘게 꺼짐 | `failStaleQueued`가 `failed`로 바꾼다. 재변환 경로는 없어 다시 올린다 |
 
@@ -49,10 +49,14 @@ worker는 결과를 믿지 않는다. 링크를 따라가지 않고 열어 일�
 tmpfs 사용량은 컨테이너 메모리 상한에 들어간다.
 - `mem_limit: 1536m`, `memswap_limit: 2g`(스왑은 512MiB까지. 지정하지 않으면 1536MiB까지 써서 서버 스왑 2GB의 대부분을 한 문서가 가져갈 수 있다).
 - `/tmp`의 하한은 입력 50MiB + 출력 200MiB + 프로필·LibreOffice 임시 파일(미측정)이다. 512MiB로 둔다. 가득 차도 soffice와 감시 프로세스에 1GiB가 남는다(`/dev/shm` 기본 64MiB 포함).
+- 상한 합은 2GiB(converter 1536m + worker 512m)이고, app·db·caddy의 측정 최대 합계는 약 340MB다(deploy-checklist 12절).
 - 값은 상한 크기 문서로 CI에서 재고 확정한다. worker의 `mem_limit`은 512m로 낮춘다(실측으로 확정).
 
 ### 개발과 운영
 `Converter` 인터페이스는 그대로다. `CONVERTER_DIR`이 있으면 교환 폴더, 없으면 `soffice`를 직접 실행한다(맥 개발·단위 시험, 격리 없음). 운영 이미지의 worker는 `CONVERTER_DIR`이 없으면 시작을 거부한다. 변환 대상(docx·xlsx)은 그대로다.
+
+### 고정하는 것과 조정하는 것
+고정: 파일 볼륨·네트워크·비밀값 없음, uid 분리, 작업 한 건에 컨테이너 수명 하나. CI 결과로 조정: 60초·150초, 확인 간격, 메모리·tmpfs·`pids_limit`. capability를 늘려야 하면 이 ADR을 고친다.
 
 ## 막히는 것과 남는 것 (뚫린 soffice 기준)
 | 대상 | 지금 | 이 결정 뒤 |
@@ -69,7 +73,7 @@ tmpfs 사용량은 컨테이너 메모리 상한에 들어간다.
 - 상시 서비스가 4개에서 5개가 된다. 첫 배포·업데이트 명령은 같다. 기존 `files`·`pgdata`는 바꾸지 않고 `exchange`는 백업하지 않는다. DB 스키마·API 변화 없음.
 - converter는 변환할 때마다 종료하고 다시 뜬다(정상).
 - 문서 하나가 보이기까지 확인 간격만큼 최대 2초쯤 늘어난다. 잇따라 올리면 다음 문서는 이전 컨테이너의 10초와 재시작을 기다려 한 건에 10초 남짓이 걸린다(재시작 시간 미측정).
-- 변환 중에 배포하면 그 문서는 `failed`가 된다.
+- 변환 중에 converter만 다시 만들면 그 문서는 `failed`가 된다. 평소 순서(worker를 먼저 멈춤)로 배포하면 몇 분 뒤(큐 만료 5분) 다시 변환된다.
 - 되돌릴 때는 `docker compose up -d --build --remove-orphans`(converter 컨테이너가 남지 않게).
 - 이미지는 3개(+ migrate). LibreOffice 층이 옮겨 가는 것이라 디스크 증가는 작고, 대기 중 메모리는 감시 프로세스만큼(40~60MB) 늘 것으로 추정한다(둘 다 미측정).
 - 구현 PR에서 고칠 문서: ADR 0018 3절, ARCHITECTURE 1절, deploy-checklist(0절의 "`Restarting`이 없다"에서 converter 예외, 6절에 converter 확인·꺼짐 항목, 12절 자원).
