@@ -1,9 +1,8 @@
 import { db } from "@/lib/db";
 import { missingWorkerPrivileges } from "@/lib/db-roles";
 import { backfillRenders } from "@/modules/problems/render-backfill";
-import { CONVERT_TIMEOUT_MS } from "./convert-job";
+import { clearExchange, createConverter } from "./exchange.ts";
 import { createWorkerBoss, startWorker } from "./queue";
-import { sofficeConverter } from "./soffice";
 
 async function main() {
   const connectionString = process.env.DATABASE_URL;
@@ -16,6 +15,9 @@ async function main() {
   if (missing.length > 0) {
     throw new Error(`DB 권한이 없습니다(\`docker compose run --rm --build migrate\`를 실행하세요. 개발은 \`pnpm db:migrate\`): ${missing.join(", ")}`);
   }
+
+  const converter = createConverter(process.env);
+  if (process.env.CONVERTER_DIR) await clearExchange(process.env.CONVERTER_DIR); // 이전 실행이 남긴 작업(ADR 0032)
 
   const boss = createWorkerBoss(connectionString);
   boss.on("error", (err) => console.error("[worker] pg-boss 오류:", err));
@@ -37,7 +39,7 @@ async function main() {
   process.on("SIGINT", () => void shutdown("SIGINT"));
 
   await boss.start();
-  await startWorker(boss, { converter: sofficeConverter({ timeoutMs: CONVERT_TIMEOUT_MS }) });
+  await startWorker(boss, { converter });
   console.log("worker ready");
 
   // 마크다운 렌더 결과 백필(ADR 0020 6절): 마이그레이션·렌더러 버전 변경 뒤 캐시가 없는 문항·자료를 채운다. 기다리지 않는다(변환 작업과 따로 돈다).

@@ -5,9 +5,9 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import ExcelJS from "exceljs";
 import JSZip from "jszip";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { minimalDocx, minimalXlsx } from "../support/office";
 import { ConvertError, PROFILE_LOCKDOWN_XCU, runWithTimeout, sofficeArgs, sofficeConverter, sofficeEnv, type SofficePaths } from "../../worker/src/soffice";
 
 // LibreOffice 실행부(ADR 0018 3절): 시간 제한·프로필 격리·매크로 금지·출력 경로 고정·환경 격리.
@@ -153,22 +153,6 @@ const hasSoffice = spawnSync("soffice", ["--version"], { timeout: 30_000 }).stat
 it.runIf(process.env.REQUIRE_SOFFICE === "1")("REQUIRE_SOFFICE=1이면 soffice가 설치되어 있어야 한다", () => {
   expect(hasSoffice, "soffice를 실행할 수 없다: 실제 변환 시험이 건너뛰어진다").toBe(true);
 });
-
-async function minimalDocx(): Promise<Buffer> {
-  const zip = new JSZip();
-  zip.file("[Content_Types].xml", '<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>');
-  zip.file("_rels/.rels", '<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>');
-  zip.file("word/document.xml", '<?xml version="1.0" encoding="UTF-8"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>이차함수의 그래프 Hello</w:t></w:r></w:p></w:body></w:document>');
-  return zip.generateAsync({ type: "nodebuffer" });
-}
-
-async function minimalXlsx(): Promise<Buffer> {
-  const workbook = new ExcelJS.Workbook();
-  const sheet = workbook.addWorksheet("성적");
-  sheet.addRow(["이름", "점수"]);
-  sheet.addRow(["가학생", 95]);
-  return Buffer.from(await workbook.xlsx.writeBuffer());
-}
 
 // 외부 이미지 링크(TargetMode="External")가 든 docx. 링크를 가져오면 url로 요청이 간다.
 async function docxWithExternalImage(url: string): Promise<Buffer> {

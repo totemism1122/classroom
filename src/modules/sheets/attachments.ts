@@ -43,7 +43,7 @@ const toAttachmentView = (a: AttachmentRow): AttachmentView => ({ id: a.id, colu
 export const STUDENT_QUOTA_BYTES = 100 * 1024 * 1024;
 /** 학생당 분당 업로드(사용자 결정 R). */
 export const UPLOADS_PER_MINUTE = 20;
-const UPLOAD_RULE: LimitRule = { max: UPLOADS_PER_MINUTE, windowMs: 60_000, lockMs: 60_000 };
+export const UPLOAD_RULE: LimitRule = { max: UPLOADS_PER_MINUTE, windowMs: 60_000, lockMs: 60_000 };
 /** 엔트리당 '셀에 안 붙고 제출본도 가리키지 않는' 첨부 상한. 넘으면 10분 지난 것을 지워 자리를 비운다. */
 export const PENDING_MAX = 20;
 export const PENDING_STALE_MS = 10 * 60_000;

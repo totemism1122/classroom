@@ -9,6 +9,7 @@ import { CONVERT_QUEUE, enqueueConvert } from "@/modules/files/convert-queue";
 import { releaseBlob } from "@/modules/files/refs";
 import { isStorageKey, newStorageKey, pathForKey } from "@/modules/files/storage";
 import { convertBlob } from "../../worker/src/convert-job";
+import { ConverterUnavailableError } from "../../worker/src/exchange";
 import { deleteOrphanBlobs, failStaleQueued, isForeignKeyViolation, ORPHAN_AGE_MS, removeStaleFiles, requeueQueued, runMaintenance } from "../../worker/src/maintenance";
 import { CONVERT_CONCURRENCY, startWorker } from "../../worker/src/queue";
 import { ConvertError, type Converter, type SofficePaths } from "../../worker/src/soffice";
@@ -70,6 +71,13 @@ const writeOutput = async (paths: SofficePaths, content: Buffer | string = PDF) 
 const okConverter: Converter = (paths) => writeOutput(paths);
 
 describe("변환 작업: 상태 전이", () => {
+  it("converter가 접수하지 않으면 failed로 끝내지 않고 던진다: blob은 queued로 남는다 (ADR 0032)", async () => {
+    const blob = await makeBlob();
+    await expect(convertBlob(blob.id, async () => Promise.reject(new ConverterUnavailableError()))).rejects.toBeInstanceOf(ConverterUnavailableError);
+    expect((await db.fileBlob.findUniqueOrThrow({ where: { id: blob.id } })).status).toBe("queued");
+    expect(convertDirs()).toEqual([]);
+  });
+
   it("queued → ready: 변환본을 서버 키로 저장하고 preview_key를 채운다. 원본·작업 폴더 정리", async () => {
     const blob = await makeBlob();
     const seen: SofficePaths[] = [];

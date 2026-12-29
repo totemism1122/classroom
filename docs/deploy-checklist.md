@@ -27,7 +27,7 @@
    docker compose run --rm --build migrate
    ```
    마지막 줄에 `DB 권한을 맞췄습니다: classroom_app, classroom_worker`가 나와야 한다. `docker compose build`는 `migrate` 이미지를 만들지 않으므로 **`--build`를 빼지 않는다**(빼면 옛 마이그레이션·옛 권한 목록이 돈다).
-4. 전체를 올린다: `docker compose up -d`. `docker compose ps`에서 네 서비스가 모두 `Up`이고(`Restarting`이 없다), `docker compose logs worker`에 `worker ready`와 `렌더 백필: ... 실패 0`이 보여야 한다.
+4. 전체를 올린다: `docker compose up -d`. `docker compose ps`에서 다섯 서비스가 모두 `Up`이고(`Restarting`이 없다. converter는 변환을 끝낼 때마다 종료하고 다시 뜨므로 변환 직후에 잠깐 보일 수 있다), `docker compose logs worker`에 `worker ready`와 `렌더 백필: ... 실패 0`이 보여야 한다.
    - 3번을 빼먹으면 app의 DB 접속이 실패하고 worker는 `DB 권한이 없습니다` 또는 접속 오류로 재시작을 반복한다. 3번을 실행한 뒤 `docker compose restart app worker`.
 5. 첫 owner 교사를 만든다. **`--password` 인자를 쓰지 않는다**(셸 기록에 남는다). 이메일을 묻고, 비밀번호(12자 이상)를 두 번 묻는데 입력은 화면에 보이지 않는다.
    ```
@@ -105,17 +105,28 @@ CSP는 Caddy가 아니라 Next(`src/proxy.ts`, ADR 0019)가 내보내므로 두 
    # 인자로 받은 백업이 들어 있는 폴더를 통째로 copy한다. sync가 아니다: 서버에서 정리된 파일을 외부에서 지우지 않는다.
    # 폴더 단위라서 훅이 실패한 날의 파일도 다음 실행 때 자연히 따라잡는다. 이미 올라간 파일은 건너뛰고(--immutable은 같은 이름이
    # 다른 내용이면 덮어쓰지 않고 오류), 진행 중인 .partial은 include 패턴에 맞지 않아 복사되지 않는다.
-   rclone copy --immutable --include 'db-*.age' --include 'files-*.age' "$(dirname "$1")" remote:classroom-backups
+   # --max-age 29d: 29일 넘은 파일(수정 시각 기준)은 올리지 않는다. 저장소가 지웠거나 숨긴 파일이 다시 올라가 기간을 새로 세는 것을 막는다.
+   # 저장소가 파일을 목록에서 없애는(삭제·숨김) 일수는 이 값 이상이어야 한다. 더 짧게 걸면 이 값도 그 일수 이하로 낮춘다.
+   rclone copy --immutable --max-age 29d --include 'db-*.age' --include 'files-*.age' "$(dirname "$1")" remote:classroom-backups
    ```
    - **외부 저장소의 키는 삭제 권한이 없는 것을 쓴다**(쓰기·업로드 전용 키 또는 B2 같은 object lock·버전 보존). 서버가 뚫려도 공격자가 외부 백업까지 지우지 못하게 하려는 것이다. 외부 저장소의 보관 기간 정리는 저장소 쪽 수명 규칙으로 한다.
+   - **서버 밖 복사본은 30일 보관한다**(이슈 216, 개인정보 처리 안내의 값). 저장소 관리 화면에서 **서버에 둔 키가 아닌 관리자 계정으로** 이 폴더(버킷)에 다음 규칙을 건다. 업체마다 이름이 다르다(수명 주기, lifecycle, retention).
+     - 버전 보존이 없으면: 올린 지 30일이 지난 파일을 삭제한다.
+     - 버전 보존을 쓰면: **올린 지 29일 뒤 숨김(삭제 표시) + 1일 뒤 완전 삭제**로 건다(B2의 `daysFromUploadingToHiding` 29와 `daysFromHidingToDeleting` 1, S3의 만료 29일과 이전 버전 만료 1일). 숨기기만 하고 완전 삭제를 걸지 않으면 이전 버전으로 계속 남는다. 숨김을 29일보다 짧게 걸면 목록에서 사라진 파일을 훅이 다시 올리므로 훅의 `--max-age`도 그 일수 이하로 낮춘다.
+     - rclone이 아닌 도구를 써도 원칙은 같다: **29일 넘은 파일은 올리지 않는다.**
+     - 수명 규칙은 하루 단위로 돌아 실제 삭제가 하루이틀 늦을 수 있다.
+     - object lock(삭제 금지 기간)을 쓰면 29일 이하로 둔다. 잠긴 파일은 수명 규칙이 지우지 못한다.
+     - 고른 저장소에 이런 규칙이 없으면 그 저장소를 쓰지 않는다.
+   - **백업이 멈춘 것을 알면 먼저 저장소의 수명 규칙을 끈다.** 규칙은 새 백업이 없어도 지우므로 30일 넘게 멈추면 서버 밖 복사본이 모두 사라진다. 백업이 다시 올라간 것을 확인하면 규칙을 다시 켠다.
    - 암호문이라 외부에 둬도 되지만, **비밀키**는 외부 저장소에도 두지 않는다.
    - **훅이 계속 실패하면 오래된 백업 정리(prune)가 멈춰 서버 디스크가 찬다.** 실패한 날에 오래된 백업까지 잃지 않으려는 의도적인 동작이지만, 방치하면 디스크 15% 미만 경고(기획서 탭 4)에 이른다. cron 로그에 `서버 밖 복사 훅 실패`가 이틀 연속 보이면 원인(외부 저장소 키 만료·용량·네트워크)을 바로 고친다. 고친 뒤 첫 실행은 폴더 단위 copy라 밀린 파일을 한꺼번에 올리고, 이어서 정리가 재개된다.
    - [ ] 실제로 복사됐는지 확인한다. 첫 실행 후 외부 저장소에 오늘 날짜의 `db-*.dump.age`와 `files-*.tar.age`가 있고 크기가 서버의 파일과 같은지 본다. 훅이 실패하면 cron 로그에 `서버 밖 복사 훅 실패`가 남는다.
+   - [ ] 수명 규칙이 실제로 지우는지 확인한다. 복사를 시작한 지 33일 이후에 한 번, 그 뒤로는 **2주마다** `rclone lsf --min-age 33d remote:classroom-backups`를 본다. 평소에는 아무것도 나오지 않아야 한다. 이 명령은 올린 날이 아니라 **파일이 만들어진 시각(수정 시각)** 으로 재므로, 훅이 실패해 밀렸다가 한꺼번에 올린 파일은 올린 지 30일이 되기 전에도 나온다(오탐). 나온 파일은 저장소 관리 화면에서 올린 날을 보고 31일이 넘었는지 판단한다. 버전 보존을 쓰면 관리 화면에서 31일 넘은 이전 버전이 없는지도 본다(명령으로 보는 방법은 업체마다 다르다). 저장소를 정하기 전이라 이 절차는 **미확인**이다.
 8. **`.env`도 별도로 보관한다.** 백업에는 `.env`가 들어 있지 않다. `CODE_PEPPER`를 잃으면 DB를 복원해도 학생 코드 로그인이 동작하지 않고, `SESSION_SECRET`을 잃으면 신뢰 기기 표시와 로그인 잠금 기록이 모두 무효가 된다. 비밀 관리 방식(교사 PC의 비밀번호 관리자)으로 `.env` 사본을 비밀키와 같은 수준으로 보관한다.
 
 DB 백업에는 pg-boss 큐 스키마(`pgboss`)를 담지 않는다(이슈 183). 날짜별 파티션 표가 있으면 `pg_restore --clean`이 `cannot drop inherited constraint`로 실패했기 때문이다. 큐 스키마는 복원 뒤의 `migrate`가 만들고 예약은 worker가 시작할 때 다시 만들며, 대기 중이던 변환은 주기 정리가 다시 넣는다. 다만 올린 지 24시간이 지난 변환 대기 파일은 failed가 되니 교사가 다시 올린다.
 
-**백업 실패와 디스크 부족 알아차리기** (아직 정하지 않았고 설치하지 않았다. 월별 점검만으로는 늦게 안다)
+**백업 실패와 디스크 부족 알아차리기** (**개통 전에 정한다.** 아직 정하지 않았고 설치하지 않았다. 점검만으로는 늦게 알고, 서버 밖 복사본은 30일 뒤 지워진다)
 | 선택지 | 잡는 것 | 필요한 것 |
 |---|---|---|
 | A. 성공 신호 감시(dead man's switch): backup.sh가 성공하고 디스크 여유가 15% 이상일 때만 감시 서비스에 신호를 보내고, 신호가 없으면 메일이 온다 | cron 실패, 훅 실패, 디스크 부족, 서버 정지 | 외부 서비스 가입(healthchecks.io 같은 것), cron 한 줄 |
@@ -128,9 +139,9 @@ DB 백업에는 pg-boss 큐 스키마(`pgboss`)를 담지 않는다(이슈 183).
 - 업체에 가는 정보: 서버 IP와 실행 시각.
 - 한계: `BACKUP_OFFSITE_HOOK`이 없으면 backup.sh는 경고만 내고 성공하므로, 서버 밖 복사가 빠진 상태는 잡지 못한다.
 
-보존 기간과 백업(ADR 0023): 정리 잡이 지운 감사 기록(1년)·읽은 알림(90일)·AI 기록(1년, 추가 예정)은 백업 보관 기간 동안 백업에만 남는다. 백업을 복구하면 지운 행이 되살아나지만 다음 날 03:30 KST 정리 잡이 다시 지운다.
+보존 기간과 백업(ADR 0023): 정리 잡이 지운 감사 기록(1년)·읽은 알림(90일)·읽지 않은 알림(1년)·끝난 로그인 세션과 「이 기기 기억」(30일)·로그인 실패·횟수 기록(90일)·AI 기록(1년)은 백업 보관 기간 동안 백업에만 남는다. 백업을 복구하면 지운 행이 되살아나지만 다음 날 03:30 KST 정리 잡이 다시 지운다.
 
-월별 점검: 외부 저장소에 어제 날짜 백업이 있는지, 서버의 `backups/` 크기가 보관 개수에 맞게 유지되는지(정리가 멈추지 않았는지) 본다. 이 점검이 빠지면 실패한 cron을 모른 채 지나간다.
+**2주마다 점검**: 외부 저장소에 어제 날짜 백업이 있는지, 서버의 `backups/` 크기가 보관 개수에 맞게 유지되는지(정리가 멈추지 않았는지) 본다. 이 점검이 빠지면 실패한 cron을 모른 채 지나간다.
 
 ## 5. 복구 리허설 (학기 1회, 30분)
 복구해 보지 않은 백업은 없는 것과 같다. 빈 환경(교사 PC의 Docker 또는 임시 VPS)에서 한다. 운영 서버를 건드리지 않는다.
@@ -179,13 +190,16 @@ DB 복원에 실패하면: DB 복원은 한 트랜잭션이라 DB는 복원 전 
 
 파일 복원에 실패하면(`파일 복원 실패`): **DB는 이미 백업 시점으로 바뀌었고** 파일은 일부만 풀렸을 수 있다. app·worker를 켜지 말고(worker 정리가 기록과 맞지 않는 파일을 지운다) 원인(디스크 여유, 권한)을 고친 뒤 같은 명령을 `--clean`으로 다시 실행한다.
 
-## 6. 문서 변환 worker 운영 (ADR 0018 3절)
-docx·xlsx는 worker가 LibreOffice로 pdf 변환본을 만든다. `file_blobs.status`가 queued(대기)·ready(완료)·failed(실패)다.
-- [ ] 배포 때: `docker compose exec worker sh -c 'echo $SESSION_SECRET$ANTHROPIC_API_KEY'`가 비어 있어야 한다(worker에는 `DATABASE_URL`·`FILES_DIR`·`TZ`만 준다). `docker compose exec app sh -c 'echo $POSTGRES_PASSWORD$WORKER_DB_PASSWORD'`도 비어 있어야 하고, `docker compose exec worker sh -c 'u=${DATABASE_URL#*//}; echo "${u%%:*}"'`가 `classroom_worker`여야 한다. worker가 외부로 나가지 못하는지도 본다: `docker compose exec worker node -e "fetch('https://example.com').then(()=>console.log('열려 있음'),()=>console.log('막힘'))"`가 `막힘`이어야 한다(`worker_net`은 internal 네트워크). 확인함(날짜 2026-12-28, 로컬 연습): 환경변수는 비어 있었고(`CODE_PEPPER`도) 결과는 `막힘`이었다.
+## 6. 문서 변환 운영 (ADR 0018 3절, ADR 0032)
+docx·xlsx는 converter 컨테이너의 LibreOffice가 pdf 변환본을 만들고 worker가 받아 저장한다. converter에는 네트워크·파일 볼륨·DB 비밀번호가 없고, 변환 한 건마다 종료하고 다시 뜬다(정상). `file_blobs.status`가 queued(대기)·ready(완료)·failed(실패)다.
+- [ ] 배포 때: `docker compose exec worker sh -c 'echo $SESSION_SECRET$ANTHROPIC_API_KEY'`가 비어 있어야 한다(worker에는 `DATABASE_URL`·`FILES_DIR`·`CONVERTER_DIR`·`TZ`만 준다). `docker compose exec app sh -c 'echo $POSTGRES_PASSWORD$WORKER_DB_PASSWORD'`도 비어 있어야 하고, `docker compose exec worker sh -c 'u=${DATABASE_URL#*//}; echo "${u%%:*}"'`가 `classroom_worker`여야 한다. worker가 외부로 나가지 못하는지도 본다: `docker compose exec worker node -e "fetch('https://example.com').then(()=>console.log('열려 있음'),()=>console.log('막힘'))"`가 `막힘`이어야 한다(`worker_net`은 internal 네트워크). 확인함(날짜 2026-12-28, 로컬 연습): 환경변수는 비어 있었고(`CODE_PEPPER`도) 결과는 `막힘`이었다.
+- [ ] 배포 때 converter 격리: `docker compose ps converter`가 `Up`이고, `docker compose exec converter sh -c 'ls /data; echo $DATABASE_URL'`이 파일 없음과 빈 줄이어야 하며, `docker inspect -f '{{.HostConfig.NetworkMode}}' "$(docker compose ps -q converter)"`가 `none`이어야 한다. 서버에서는 **미확인**(같은 확인은 CI의 `soffice` 작업이 자동으로 한다).
+- **converter가 꺼져 있으면** worker 로그에 `변환기가 응답하지 않습니다`가 남고 파일은 queued로 남는다. `docker compose logs converter`를 보고 `docker compose up -d converter`로 올리면 다시 시도한다. 24시간을 넘기면 failed가 된다.
+- **변환 중에 converter만 다시 만들면** 그 문서는 failed가 된다. 평소 배포 순서(8절, worker를 먼저 멈춘다)로 하면 몇 분 뒤 다시 변환된다.
 - 변환 확인: 교사 화면에서 docx·xlsx를 하나씩 올려 `ready`가 되는지 본다(`docker compose exec db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "select original_name, status from file_blobs"'`). 확인함(날짜 2026-12-28, 로컬 연습): `scripts/fixtures`의 `lesson-notes.docx`·`score-table.xlsx`를 업로드 API로 올려 둘 다 `ready`. 변환본의 한글 모양은 눈으로 보지 않았다(**미확인**).
 - **실패 처리**: 변환이 실패(failed)하면 학생에게는 원본 다운로드만 제공되고, 교사 화면에 실패가 표시된다. 재변환 경로는 없다. 교사가 파일을 다시 올린다.
 - **worker 장기 중단**: worker가 24시간 넘게 멈춰 있으면, 그동안 올라온 docx·xlsx 중 한 번도 변환을 시도하지 못한 파일도 worker가 다시 뜬 뒤 첫 정리(10분 안)에서 failed가 된다(기준이 `created_at`이다). 장기 중단 뒤에는 최근 올린 자료의 변환 상태를 교사에게 확인해 달라고 알리고, 필요하면 다시 올리게 한다.
-- 변환·정리 로그는 `docker compose logs worker`에 `[worker]`로 남는다. 변환 실패는 이유가 한 줄로, 정리는 지운 수가 10분 주기로(0이면 생략) 찍힌다.
+- 변환·정리 로그는 `docker compose logs worker`에 `[worker]`로, 변환기의 작업 결과는 `docker compose logs converter`에 `[converter]`로 남는다. 변환 실패는 이유가 한 줄로, 정리는 지운 수가 10분 주기로(0이면 생략) 찍힌다.
 
 ## 7. 마크다운 렌더 결과 캐시 (ADR 0020)
 문항·자료의 렌더 결과(`body_html` 등)는 저장할 때 만들어 두고, 학생·교사의 읽기는 렌더하지 않는다. 열은 마이그레이션이 더하고 값은 worker가 채운다.
@@ -201,7 +215,9 @@ docx·xlsx는 worker가 LibreOffice로 pdf 변환본을 만든다. `file_blobs.s
 
 **계정 분리 전 버전으로 되돌릴 때**: 먼저 `docker compose exec db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SELECT id, command, status FROM pgboss.bam WHERE status <> '\''completed'\''"'`가 0행인지 본다. 옛 코드는 superuser로 접속해 남은 명령을 실행한다. 0행이 아니면 되돌리지 말고 내용을 확인한다. 0행이면 코드와 compose를 이전 버전으로 돌린다(소유자 계정은 그대로다).
 
-`20261107090000_remove_teacher_totp`는 `sessions.mfa_pending`이 켜진 행을 먼저 지운 뒤 열을 삭제한다. **옛 앱이 떠 있는 동안 적용하면 안 된다**: DELETE 뒤에 옛 앱이 넣은 비밀번호만 통과한 세션 행은 열이 삭제되면 정식 세션과 구별되지 않게 되고, 옛 코드는 사라진 열을 읽다가 실패한다. 반드시 이 순서로 한다. 서비스 이름은 `docker-compose.yml`의 `app`·`worker`·`db`·`caddy`다.
+**converter가 없는 버전으로 되돌릴 때**(ADR 0032 이전): 코드와 compose를 이전 버전으로 돌린 뒤 `docker compose build && docker compose up -d --remove-orphans`. `--remove-orphans`를 빼면 converter 컨테이너가 남는다. queued였던 파일은 이전 worker가 변환한다.
+
+`20261107090000_remove_teacher_totp`는 `sessions.mfa_pending`이 켜진 행을 먼저 지운 뒤 열을 삭제한다. **옛 앱이 떠 있는 동안 적용하면 안 된다**: DELETE 뒤에 옛 앱이 넣은 비밀번호만 통과한 세션 행은 열이 삭제되면 정식 세션과 구별되지 않게 되고, 옛 코드는 사라진 열을 읽다가 실패한다. 반드시 이 순서로 한다. 서비스 이름은 `docker-compose.yml`의 `app`·`worker`·`converter`·`db`·`caddy`다.
 1. 백업을 먼저 받는다(4절). 이 마이그레이션은 되돌릴 수 없다(저장된 TOTP 비밀이 삭제된다).
 2. 새 이미지를 만든다: `docker compose build`.
 3. 옛 앱과 worker를 멈춘다(db·caddy는 둔다. 이 동안 caddy는 502를 낸다): `docker compose stop app worker`.
@@ -238,6 +254,8 @@ Apple Silicon(arm64) 맥의 Docker Desktop에서 잰 값이다. **amd64 서버�
 | 기동 직후 메모리 | app 54MB, caddy 14MB, db 43MB, worker 141MB |
 | docx·xlsx 변환을 포함한 최대(cgroup `memory.peak`, 파일 캐시 포함) | app 204MB, caddy 40MB, db 93MB, worker 546MB(상한 1.5GB). 작은 예시 파일 기준이라 큰 문서는 더 쓴다 |
 
+위 표의 worker 값은 LibreOffice가 worker 안에 있을 때의 것이다. converter로 나눈 뒤(ADR 0032)는 CI(amd64)에서 쟀다: 이미지 worker 1.13GB·converter 765MB, 대기 중 worker 130MiB·converter 29MiB, 44MiB docx 변환 최대 converter 266MiB(상한 1.5GB)·worker 275MiB(상한 512MiB). 서버에서는 **미확인**이다.
+
 4GB 서버에서 직접 빌드: 빈 서버의 첫 빌드는 위 조건에서 성공했다. **서비스가 떠 있는 상태의 업데이트 빌드는 재지 않았다.** 빌드 최대(약 3.1GB)에 실행 중인 컨테이너(위 값)와 OS를 더하면 4GB에 거의 차므로, 서버에 스왑 2GB를 두고 수업이 없는 시간에 빌드한다.
 
 ## 13. 장애가 났을 때: Caddy 오류 로그 (이슈 204)
@@ -254,8 +272,8 @@ docker compose logs --since 2027-03-02T10:00:00 --until 2027-03-02T11:00:00 cadd
 
 ## 14. 학생 개인 삭제 요청 (ADR 0028)
 교사가 화면에서 처리한다. 명단에서 ① 학생이 원하면 먼저 '내 작성 자료 내려받기'를 안내하고 ② 비활성화한 뒤 ③ '삭제'에서 건수를 보고 "번호 이름"을 입력한다. 되돌릴 수 없다.
-- **운영 노트**(서버와 백업 밖): 삭제가 끝나면 화면과 owner 알림에 학생 uuid와 날짜가 나온다. 노트에는 **그 둘만** 적는다(이름·번호·강좌·담당 교사는 적지 않는다). 가장 오래된 백업이 지워지면 그 줄을 지운다.
-- **남는 것**: 지운 자료는 그동안의 암호화 백업(서버 DB 30개·파일 7개, 서버 밖은 저장소의 수명 규칙)에만 남는다. 서버 밖 수명 규칙은 30일로 설정한다(안내에 적은 값). 교사가 이미 받은 xlsx·zip과 AI 제공자에게 보낸 질문은 지워지지 않는다. 파일은 늦어도 24시간 안에 지워진다. 컨테이너 로그는 지우지 못하며 크기 제한(서비스마다 20MB 10개)으로 밀려난다.
+- **운영 노트**(서버와 백업 밖): 삭제가 끝나면 화면과 owner 알림에 학생 uuid와 날짜가 나온다. 노트에는 **그 둘만** 적는다(이름·번호·강좌·담당 교사는 적지 않는다). 삭제 전에 만든 백업이 서버(`backups/`)와 서버 밖 저장소 모두에서 **실제로 사라진 것을 보고** 그 줄을 지운다(날짜 계산만으로 지우지 않는다. 버전 보존을 쓰면 이전 버전까지 본다).
+- **남는 것**: 지운 자료는 그동안의 암호화 백업(서버 DB 30개·파일 7개, 서버 밖은 30일(안내에 적은 값), 4절 7번의 수명 규칙)에만 남는다. 교사가 이미 받은 xlsx·zip과 AI 제공자에게 보낸 질문은 지워지지 않는다. 파일은 보통 바로 지워지고, 실패하면 자동으로 다시 지우며 하루 남짓 걸릴 수 있다. 컨테이너 로그는 지우지 못하며 크기 제한(서비스마다 20MB 10개)으로 밀려난다.
 - **스크립트 실행**: app 이미지에는 `scripts`와 `tsx`가 없으므로 일회성 `migrate` 서비스로 돌린다. 이 서비스는 `.env` 전체를 받고 파일 볼륨(`/data/files`)을 마운트해 사진 파일까지 지운다. 항상 `--build`를 붙인다. 이 스크립트를 이 서비스에서 돌려 본 적은 없다(**미확인**).
   - DB 계정은 `.env`의 `DATABASE_URL`(소유자 계정)이다. app·worker는 각자의 계정을 쓴다(ADR 0030). 행 삭제·수정만 하고 스키마는 바꾸지 않는다.
   ```
