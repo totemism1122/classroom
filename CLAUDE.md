@@ -4,7 +4,7 @@
 기획 원문(단일 진실): https://claude.ai/artifact/DsQAdzD4J55TcxKQegP7cg (탭 1 개요, 탭 2 구현 기획서, 탭 3 디자인, 탭 4 운영). 요약본은 ARCHITECTURE.md, 결정 근거는 docs/decisions/.
 
 ## 스택 (바꾸지 말 것)
-TypeScript · Next.js(App Router) · PostgreSQL 16 + Prisma · pg-boss · Caddy · Tailwind + shadcn/ui · TanStack Table(자체 유형 그리드) · ExcelJS · KaTeX · PDF.js · LibreOffice headless(워커) · @anthropic-ai/sdk · Vitest + Playwright · Docker Compose.
+TypeScript · Next.js(App Router) · PostgreSQL 16 + Prisma · pg-boss · Caddy · Tailwind + shadcn/ui · TanStack Table(자체 유형 그리드) · ExcelJS · KaTeX · PDF.js · LibreOffice headless(변환 전용 컨테이너) · @anthropic-ai/sdk · Vitest + Playwright · Docker Compose.
 
 ## 명령
 pnpm dev · pnpm test · pnpm e2e · pnpm db:migrate · pnpm lint · docker compose up -d
