@@ -7,7 +7,7 @@ import { deleteSchoolYear, previewSchoolYearDates, setSchoolYearDates, setSchool
 
 type Context = { params: Promise<{ id: string }> };
 
-// owner만. 본문 `{readOnly}`는 읽기 전용 전환(학년도 종료), `{startsOn, endsOn}`은 날짜 고치기(ADR 0033).
+// owner만. 본문 `{readOnly}`는 읽기 전용 전환(학년도 종료), `{startsOn, endsOn}`은 날짜 고치기(ADR 0034).
 // 날짜는 ?mode=preview(아무것도 쓰지 않고 남은 수업일·하루 상한의 변화만 계산) 또는 ?mode=apply(확정). mode는 반드시 밝힌다.
 export const PATCH = apiRoute(async (req: Request, { params }: Context) => {
   const { teacherId } = await requireOwner();

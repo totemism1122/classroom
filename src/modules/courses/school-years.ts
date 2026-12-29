@@ -5,7 +5,7 @@ import { fromDateColumn, now } from "@/lib/time";
 import { getBudgetSnapshot } from "@/modules/ai/budget";
 import { record } from "@/modules/audit";
 
-// 학년도. 읽기는 모든 교사, 쓰기(생성·읽기 전용 전환·날짜 고치기·지우기)는 owner만이다(ADR 0014, 0033) - 호출하는 라우트가 requireOwner()를 통과한 뒤에만 쓰기를 부른다.
+// 학년도. 읽기는 모든 교사, 쓰기(생성·읽기 전용 전환·날짜 고치기·지우기)는 owner만이다(ADR 0014, 0034) - 호출하는 라우트가 requireOwner()를 통과한 뒤에만 쓰기를 부른다.
 
 export type SchoolYearView = { id: string; year: number; startsOn: string; endsOn: string; readOnly: boolean };
 
@@ -21,7 +21,22 @@ export async function listSchoolYears(): Promise<SchoolYearView[]> {
   return (await db.schoolYear.findMany({ orderBy: { year: "desc" } })).map(toView);
 }
 
-function assertOrder(input: { startsOn: Date; endsOn: Date }): void {
+type Dates = { startsOn: Date; endsOn: Date };
+
+/**
+ * 학년도 만들기와 날짜 고치기가 함께 쓰는 겹침 검사. 트랜잭션 잠금을 먼저 잡아, 동시에 저장되는 두 학년도가 서로 겹치게 되지 않게 한다.
+ * 저장하려는 `year` 자신은 뺀다(같은 연도를 또 만들면 유일 제약이 "이미 있는 학년도"로 답한다).
+ */
+async function assertNoOverlap(tx: Prisma.TransactionClient, year: number, dates: Dates): Promise<void> {
+  await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('school_years.dates'))`;
+  const other = await tx.schoolYear.findFirst({
+    where: { year: { not: year }, startsOn: { lte: dates.endsOn }, endsOn: { gte: dates.startsOn } },
+    select: { year: true },
+  });
+  if (other) throw new HttpError(409, `${other.year}학년도와 기간이 겹칩니다.`, "overlap");
+}
+
+function assertOrder(input: Dates): void {
   if (input.endsOn <= input.startsOn) throw new HttpError(400, "종료일은 시작일보다 뒤여야 합니다.", "invalid_request");
 }
 
@@ -44,6 +59,7 @@ export async function createSchoolYear(ownerId: string, input: { year: number; s
   assertOrder(input);
   try {
     return await db.$transaction(async (tx) => {
+      await assertNoOverlap(tx, input.year, input);
       const row = await tx.schoolYear.create({ data: input });
       await record({ actorType: "teacher", actorId: ownerId, action: "school_year.create", target: row.id, meta: { year: row.year } }, tx);
       return toView(row);
@@ -80,21 +96,13 @@ async function budgetEffect(tx: Prisma.TransactionClient, at: Date): Promise<Bud
   return { remainingSchoolDays, todayCapUsd };
 }
 
-type Dates = { startsOn: Date; endsOn: Date };
-
 /** 검사(순서·읽기 전용·다른 학년도와 겹침·휴업일) 뒤 날짜를 바꾸고 `after`가 돌려준 값을 낸다. 미리보기와 확정이 같은 검사를 거친다. */
 async function withNewDates<T>(id: string, input: Dates, after: (tx: Prisma.TransactionClient, year: number, before: BudgetEffect, at: Date) => Promise<T>): Promise<T> {
   assertOrder(input);
   const at = now();
   return db.$transaction(async (tx) => {
-    // 모든 학년도 행을 같은 순서로 잠가, 동시에 고친 두 학년도가 서로 겹치게 되지 않게 한다.
-    await tx.$queryRaw`SELECT id FROM school_years ORDER BY id FOR NO KEY UPDATE`;
     const { year } = await lockWritableYear(tx, id);
-    const other = await tx.schoolYear.findFirst({
-      where: { id: { not: id }, startsOn: { lte: input.endsOn }, endsOn: { gte: input.startsOn } },
-      select: { year: true },
-    });
-    if (other) throw new HttpError(409, `${other.year}학년도와 기간이 겹칩니다.`, "overlap");
+    await assertNoOverlap(tx, year, input);
     const outside = await tx.schoolClosure.count({ where: { schoolYearId: id, OR: [{ startsOn: { lt: input.startsOn } }, { endsOn: { gt: input.endsOn } }] } });
     if (outside > 0) throw new HttpError(409, `새 기간 밖에 휴업일이 ${outside}건 있습니다. 「휴업일 관리」에서 먼저 지워 주세요.`, "closures_outside");
     const before = await budgetEffect(tx, at);
@@ -122,7 +130,7 @@ export async function setSchoolYearDates(ownerId: string, id: string, input: Dat
   });
 }
 
-/** 강좌도 휴업일도 없는 학년도만 지운다(ADR 0033): 휴업일은 외래키가 CASCADE라 남아 있으면 조용히 함께 지워지므로 먼저 지우게 한다. */
+/** 강좌도 휴업일도 없는 학년도만 지운다(ADR 0034): 휴업일은 외래키가 CASCADE라 남아 있으면 조용히 함께 지워지므로 먼저 지우게 한다. */
 export async function deleteSchoolYear(ownerId: string, id: string): Promise<void> {
   await db.$transaction(async (tx) => {
     // FOR UPDATE는 강좌·휴업일 INSERT의 외래키 잠금과 충돌한다: 검사와 삭제 사이에 새 행이 끼어들지 못한다.

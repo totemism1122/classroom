@@ -1,5 +1,6 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { DELETE as yearDelete, PATCH as yearPatch } from "@/app/api/admin/school-years/[id]/route";
+import { POST as yearCreate } from "@/app/api/admin/school-years/route";
 import { db } from "@/lib/db";
 import { createSession } from "@/modules/auth/session";
 import { errorCode, json, routeCaller } from "./support/auth-http";
@@ -126,6 +127,27 @@ describe("날짜 고치기", () => {
     expect(res.status).toBe(409);
     expect(await errorCode(res)).toBe("closures_outside");
     expect(await dates(year.id)).toEqual(["2094-03-02", "2095-02-28"]);
+  });
+});
+
+describe("만들 때의 겹침", () => {
+  const create = (body: { year: number; startsOn: string; endsOn: string }) =>
+    call(yearCreate, "POST", "/api/admin/school-years", { as: sOwner, body });
+
+  it("다른 학년도와 하루라도 겹치면 409 overlap, 바로 다음 날부터는 된다", async () => {
+    const res = await create({ year: 2095, startsOn: "2095-02-28", endsOn: "2096-02-28" });
+    expect(res.status).toBe(409);
+    expect(await errorCode(res)).toBe("overlap");
+    expect(await db.schoolYear.count({ where: { year: 2095 } })).toBe(0);
+    expect((await create({ year: 2095, startsOn: "2095-03-01", endsOn: "2096-02-28" })).status).toBe(201);
+  });
+
+  it("동시에 만든 두 학년도는 하나만 저장된다", async () => {
+    const results = await Promise.all([
+      create({ year: 2096, startsOn: "2096-03-02", endsOn: "2097-02-28" }),
+      create({ year: 2097, startsOn: "2096-09-01", endsOn: "2097-08-31" }),
+    ]);
+    expect(results.map((r) => r.status).sort()).toEqual([201, 409]);
   });
 });
 

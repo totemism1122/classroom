@@ -7,7 +7,7 @@ import { useLeaveGuard } from "@/lib/use-leave-guard";
 import type { DatesPreview, SchoolYearView } from "@/modules/courses/school-years";
 import { BTN, BTN_PRIMARY, INPUT, LABEL } from "./ui";
 
-// 학년도 날짜 고치기(ADR 0033, owner 전용 — 호출하는 화면이 isOwner일 때만 그린다).
+// 학년도 날짜 고치기(ADR 0034, owner 전용 — 호출하는 화면이 isOwner일 때만 그린다).
 // 저장 전에 반드시 영향(남은 수업일·AI 하루 상한)을 받아 보여 준다. 날짜를 다시 바꾸면 미리보기부터 다시 한다.
 
 const LEAVE_MESSAGE = "저장하지 않은 학년도 날짜가 있습니다. 이동하면 사라집니다. 이동할까요?";

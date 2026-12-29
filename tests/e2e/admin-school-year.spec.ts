@@ -2,7 +2,7 @@ import { expect, test } from "@playwright/test";
 import { loginAsTeacher } from "./support/admin";
 import { createCourseFor, createTeacherAccount, ensureSchoolYear } from "./support/fixtures";
 
-// 학년도 날짜 고치기와 빈 학년도 지우기(이슈 #226, ADR 0033). iPad·크롬북 모두에서 돈다.
+// 학년도 날짜 고치기와 빈 학년도 지우기(이슈 #226, ADR 0034). iPad·크롬북 모두에서 돈다.
 // 날짜는 다른 시험의 학년도(2040~2094)와 겹치지 않는 1900년대를 쓰고, 두 프로젝트가 병렬이라 연도 대역을 나눈다.
 
 test("owner는 영향을 확인한 뒤 학년도 날짜를 고치고, 빈 학년도만 지운다", async ({ page }, testInfo) => {
