@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { useTabAccess } from "@/components/access/use-tab-access";
 import { getJson, type ApiResult } from "@/lib/api-client";
 import { AI_ASSESSMENT_BLOCK_MESSAGE } from "@/modules/ai/constants";
-import { createSseParser, threadIdOf } from "./sse";
+import { createSseParser, savedNotice, threadIdOf } from "./sse";
 
 // 문항 옆 AI 질문 창(이슈 149). 문항을 바꾸면 key로 새로 만든다(문항마다 따로 이어 가는 질답).
 // 학교·강좌의 AI가 꺼져 있으면(GET threads/mine의 available=false) 아무것도 그리지 않는다. 시간 밖·한도 초과는 질문을 보낼 때 서버 메시지로 알린다.
@@ -140,7 +140,7 @@ export function AiAskPanel({ courseId, problemId }: { courseId: string; problemI
           savedUsers.current = count;
           setThreadId(thread.id);
           setMessages(thread.messages);
-          setNotice("연결이 끊겼지만 질문과 답은 저장되었습니다.");
+          setNotice(savedNotice(thread.messages));
           setSending(false);
           return;
         }

@@ -14,6 +14,11 @@ export function threadIdOf(event: AskStreamEvent): string | null {
   return (event.type === "done" || event.type === "error") && event.threadId ? event.threadId : null;
 }
 
+/** 연결이 끊긴 뒤 기록에서 이 질문을 찾았을 때의 안내. 답 없이 질문만 남는 경우가 있다(이슈 253). */
+export function savedNotice(messages: { role: "user" | "assistant" }[]): string {
+  return messages.at(-1)?.role === "user" ? "연결이 끊겼습니다. 질문은 기록되었지만 답은 받지 못했습니다." : "연결이 끊겼지만 질문과 답은 저장되었습니다.";
+}
+
 export function createSseParser(): (chunk: string) => AskStreamEvent[] {
   let buffer = "";
   return (chunk) => {

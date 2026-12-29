@@ -21,6 +21,23 @@ export interface AiClient {
   stream(request: AiRequest): AsyncIterable<AiStreamEvent>;
 }
 
+/**
+ * 청구될 수 없게 실패했다: 연결 자체가 안 됐거나 API가 오류 상태로 거절했다(ADR 0024 3절).
+ * stream이 던지는 그 밖의 오류는 모두 "요청이 도착했을 수 있다"로 본다(30회·예산에 넣는다).
+ */
+export class AiNotBilledError extends Error {}
+
+/** 연결 단계에서만 나는 오류 코드. ECONNRESET처럼 보낸 뒤에도 날 수 있는 것은 넣지 않는다. */
+const NOT_CONNECTED_CODES = new Set(["ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN", "UND_ERR_CONNECT_TIMEOUT"]);
+
+function isNotBilled(error: unknown): boolean {
+  if (error instanceof Anthropic.APIError && typeof error.status === "number") return true;
+  for (let cause = error; cause instanceof Error; cause = cause.cause) {
+    if (NOT_CONNECTED_CODES.has((cause as NodeJS.ErrnoException).code ?? "")) return true;
+  }
+  return false;
+}
+
 const unavailable = () => new HttpError(503, "AI 질문을 지금 쓸 수 없습니다.", "ai_unavailable");
 
 type RawUsage = { input_tokens?: number | null; output_tokens?: number | null; cache_creation_input_tokens?: number | null; cache_read_input_tokens?: number | null };
@@ -44,18 +61,23 @@ export const REQUEST_DEADLINE_MS = 60_000;
 export function createAnthropicClient(sdk: Anthropic, deadlineMs: number = REQUEST_DEADLINE_MS): AiClient {
   return {
     async *stream({ system, messages, maxTokens }) {
-      const events = await sdk.messages.create(
-        {
-          model: AI_MODEL,
-          max_tokens: maxTokens,
-          system,
-          messages,
-          // 짧은 힌트에 추론은 필요 없고 추론 토큰은 출력 단가로 청구된다.
-          thinking: { type: "disabled" },
-          stream: true,
-        },
-        { signal: AbortSignal.timeout(deadlineMs) },
-      );
+      // 거절 판정은 응답 헤더까지만 한다. 200 뒤의 오류(SSE error 이벤트 포함)는 이미 처리를 시작한 요청이다.
+      const events = await sdk.messages
+        .create(
+          {
+            model: AI_MODEL,
+            max_tokens: maxTokens,
+            system,
+            messages,
+            // 짧은 힌트에 추론은 필요 없고 추론 토큰은 출력 단가로 청구된다.
+            thinking: { type: "disabled" },
+            stream: true,
+          },
+          { signal: AbortSignal.timeout(deadlineMs) },
+        )
+        .catch((error: unknown) => {
+          throw isNotBilled(error) ? new AiNotBilledError(error instanceof Error ? error.message : String(error), { cause: error }) : error;
+        });
       let usage: AiUsage = { inputTokens: 0, outputTokens: 0, cacheWriteTokens: 0, cacheReadTokens: 0 };
       for await (const event of events) {
         if (event.type === "message_start") {
@@ -74,9 +96,9 @@ export function createAnthropicClient(sdk: Anthropic, deadlineMs: number = REQUE
   };
 }
 
-/** 헤더까지의 제한 시간(전체 마감은 REQUEST_DEADLINE_MS)과 재시도 횟수(재시도마다 비용이 청구될 수 있어 적게 둔다). */
+/** 헤더까지의 제한 시간(전체 마감은 REQUEST_DEADLINE_MS)과 재시도 횟수. SDK가 다시 보내면 청구될 수 있는 요청을 다 셀 수 없어 0이고, 다시 보낼지는 학생이 정한다. */
 const REQUEST_TIMEOUT_MS = 60_000;
-const MAX_RETRIES = 1;
+const MAX_RETRIES = 0;
 
 const DEFAULT_BASE_URL = "https://api.anthropic.com";
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]"]);

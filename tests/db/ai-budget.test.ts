@@ -3,7 +3,7 @@ import * as askRoute from "@/app/api/courses/[courseId]/ai/ask/route";
 import { db } from "@/lib/db";
 import { toDateColumn, today } from "@/lib/time";
 import { getBudgetSnapshot, settleUsage } from "@/modules/ai/budget";
-import type { AiClient, AiStreamEvent } from "@/modules/ai/client";
+import { AiNotBilledError, type AiClient, type AiStreamEvent } from "@/modules/ai/client";
 import { reserveAiCall, RESERVATION_TTL_MS } from "@/modules/ai/limits";
 import { costUsd, estimateMaxCostUsd } from "@/modules/ai/pricing";
 import { createSession } from "@/modules/auth/session";
@@ -158,11 +158,11 @@ describe("동시 요청: 일일 전체 상한", () => {
     expect(snapshot.todaySpentUsd).toBeCloseTo(CALL_COST * 4, 6);
   });
 
-  it("실패한 호출은 예약을 풀어 다음 호출이 들어간다(청구가 없으면 사용량도 없다)", async () => {
+  it("거절된 호출은 예약을 풀어 다음 호출이 들어간다(청구가 없으면 사용량도 없다)", async () => {
     seam.client = {
       async *stream(request) {
         requests.push(JSON.stringify(request.system).length + JSON.stringify(request.messages).length);
-        throw new Error("overloaded");
+        throw new AiNotBilledError("overloaded");
       },
     } satisfies AiClient;
     expect(await drain(await ask(sessions.get("a1")!))).toBe(200);

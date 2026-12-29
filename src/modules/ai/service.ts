@@ -4,7 +4,7 @@ import { HttpError } from "@/lib/errors";
 import { now as currentTime } from "@/lib/time";
 import { bodyId, invalid, onlyKeys } from "@/modules/courses/input";
 import { settleUsage } from "./budget";
-import { getAiClient, type AiClient } from "./client";
+import { AiNotBilledError, getAiClient, type AiClient } from "./client";
 import { AI_HISTORY_TURNS, AI_MAX_OUTPUT_TOKENS, AI_QUESTION_MAX_CHARS, AI_WORK_MAX_CHARS } from "./constants";
 import { reserveAiCall, type AiLimitCheck } from "./limits";
 import { costUsd, EMPTY_USAGE, estimateMaxCostUsd, totalInputTokens, type AiUsage } from "./pricing";
@@ -13,7 +13,8 @@ import { isAiEnabled } from "./state";
 
 // AI 질답 서비스(이슈 149, ADR 0004·0024). 호출 전 검사 순서(ADR 0024 3절):
 // 라우트가 가드 바로 뒤에서 isOpen(423, 정적 시험이 모양을 강제한다)과 isAssessmentSession(423)을 먼저 확인한다. 이어서 형식 → 소유자 조건(내 스레드·이 강좌의 공개 문항, 아니면 403) → AI 켜짐(403 ai_disabled) → 한도 예약(429, limits.ts) → Anthropic 스트리밍 → 기록·예약 해제.
-// 기록은 마지막에 한 트랜잭션이다: 스레드(새 것이면)·질문·답·ai_usage_daily 가산. 답이 한 글자도 없으면 메시지는 만들지 않고(실패한 호출이 한도·기록을 먹지 않는다) 사용량만 더한다.
+// 기록은 마지막에 한 트랜잭션이다: 스레드(새 것이면)·질문·답·ai_usage_daily 가산. 답이 한 글자도 없어도 요청이 API에 도착했을 수 있으면 질문은 남기고(30회에 든다) 비용을 더한다.
+// 연결 실패·API의 거절(AiNotBilledError)만 아무것도 남기지 않는다.
 // 학생 이름·번호는 프롬프트에 넣지 않는다(prompt.ts는 학생 정보를 입력으로 받지 않는다).
 
 const forbidden = () => new HttpError(403, "접근 권한이 없습니다.");
@@ -57,7 +58,7 @@ export type AskEvent =
   | { type: "text"; text: string }
   /** threadId는 기록이 끝난 뒤에만 알린다(DB에 없는 id를 화면이 이어 가기에 쓰면 403이 된다). */
   | { type: "done"; threadId: string }
-  /** threadId는 일부 답이 기록됐을 때만 있다. 없으면 이 질문은 DB에 남지 않았다(다시 보내도 된다). */
+  /** threadId는 이 질문이 기록됐을 때만 있다. 없으면 DB에 남지 않았다(다시 보내도 된다). */
   | { type: "error"; code: string; message: string; threadId?: string };
 
 const findOpenProblem = (courseId: string, problemId: string) => db.problem.findFirst({ where: { id: problemId, published: true, unit: { courseId } }, select: { bodyMd: true } });
@@ -109,7 +110,8 @@ export async function prepareAsk(student: { studentId: string; courseId: string 
     maxTokens: AI_MAX_OUTPUT_TOKENS,
   };
   const client = deps.getClient();
-  const reservation = await deps.reserve({ studentId, courseId, now, estimatedCostUsd: estimateMaxCostUsd(JSON.stringify(request.system).length + JSON.stringify(request.messages).length) });
+  const estimatedCostUsd = estimateMaxCostUsd(JSON.stringify(request.system).length + JSON.stringify(request.messages).length);
+  const reservation = await deps.reserve({ studentId, courseId, now, estimatedCostUsd });
 
   const execute = async (send: (event: AskEvent) => void): Promise<void> => {
     let text = "";
@@ -135,16 +137,18 @@ export async function prepareAsk(student: { studentId: string; courseId: string 
     if (failure === null && text === "") failure = new Error("빈 응답입니다.");
     if (failure !== null) console.error("AI 호출 실패:", failure instanceof Error ? failure.message : failure);
 
-    // 끝까지 사용량을 받지 못했으면(중단·오류) 출력 토큰을 상한(max_tokens)으로 청구한다: 얼마나 청구됐는지 알 수 없으므로 보수적으로 예산에 넣는다.
-    // API가 요청을 받기 전에 실패해 사용량도 글자도 없으면 청구된 것이 없다.
-    const billed: AiUsage = complete || (!sawUsage && text === "") ? usage : { ...usage, outputTokens: AI_MAX_OUTPUT_TOKENS };
-    const recording = { studentId, courseId, threadId, isNew, problemId, question: input.message, answer: text, usage: billed, startedAt: at, at: new Date(Math.max(deps.now().getTime(), at.getTime() + 1)) };
+    // 얼마나 청구됐는지 모르면 보수적으로 예산에 넣는다: 끝까지 못 받았으면 출력 토큰을 상한(max_tokens)으로, 사용량을 아예 못 받았으면 예약 추정값으로.
+    const rejected = failure instanceof AiNotBilledError;
+    const billed: AiUsage = complete || rejected ? usage : { ...usage, outputTokens: AI_MAX_OUTPUT_TOKENS };
+    const cost = rejected ? 0 : sawUsage || complete ? costUsd(billed) : estimatedCostUsd;
+    const recording = { studentId, courseId, threadId, isNew, problemId, question: input.message, answer: text, usage: billed, cost, startedAt: at, at: new Date(Math.max(deps.now().getTime(), at.getTime() + 1)) };
     try {
-      await record(recording);
+      if (!rejected) await record(recording);
     } catch (error) {
       console.error("AI 기록 실패:", error instanceof Error ? error.message : error);
       // 메시지 기록이 실패해도 청구된 비용은 예산에서 빠지면 안 된다: 사용량만 따로 더한다.
-      await db.$transaction((tx) => settleUsage(tx, recording.at, costUsd(billed))).catch((e) => console.error("AI 사용량 기록 실패:", e instanceof Error ? e.message : e));
+      // 커밋한 직후 연결이 끊긴 것이면 두 번 더해진다(많이 세는 쪽이라 둔다, ADR 0024 3절).
+      await db.$transaction((tx) => settleUsage(tx, recording.at, cost)).catch((e) => console.error("AI 사용량 기록 실패:", e instanceof Error ? e.message : e));
       send({ type: "error", code: "record_failed", message: "답을 저장하지 못했습니다. 다시 질문해 주세요." });
       return;
     }
@@ -152,8 +156,8 @@ export async function prepareAsk(student: { studentId: string; courseId: string 
       send({
         type: "error",
         code: "ai_failed",
-        message: text === "" ? "답을 받지 못했습니다. 잠시 후 다시 시도해 주세요." : "답이 중간에 끊겼습니다.",
-        ...(text === "" ? {} : { threadId }),
+        message: rejected ? "답을 받지 못했습니다. 잠시 뒤 다시 질문해 주세요." : text === "" ? "답을 받지 못했습니다. 이 질문은 하루 질문 횟수에 들어갑니다. 잠시 뒤 다시 질문해 주세요." : "답이 중간에 끊겼습니다.",
+        ...(rejected ? {} : { threadId }),
       });
     } else send({ type: "done", threadId });
   };
@@ -179,23 +183,22 @@ type Recording = {
   question: string;
   answer: string;
   usage: AiUsage;
+  cost: number;
   startedAt: Date;
   at: Date;
 };
 
 async function record(r: Recording): Promise<void> {
-  const cost = costUsd(r.usage);
-  if (r.answer === "" && cost === 0) return;
   await db.$transaction(async (tx) => {
+    if (r.isNew) await tx.aiThread.create({ data: { id: r.threadId, courseId: r.courseId, studentId: r.studentId, problemId: r.problemId, createdAt: r.startedAt } });
+    const base = { threadId: r.threadId, courseId: r.courseId, studentId: r.studentId };
+    await tx.aiMessage.create({ data: { ...base, role: "user", content: r.question, createdAt: r.startedAt } });
     if (r.answer !== "") {
-      if (r.isNew) await tx.aiThread.create({ data: { id: r.threadId, courseId: r.courseId, studentId: r.studentId, problemId: r.problemId, createdAt: r.startedAt } });
-      const base = { threadId: r.threadId, courseId: r.courseId, studentId: r.studentId };
-      await tx.aiMessage.create({ data: { ...base, role: "user", content: r.question, createdAt: r.startedAt } });
       await tx.aiMessage.create({
-        data: { ...base, role: "assistant", content: r.answer, inputTokens: totalInputTokens(r.usage), outputTokens: r.usage.outputTokens, costUsd: cost.toFixed(6), createdAt: r.at },
+        data: { ...base, role: "assistant", content: r.answer, inputTokens: totalInputTokens(r.usage), outputTokens: r.usage.outputTokens, costUsd: r.cost.toFixed(6), createdAt: r.at },
       });
     }
-    await settleUsage(tx, r.at, cost);
+    await settleUsage(tx, r.at, r.cost);
   });
 }
 
