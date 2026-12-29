@@ -97,6 +97,8 @@ const events = async (res: Response) =>
     .filter((chunk) => chunk.startsWith("data: "))
     .map((chunk) => JSON.parse(chunk.slice(6)) as { type: string; [key: string]: unknown });
 const threadOf = (seen: Record<string, unknown>[]) => seen.find((e) => typeof e.threadId === "string")?.threadId as string | undefined;
+// 기록은 스트림이 끝날 때 남고 그때까지 예약이 한도를 잡는다. 상태만 보고 넘어가면 기록 전에 다음 단언이나 다음 시험이 돈다(이슈 186).
+const finished = async (res: Response) => (await res.text(), res.status);
 const usageRows = () => db.aiUsageDaily.findMany();
 const q = (extra: Record<string, unknown> = {}) => ({ message: "어디서 시작해요?", problemId: problem, ...extra });
 
@@ -239,7 +241,7 @@ describe("꺼짐·시간·한도", () => {
     await db.aiGlobal.update({ where: { id: 1 }, data: { enabled: true, budgetStoppedMonth: thisMonth } });
     expect(await errorCode(await ask(q()))).toBe("ai_disabled");
     await db.aiGlobal.update({ where: { id: 1 }, data: { budgetStoppedMonth: toDateColumn("2020-01-01") } });
-    expect((await ask(q())).status).toBe(200);
+    expect(await finished(await ask(q()))).toBe(200);
   });
 
   it("AI 탭이 닫혀 있으면 423 closed이고 API를 부르지 않는다. 시간 밖에도 내 기록은 읽을 수 있다", async () => {
@@ -256,7 +258,7 @@ describe("꺼짐·시간·한도", () => {
     await (await ask(q())).text();
     const open = (courseId: string) => db.accessOverride.create({ data: { courseId, tab: "assessment", onDate: toDateColumn(today(new Date())), mode: "open" } });
     await open(world.courseB.id);
-    expect((await ask(q())).status).toBe(200);
+    expect(await finished(await ask(q()))).toBe(200);
     await open(courseA);
     const res = await ask(q());
     expect(res.status).toBe(423);
@@ -265,10 +267,34 @@ describe("꺼짐·시간·한도", () => {
     expect((await mine()).status).toBe(200);
   });
 
+  it("답을 받는 중(기록 전)이어도 다음 질문은 한도에 세고, 끝나면 기록된다", async () => {
+    vi.stubEnv("AI_DAILY_LIMIT_PER_STUDENT", "1");
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    seam.client = {
+      async *stream() {
+        await gate;
+        yield* OK_SCRIPT.events;
+      },
+    } satisfies AiClient;
+    try {
+      const first = await ask(q());
+      const second = await ask(q());
+      expect(second.status).toBe(429);
+      expect(await errorCode(second)).toBe("ai_student_limit");
+      expect(await db.aiMessage.count()).toBe(0);
+      release();
+      expect(await finished(first)).toBe(200);
+      expect(await db.aiMessage.count()).toBe(2);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("학생 일일 한도를 넘으면 429 ai_student_limit이고 API를 부르지 않는다(검사는 isOpen 뒤, 호출 앞)", async () => {
     vi.stubEnv("AI_DAILY_LIMIT_PER_STUDENT", "1");
     try {
-      expect((await ask(q())).status).toBe(200);
+      expect(await finished(await ask(q()))).toBe(200);
       const res = await ask(q());
       expect(res.status).toBe(429);
       expect(await errorCode(res)).toBe("ai_student_limit");
