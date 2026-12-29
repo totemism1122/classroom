@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { createTestDb } from "../db/helpers";
 import { exclusiveClock, serverClockNow, setServerClock } from "./support/clock";
 import { ASSESSMENT_TITLE, PORTFOLIO_TITLE, closeTabToday, giveClosedTimetable, loginStudent, openGrid, openTabForSeconds, pendingDump, pendingKeys, readEntry, reopenTabToday, saveState, seedSheetCourse } from "./support/sheets";
 
@@ -180,3 +181,71 @@ for (const width of [null, 375]) {
     await expect(notice).toHaveCount(0);
   });
 }
+
+// 이슈 266: 1분 전 경고·마감 경고·닫힘 안내는 화면 아래에 겹쳐 떠서 표를 밀지 않고, 쓰던 칸과 화상 키보드 위를 지킨다. 화면은 online 신호에 곧바로 서버에 다시 묻는다(30초를 기다리지 않는다).
+test("시간 안내가 나타나고 사라져도 표가 움직이지 않고, 쓰던 칸을 가리지 않는다", async ({ page }, info) => {
+  const at = () => serverClockNow(info);
+  const seed = await seedSheetCourse(1, YEAR);
+  const db = createTestDb();
+  const dueIn = (seconds: number) => db.sheetTemplate.update({ where: { id: seed.assessmentId }, data: { dueAt: new Date(at().getTime() + seconds * 1000) } });
+  const ask = () => page.evaluate(() => window.dispatchEvent(new Event("online")));
+  const tabEndsIn = async (seconds: number) => {
+    await openTabForSeconds(seed.courseId, "assessment", seconds, at());
+    await ask();
+  };
+  try {
+    await dueIn(10_800);
+    await giveClosedTimetable(seed.courseId, "assessment", at());
+    await openTabForSeconds(seed.courseId, "assessment", 900, at());
+    await loginStudent(page, seed.students[0].code, seed.courseId);
+    await openGrid(page, seed.courseId, "assessment", seed.assessmentId);
+    const name = page.getByLabel(NAME_CELL, { exact: true });
+    await expect(name).toBeEnabled();
+    const warning = page.getByTestId("closing-warning");
+    const closed = page.getByTestId("closed-banner");
+
+    for (const width of [1366, 1024, 768, 375]) {
+      await page.setViewportSize({ width, height: 700 });
+      const where = async () => (await name.boundingBox())!.y;
+      const before = await where();
+      const moved = async () => expect(await where(), `폭 ${width}`).toBe(before);
+
+      await tabEndsIn(55);
+      await expect(warning).toBeVisible();
+      await moved();
+      await dueIn(55);
+      await ask();
+      await expect(page.getByTestId("deadline-warning")).toBeVisible();
+      await moved();
+      await dueIn(10_800);
+      await tabEndsIn(0);
+      await expect(closed).toBeVisible();
+      await moved();
+      await tabEndsIn(900);
+      await expect(closed).toHaveCount(0);
+      await expect(warning).toHaveCount(0);
+      await moved();
+    }
+
+    // 낮은 화면(화상 키보드를 대신한다): 맨 아래에서 쓰던 칸은 안내 위로 올라온다
+    await page.setViewportSize({ width: 375, height: 480 });
+    const second = page.getByLabel("2번째 행 이름", { exact: true });
+    await second.evaluate((el) => {
+      el.scrollIntoView({ block: "end" });
+      (el as HTMLElement).focus({ preventScroll: true });
+    });
+    await tabEndsIn(55);
+    await expect(warning).toBeVisible();
+    await expect.poll(async () => (await warning.boundingBox())!.y - ((await second.boundingBox())!.y + (await second.boundingBox())!.height)).toBeGreaterThanOrEqual(0);
+
+    // 보이는 영역이 줄면(키보드) 안내는 그 아랫변에 붙는다
+    await page.setViewportSize({ width: 1024, height: 768 });
+    await page.evaluate(() => {
+      Object.defineProperty(window.visualViewport!, "height", { configurable: true, get: () => 420 });
+      window.visualViewport!.dispatchEvent(new Event("resize"));
+    });
+    await expect.poll(async () => Math.round((await warning.boundingBox())!.y + (await warning.boundingBox())!.height)).toBeLessThanOrEqual(420);
+  } finally {
+    await db.$disconnect();
+  }
+});

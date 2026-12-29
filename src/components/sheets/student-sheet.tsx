@@ -5,6 +5,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import { closingAdvice, TabAccessBanner } from "@/components/access/tab-access-banner";
 import { useTabAccess } from "@/components/access/use-tab-access";
 import { EndingSoon } from "@/components/access/ending-soon";
+import { BottomNotices } from "@/components/access/bottom-notices";
 import { DeadlineText } from "./deadline-text";
 import { DroppedValues } from "./dropped-values";
 import { combinePhase, createTimeGate, type TimeGate } from "./time-gate";
@@ -387,17 +388,19 @@ export function StudentSheet({ courseId, studentId, student, template: initialTe
       </header>
 
       <DeadlineText templateId={templateId} initialDueAt={dueAt} initialPassed={duePassed} data={access.poll.data} receivedAtMs={access.poll.receivedAtMs} />
-      {access.deadline?.phase === "closing" && advice && (
-        <p role="alert" data-testid="deadline-warning" className="rounded border border-warning p-3 text-warning">
-          곧 마감입니다. {advice}
-        </p>
-      )}
-      {access.deadline?.phase === "closed" && (
-        <p role="status" data-testid="deadline-banner" className="rounded border border-line bg-bg-subtle p-3 text-fg-muted">
-          마감이 지나 더 쓸 수 없습니다. 서버에 저장된 내용은 그대로 남아 있습니다.
-        </p>
-      )}
-      <TabAccessBanner label={MODE_LABEL[template.mode]} advice={advice} access={access} />
+      <BottomNotices>
+        {access.deadline?.phase === "closing" && advice && (
+          <p role="alert" data-testid="deadline-warning" className="rounded border border-warning bg-bg p-3 text-warning">
+            곧 마감입니다. {advice}
+          </p>
+        )}
+        {access.deadline?.phase === "closed" && (
+          <p role="status" data-testid="deadline-banner" className="rounded border border-line bg-bg-subtle p-3 text-fg-muted">
+            마감이 지나 더 쓸 수 없습니다. 서버에 저장된 내용은 그대로 남아 있습니다.
+          </p>
+        )}
+        <TabAccessBanner label={MODE_LABEL[template.mode]} advice={advice} access={access} />
+      </BottomNotices>
       {snapshot.choice && (
         <div role="alert" data-testid="pending-choice" className="rounded border border-warning p-3 text-warning">
           <p>{snapshot.message}</p>
