@@ -88,6 +88,9 @@ export async function previewErasure(scope: EraseScope, studentId: string): Prom
   });
 }
 
+/** 감사 meta에서 학생을 알아볼 수 있는 키. 새 키는 tests/unit/audit-meta-static.test.ts가 분류를 요구한다. */
+export const IDENTIFYING_META_KEYS = ["number", "previousNumber", "studentNumber", "ua"];
+
 // 감사 기록의 학생 식별값을 지운다(ADR 0028 5절). 강좌 조건을 걸지 않는다: 지운 강좌의 기록도 남기지 않는다. 학생 식별값이 아닌 교사 id·target은 둔다.
 async function anonymizeAudit(tx: Prisma.TransactionClient, studentId: string): Promise<void> {
   const entries = await tx.$queryRaw<{ id: string }[]>`SELECT id FROM sheet_entries WHERE student_id = ${studentId}::uuid`;
@@ -96,7 +99,7 @@ async function anonymizeAudit(tx: Prisma.TransactionClient, studentId: string): 
     UPDATE audit_log SET
       actor_id = CASE WHEN actor_id = ${studentId}::uuid THEN NULL ELSE actor_id END,
       target = CASE WHEN target = ANY(${targets}) THEN NULL ELSE target END,
-      meta = meta - ARRAY['number', 'previousNumber', 'studentNumber', 'ua']
+      meta = meta - ${IDENTIFYING_META_KEYS}::text[]
     WHERE actor_id = ${studentId}::uuid OR target = ANY(${targets})`;
 }
 

@@ -58,6 +58,8 @@ describe("scripts/reapply-erasures.ts", () => {
     expect(first.stdout).toContain(missing);
     expect(first.stdout).toContain(student.id);
     expect(first.stdout).not.toContain("복구학생");
+    expect(first.stdout).toContain("지움 1, 없음 1");
+    expect(first.stdout).toContain(`주의: 없는 uuid 1개`);
     expect(await db.student.count({ where: { id: student.id } })).toBe(0);
     expect(await db.sheetEntry.count({ where: { studentId: student.id } })).toBe(0);
     expect(existsSync(pathForKey(work.storageKey))).toBe(false);
@@ -71,6 +73,7 @@ describe("scripts/reapply-erasures.ts", () => {
 
     const second = run([student.id]);
     expect(second.status, second.stderr).toBe(0);
+    expect(second.stdout).toContain("지움 0, 없음 1");
     expect(await db.auditLog.count({ where: { action: "student.erase" } })).toBe(1);
   });
 

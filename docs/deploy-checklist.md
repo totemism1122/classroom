@@ -253,11 +253,11 @@ docker compose logs --since 2027-03-02T10:00:00 --until 2027-03-02T11:00:00 cadd
 교사가 화면에서 처리한다. 명단에서 ① 학생이 원하면 먼저 '내 작성 자료 내려받기'를 안내하고 ② 비활성화한 뒤 ③ '삭제'에서 건수를 보고 "번호 이름"을 입력한다. 되돌릴 수 없다.
 - **운영 노트**(서버와 백업 밖): 삭제가 끝나면 화면과 owner 알림에 학생 uuid와 날짜가 나온다. 노트에는 **그 둘만** 적는다(이름·번호·강좌·담당 교사는 적지 않는다). 가장 오래된 백업이 지워지면 그 줄을 지운다.
 - **남는 것**: 지운 자료는 그동안의 암호화 백업(서버 DB 30개·파일 7개, 서버 밖은 저장소의 수명 규칙)에만 남는다. 서버 밖 수명 규칙 기간을 정해 개인정보 안내에 적는다. 교사가 이미 받은 xlsx·zip과 AI 제공자에게 보낸 질문은 지워지지 않는다. 파일은 늦어도 24시간 안에 지워진다. 컨테이너 로그는 지우지 못하며 크기 제한(서비스마다 20MB 10개)으로 밀려난다.
-- **스크립트 실행**: app 이미지에는 `scripts`와 `tsx`가 없으므로 빌드 단계 이미지(0절 3번의 `classroom-migrate`, 배포마다 다시 빌드)를 compose 네트워크에 붙이고 파일 볼륨을 마운트해 돌린다. `.env`의 `DATABASE_URL`·`FILES_DIR`·`SESSION_SECRET`이 필요하다. 같은 방식의 스크립트 실행은 이슈 182의 연습에서 확인했고, 이 스크립트를 이미지에서 돌려 본 적은 없다(**미확인**). 볼륨 이름은 `docker volume ls`로 확인한다.
+- **스크립트 실행**: app 이미지에는 `scripts`와 `tsx`가 없으므로 빌드 단계 이미지(0절 3번의 `classroom-migrate`, 배포마다 다시 빌드)를 compose 네트워크에 붙이고 파일 볼륨을 마운트해 돌린다. `.env`의 `DATABASE_URL`·`FILES_DIR`·`SESSION_SECRET`이 필요하다. 같은 이미지에서 tsx 스크립트를 실행하는 방식은 이슈 182의 연습(0절 5번 `pnpm teacher:create`)에서 확인했고, 이 스크립트를 파일 볼륨을 마운트해 이미지에서 돌려 본 적은 없다(**미확인**). 볼륨 이름은 `docker volume ls`로 확인한다.
   - DB 계정은 `.env`의 `DATABASE_URL`, 즉 지금은 app과 같은 소유자 계정을 쓴다. 행 삭제·수정만 하고 스키마는 바꾸지 않는다. ADR 0030(PR 210, 제안)이 채택돼도 `.env`의 `DATABASE_URL`은 소유자 값이라 이 명령은 그대로다.
   ```
   docker build --target build -t classroom-migrate .
   docker run --rm -i --network <프로젝트이름>_default --env-file .env -v <프로젝트이름>_files:/data/files classroom-migrate node --import tsx scripts/reapply-erasures.ts <학생 uuid>...
   ```
-- **복구 뒤 재적용**: 5절의 순서(복원 → 마이그레이션 → 재적용 → 앱 열기)를 따른다. 운영 노트의 uuid를 모두 넘긴다. 없는 학생은 건너뛰므로 여러 번 돌려도 같다. `restore.sh`가 끝에 이 절차를 알린다.
+- **복구 뒤 재적용**: 5절의 순서(복원 → 마이그레이션 → 재적용 → 앱 열기)를 따른다. 운영 노트의 uuid를 모두 넘긴다. 없는 학생은 건너뛰므로 여러 번 돌려도 같다. 끝에 "지움 n, 없음 m"이 나오고, 없는 uuid는 따로 알린다(이미 지워졌으면 정상, 종료 코드 0). `restore.sh`가 끝에 이 절차를 알린다.
 - **첫 삭제**(화면에서 할 수 없을 때, 예: 담당 교사 계정이 비활성): 위 명령의 끝을 `scripts/reapply-erasures.ts --first <학생 uuid>`로 바꾸고 `-it`로 돌린다. 건수를 보고 "번호 이름"을 입력하면 지우고 uuid와 날짜를 출력한다. 그 값을 노트에 적는다. uuid는 `docker compose exec db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'`에서 `students`를 `courses`·`teachers`와 이어 담당 교사 이메일·강좌·번호로 찾는다(조회한 이름 등은 노트에 옮기지 않는다. 같은 사람이 여러 강좌에 있으면 강좌마다 찾는다).

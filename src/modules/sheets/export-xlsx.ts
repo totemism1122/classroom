@@ -102,6 +102,11 @@ export function setValue(cell: ExcelJS.Cell, column: SheetColumn, value: unknown
   }
 }
 
+/** 셀 메모. XML 금지 문자가 남으면 comments XML이 깨진다. */
+export function setNote(cell: ExcelJS.Cell, note: string | undefined): void {
+  if (note !== undefined) cell.note = { texts: [{ text: note.replace(NONCHARS, "") }] };
+}
+
 function writeStudent(sheet: ExcelJS.Worksheet, data: ExportData, student: ExportStudent): void {
   const lead = leadingHeaders(data).length;
   student.rows.forEach((row, index) => {
@@ -125,8 +130,7 @@ function writeStudent(sheet: ExcelJS.Worksheet, data: ExportData, student: Expor
     data.columns.forEach((column, i) => {
       const cell = out.getCell(lead + i + 1);
       setValue(cell, column, column.teacherOnly ? row.teacher[column.key] : row.cells[column.key], row);
-      const note = row.notes[column.key];
-      if (note !== undefined) cell.note = { texts: [{ text: note.replace(NONCHARS, "") }] };
+      setNote(cell, row.notes[column.key]);
     });
   });
 }

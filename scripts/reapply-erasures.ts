@@ -27,9 +27,15 @@ async function first(studentId: string) {
 }
 
 async function reapply(studentIds: string[]) {
+  const missing: string[] = [];
   for (const studentId of studentIds) {
     const result = await reapplyErasure(studentId);
+    if (!result) missing.push(studentId);
     console.log(result ? `${studentId}: 다시 지웠습니다.` : `${studentId}: 없는 학생이라 건너뜁니다.`);
+  }
+  console.log(`\n지움 ${studentIds.length - missing.length}, 없음 ${missing.length}`);
+  if (missing.length > 0) {
+    console.log(`주의: 없는 uuid ${missing.length}개: ${missing.join(" ")}\n이미 지워진 학생이면 정상입니다. 아니면 uuid를 다시 확인하세요.`);
   }
 }
 

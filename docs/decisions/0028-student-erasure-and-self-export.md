@@ -75,7 +75,7 @@ ADR 0009·0018(15행)·0022·0024의 "학생을 빼는 방법은 inactive뿐"은
 - **재적용**: `scripts/reapply-erasures.ts <uuid>...`가 3~5절의 삭제를 다시 한다. 운영 노트에 있는 uuid의 재적용에서는 비활성 검사와 확인 입력은 건너뛰고(복구된 행은 active일 수 있다), 없는 id는 건너뛰며, owner 알림은 만들지 않는다. 운영자가 서버 셸에서 세션 없이 실행하므로 조건은 학생 id다.
 - **첫 삭제로 쓸 때**(비활성 교사의 학생 등, 노트에 아직 없는 uuid): 같은 스크립트를 첫 삭제 모드로 돌린다. 표별 건수를 보여 주고 "번호 이름"(이름이 없으면 번호) 확인 입력이 맞아야 지운다. 커밋 뒤 uuid와 날짜를 출력하고 운영자가 운영 노트에 적는다. 비활성 검사는 하지 않는다(비활성 교사의 학생은 화면에서 비활성화할 수 없고, 세션·remember는 삭제가 함께 지운다).
   - uuid 찾기: 서버에서 `docker compose exec db psql`로 `students`를 `courses`·`teachers`와 이어 담당 교사 이메일·강좌·번호로 조회하고 `students.id`를 쓴다. 조회 결과(이름 등)는 노트에 옮기지 않는다. 같은 사람이 여러 강좌에 있으면 강좌마다 찾는다(1절).
-  - app 이미지는 standalone이라 `scripts`와 `tsx`가 없고(`Dockerfile:46-48`), worker에는 `SESSION_SECRET`이 없다(`docker-compose.yml`). **빌드 단계 이미지**(`build`)를 compose의 기본 네트워크에 붙이고 파일 볼륨을 마운트해 `DATABASE_URL`·`FILES_DIR`·`SESSION_SECRET`(`login_attempts` 키 계산)을 주고 돌린다. 이 실행 방식은 이슈 182에서 확인 중이며 아직 검증되지 않았다.
+  - app 이미지는 standalone이라 `scripts`와 `tsx`가 없고(`Dockerfile:46-48`), worker에는 `SESSION_SECRET`이 없다(`docker-compose.yml`). **빌드 단계 이미지**(`build`)를 compose의 기본 네트워크에 붙이고 파일 볼륨을 마운트해 `DATABASE_URL`·`FILES_DIR`·`SESSION_SECRET`(`login_attempts` 키 계산)을 주고 돌린다. 빌드 단계 이미지에서 tsx 스크립트를 실행하는 것은 이슈 182의 로컬 연습(`pnpm teacher:create`)에서 확인했다. 이 재적용 스크립트를 배포 이미지에서 파일 볼륨을 마운트해 돌리는 것은 아직 확인하지 않았다.
 - 복구 순서: **복원 → 마이그레이션 → 재적용 → 앱 열기.** `docs/deploy-checklist.md` 5절에 넣고 `restore.sh`가 끝에 알린다.
 - 교사가 이미 내려받은 xlsx·zip과 AI 제공자에게 보낸 질문은 이 절차가 지우지 못한다. 전자는 처리 순서 문서에 적고, 후자는 개인정보 안내의 전송 범위에 따른다.
 

@@ -1,5 +1,6 @@
 import { finished, Readable } from "node:stream";
 import ExcelJS from "exceljs";
+import { db } from "@/lib/db";
 import { HttpError } from "@/lib/errors";
 import { formatSeoulDateTime } from "@/lib/format";
 import { now, today } from "@/lib/time";
@@ -10,7 +11,7 @@ import { invalid } from "@/modules/courses/input";
 import { jsonNoStore } from "@/modules/courses/http";
 import { downloadHeaders } from "./export-http";
 import { openImageZip } from "./export-images";
-import { columnHeader, setText, setValue, sheetNameFor } from "./export-xlsx";
+import { columnHeader, setNote, setText, setValue, sheetNameFor } from "./export-xlsx";
 import { loadMyWork, type MyWork } from "./student-export-data";
 import { LIMITS } from "./types";
 
@@ -21,12 +22,9 @@ const GLOBAL_SLOTS = 2;
 const busy = new Set<string>();
 
 const busyError = () => new HttpError(429, "파일을 만드는 중입니다. 잠시 뒤에 다시 눌러 주세요.", "export_busy", { "Retry-After": "5" });
-function assertFree(studentId: string): void {
-  if (busy.has(studentId) || busy.size >= GLOBAL_SLOTS) throw busyError();
-}
-/** 학생당 1건, 프로세스 전체 2건. 돌려준 함수로 해제한다(두 번 불러도 안전). */
+/** 학생당 1건, 프로세스 전체 2건(`?check=1`도 센다). 돌려준 함수로 해제한다(두 번 불러도 안전). */
 function takeSlot(studentId: string): () => void {
-  assertFree(studentId);
+  if (busy.has(studentId) || busy.size >= GLOBAL_SLOTS) throw busyError();
   busy.add(studentId);
   let held = true;
   return () => {
@@ -115,8 +113,7 @@ async function buildXlsx(work: MyWork): Promise<Buffer> {
       mySheet.columns.forEach((column, i) => {
         const cell = out.getCell(i + 1);
         setValue(cell, column, row.cells[column.key], row);
-        const note = row.notes[column.key];
-        if (note !== undefined) cell.note = { texts: [{ text: note }] };
+        setNote(cell, row.notes[column.key]);
       });
     }
   }
@@ -130,16 +127,28 @@ async function buildXlsx(work: MyWork): Promise<Buffer> {
   return Buffer.from(await workbook.xlsx.writeBuffer());
 }
 
-const audit = (studentId: string, courseId: string) => record({ actorType: "student", actorId: studentId, courseId, action: "student.self_export" });
+/** 학생 행을 잠그고 남긴다. 읽는 사이 삭제가 끝났으면 내보내지 않고, 지운 id를 감사 기록에 되살리지 않는다(ADR 0028 5절). */
+const audit = (studentId: string, courseId: string) =>
+  db.$transaction(async (tx) => {
+    const rows = await tx.$queryRaw<unknown[]>`SELECT 1 FROM students WHERE id = ${studentId}::uuid FOR KEY SHARE`;
+    if (rows.length === 0) throw new HttpError(401, "로그인이 필요합니다.");
+    await record({ actorType: "student", actorId: studentId, courseId, action: "student.self_export" }, tx);
+  });
 const headersFor = (type: string, ext: string, suffix = "") => downloadHeaders(type, `내작성자료${suffix}_${today()}.${ext}`);
 
-export async function myWorkXlsxResponse(studentId: string, courseId: string, url: URL): Promise<Response> {
-  if (isCheck(url)) {
-    assertFree(studentId);
+async function check(studentId: string, assertDownloadable: (work: MyWork) => void): Promise<Response> {
+  const release = takeSlot(studentId);
+  try {
     await assertNotLocked(studentId);
-    assertSize(await loadMyWork(studentId));
+    assertDownloadable(await loadMyWork(studentId));
     return jsonNoStore({ ok: true });
+  } finally {
+    release();
   }
+}
+
+export async function myWorkXlsxResponse(studentId: string, courseId: string, url: URL): Promise<Response> {
+  if (isCheck(url)) return check(studentId, assertSize);
   const release = takeSlot(studentId);
   try {
     await takeTurn(studentId);
@@ -158,11 +167,9 @@ const noImages = (closed: boolean) =>
 
 export async function myPhotosZipResponse(studentId: string, courseId: string, url: URL): Promise<Response> {
   if (isCheck(url)) {
-    assertFree(studentId);
-    await assertNotLocked(studentId);
-    const work = await loadMyWork(studentId);
-    if (myImages(work).length === 0) throw noImages(work.closed);
-    return jsonNoStore({ ok: true });
+    return check(studentId, (work) => {
+      if (myImages(work).length === 0) throw noImages(work.closed);
+    });
   }
   const release = takeSlot(studentId);
   let zip: Readable | null = null;

@@ -7,6 +7,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 import { GET as photosGet } from "@/app/api/courses/[courseId]/my-work-photos.zip/route";
 import { GET as xlsxGet } from "@/app/api/courses/[courseId]/my-work.xlsx/route";
 import { db } from "@/lib/db";
+import { eraseByOperator } from "@/modules/courses/erasure";
 import { createSession } from "@/modules/auth/session";
 import { LIMITS } from "@/modules/sheets/types";
 import { TEST_SESSION_SECRET } from "../support/test-secrets";
@@ -23,6 +24,29 @@ vi.mock("@/modules/auth/request-session", async (importOriginal) => {
 });
 const access = vi.hoisted(() => ({ closed: new Set<string>() }));
 vi.mock("@/modules/access", () => ({ isOpen: async (courseId: string) => !access.closed.has(courseId) }));
+// 자료를 읽은 뒤·감사를 쓰기 전에 끼어들 자리
+const hook = vi.hoisted(() => ({ afterLoad: null as null | (() => Promise<unknown>), afterZip: null as null | (() => Promise<unknown>) }));
+vi.mock("@/modules/sheets/export-images", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/modules/sheets/export-images")>();
+  return {
+    ...actual,
+    openImageZip: async (images: Parameters<typeof actual.openImageZip>[0]) => {
+      const zip = await actual.openImageZip(images);
+      await hook.afterZip?.(); // 사진 파일이 있을 때 연 zip
+      return zip;
+    },
+  };
+});
+vi.mock("@/modules/sheets/student-export-data", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/modules/sheets/student-export-data")>();
+  return {
+    loadMyWork: async (studentId: string) => {
+      const work = await actual.loadMyWork(studentId);
+      await hook.afterLoad?.();
+      return work;
+    },
+  };
+});
 
 const call = routeCaller((token) => (cookie.token = token));
 let world: World;
@@ -46,6 +70,8 @@ afterAll(async () => {
 beforeEach(async () => {
   cookie.token = undefined;
   access.closed.clear();
+  hook.afterLoad = null;
+  hook.afterZip = null;
   await resetRuntime();
   st = (await createSession({ studentId: world.studentA1.id })).token;
 });
@@ -149,7 +175,47 @@ describe("내려받기 내용", () => {
   });
 });
 
+describe("내려받는 중의 삭제·깨지는 글자", () => {
+  it("셀 메모의 XML 금지 문자는 걸러서 comments XML이 깨지지 않는다", async () => {
+    const student = await makeStudent({ course: world.courseA, number: 41 });
+    const work = await seedWork({ studentId: student.id, courseId: world.courseA.id, teacherId: world.teacherA.id, title: "메모 과제" });
+    await db.cellNote.updateMany({ where: { entryId: work.entry.id }, data: { body: "앞\uFFFE\uFFFF뒤" } });
+    const res = await xlsx("", (await createSession({ studentId: student.id })).token);
+    expect(res.status).toBe(200);
+    const zip = await JSZip.loadAsync(await res.arrayBuffer());
+    const comments = await Promise.all(Object.keys(zip.files).filter((n) => /comments\d*\.xml$/.test(n)).map((n) => zip.files[n].async("string")));
+    expect(comments.join("")).toContain("앞뒤");
+    expect(comments.join("")).not.toMatch(/[\uFFFE\uFFFF]/);
+  });
+
+  it.each([
+    ["xlsx", xlsx, 42, "afterLoad"],
+    ["사진 zip", photos, 43, "afterZip"],
+  ] as const)("%s: 자료를 읽은 뒤 삭제가 끝나면 내보내지 않고, 감사 기록에 지운 학생 id가 다시 남지 않는다", async (_name, download, number, at) => {
+    const student = await makeStudent({ course: world.courseA, number });
+    await seedWork({ studentId: student.id, courseId: world.courseA.id, teacherId: world.teacherA.id, title: "삭제 경합" });
+    const token = (await createSession({ studentId: student.id })).token;
+    const row = await db.student.findUniqueOrThrow({ where: { id: student.id } });
+    hook[at] = () => eraseByOperator(student.id, row.name ? `${number} ${row.name}` : String(number));
+    const res = await download("", token);
+    expect(res.status).toBe(401);
+    expect(res.headers.get("content-disposition")).toBeNull();
+    expect(await db.auditLog.count({ where: { actorId: student.id } })).toBe(0);
+  });
+});
+
 describe("상한", () => {
+  it("?check=1도 학생당 동시 1건이고, 확인이 끝난 직후의 내려받기는 거절되지 않는다", async () => {
+    await mine("확인 과제");
+    const results = await Promise.all(Array.from({ length: 40 }, () => xlsx("?check=1")));
+    const passed = results.filter((r) => r.status === 200);
+    expect(passed.length).toBeGreaterThan(0);
+    expect(passed.length).toBeLessThan(40);
+    for (const res of results.filter((r) => r.status !== 200)) expect(await errorCode(res)).toBe("export_busy");
+    expect((await xlsx("?check=1")).status).toBe(200);
+    expect((await xlsx()).status).toBe(200);
+  });
+
   it("10분에 3회를 넘으면 429와 Retry-After", async () => {
     await mine("과제");
     for (let i = 0; i < 3; i++) expect((await xlsx()).status).toBe(200);
