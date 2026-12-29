@@ -136,11 +136,21 @@ describe("실제 LibreOffice (converter 이미지)", () => {
     measure("small docx seconds", (first - started) / 1000);
     measure("next job (xlsx) seconds", (Date.now() - first) / 1000);
     for (const id of [docx, xlsx]) expect((await preview(id)).startsWith("%PDF-")).toBe(true);
-    const state = await until("재시작", () => {
-      const now = inspect("converter");
-      return now.RestartCount > restarts && now.State.Status === "running" ? now : undefined;
-    });
-    measure("restart gap seconds", (Date.parse(state.State.StartedAt) - Date.parse(state.State.FinishedAt)) / 1000);
+    const restarted = (count: number) =>
+      until(`재시작 ${count}`, () => {
+        const now = inspect("converter");
+        return now.RestartCount >= count && now.State.Status === "running" ? now : undefined;
+      });
+    const fresh = await restarted(restarts + 2);
+    measure("restart gap seconds", (Date.parse(fresh.State.StartedAt) - Date.parse(fresh.State.FinishedAt)) / 1000);
+
+    // 방금 뜬 인스턴스에 바로 작업을 줘도 10초는 살아 있다(ADR 0032: 더 빨리 끝나면 Docker가 재시작 간격을 늘린다).
+    expect(await finished(await upload(await minimalDocx()))).toBe("ready");
+    const ended = await restarted(fresh.RestartCount + 1);
+    expect(ended.RestartCount).toBe(fresh.RestartCount + 1);
+    const lifetime = Date.parse(ended.State.FinishedAt) - Date.parse(fresh.State.StartedAt);
+    measure("instance lifetime seconds", lifetime / 1000);
+    expect(lifetime).toBeGreaterThanOrEqual(10_000);
   });
 
   it("업로드 상한에 가까운 문서: 메모리·tmpfs 사용량", async () => {
@@ -230,6 +240,13 @@ describe("뚫린 변환기 흉내 (soffice 자리에 시험용 대역)", () => {
     expect(report.sysvShm).toBe(0);
     expect(report.processes).toBe(2); // 감시 프로세스와 자기 자신
   });
+
+  it("종료 뒤에 남은 자식은 감시 프로세스가 결과를 읽기 전에 죽어 결과를 바꾸지 못한다", async () => {
+    const bytes = 64 * 1024 * 1024; // 읽는 동안 자식이 끼어들 만큼 큰 결과
+    const id = await upload(spec("tamper", { bytes }));
+    expect(await finished(id)).toBe("ready");
+    expect(Number(inWorker(`stat -c %s /data/files/${(await blob(id)).previewKey}`))).toBe(bytes);
+  });
 });
 
 describe("중단 (soffice 자리에 시험용 대역)", () => {
@@ -256,9 +273,9 @@ describe("중단 (soffice 자리에 시험용 대역)", () => {
     await until("converter가 작업을 버림", () => inspect("converter").RestartCount > restarts, 30_000);
     measure("abandon seconds", (Date.now() - started) / 1000);
     expect((await blob(id)).status).toBe("queued");
-    // 죽은 worker가 쥔 작업은 큐 만료(300초) 뒤에 다시 시도된다. 기다리지 않게 시작 시각을 당긴다.
-    await db.$executeRaw`UPDATE pgboss.job SET started_on = now() - interval '1 hour' WHERE name = 'file-convert' AND state = 'active'`;
-    expect(await finished(id, 420_000)).toBe("ready");
+    // 죽은 worker가 쥔 작업은 큐 만료(300초) 뒤에 다시 시도된다. 기다리지 않고 바로 재시도 상태로 만든다.
+    expect(await db.$executeRaw`UPDATE pgboss.job SET state = 'retry', start_after = now() WHERE name = 'file-convert' AND state = 'active'`).toBe(1);
+    expect(await finished(id)).toBe("ready");
   });
 
   it("converter가 꺼져 있으면 worker가 로그를 남기고 queued로 두며, 다시 켜면 ready가 된다", async () => {
@@ -267,6 +284,8 @@ describe("중단 (soffice 자리에 시험용 대역)", () => {
     await until("로그", () => compose("logs", "worker").includes("변환기가 응답하지 않습니다"), 90_000, 2_000);
     expect((await blob(id)).status).toBe("queued");
     docker([...PROBE, "start", "converter"]);
-    expect(await finished(id, 420_000)).toBe("ready");
+    // 로그가 먼저 찍히고 큐가 재시도 상태가 된다. 재시도 지연은 기다리지 않는다.
+    await until("재시도 대기", async () => (await db.$executeRaw`UPDATE pgboss.job SET start_after = now() WHERE name = 'file-convert' AND state = 'retry'`) === 1, 10_000);
+    expect(await finished(id)).toBe("ready");
   });
 });

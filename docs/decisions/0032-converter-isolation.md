@@ -91,7 +91,7 @@ CI `soffice` 작업에서 compose로 운영 이미지의 converter·worker·db�
 ## 확인한 것과 못 한 것
 확인(코드·공식 문서): 이 결정 전의 uid·볼륨·환경·네트워크, 큐 만료·시간 제한·크기 상한. internal 네트워크의 게이트웨이 접근, 재시작 간격과 10초 규칙, tmpfs가 컨테이너 정지 때 사라지고 메모리 상한에 들어감, `memswap`을 지정하지 않으면 상한만큼 스왑 사용, 마지막 프로세스가 끝나면 IPC 객체 소멸, `no-new-privileges`와 `setuid` 호출, sticky 폴더 삭제 조건(`CAP_FOWNER`), seccomp 기본 프로필.
 
-확인(구현 CI, `tests/container`): 이 제한과 `network_mode: none`에서 docx·xlsx 변환. soffice 자리의 대역은 uid 1003·capability 0이고 학생 첨부(경로 없음)·`/exchange`·environ·db·외부·감시 프로세스 신호·루트 파일 시스템 쓰기에 모두 실패했다(같은 대역이 worker에서는 첨부를 읽고 db에 붙는다). 프로세스·`/tmp`·`/dev/shm`·SysV IPC를 남기고 지울 수 없는 파일과 512MiB를 채운 뒤에도 다음 작업은 빈 상태에서 성공했다. 변환 중 converter 강제 종료는 `failed`, worker 재시작과 converter 정지는 다시 시도해 `ready`. 새 `exchange` 볼륨의 소유자도 맞게 만들어졌다. worker 재시작 시험은 큐 만료 300초를 기다리지 않고 작업의 시작 시각을 당겼다.
+확인(구현 CI, `tests/container`): 이 제한과 `network_mode: none`에서 docx·xlsx 변환. soffice 자리의 대역은 uid 1003·capability 0이고 학생 첨부(경로 없음)·`/exchange`·environ·db·외부·감시 프로세스 신호·루트 파일 시스템 쓰기에 모두 실패했다(같은 대역이 worker에서는 첨부를 읽고 db에 붙는다). 프로세스·`/tmp`·`/dev/shm`·SysV IPC를 남기고 지울 수 없는 파일과 512MiB를 채운 뒤에도 다음 작업은 빈 상태에서 성공했다. 변환 중 converter 강제 종료는 `failed`, worker 재시작과 converter 정지는 다시 시도해 `ready`. 새 `exchange` 볼륨의 소유자도 맞게 만들어졌다. worker 재시작 시험은 큐 만료를 거치지 않고 작업을 재시도 상태로 바꿨다(만료 감지는 DB 시험이 확인한다).
 
 못 함: 이 결정 전 구성에서 soffice가 worker의 environ을 읽는 것(Linux 권한 규칙에서 추론), 실제 서버(2vCPU·4GB)의 값, 실행 중인 서버를 이 버전으로 올리는 것과 되돌리기, POSIX mqueue 잔존(SysV만 확인).
 

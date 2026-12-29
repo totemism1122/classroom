@@ -1,5 +1,6 @@
 # 0030 app·worker의 DB 계정에서 superuser 권한 빼기 (2026-12-29)
 상태: 채택 (이슈 198, 2026-12-29 사용자 승인)
+이력: 2026-12-29 파일 볼륨 위험을 ADR 0032 구현 상태에 맞춰 고쳤다(이슈 221).
 
 ## 문제
 `postgres` 이미지의 `POSTGRES_USER`는 superuser이고 app과 worker가 이 계정(`DATABASE_URL`)으로 접속한다. worker는 올라온 문서를 LibreOffice로 여는 곳이라, 뚫리면 `COPY ... FROM PROGRAM`으로 db 컨테이너에서 명령을 실행하고 모든 표를 읽을 수 있다. app 컨테이너도 `env_file: .env`로 superuser 비밀번호를 받는다.
@@ -38,7 +39,7 @@
 `students`, `sheet_entries`, `sheet_entry_versions`, `sheet_templates`, `cell_notes`, `teachers`, `sessions`, `remember_tokens`, `courses`, `access_*`, `ai_usage_daily`, `login_attempts` 등 나머지는 권한이 없다. 열 단위 제한은 학생 자료가 든 표에만 두고, 문항·자료는 표 단위 SELECT로 단순하게 한다(공유 라이브러리다).
 
 코드에서 바뀌어야 하는 곳은 다음 둘과 아래의 pg-boss 옵션, worker 시작 검사다.
-- **고아 학생 첨부 정리**(`maintenance.ts`의 `deleteOrphanAttachments`)는 `sheet_entries.data_json`과 제출 이력(학생 답)을 읽는다. 같은 SQL을 `SECURITY DEFINER` 함수로 옮기고(마이그레이션, `SET search_path = public, pg_temp`, `REVOKE ... FROM PUBLIC`) worker는 실행만 한다. 함수는 지운 행의 `storage_key`만 돌려준다. 인자는 함수 안에서 `least(cutoff, now() - interval '24 hours')`로 묶어, worker가 미래 시각을 넘겨도 올린 지 24시간이 안 된 첨부는 지우지 못한다. `now()`와 비교하므로 DB 시간대는 UTC여야 한다: Prisma의 pg 어댑터가 시각을 시간대 표시 없는 UTC로 저장한다. `db-roles.ts`가 `ALTER DATABASE ... SET timezone TO 'UTC'`로 고정하고(새 접속부터 적용), 시험 DB도 UTC로 띄운다.(시각을 앞당겨 넣는 기존 시험은 행의 `created_at`을 과거로 넣게 고친다). `FOR UPDATE`에 필요한 `sheet_entries`의 UPDATE 권한도 worker에 주지 않게 된다.
+- **고아 학생 첨부 정리**(`maintenance.ts`의 `deleteOrphanAttachments`)는 `sheet_entries.data_json`과 제출 이력(학생 답)을 읽는다. 같은 SQL을 `SECURITY DEFINER` 함수로 옮기고(마이그레이션, `SET search_path = public, pg_temp`, `REVOKE ... FROM PUBLIC`) worker는 실행만 한다. 함수는 지운 행의 `storage_key`만 돌려준다. 인자는 함수 안에서 `least(cutoff, now() - interval '24 hours')`로 묶어, worker가 미래 시각을 넘겨도 올린 지 24시간이 안 된 첨부는 지우지 못한다. `now()`와 비교하므로 DB 시간대는 UTC여야 한다: Prisma의 pg 어댑터가 시각을 시간대 표시 없는 UTC로 저장한다. `db-roles.ts`가 `ALTER DATABASE ... SET timezone TO 'UTC'`로 고정하고(새 접속부터 적용), 시험 DB도 UTC로 띄운다(시각을 앞당겨 넣는 기존 시험은 행의 `created_at`을 과거로 넣게 고친다). `FOR UPDATE`에 필요한 `sheet_entries`의 UPDATE 권한도 worker에 주지 않게 된다.
 - **`audit.prune` 기록**: Prisma `create`는 `RETURNING *`라 `audit_log` 전체의 SELECT가 필요해 거부된다. `record()`가 `createMany`를 쓰게 바꾼다(반환값을 쓰는 곳이 없다. INSERT만으로 되는 것을 확인했다).
 
 ## pg-boss
@@ -99,7 +100,7 @@
 - **감사 기록·AI 기록·알림의 보존 정리도 `SECURITY DEFINER` 함수로**: 뚫린 worker가 이 행들을 기간과 상관없이 지우는 것까지 막는다. 지금은 보존 조건이 TS 한 곳에 있는 쪽을 택했다(아래 남는 위험). 세션·기억 토큰과 로그인 실패·횟수 기록은 함수로 했다(이슈 216): 살아 있는 행을 지우면 모두가 로그아웃되거나 잠금이 풀리고, 직접 정리하려면 로그인 표의 권한이 필요하기 때문이다.
 
 ## 남는 위험 (이 결정으로 막지 못함)
-- **파일 볼륨**: worker는 `/data/files` 전체(학생 사진 `entry/` 포함)를 읽고 지울 수 있고, soffice는 worker와 같은 uid라 그 파일과 worker 프로세스의 환경(`classroom_worker` 비밀번호)을 읽을 수 있다. 별도 이슈(변환기를 다른 uid로)로 **개통 전에** 한다.
+- **파일 볼륨**: worker는 `/data/files` 전체(학생 사진 `entry/` 포함)를 읽고 지울 수 있다. soffice가 그 파일과 worker 프로세스의 환경(`classroom_worker` 비밀번호)을 읽던 위험은 ADR 0032(별도 converter 컨테이너)로 해결했다.
 - 두 계정은 같은 서버의 `postgres` DB에도 접속할 수 있다(`PUBLIC`의 기본 CONNECT, 그 DB에 학생 자료는 없다).
 - 뚫린 worker는 문항·자료의 `*_html`을 바꿀 수 있고(학생 화면에 나온다, 스크립트는 CSP가 막는다), `audit_log`·AI 기록·알림의 행을 지울 수 있으며(내용은 읽지 못한다), **`audit_log`에 가짜 기록을 넣을 수 있다.**
 - worker는 큐의 작업·예약·버전 행을 바꿔 변환을 멈출 수 있다(서비스 방해).

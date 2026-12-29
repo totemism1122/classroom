@@ -12,7 +12,7 @@ import { ConvertError, PROFILE_LOCKDOWN_XCU, runWithTimeout, sofficeArgs, soffic
 
 // LibreOffice 실행부(ADR 0018 3절): 시간 제한·프로필 격리·매크로 금지·출력 경로 고정·환경 격리.
 // 가짜 soffice(node 스크립트)로 실행부의 동작을 확인하고, 진짜 soffice가 있을 때만 실제 변환을 한다(없으면 건너뜀. CI에서 실제 변환은 soffice 잡이 하고 거기서는 REQUIRE_SOFFICE=1로 건너뜀을 실패로 바꾼다. check 잡에는 soffice가 없다).
-// 주의: CI(ubuntu-24.04)의 LibreOffice는 24.2이고 운영 worker 이미지(Debian bookworm)는 7.4다. 실제 변환 시험이 운영 버전의 동작을 보증하지는 않는다(설정 키가 버전마다 다를 수 있다).
+// 주의: CI(ubuntu-24.04)의 LibreOffice는 24.2이고 운영 converter 이미지(Debian bookworm)는 7.4다. 실제 변환 시험이 운영 버전의 동작을 보증하지는 않는다(설정 키가 버전마다 다를 수 있다).
 
 let dir: string;
 let counter = 0;
