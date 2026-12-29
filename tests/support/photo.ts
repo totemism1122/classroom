@@ -83,6 +83,9 @@ export function pngChunk(type: string, data: Buffer): Buffer {
   return Buffer.concat([head, data, crc]);
 }
 
+/** 8행×(필터 1바이트 + RGB 16화소): 왼쪽 절반만 빨강(sample.jpg와 같은 그림). 뒤집힘까지 가려낸다. */
+const LEFT_HALF_RED = Buffer.from(Array.from({ length: 8 }, () => [0, ...Array.from({ length: 16 }, (_, x) => (x < 8 ? [255, 0, 0] : [0, 0, 0])).flat()]).flat());
+
 export function photoPng(orientation: number | null): Buffer {
   const ihdr = Buffer.alloc(13);
   ihdr.writeUInt32BE(16, 0);
@@ -99,7 +102,7 @@ export function photoPng(orientation: number | null): Buffer {
     pngChunk("zTXt", ascii("x\0\0SECRET-TEXT")),
     pngChunk("tIME", Buffer.from([7, 209, 2, 3, 4, 5, 6])),
     pngChunk("prVt", ascii("SECRET-DEVICE private")),
-    pngChunk("IDAT", deflateSync(Buffer.alloc((1 + 48) * 8))),
+    pngChunk("IDAT", deflateSync(LEFT_HALF_RED)),
     pngChunk("IEND", Buffer.alloc(0)),
     ascii("SECRET-TRAILER"),
   ]);

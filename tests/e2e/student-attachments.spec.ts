@@ -27,12 +27,18 @@ async function openPhotos(page: Page, row = 1) {
   await expect(dialog(page)).toBeVisible();
 }
 
-/** 브라우저가 EXIF 방향을 적용해 펼친 그림의 [너비, 높이]. */
-const orientedSize = (page: Page, bytes: Buffer, type: string) =>
+/** 브라우저가 방향을 적용해 펼친 그림: 크기와 네 모서리의 빨강 여부. 뒤집힘(방향 2~4)까지 가려낸다. */
+const oriented = (page: Page, bytes: Buffer, type: string) =>
   page.evaluate(
     async ({ data, type }) => {
       const bitmap = await createImageBitmap(new Blob([new Uint8Array(data)], { type }), { imageOrientation: "from-image" });
-      return [bitmap.width, bitmap.height];
+      const canvas = document.createElement("canvas");
+      [canvas.width, canvas.height] = [bitmap.width, bitmap.height];
+      const context = canvas.getContext("2d")!;
+      context.drawImage(bitmap, 0, 0);
+      const [right, bottom] = [bitmap.width - 2, bitmap.height - 2];
+      const corners = [[1, 1], [right, 1], [1, bottom], [right, bottom]].map(([x, y]) => (context.getImageData(x, y, 1, 1).data[0] > 128 ? "R" : "."));
+      return { size: `${bitmap.width}x${bitmap.height}`, corners: corners.join("") };
     },
     { data: [...bytes], type },
   );
@@ -53,12 +59,14 @@ test("올린 사진에서 촬영 정보는 지워지고, 돌려 찍은 사진은
   expect(leaked(served)).toEqual([]);
   expect(exifTags(served)).toEqual([[0x0112, 6]]);
 
-  // 세 형식 모두, 지우기 전과 후를 이 브라우저가 같은 방향으로 펼친다
-  for (const [type, photo] of [["image/jpeg", photoJpeg], ["image/png", photoPng], ["image/webp", photoWebp]] as const) {
-    for (let orientation = 1; orientation <= 8; orientation++) {
-      const original = photo(orientation);
-      expect(await orientedSize(page, stripMetadata(type, original)!, type), `${type} 방향 ${orientation}`).toEqual(await orientedSize(page, original, type));
-    }
+  // 세 형식 모두 지운 결과를 이 브라우저가 EXIF 방향대로 펼친다. 기준은 원본 JPEG이다(WebKit은 XMP가 든 PNG의 eXIf를 무시해 PNG 원본은 기준이 못 된다).
+  for (let orientation = 1; orientation <= 8; orientation++) {
+    const expected = await oriented(page, photoJpeg(orientation), "image/jpeg");
+    expect(expected.size, `방향 ${orientation}`).toBe(orientation < 5 ? "16x8" : "8x16");
+    expect(await oriented(page, stripMetadata("image/jpeg", photoJpeg(orientation))!, "image/jpeg"), `JPEG 방향 ${orientation}`).toEqual(expected);
+    expect(await oriented(page, stripMetadata("image/png", photoPng(orientation))!, "image/png"), `PNG 방향 ${orientation}`).toEqual(expected);
+    // 시험 WebP는 단색이라 크기만 본다
+    expect((await oriented(page, stripMetadata("image/webp", photoWebp(orientation))!, "image/webp")).size, `WebP 방향 ${orientation}`).toBe(expected.size);
   }
 });
 
