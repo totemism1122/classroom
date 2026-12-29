@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Locator } from "@playwright/test";
 import { createTestDb } from "../db/helpers";
 import { exclusiveClock, serverClockNow, setServerClock } from "./support/clock";
 import { ASSESSMENT_TITLE, PORTFOLIO_TITLE, closeTabToday, giveClosedTimetable, loginStudent, openGrid, openTabForSeconds, pendingDump, pendingKeys, readEntry, reopenTabToday, saveState, seedSheetCourse } from "./support/sheets";
@@ -245,6 +245,93 @@ test("시간 안내가 나타나고 사라져도 표가 움직이지 않고, 쓰
       window.visualViewport!.dispatchEvent(new Event("resize"));
     });
     await expect.poll(async () => Math.round((await warning.boundingBox())!.y + (await warning.boundingBox())!.height)).toBeLessThanOrEqual(420);
+    const noticesTop = async () => (await page.getByTestId("bottom-notices").boundingBox())!.y;
+    const toEnd = () => page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+    const above = async (target: Locator) => {
+      await expect.poll(async () => {
+        const box = (await target.boundingBox())!;
+        return (await noticesTop()) - (box.y + box.height);
+      }).toBeGreaterThanOrEqual(0);
+    };
+    const check = page.getByLabel("2번째 행 확인", { exact: true });
+    await page.evaluate(() => {
+      delete (window.visualViewport as unknown as { height?: number }).height;
+      window.visualViewport!.dispatchEvent(new Event("resize"));
+    });
+
+    // 안내를 눌러도 밑에 숨은 것은 눌리지 않는다
+    const tapNoticeOver = async (target: Locator) => {
+      // 대상이 안내 가운데 밑에 깔리게 본문을 내리거나 화면을 올린다(시험만의 조작). 본문이 짧으면 안내도 함께 내려가니 맞을 때까지 되풀이한다
+      await target.evaluate((el) => el.scrollIntoView({ inline: "center", block: "nearest" })); // 표의 가로 스크롤
+      await page.evaluate(() => window.scrollTo(0, 0));
+      const centre = async (element: Locator) => {
+        const box = (await element.boundingBox())!;
+        return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+      };
+      await expect
+        .poll(async () => {
+          const delta = (await centre(warning)).y - (await centre(target)).y;
+          await page.evaluate((by) => {
+            const main = document.querySelector("main")!;
+            if (by > 1) main.style.paddingTop = `${parseFloat(getComputedStyle(main).paddingTop) + by}px`;
+            else if (by < -1) window.scrollBy(0, -by);
+          }, delta);
+          return Math.abs(delta);
+        })
+        .toBeLessThan(2);
+      const { x } = await centre(target);
+      expect(x).toBeLessThan(page.viewportSize()!.width);
+      await page.mouse.click(x, (await centre(warning)).y);
+    };
+    await page.setViewportSize({ width: 1024, height: 560 });
+    await tapNoticeOver(check);
+    await expect(check).not.toBeChecked();
+
+    // 폭 375에서 긴 안내 둘이 함께 떠도 끝까지 내리면 마지막 행이 보인다
+    await page.setViewportSize({ width: 375, height: 560 });
+    await dueIn(55);
+    await ask();
+    await expect(page.getByTestId("deadline-warning")).toBeVisible();
+    await toEnd();
+    await above(check);
+
+    // 「행 추가」: 키보드로 가면 안내 위로 올라오고, 안내를 눌러서는 행이 늘지 않는다
+    await giveClosedTimetable(seed.courseId, "portfolio", at());
+    await openTabForSeconds(seed.courseId, "portfolio", 900, at());
+    await openGrid(page, seed.courseId, "portfolio", seed.portfolioId);
+    const add = page.getByRole("button", { name: "행 추가" });
+    const lines = page.locator("tbody tr");
+    for (const count of [1, 2, 3, 4]) {
+      await add.click();
+      await expect(lines).toHaveCount(count);
+    }
+    await openTabForSeconds(seed.courseId, "portfolio", 55, at());
+    await ask();
+    await expect(warning).toBeVisible();
+
+    // 화상 키보드가 올라와도 끝까지 내리면 「행 추가」를 안내 위로 올릴 수 있다
+    await page.setViewportSize({ width: 1024, height: 768 });
+    await page.evaluate(() => {
+      Object.defineProperty(window.visualViewport!, "height", { configurable: true, get: () => 420 });
+      window.visualViewport!.dispatchEvent(new Event("resize"));
+    });
+    await expect.poll(async () => Math.round((await warning.boundingBox())!.y + (await warning.boundingBox())!.height)).toBe(420);
+    await toEnd();
+    await above(add);
+    await page.evaluate(() => {
+      delete (window.visualViewport as unknown as { height?: number }).height;
+      window.visualViewport!.dispatchEvent(new Event("resize"));
+    });
+    await page.setViewportSize({ width: 375, height: 560 });
+    await add.evaluate((el) => {
+      (document.activeElement as HTMLElement | null)?.blur();
+      el.scrollIntoView({ block: "end" });
+      (el as HTMLElement).focus({ preventScroll: true });
+    });
+    await above(add);
+    await add.evaluate((el) => (el as HTMLElement).blur());
+    await tapNoticeOver(add);
+    await expect(lines).toHaveCount(4);
   } finally {
     await db.$disconnect();
   }
