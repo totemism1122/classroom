@@ -3,6 +3,7 @@ import { toTimeColumn } from "../../src/lib/time";
 import { createTestDb } from "../db/helpers";
 import { currentSchoolYear, exclusiveAiGlobal } from "./support/ai-e2e";
 import { exclusiveClock, setServerClock } from "./support/clock";
+import { traceInputs } from "./support/input-trace";
 import { addStudentsTo, createCourseFor, createTeacherAccount, createUnitFor, ensureSchoolYear } from "./support/fixtures";
 
 // 이슈 #149: 문항 옆 AI 질문 창. 앱은 SDK로 가짜 Anthropic 서버(tests/e2e/support/fake-anthropic.ts, 하네스가 ANTHROPIC_BASE_URL을 돌려 둔다)를 부른다.
@@ -46,6 +47,7 @@ async function seed(aiEnabled: boolean): Promise<Seed> {
 const hydrated = (page: Page) => page.waitForFunction(() => Object.keys(document).some((k) => k.startsWith("__reactContainer")));
 
 async function openProblems(page: Page, s: Seed): Promise<void> {
+  await traceInputs(page, "#ai-question"); // 이슈 241 진단
   await page.goto("/login");
   await page.getByLabel("개별 코드").fill(s.code);
   await page.waitForURL(`**/courses/${s.courseId}`);

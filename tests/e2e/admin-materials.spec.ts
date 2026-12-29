@@ -4,6 +4,7 @@ import { createTestDb } from "../db/helpers";
 import { loginAsTeacher, tryStudentLogin } from "./support/admin";
 import { addStudentsTo, createCourseFor, createTeacherAccount, ensureSchoolYear } from "./support/fixtures";
 import { pageFetch } from "./support/page-fetch";
+import { traceInputs } from "./support/input-trace";
 
 // 수업자료 게시판 교사 화면 E2E (이슈 #49, ADR 0018). iPad 1024×768과 크롬북 1366×768 모두에서 돈다.
 // 구글 문서 링크는 서버가 실제 구글에 HEAD를 보내므로 이 시험에서는 붙이지 않는다(공개 검사는 tests/db/materials.test.ts가 fetch를 바꿔 끼워 확인한다).
@@ -102,6 +103,7 @@ test("교사가 pdf 업로드와 유튜브 링크로 글을 작성하면 목록�
 });
 
 test("저장한 자료를 수정한다: 첨부를 바로 올리고, 순서·이름을 바꾸고, 지우고, hwp만 올리면 pdf 안내가 나온다", async ({ page }) => {
+  await traceInputs(page, 'input[aria-label$=" 이름"]'); // 이슈 241 진단
   const teacher = await createTeacherAccount("active");
   const course = await createCourseFor(teacher.id, await ensureSchoolYear(YEAR));
   const db = createTestDb();
