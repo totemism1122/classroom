@@ -12,7 +12,7 @@ import { lockUnit, nextSort } from "./problems";
 import { guardConflict } from "./units";
 
 // 공유 라이브러리의 소단원·문항(ADR 0014, 0018 이력 #55). 읽기는 교사라면 누구나(라우트가 requireTeacher()로 막는다): 소단원·문항은 공유 대상이고 학생 데이터가 아니다.
-// 열람 기록 같은 학생 데이터는 읽지도 복사하지도 않는다. 복사는 requireTeacher(courseId)를 통과한 내 강좌로만 넣는다(loadOwnCourse가 다시 확인).
+// 학생 데이터는 읽지도 복사하지도 않는다. 복사는 requireTeacher(courseId)를 통과한 내 강좌로만 넣는다(loadOwnCourse가 다시 확인).
 // 사본은 `copied_from_id`로 출처만 기록하고 문항은 비공개로, 소단원의 해설 공개는 모두 끈 채로 시작한다(동기화 없음).
 // 그림은 복제하지 않는다: 사본의 problem_images 행이 같은 blob을 가리키면 그것이 참조 수 +1이다(ADR 0018 "blob 참조·삭제").
 // 렌더 캐시(ADR 0020): 사본은 원본의 body_html·answer_html·solution_html·render_version을 그대로 쓴다. 저장된 HTML의 그림은 `/blob-ref/<uuid>` 자리표시자이고 같은 blob의 참조가

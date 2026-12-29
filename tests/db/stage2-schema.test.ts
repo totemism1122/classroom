@@ -5,7 +5,7 @@ import { deleteOrphanBlobs } from "../../worker/src/maintenance";
 import { makeCourse, makeStudent, makeTeacher, makeWorld, type World } from "./support/builders";
 import { resetDb, resetRuntime } from "./support/reset";
 
-// 2단계 스키마(ADR 0018): materials · material_files · file_blobs · units · problems · problem_images · problem_views.
+// 2단계 스키마(ADR 0018): materials · material_files · file_blobs · units · problems · problem_images. 열람 기록 표는 ADR 0029가 지웠다.
 // 삭제 정책(FK)과 CHECK 제약, 기본값, blob 참조 수(참조 표의 행 수)와 경합을 본다. 마이그레이션은 global-setup이 빈 DB에 적용한다.
 
 let world: World;
@@ -81,7 +81,6 @@ describe("열 목록", () => {
         "solution_md", "sort", "unit_id",
       ],
     );
-    expect(await columnsOf("problem_views")).toEqual(["dwell_ms", "id", "opened_at", "problem_id", "student_id"]);
   });
 });
 
@@ -160,54 +159,6 @@ describe("삭제 정책", () => {
       data: { storageKey: `ab/${crypto.randomUUID()}`, originalName: "a.pdf", mime: "application/pdf", size: 1, sha256: "b".repeat(64), createdByTeacherId: teacher.id },
     });
     await expect(db.teacher.delete({ where: { id: teacher.id } })).rejects.toMatchObject({ code: "P2003" });
-  });
-});
-
-describe("problem_views (학생 데이터, ADR 0018)", () => {
-  const view = (problemId: string, studentId: string, extra: { dwellMs?: number } = {}) =>
-    db.problemView.create({ data: { problemId, studentId, ...extra } });
-
-  it("opened_at은 서버가 채우고 dwell_ms 기본값은 0이다", async () => {
-    const problem = await makeProblem((await makeUnit()).id);
-    const row = await view(problem.id, world.studentA1.id);
-    expect(row.dwellMs).toBe(0);
-    expect(Math.abs(Date.now() - row.openedAt.getTime())).toBeLessThan(60_000);
-  });
-
-  it("없는 문항·없는 학생은 FK로 거부된다", async () => {
-    const problem = await makeProblem((await makeUnit()).id);
-    const missing = "00000000-0000-4000-8000-000000000001";
-    await expect(view(missing, world.studentA1.id)).rejects.toMatchObject({ code: "P2003" });
-    await expect(view(problem.id, missing)).rejects.toMatchObject({ code: "P2003" });
-  });
-
-  it("dwell_ms는 음수가 될 수 없다", async () => {
-    const problem = await makeProblem((await makeUnit()).id);
-    await expect(view(problem.id, world.studentA1.id, { dwellMs: -1 })).rejects.toThrow(/problem_views_dwell_ms_nonneg/);
-    await expect(view(problem.id, world.studentA1.id, { dwellMs: 0 })).resolves.toBeTruthy();
-  });
-
-  it("학생 → 열람 기록은 RESTRICT: 열람 기록이 있는 학생은 삭제할 수 없다", async () => {
-    const student = await makeStudent({ course: world.courseA });
-    const problem = await makeProblem((await makeUnit()).id);
-    await view(problem.id, student.id);
-    await expect(db.student.delete({ where: { id: student.id } })).rejects.toMatchObject({ code: "P2003" });
-    expect(await db.problemView.count({ where: { studentId: student.id } })).toBe(1);
-  });
-
-  it("문항 → 열람 기록은 CASCADE: 문항을 지우면 그 문항의 기록만 함께 지워지고 학생·다른 문항 기록은 남는다", async () => {
-    const unit = await makeUnit();
-    const gone = await makeProblem(unit.id);
-    const kept = await makeProblem(unit.id, { difficulty: "mid" });
-    await view(gone.id, world.studentA1.id);
-    await view(gone.id, world.studentA2.id);
-    await view(kept.id, world.studentA1.id);
-
-    await db.problem.delete({ where: { id: gone.id } });
-
-    expect(await db.problemView.count({ where: { problemId: gone.id } })).toBe(0);
-    expect(await db.problemView.count({ where: { problemId: kept.id } })).toBe(1);
-    expect(await db.student.count({ where: { id: { in: [world.studentA1.id, world.studentA2.id] } } })).toBe(2);
   });
 });
 

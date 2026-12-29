@@ -357,7 +357,7 @@ test("교사 간 격리: 목록 API(강좌 목록·내 정보)에는 다른 교�
 // =============================================================================================
 // 2단계 관문(이슈 #57): ARCHITECTURE.md 7절 [2] 항목 중 브라우저로 확인할 것. 이미 다른 spec이 확인하는 것은 여기서 되풀이하지 않고 docs/security-checklist.md가 가리킨다:
 // 업로드 49MiB·응답 CSP(files.spec), 업로드 화면(admin-materials.spec), 라이브러리 복사 시연(admin-library.spec), CSP(csp.spec), 학생 자료 화면의 타 강좌·미공개 주소(student-materials.spec), 캡처 억제·워터마크(student-problems.spec).
-// 여기에 더한 것: 학생 API 전체의 401/403, 파일 URL의 강좌 소속·공개 검사, 업로드 허용 목록·경로 조작, 마크다운 sanitize의 실제 렌더, 교사 간 읽기 허용·수정 403, 열람 기록의 학생 간 403.
+// 여기에 더한 것: 학생 API 전체의 401/403, 파일 URL의 강좌 소속·공개 검사, 업로드 허용 목록·경로 조작, 마크다운 sanitize의 실제 렌더, 교사 간 읽기 허용·수정 403.
 
 const FILE_CSP = "sandbox; default-src 'none'";
 const samplePdf = () => readFileSync(join(root, "tests", "fixtures", "files", "sample.pdf"));
@@ -387,7 +387,7 @@ async function seedPdfMaterial(page: Page, courseId: string, title: string, publ
 }
 
 // ---------------------------------------------------------------------------------------------
-test("[2] 학생용 API 전체(src/app/api/courses): 무세션 401, 교사 세션 403, 다른 강좌 학생 403이다 (열람 기록·정답·자료·파일·그림 포함)", async ({ page, browser, baseURL }, testInfo) => {
+test("[2] 학생용 API 전체(src/app/api/courses): 무세션 401, 교사 세션 403, 다른 강좌 학생 403이다 (정답·자료·파일·그림 포함)", async ({ page, browser, baseURL }, testInfo) => {
   const teacher = await createTeacherAccount("active");
   const course = await createCourseFor(teacher.id, await ensureSchoolYear(YEAR));
   const outsider = await createStudent(); // 다른 강좌(다른 교사)의 학생
@@ -395,7 +395,7 @@ test("[2] 학생용 API 전체(src/app/api/courses): 무세션 401, 교사 세�
   const uuid = crypto.randomUUID();
   const routes = routesUnder(["api/courses"], (param) => (param === "courseId" ? course.id : uuid));
   expect(routes.length, "route 파일을 찾지 못했다").toBeGreaterThanOrEqual(8);
-  for (const required of [/\/files\/[^/]+$/, /\/materials$/, /\/problems\/[^/]+\/view$/, /\/problems\/[^/]+\/answer$/, /\/problems\/[^/]+\/images\/[^/]+$/]) {
+  for (const required of [/\/files\/[^/]+$/, /\/materials$/, /\/problems\/[^/]+\/answer$/, /\/problems\/[^/]+\/images\/[^/]+$/]) {
     expect(routes.some((route) => required.test(route.path)), `${required} 라우트가 목록에 있어야 한다`).toBe(true);
   }
   const send = (target: Page, route: ApiRoute) => pageFetch(target, route.path, { method: route.method, body: route.method === "GET" || route.method === "DELETE" ? undefined : {} });
@@ -649,60 +649,6 @@ test("[2] 교사 간 자료·문항: 교사 B는 교사 A의 자료·소단원·
     expect(await check.material.count({ where: { courseId: courseB.id, copiedFromId: material.materialId } })).toBe(1);
   } finally {
     await check.$disconnect();
-  }
-});
-
-// ---------------------------------------------------------------------------------------------
-test("[2] 학생 간 403(열람 기록): 기록은 세션의 학생 것으로만 남고, 본문의 학생 id·다른 강좌 학생·교사의 요청은 기록을 만들지 못한다", async ({ page, browser, baseURL }, testInfo) => {
-  const teacher = await createTeacherAccount("active");
-  const course = await createCourseFor(teacher.id, await ensureSchoolYear(YEAR));
-  const [one, two] = await addStudentsTo(course.id, [1, 2]);
-  const outsider = await createStudent();
-  const unit = await createUnitFor(course.id);
-  const db = createTestDb();
-  let problemId: string, oneId: string, twoId: string;
-  try {
-    problemId = (await db.problem.create({ data: { unitId: unit.id, difficulty: "low", sort: 1, bodyMd: "문항", answerMd: "정답", published: true } })).id;
-    oneId = (await db.student.findFirstOrThrow({ where: { courseId: course.id, number: one.number } })).id;
-    twoId = (await db.student.findFirstOrThrow({ where: { courseId: course.id, number: two.number } })).id;
-  } finally {
-    await db.$disconnect();
-  }
-  const view = `/api/courses/${course.id}/problems/${problemId}/view`;
-  const rows = async () => {
-    const check = createTestDb();
-    try {
-      return await check.problemView.findMany({ where: { problemId } });
-    } finally {
-      await check.$disconnect();
-    }
-  };
-
-  const [contextOne, contextOut] = await Promise.all([1, 2].map((slot) => newGuestContext(browser, baseURL!, testInfo, workerClientIp(testInfo, slot))));
-  try {
-    const [pageOne, pageOut] = await Promise.all([contextOne, contextOut].map((context) => context.newPage()));
-    await Promise.all([pageOne.goto("/"), pageOut.goto("/")]);
-    expect((await loginStudent(pageOne, one.code)).status).toBe(200);
-    expect((await loginStudent(pageOut, outsider.code)).status).toBe(200);
-
-    // 다른 강좌 학생과 교사는 기록을 만들지 못한다
-    expect((await pageFetch(pageOut, view, { method: "POST", body: { dwellMs: 1000 } })).status).toBe(403);
-    await loginAsTeacher(page, teacher);
-    expect((await pageFetch(page, view, { method: "POST", body: { dwellMs: 1000 } })).status).toBe(403);
-    expect(await rows()).toEqual([]);
-
-    // 본문에 다른 학생의 id를 실어도 400이고, 정상 요청은 세션의 학생 한 명의 행만 만든다
-    expect((await pageFetch(pageOne, view, { method: "POST", body: { dwellMs: 1000, studentId: twoId } })).status).toBe(400);
-    expect(await rows()).toEqual([]);
-    expect((await pageFetch(pageOne, view, { method: "POST", body: { dwellMs: 1000 } })).status).toBe(200);
-    const after = await rows();
-    expect(after).toHaveLength(1);
-    expect(after[0].studentId).toBe(oneId);
-    expect(after.some((row) => row.studentId === twoId)).toBe(false);
-    // 열람 기록을 읽는 학생 API는 없다(view 라우트는 POST만): 같은 주소의 GET은 405
-    expect((await pageOne.request.get(view)).status()).toBe(405);
-  } finally {
-    await Promise.all([contextOne.close(), contextOut.close()]);
   }
 });
 
@@ -986,8 +932,8 @@ test.describe("[4] 시간 외 423", () => {
         { method: "POST", path: `${base}/templates/${portfolio.id}/entry/attachments?${slot}`, body: "x" },
         { method: "POST", path: `${base}/ai/ask`, body: JSON.stringify({ message: "어디서 시작해요?", problemId: problem.id }) },
       ];
-      // 새 학생 쓰기 라우트가 생기면 여기서 실패한다(막을지 정해 목록에 넣는다). 열람 기록만 시간 밖에도 받는다(ADR 0024 2절).
-      const writeRoutes = routesUnder(["api/courses"], () => "ID").filter((route) => route.method !== "GET" && !/\/problems\/ID\/view$/.test(route.path));
+      // 새 학생 쓰기 라우트가 생기면 여기서 실패한다(막을지 정해 목록에 넣는다).
+      const writeRoutes = routesUnder(["api/courses"], () => "ID").filter((route) => route.method !== "GET");
       const keys = (list: ApiRoute[]) => list.map((r) => `${r.method} ${r.path.split("?")[0].replace(/[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}/g, "ID")}`).sort();
       expect(keys(writes)).toEqual(keys(writeRoutes));
       for (const write of writes) {

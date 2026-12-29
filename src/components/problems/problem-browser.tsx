@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { getJson, postJsonKeepalive, type ApiSuccess } from "@/lib/api-client";
+import { getJson, type ApiSuccess } from "@/lib/api-client";
 import { DIFFICULTIES, DIFFICULTY_LABEL } from "@/lib/difficulty";
 import { AiAskPanel } from "@/components/ai/ai-ask-panel";
 import { RenderedHtml } from "@/components/problems/rendered-html";
@@ -13,10 +13,10 @@ import type { StudentAnswerView, StudentProblemView } from "@/modules/problems/p
 import type { StudentUnitView } from "@/modules/problems/units";
 
 // 학생 문항 보기(이슈 #54, ADR 0018 2·6절·이력 #54): 소단원 → 난이도 탭(하·중·상) → 한 번에 1문항(이전·다음). "확인"을 누르면 정답(과 공개된 해설)을 받는다.
-// 연습문제 화면(StudentProblems)과 표 셀의 문항 고르기 모달·펼쳐 보기(이슈 110, sheets/problem-dialog)가 같은 규칙으로 쓴다: 워터마크·흐림·캡처 억제·DOM에 현재 1문항·열람 기록이 한 곳에 있다.
+// 연습문제 화면(StudentProblems)과 표 셀의 문항 고르기 모달·펼쳐 보기(이슈 110, sheets/problem-dialog)가 같은 규칙으로 쓴다: 워터마크·흐림·캡처 억제·DOM에 현재 1문항이 한 곳에 있다.
 //   onPick이 있으면 현재 문항 옆에 "이 문항 고르기"를 둔다(모달). only가 있으면 소단원·난이도·이동 없이 그 문항 하나만 보인다(펼쳐 보기: 공개 문항 목록에서 찾으므로 비공개가 되었으면 못 찾는다).
 // 문항 목록은 API로 받아 두고 DOM에는 현재 문항 하나만 그린다. 모든 화면 요소는 데이터를 받은 뒤에야 생기므로 서버 렌더에는 컨트롤이 없다(하이드레이션 전 입력 문제가 없다).
-// 문항을 보는 동안의 시간(performance.now: 벽시계가 아니다)은 문항이 바뀌거나 가려지거나 화면이 닫힐 때 한 번 보낸다(POST …/view, keepalive).
+// 어느 문항을 봤는지는 서버에 써 보내지 않는다(ADR 0029).
 // 인쇄하면 화면 전체가 사라진다(print:hidden).
 
 export type BrowserProps = {
@@ -118,24 +118,6 @@ export function ProblemBrowser({ courseId, student, only, onPick }: BrowserProps
   const current = problems?.[index] ?? null;
   const currentId = current?.id ?? null;
   const answer = currentId ? answers[currentId] : undefined;
-
-  // 열람 로그(ADR 0018 1절): 문항을 가려지지 않은 채 보는 동안을 한 번 보낸다. 문항이 바뀌거나 가려지거나 화면이 닫히면 보낸다.
-  // 돌아온 뒤 흐림 유지 중(obscured)은 재지 않는다. bfcache 복원도 pagehide에서 가려졌다가 풀리며 새로 재므로 따로 다루지 않는다.
-  useEffect(() => {
-    if (!currentId || obscured) return;
-    const startedAt = performance.now();
-    let sent = false;
-    const flush = () => {
-      if (sent) return;
-      sent = true;
-      postJsonKeepalive(`/api/courses/${courseId}/problems/${currentId}/view`, { dwellMs: Math.round(performance.now() - startedAt) });
-    };
-    window.addEventListener("pagehide", flush);
-    return () => {
-      window.removeEventListener("pagehide", flush);
-      flush();
-    };
-  }, [courseId, currentId, obscured]);
 
   const select = (next: Selection) => {
     setSelection(next);

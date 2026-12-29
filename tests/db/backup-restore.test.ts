@@ -239,6 +239,15 @@ describe.skipIf(unavailable.length > 0)("backup.sh · restore.sh (age, pg_dump �
       await admin.$executeRawUnsafe(`CREATE DATABASE ${dstName} TEMPLATE template0 ENCODING 'UTF8' LC_COLLATE 'C' LC_CTYPE 'C'`);
     };
 
+    it("_prisma_migrations 없이 다른 표만 있는 DB는 --clean이 바꾸지 않고 거부한다", async () => {
+      await recreateDst();
+      await sql("CREATE TABLE zz_only (id int)");
+      const refused = restore(["--yes", "--clean", "--identity", identity, dbBackup]);
+      expect(refused.status).not.toBe(0);
+      expect(refused.stderr).toContain("_prisma_migrations");
+      expect(await rowCounts(clientFor(dstUrl))).toEqual({ zz_only: 0 });
+    });
+
     it.each([
       ["(가) 덤프의 표를 참조하는 새 표", "ALTER TABLE sheet_entries ADD CONSTRAINT zz_uq UNIQUE (id, student_id)", "CREATE TABLE zz_new (e uuid, s uuid, FOREIGN KEY (e, s) REFERENCES sheet_entries (id, student_id))"],
       ["(나) 독립된 새 표", "SELECT 1", "CREATE TABLE zz_new (id int)"],

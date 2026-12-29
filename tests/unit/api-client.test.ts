@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { deleteRequest, getJson, patchJson, postBytes, postEmpty, postJson, postJsonKeepalive, putJson } from "@/lib/api-client";
+import { deleteRequest, getJson, patchJson, postBytes, postEmpty, postJson, putJson } from "@/lib/api-client";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -110,32 +110,5 @@ describe("getJson·patchJson·postEmpty·postBytes", () => {
     expect(await getJson("/x")).toEqual({ ok: true, status: 200, data: { a: 1 }, serverDate: date });
     stubFetch(Response.json({ a: 1 }));
     expect(await getJson("/x")).toEqual({ ok: true, status: 200, data: { a: 1 } });
-  });
-});
-
-describe("postJsonKeepalive", () => {
-  it("JSON으로 keepalive fetch를 보내고 기다리지 않는다(페이지를 떠나도 요청이 끝까지 간다)", () => {
-    const fetchMock = stubFetch(Response.json({ ok: true }));
-    expect(postJsonKeepalive("/api/courses/c1/problems/p1/view", { dwellMs: 1200 })).toBeUndefined();
-    expect(fetchMock).toHaveBeenCalledWith(
-      "/api/courses/c1/problems/p1/view",
-      expect.objectContaining({ method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ dwellMs: 1200 }), keepalive: true }),
-    );
-  });
-
-  it("실패(네트워크 오류·429)는 던지지도 처리되지 않은 거부로 남기지도 않는다", async () => {
-    stubFetch(new TypeError("Failed to fetch"));
-    const rejections: unknown[] = [];
-    const onRejection = (reason: unknown) => rejections.push(reason);
-    process.on("unhandledRejection", onRejection);
-    try {
-      expect(() => postJsonKeepalive("/x", {})).not.toThrow();
-      stubFetch(Response.json({ error: { code: "too_many_views" } }, { status: 429 }));
-      expect(() => postJsonKeepalive("/x", {})).not.toThrow();
-      await new Promise((resolve) => setTimeout(resolve, 20));
-    } finally {
-      process.off("unhandledRejection", onRejection);
-    }
-    expect(rejections).toEqual([]);
   });
 });

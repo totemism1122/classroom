@@ -29,7 +29,7 @@ export const PATCH = apiRoute(async (req: Request, { params }: Context) => {
   return jsonNoStore({ problem: await updateProblem(teacherId, courseId, pathId(unitId, "소단원"), pathId(problemId, "문항"), patch, req.signal) });
 });
 
-// 문항 삭제: 열람 기록·그림 참조도 함께 지워지고, 다른 참조가 없는 그림 파일은 삭제된다.
+// 문항 삭제: 그림 참조도 함께 지워지고, 다른 참조가 없는 그림 파일은 삭제된다.
 export const DELETE = apiRoute(async (req: Request, { params }: Context) => {
   const { teacherId } = await requireTeacher((await params).courseId);
   assertSameSiteRequest(req);

@@ -44,7 +44,7 @@ export type IsolationEnv = {
 // 요청이 바꿀 수 없어야 하는 값이 아닌 열(읽기만 해도 갱신된다).
 const NOISE_COLUMNS = "ARRAY['last_seen_at']::text[]";
 
-/** 앱 표 전체의 행을 문자열로 뜬다. 표 목록은 DB에서 읽으므로 새 표(열람 기록 등)가 자동으로 들어온다. */
+/** 앱 표 전체의 행을 문자열로 뜬다. 표 목록은 DB에서 읽으므로 새 표가 자동으로 들어온다. */
 export async function dbSnapshot(): Promise<string> {
   const snapshot: Record<string, string[]> = {};
   for (const table of await listAppTables()) {
