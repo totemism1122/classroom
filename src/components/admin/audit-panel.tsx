@@ -17,7 +17,7 @@ const EMPTY: Filters = { courseId: "", action: "", from: "", to: "" };
 const TAB_LABEL: Record<Scope, string> = { courses: "내 강좌", account: "내 계정", system: "학교 전체" };
 const TAB_HELP: Record<Scope, string> = {
   courses: "내 강좌에서 일어난 일입니다. 다른 교사의 강좌와 지운 강좌의 기록은 보이지 않습니다.",
-  account: "내 계정이 한 일(로그인, 비밀번호 변경 등)입니다. 모르는 로그인이 있으면 관리 교사에게 알려 주세요.",
+  account: "내 계정이 한 일(로그인, 비밀번호 변경 등)입니다. 모르는 로그인이 있으면 먼저 「내 계정」에서 비밀번호를 바꾸고 관리 교사에게 알려 주세요.",
   system: "강좌가 없는 모든 기록입니다: 교사 계정 관리, 학년도, 로그인 잠금 같은 시스템 기록. 관리 교사만 볼 수 있습니다.",
 };
 
