@@ -26,7 +26,7 @@ export function SaveStatus({ snapshot, onRetry }: { snapshot: SaveSnapshot; onRe
   const deadline = message === MESSAGES.deadline;
   const canRetry = !deadline && !snapshot.choice && (state === "conflict" || state === "rejected" || state === "closed" || state === "offline");
   // offline 중에서 인터넷이 끊긴 것이 아닌 것은 라벨을 달리한다.
-  const offline = message === MESSAGES.unchecked ? "서버에 확인하지 못함 · 이 기기에 보관 중" : message === MESSAGES.loggedOut ? "로그인 끝남 · 이 기기에 보관 중" : LABEL.offline;
+  const offline = message === MESSAGES.unchecked ? "서버에 확인하지 못함 · 이 기기에 보관 중" : message === MESSAGES.loggedOut || message === MESSAGES.loggedOutHeld ? "로그인 끝남 · 이 기기에 보관 중" : LABEL.offline;
   const label = snapshot.choice ? "올리기·버리기를 골라 주세요" : deadline ? message : state === "offline" ? offline : LABEL[state];
   return (
     <div className="flex flex-wrap items-center gap-x-3 gap-y-1">

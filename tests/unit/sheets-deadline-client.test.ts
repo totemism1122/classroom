@@ -230,7 +230,7 @@ describe("연장 확인의 결과 세 가지", () => {
     expect(saver.getSnapshot()).toMatchObject({ state: "saved", unsaved: false });
   });
 
-  it("로그인이 끝났으면 저장 때의 문구를 보이고 되풀이해 묻지 않는다", async () => {
+  it("마감 확인에서 로그인이 끝났으면 저장을 약속하지 않고 되풀이해 묻지 않는다", async () => {
     const t = setup();
     const saver = await rejectedSaver(t);
     t.server.value = { kind: "unauthorized" };
@@ -238,8 +238,40 @@ describe("연장 확인의 결과 세 가지", () => {
     await vi.advanceTimersByTimeAsync(120_000);
     await saver.settled();
     expect(t.server.asked).toBe(1);
-    expect(saver.getSnapshot()).toMatchObject({ state: "offline", message: MESSAGES.loggedOut, unsaved: true });
-    expect(MESSAGES.loggedOut).toBe("로그인이 끝났습니다. 내용은 이 기기에 보관했고, 다시 로그인하면 저장합니다.");
+    expect(saver.getSnapshot()).toMatchObject({ state: "offline", message: MESSAGES.loggedOutHeld, unsaved: true });
+    expect(MESSAGES.loggedOutHeld).toBe("로그인이 끝났습니다. 다시 로그인하면 마감을 다시 확인합니다. 쓴 내용은 이 기기에 남아 있습니다.");
+
+    // 거부된 글 위에 아직 보내지 않은 글을 더 써도 같은 문구다.
+    saver.edit((p) => setCell(p, "r2", "a", "B"));
+    expect(saver.getSnapshot().message).toBe(MESSAGES.loggedOutHeld);
+    await saver.flush();
+    await saver.settled();
+    expect(t.calls).toHaveLength(1);
+    expect(saver.getSnapshot()).toMatchObject({ state: "offline", message: MESSAGES.loggedOutHeld });
+  });
+
+  it.each([
+    ["로그인 끊김", { ok: false, status: 401, code: "unauthorized", message: "x" }, MESSAGES.loggedOutHeld],
+    ["연결 끊김", { ok: false, status: 0, code: "network", message: "x" }, MESSAGES.unchecked],
+  ])("마감 확인 뒤 거부됐던 글을 보내다 %s이면 저장을 약속하지 않는다", async (_name, failure, message) => {
+    const t = setup();
+    const saver = await rejectedSaver(t);
+    saver.edit((p) => setCell(p, "r2", "a", "B"));
+    t.server.value = found(entry());
+    t.results.push(toSendResult(failure as never));
+    await saver.retry();
+    await saver.settled();
+    expect(t.calls).toHaveLength(2);
+    expect(saver.getSnapshot()).toMatchObject({ state: "offline", message, unsaved: true });
+  });
+
+  it("거부된 적 없는 글의 저장이 401이면 저장 때의 문구 그대로다", async () => {
+    const t = setup();
+    t.results.splice(0, t.results.length, toSendResult({ ok: false, status: 401, code: "unauthorized", message: "x" } as never));
+    const saver = await t.make();
+    saver.edit((p) => setCell(p, "r1", "a", "A"));
+    await saver.flush();
+    expect(saver.getSnapshot()).toMatchObject({ state: "offline", message: MESSAGES.loggedOut });
   });
 
   it("과제가 목록에 없으면(탭 닫힘·게시 취소·보관) 마감 문구를 유지하고 되풀이해 묻지 않는다. 다시 확인하면 그때 보낸다", async () => {

@@ -34,6 +34,7 @@ describe("SaveStatus의 오프라인 라벨", () => {
     [MESSAGES.offline, "오프라인 · 이 기기에 보관 중"],
     [MESSAGES.unchecked, "서버에 확인하지 못함 · 이 기기에 보관 중"],
     [MESSAGES.loggedOut, "로그인 끝남 · 이 기기에 보관 중"],
+    [MESSAGES.loggedOutHeld, "로그인 끝남 · 이 기기에 보관 중"],
   ])("%s", (message, label) => {
     expect(render({ state: "offline", message })).toContain(`</svg>${label}</p>`);
   });

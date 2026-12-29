@@ -114,6 +114,7 @@ export const MESSAGES = {
   deadline: "마감이 지나 서버에 저장되지 않았습니다. 이 기기에만 남아 있습니다.",
   unchecked: "서버에 확인하지 못해 이 기기에 보관해 두었습니다. 잠시 뒤 자동으로 다시 확인합니다.",
   loggedOut: "로그인이 끝났습니다. 내용은 이 기기에 보관했고, 다시 로그인하면 저장합니다.",
+  loggedOutHeld: "로그인이 끝났습니다. 다시 로그인하면 마감을 다시 확인합니다. 쓴 내용은 이 기기에 남아 있습니다.",
   choice: "이 기기에 올리지 못한 내용이 있는데 그 뒤 서버의 내용이 달라졌습니다. 올리거나 버려 주세요.",
 } as const;
 
@@ -375,7 +376,7 @@ export class Autosaver {
     if (found.kind !== "found") {
       if (this.choice) return false;
       if (found.kind === "unreachable") this.goOffline(MESSAGES.unchecked);
-      else if (found.kind === "unauthorized") this.set("offline", MESSAGES.loggedOut);
+      else if (found.kind === "unauthorized") this.set("offline", MESSAGES.loggedOutHeld);
       else this.set("closed", MESSAGES.deadline);
       return false;
     }
@@ -396,10 +397,16 @@ export class Autosaver {
     return true;
   }
 
+  /** 마감에 거부됐던 글은 연결·로그인이 돌아와도 마감부터 확인하므로, 저장을 약속하는 문구를 바꾼다. */
+  private offlineText(message: string): string {
+    if (!this.deadlineRejected) return message;
+    return message === MESSAGES.loggedOut ? MESSAGES.loggedOutHeld : MESSAGES.unchecked;
+  }
+
   /** 보관한 채 offline으로 두고 잠시 뒤 다시 시도한다. */
   private goOffline(message: string): void {
     this.clearRetry();
-    this.set("offline", message);
+    this.set("offline", this.offlineText(message));
     if (!this.disposed) this.retryTimer = setTimeout(() => void this.flush(), this.o.offlineRetryMs);
   }
 
@@ -522,7 +529,7 @@ export class Autosaver {
           await this.o.refreshTemplate();
         } catch {
           this.persist();
-          return this.set("offline", MESSAGES.offline);
+          return this.set("offline", this.offlineText(MESSAGES.offline));
         }
         continue;
       }
