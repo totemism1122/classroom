@@ -39,3 +39,9 @@ describe("SaveStatus의 오프라인 라벨", () => {
     expect(render({ state: "offline", message })).toContain(`</svg>${label}</p>`);
   });
 });
+
+describe("SaveStatus의 잠김", () => {
+  it("제출·채점으로 잠긴 말은 아래 잠김 안내가 하므로 되풀이하지 않는다(이슈 271)", () => {
+    expect(render({ state: "locked", message: MESSAGES.submitted })).not.toContain(MESSAGES.submitted);
+  });
+});
