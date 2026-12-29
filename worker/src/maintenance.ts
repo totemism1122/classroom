@@ -97,24 +97,12 @@ export async function removeStaleFiles(now: Date = new Date()): Promise<{ tmp: n
 }
 
 /**
- * 고아 학생 첨부 정리 문장(ADR 0022 2절 이슈 109). 만든 지 24시간이 지났고 엔트리의 `data_json`이 그 칸(`rows[]`의 `id = row_id`인 행의 `cells[column_key]`)의 id 배열에 담고 있지 않은 첨부 행을 지운다. 제출 스냅숏(`reason = submit`)이 가리키는 첨부는 제외한다(사용자 결정 Q).
- * 후보를 첨부와 그 엔트리 행 둘 다 `FOR UPDATE ... SKIP LOCKED`로 잡는다: 업로드·PATCH·DELETE는 모두 엔트리 행을 FOR UPDATE로 잠그므로 진행 중인 쓰기와 직렬화되고(잠긴 엔트리는 건너뛴다),
- * 잠금을 기다리는 사이 PATCH가 셀에 붙였다면 잠근 엔트리 행의 새 data_json으로 조건을 다시 평가한다. 파일은 지우지 않는다: 호출자가 이 문장이 커밋된 뒤에 지운다.
+ * 고아 학생 첨부 정리(ADR 0022 2절 이슈 109). 문장은 DB 함수 `cleanup_orphan_attachments`(마이그레이션, ADR 0030)에 있다: worker 계정은 학생 답을 읽지 못한다.
+ * 함수가 기준 시각을 24시간 이전으로 묶는다. 파일은 지우지 않는다: 호출자가 이 문장이 커밋된 뒤에 지운다.
  */
 export async function deleteOrphanAttachments(now: Date = new Date(), client: Pick<typeof db, "$queryRaw"> = db): Promise<string[]> {
   const cutoff = new Date(now.getTime() - ORPHAN_AGE_MS);
-  const rows = await client.$queryRaw<{ storage_key: string }[]>`
-    WITH c AS (
-      SELECT a.id FROM entry_attachments a JOIN sheet_entries e ON e.id = a.entry_id
-      WHERE a.created_at < ${cutoff}
-        AND NOT EXISTS (
-          SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(e.data_json -> 'rows') = 'array' THEN e.data_json -> 'rows' ELSE '[]'::jsonb END) r
-          WHERE r ->> 'id' = a.row_id AND jsonb_exists(r -> 'cells' -> a.column_key, a.id::text))
-        AND NOT EXISTS (
-          SELECT 1 FROM sheet_entry_versions v WHERE v.entry_id = a.entry_id AND v.reason = 'submit'
-            AND jsonb_path_exists(v.data_json, '$.rows[*].cells.*[*] ? (@ == $id)', jsonb_build_object('id', a.id::text)))
-      FOR UPDATE OF a, e SKIP LOCKED)
-    DELETE FROM entry_attachments a WHERE a.id IN (SELECT id FROM c) RETURNING a.storage_key`;
+  const rows = await client.$queryRaw<{ storage_key: string }[]>`SELECT cleanup_orphan_attachments(${cutoff}::timestamptz) AS storage_key`;
   return rows.map((row) => row.storage_key);
 }
 

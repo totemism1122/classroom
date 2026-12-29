@@ -71,7 +71,7 @@ if [ -n "$BACKUP_OFFSITE_HOOK" ]; then
 fi
 
 # pg-boss 큐 스키마는 담지 않는다. 날짜별 파티션 표가 있으면 pg_restore --clean이 "cannot drop inherited constraint"로 실패한다.
-# 큐는 없어도 된다: worker가 시작할 때 스키마와 예약을 다시 만들고, 대기 중인 변환은 주기 정리가 다시 넣는다.
+# 큐는 없어도 된다: 복원 뒤 migrate가 스키마를 만들고 worker가 시작할 때 예약을 다시 만들며, 대기 중인 변환은 주기 정리가 다시 넣는다.
 # 다만 올린 지 24시간이 지난 변환 대기 파일은 failed가 되니 다시 올린다.
 case "$BACKUP_MODE" in
   docker)
