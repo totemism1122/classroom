@@ -36,8 +36,8 @@
    docker compose run --rm --build migrate pnpm teacher:create
    ```
    `.env not found. Continuing without it.`는 정상이다(값은 compose가 환경변수로 넘긴다). `owner 교사를 만들었습니다`가 나오면 된다. owner 복구(`--recover <이메일>`)도 `docker compose run --rm --build migrate pnpm teacher:create --recover <이메일>`로 한다(복구는 연습하지 않았다).
-6. `https://<도메인>/`에서 교사 로그인(이메일·비밀번호)을 확인한다. 연습에서는 로그인 API(`/api/auth/teacher`)가 200이었고, `docker compose down` 뒤 `docker compose up -d` 한 번으로 다시 떠서 같은 계정으로 로그인됐다(서버 재부팅은 미확인). `curl -s https://<도메인>/api/health`는 `{"status":"ok"}`여야 한다. 상태 감시에 이 주소를 쓴다(app과 DB 연결만 본다. worker·converter·백업은 보지 않는다).
-7. **학생에게 열기 전에** 3절(접속 IP), 4절(백업), 9절(AI 응답)을 마친다.
+6. `https://<도메인>/`에서 교사 로그인(이메일·비밀번호)을 확인한다. 연습에서는 로그인 API(`/api/auth/teacher`)가 200이었고, `docker compose down` 뒤 `docker compose up -d` 한 번으로 다시 떠서 같은 계정으로 로그인됐다(서버 재부팅은 미확인). `curl -s https://<도메인>/api/health`는 `{"status":"ok"}`여야 한다. 상태 감시에 이 주소를 쓴다(app과 DB 연결만 본다. worker·converter·백업은 보지 않는다. 외부 감시가 정상이어도 문서 변환(6절)과 디스크·백업(15절)은 따로 본다).
+7. **학생에게 열기 전에** 3절(접속 IP), 4절(백업, 서버 밖 복사 확인까지), 9절(AI 응답), 11절(지출 한도)을 마친다.
 
 **로컬에서 다시 연습할 때**: `.env`에 `SITE_DOMAIN=classroom.localhost`, `COMPOSE_PROJECT_NAME`(개발 환경과 다른 이름)을 두고, 커밋하지 않는 override 파일에 `caddy.ports: !override ["127.0.0.1:80:80", "127.0.0.1:443:443"]`를 넣어 `COMPOSE_FILE`로 함께 읽는다. 인증서는 Caddy 내부 CA라서 `docker compose cp caddy:/data/caddy/pki/authorities/local/root.crt .` 뒤 `curl --cacert root.crt`를 쓴다. 볼륨을 지우면 CA가 새로 만들어지므로 다시 복사한다.
 
@@ -122,6 +122,7 @@ CSP는 Caddy가 아니라 Next(`src/proxy.ts`, ADR 0019)가 내보내므로 두 
    - **백업이 멈춘 것을 알면 먼저 저장소의 수명 규칙을 끈다.** 규칙은 새 백업이 없어도 지우므로 30일 넘게 멈추면 서버 밖 복사본이 모두 사라진다. 백업이 다시 올라간 것을 확인하면 규칙을 다시 켠다.
    - 암호문이라 외부에 둬도 되지만, **비밀키**는 외부 저장소에도 두지 않는다.
    - **훅이 계속 실패하면 오래된 백업 정리(prune)가 멈춰 서버 디스크가 찬다.** 실패한 날에 오래된 백업까지 잃지 않으려는 의도적인 동작이지만, 방치하면 디스크 15% 미만 경고(기획서 탭 4)에 이른다. cron 로그에 `서버 밖 복사 훅 실패`가 이틀 연속 보이면 원인(외부 저장소 키 만료·용량·네트워크)을 바로 고친다. 고친 뒤 첫 실행은 폴더 단위 copy라 밀린 파일을 한꺼번에 올리고, 이어서 정리가 재개된다.
+   - **실제 명단을 넣기 전에 훅을 켜고 바로 아래 확인까지 마친다.** 훅이 없어도 backup.sh는 `경고: BACKUP_OFFSITE_HOOK가 없어` 한 줄만 남기고 성공하므로, `완료`만 보고 넘어가지 않는다.
    - [ ] 실제로 복사됐는지 확인한다. 첫 실행 후 외부 저장소에 오늘 날짜의 `db-*.dump.age`와 `files-*.tar.age`가 있고 크기가 서버의 파일과 같은지 본다. 훅이 실패하면 cron 로그에 `서버 밖 복사 훅 실패`가 남는다.
    - [ ] 수명 규칙이 실제로 지우는지 확인한다. 복사를 시작한 지 33일 이후에 한 번, 그 뒤로는 **2주마다** `rclone lsf --min-age 33d remote:classroom-backups`를 본다. 평소에는 아무것도 나오지 않아야 한다. 이 명령은 올린 날이 아니라 **파일이 만들어진 시각(수정 시각)** 으로 재므로, 훅이 실패해 밀렸다가 한꺼번에 올린 파일은 올린 지 30일이 되기 전에도 나온다(오탐). 나온 파일은 저장소 관리 화면에서 올린 날을 보고 31일이 넘었는지 판단한다. 버전 보존을 쓰면 관리 화면에서 31일 넘은 이전 버전이 없는지도 본다(명령으로 보는 방법은 업체마다 다르다). 저장소를 정하기 전이라 이 절차는 **미확인**이다.
 8. **`.env`도 별도로 보관한다.** 백업에는 `.env`가 들어 있지 않다. `CODE_PEPPER`를 잃으면 DB를 복원해도 학생 코드 로그인이 동작하지 않고, `SESSION_SECRET`을 잃으면 신뢰 기기 표시와 로그인 잠금 기록이 모두 무효가 된다. 비밀 관리 방식(교사 PC의 비밀번호 관리자)으로 `.env` 사본을 비밀키와 같은 수준으로 보관한다.
@@ -207,7 +208,7 @@ docx·xlsx는 converter 컨테이너의 LibreOffice가 pdf 변환본을 만들�
 
 ## 7. 마크다운 렌더 결과 캐시 (ADR 0020)
 문항·자료의 렌더 결과(`body_html` 등)는 저장할 때 만들어 두고, 학생·교사의 읽기는 렌더하지 않는다. 열은 마이그레이션이 더하고 값은 worker가 채운다.
-- [ ] 이 마이그레이션(`20261106090000_render_cache`)을 처음 올린 배포 뒤, 그리고 렌더러 규칙을 바꿔 `render.ts`의 `RENDER_VERSION`을 올린 배포 뒤에는 **worker를 재시작**한다(`docker compose up -d --build` 가 이미 새 worker를 띄운다). worker는 시작할 때 캐시가 없는 문항·자료를 모두 렌더해 쓴다. 확인: `docker compose logs worker | grep "렌더 백필"`에 `실패 0`이 한 줄 보여야 한다. **백필 로그를 확인한 뒤에 수업(학생 접속)을 열어 둔다.** 확인함(날짜 2026-12-28, 로컬 연습): 빈 DB에서 `문항 0·자료 0개, 실패 0`. 문항·자료가 있는 상태의 백필은 **미확인**.
+- [ ] 이 마이그레이션(`20261106090000_render_cache`)을 처음 올린 배포 뒤, 그리고 렌더러 규칙을 바꿔 `render.ts`의 `RENDER_VERSION`을 올린 배포 뒤에는 **worker를 재시작**한다(8절의 순서를 따르면 7번의 `up -d`가 새 worker를 띄운다). worker는 시작할 때 캐시가 없는 문항·자료를 모두 렌더해 쓴다. 확인: `docker compose logs worker | grep "렌더 백필"`에 `실패 0`이 한 줄 보여야 한다. **백필 로그를 확인한 뒤에 수업(학생 접속)을 열어 둔다.** 확인함(날짜 2026-12-28, 로컬 연습): 빈 DB에서 `문항 0·자료 0개, 실패 0`. 문항·자료가 있는 상태의 백필은 **미확인**.
 - 백필을 건너뛰어도 서비스는 동작한다: 캐시가 없는 행은 처음 읽을 때 한 번 렌더해 저장한다(그 요청이 첫 렌더 비용을 치른다, 풀 안에서 1.5초 이하). 다만 첫 읽기가 느리므로 수업 시간 전에 백필을 끝내 둔다.
 - 확인 SQL: `SELECT count(*) FROM problems WHERE render_version <> <RENDER_VERSION>;` 와 `materials`가 0이어야 한다.
 - 서버 로그에 `render_busy`(503)가 반복되면 렌더 대기열(8)이 찬 것이다. 한 교사가 아주 복잡한 글을 연달아 저장하고 있는지 본다(시간 제한 1.5초가 지나면 그 글은 400 `markdown_too_expensive`로 거절된다).
@@ -222,7 +223,7 @@ docx·xlsx는 converter 컨테이너의 LibreOffice가 pdf 변환본을 만들�
 3. `docker compose build`. 옛 앱이 떠 있는 채로 만든다(12절의 메모리).
 4. `docker compose stop app worker`. db·caddy는 둔다(이 동안 caddy는 502를 낸다). **옛 앱이 떠 있는 동안 마이그레이션을 적용하지 않는다.**
 5. **앱을 멈춘 뒤에** 백업을 따로 받는다: `BACKUP_DIR="$PWD/backups/before-update-<이전 커밋>" ./scripts/backup.sh`. `완료`와 `db-*`·`files-*` 두 파일을 확인한다. 되돌릴 때 이 백업을 쓴다(앱이 떠 있을 때 받은 백업을 쓰면 그 뒤에 학생이 쓴 글이 사라진다). **백업이 실패하면 여기서 멈추고** `docker compose start app worker`로 멈춰 둔 옛 컨테이너를 다시 연다. `up -d`는 3번의 새 이미지로 띄우므로 쓰지 않는다. 이어서 아래 표의 2번째 줄로 작업 폴더와 이미지를 이전 커밋으로 돌린다.
-6. `docker compose run --rm --build migrate`. app 이미지에는 Prisma CLI가 없어 `migrate` 서비스로 돌린다. `--build`를 빼지 않는다. 마지막 줄은 `DB 권한을 맞췄습니다`다. 이 단계를 빠뜨리면 worker가 `DB 권한이 없습니다`로 시작하지 않는다. **실패하면 `up -d`를 하지 않고** 아래 표를 본다.
+6. `docker compose run --rm --build migrate`. app 이미지에는 Prisma CLI가 없어 `migrate` 서비스로 돌린다. `--build`를 빼지 않는다. 마지막 줄은 `DB 권한을 맞췄습니다`다. 이 단계를 빠뜨리면 worker가 `DB 권한이 없습니다`로 시작하지 않는다. **실패하면 `up -d`를 하지 않고** 아래 표를 본다. **7번을 6번보다 먼저 하지 않는다**(`git pull` 뒤 `up -d --build` 한 번으로 올리지 않는다). 새 앱이 옛 DB에 붙으면, 새 표·열·값(예: 저장본 종류)을 쓰는 버전에서는 학생의 자동 저장까지 실패할 수 있다.
 7. `docker compose up -d`. **`Caddyfile`이 바뀐 배포는 이어서 `docker compose up -d --force-recreate caddy`를 실행한다.** 파일만 바뀌면 `up -d`는 caddy를 다시 띄우지 않아 옛 설정이 계속 적용된다(2026-12-28 로컬 연습에서 확인).
 8. `docker compose ps`(다섯 서비스 `Up`), `docker compose logs worker`의 `worker ready`, `/api/health`, 교사·학생 로그인을 확인한다.
 
@@ -266,8 +267,13 @@ CI 무료 한도 때문에 저장소는 제작 기간(2026-12-28부터)에만 �
 - [ ] 비공개가 되면 Actions 무료 한도가 다시 적용된다. 한도가 바닥나면 CI가 몇 초 만에 결제 오류로 실패하므로, 배포 전에 한도 상태를 확인하고 필요하면 결제 한도를 정한 뒤 진행한다.
 
 ## 11. 운영용 AI 키 준비 (ADR 0004)
-- [ ] 운영 전용 Anthropic API 키를 새로 만들어 서버 환경변수에만 넣는다. 개발·측정용 키를 다시 쓰지 않는다.
-- [ ] 그 키를 만든 Console 조직이 claude.ai 결제 설정에서 구독의 월 API 크레딧에 연결됐는지 확인한다. ADR 0004의 월 예산 $90은 이 크레딧 안에서 쓰는 것을 전제로 하며, 연결하지 않으면 별도로 결제된다.
+**사용자가 직접** 아래 순서로 한다. 2~5번의 메뉴 위치는 2026-12-30 Claude 공식 문서 기준이고 화면에서는 **미확인**이다.
+- [ ] 1. 운영 키를 만들 Console 조직이 claude.ai 결제 설정에서 구독의 월 API 크레딧에 연결됐는지 확인한다. ADR 0004의 월 예산 $90은 이 크레딧 안에서 쓰는 것을 전제로 하며, 연결하지 않으면 별도로 결제된다.
+- [ ] 2. 이 사이트 전용 워크스페이스를 만든다: `platform.claude.com/settings/workspaces`의 **Create workspace**. 기본(default) 워크스페이스의 한도는 일부 사용량을 세거나 막지 못할 수 있다.
+- [ ] 3. 그 워크스페이스에 월 지출 한도를 건다: `platform.claude.com/spending/spend-limits`의 **Workspace limits**에서 워크스페이스를 고르고 **Monthly spend limit** 옆의 **Set limit**(이미 있으면 **Adjust limit**). 값은 $90 이하.
+- [ ] 4. 크레딧 **자동 충전(auto-reload)을 끈다.** `platform.claude.com/spending/billing`에서 한다. 스위치의 정확한 메뉴 이름은 공식 문서에서 확인하지 못했다. 끄면 잔액이 없을 때 다음 크레딧이 들어올 때까지 AI 요청이 멈추고 추가 결제가 나가지 않는다.
+- [ ] 5. 그 워크스페이스에서 운영 전용 키를 새로 만든다(`platform.claude.com/keys/api-keys`의 **Create key**). **Scope는 그 워크스페이스 하나**로 고른다(조직 전체 범위의 키는 요청마다 워크스페이스 헤더가 있어야 해서, 이 사이트에서는 400으로 실패한다). 서버 환경변수에만 넣고, 개발·측정용 키를 다시 쓰지 않는다.
+  - 만료는 만들 때 고르며 나중에 바꿀 수 없다. 고른 만료일을 운영 노트에 적고 그 전에 새 키로 바꾼다(만료되면 AI 요청이 401로 실패한다). 만료를 두지 않는 선택지(**Never**)도 있으나 키가 새면 직접 폐기할 때까지 쓸 수 있다.
 
 ## 12. 자원 (로컬 측정, 2026-12-28)
 Apple Silicon(arm64) 맥의 Docker Desktop에서 잰 값이다. **amd64 서버와 이미지 크기·속도·메모리가 다를 수 있고 서버에서는 미확인이다.**
@@ -307,3 +313,19 @@ docker compose logs --since 2027-03-02T10:00:00 --until 2027-03-02T11:00:00 cadd
   ```
 - **복구 뒤 재적용**: 5절의 순서(복원 → 마이그레이션 → 재적용 → 앱 열기)를 따른다. 운영 노트의 uuid를 모두 넘긴다. 없는 학생은 건너뛰므로 여러 번 돌려도 같다. 끝에 "지움 n, 없음 m"이 나오고, 없는 uuid는 따로 알린다(이미 지워졌으면 정상, 종료 코드 0). `restore.sh`가 끝에 이 절차를 알린다.
 - **첫 삭제**(화면에서 할 수 없을 때, 예: 담당 교사 계정이 비활성): 위 명령의 끝을 `scripts/reapply-erasures.ts --first <학생 uuid>`로 바꿔 터미널에서 돌린다. 건수를 보고 "번호 이름"을 입력하면 지우고 uuid와 날짜를 출력한다. 그 값을 노트에 적는다. uuid는 `docker compose exec db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'`에서 `students`를 `courses`·`teachers`와 이어 담당 교사 이메일·강좌·번호로 찾는다(조회한 이름 등은 노트에 옮기지 않는다. 같은 사람이 여러 강좌에 있으면 강좌마다 찾는다).
+
+## 15. 월간 점검 (30분)
+매달 한 번, 관리 교사와 서버 담당자가 한다. 결과는 운영 노트에 날짜와 정상/이상만 적는다(학생 이름·대화 내용은 옮기지 않는다). 2주마다 하는 백업 점검(4절)은 따로 계속한다.
+
+터미널 명령은 서버의 저장소 폴더에서 실행한다.
+
+- [ ] **[서버 담당자] 백업(5분)**: `ls -t backups/*.age | head -4`가 오늘 또는 어제 날짜다. 외부 저장소에도 같은 날짜가 있다. `grep -E '완료|오류|실패|경고' "$HOME/classroom-backup.log" | tail -n 40`에서 지난 점검 뒤의 `완료 (날짜)` 줄들 사이에 오류·실패·경고가 없고, 마지막 줄이 오늘이나 어제의 `완료`다. 따로 받은 `before-*` 폴더가 남아 있지 않다(4절).
+- [ ] **[서버 담당자] 디스크와 서비스(5분)**: `df -h /`의 사용률이 85% 미만이다(넘으면 `docker system df` 뒤 `docker builder prune`). `docker compose ps`에 다섯 서비스가 `Up`이다. 아래 조회에서 지난 점검 뒤 새로 생긴 줄이 없다(출력에 파일 이름이 나오니 화면을 공유하거나 이슈에 붙이지 않는다). `/api/health`가 정상이어도 이 항목은 건너뛰지 않는다.
+  ```
+  docker compose exec db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "select original_name, status, created_at from file_blobs where status in ('\''queued'\'','\''failed'\'') order by created_at"'
+  ```
+- [ ] **[각 교사] 로그인 경고(3분)**: 알림(동시 로그인, 「이 기기 기억」 도용 의심)과 「감사 기록」의 모르는 로그인을 본다(매뉴얼 4-6, 5절).
+- [ ] **[관리 교사] 잠김 확인(2분)**: 「감사 기록」의 「학교 전체」에서 로그인·비밀번호 바꾸기 잠김을 본다(일반 교사에게는 잠김 기록이 보이지 않는다).
+- [ ] **[관리 교사] AI 비용(5분)**: 「학교 전체 AI」의 이번 달 사용액이 Console의 `platform.claude.com/spending/cost`와 크게 다르지 않다. 지출 한도가 그대로이고 자동 충전이 꺼져 있다(11절).
+- [ ] **[각 교사] AI 대화 표본 모두 20개(7분)**: **자기 강좌**의 「AI」→「질문 기록」→「대화 보기」에서 나누어 본다(남의 강좌는 관리 교사도 볼 수 없다). 정답을 그대로 알려 준 답, 부적절한 말, 학생이 적은 개인정보가 있는지 본다.
+- [ ] **[서버 담당자] 업데이트(3분)**: 서버의 보안 업데이트와 재부팅 필요 여부(`apt list --upgradable`, `/var/run/reboot-required`), 저장소의 새 변경(`git fetch && git log --oneline HEAD..origin/master`)을 본다. 올릴 것이 있으면 수업 없는 시간을 정해 8절대로 한다.
