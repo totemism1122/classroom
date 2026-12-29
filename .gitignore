@@ -15,6 +15,9 @@ src/generated
 /backups
 /public/pdfjs
 /scripts/ai-cost/results
+# 로컬 배포 연습의 override와 Caddy 내부 CA 인증서
+compose.local.yml
+root.crt
 # 백업 파일과 age 비밀키
 *.age
 *backup-key*
