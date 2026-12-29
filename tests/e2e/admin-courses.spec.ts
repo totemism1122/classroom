@@ -228,11 +228,20 @@ test("개학 첫 주: 슬롯 발급 → 명단 붙여넣기로 이름 매칭(코
   await back.close();
 
   // 7) 강좌 이동: 내 다른 강좌로만. 코드는 그대로이고 이동한 강좌의 명단에 나타난다
+  await addStudentsTo(other.id, [4]);
   await page.getByRole("button", { name: "4번 강좌 이동", exact: true }).click();
   await expect(dialog.getByLabel(/옮길 강좌/)).toContainText(`${subject}B`);
   await expect(dialog.getByLabel(/옮길 강좌/).locator("option")).toHaveCount(1); // 내 강좌 중 이 강좌 말고 하나뿐
+  // 옮길 반에 4번이 있으면 알리고 빈 번호를 넣어 둔다(이슈 192). 겹치는 번호로는 옮길 수 없다.
+  const number = dialog.getByLabel("옮길 반에서의 번호");
+  await expect(number).toHaveValue("1");
+  await expect(dialog.getByRole("status")).toContainText("4번은 옮길 반에 이미 있어");
+  await number.fill("4");
+  await expect(dialog.getByRole("status")).toContainText("빈 번호는 1번입니다");
+  await expect(dialog.getByRole("button", { name: "옮기기" })).toBeDisabled();
+  await number.fill("1");
   await dialog.getByRole("button", { name: "옮기기" }).click();
-  await expect(page.getByTestId("panel-message")).toContainText("4번을");
+  await expect(page.getByTestId("panel-message")).toContainText("새 번호는 1번입니다");
   await expect(page.getByRole("row", { name: /^4 최지우/ })).toHaveCount(0);
   await expect(slipOf(page, 4)).toHaveCount(0);
   const moved = await tryStudentLogin(browser, baseURL!, codeOf4, testInfo);
@@ -240,7 +249,7 @@ test("개학 첫 주: 슬롯 발급 → 명단 붙여넣기로 이름 매칭(코
   await expect(moved.page).toHaveURL(new RegExp(`/courses/${other.id}$`));
   await moved.close();
   await page.goto(`/admin/courses/${other.id}/students`);
-  await expect(page.getByRole("row", { name: /^4 최지우/ })).toBeVisible();
+  await expect(page.getByRole("row", { name: /^1 최지우/ })).toBeVisible();
 
   // 학생 하드 삭제는 어디에도 없다
   await expect(page.getByRole("button", { name: /삭제/ })).toHaveCount(0);
@@ -482,4 +491,47 @@ test("명단 올리기: 빈 비활성 번호 안내, 미리보기 뒤에 생긴 
   await expect(message).toContainText("이름 붙임 1명 · 이름 변경 1명");
   await expect(message).toContainText("미리보기에 없던 이름 변경이 있습니다: 3번(이전 이름 학생3)");
   await expect(message).toHaveAttribute("role", "alert");
+});
+
+test("반 이동: 그 사이 번호가 차면 번호를 말없이 바꾸지 않고 알리며, 옮길 반의 명단을 못 읽으면 옮길 수 없다", async ({ page }) => {
+  const teacher = await createTeacherAccount("active");
+  const yearId = await ensureSchoolYear(YEAR);
+  const subject = `수학${suffix()}`;
+  const course = await createCourseFor(teacher.id, yearId, { subject, classNo: 1 });
+  const other = await createCourseFor(teacher.id, yearId, { subject: `${subject}B`, classNo: 2 });
+  await addStudentsTo(course.id, [4]);
+  await loginAsTeacher(page, teacher);
+  await page.goto(`/admin/courses/${course.id}/students`);
+  const dialog = page.getByRole("dialog");
+  const number = dialog.getByLabel("옮길 반에서의 번호");
+  const status = dialog.getByRole("status");
+  const confirm = dialog.getByRole("button", { name: "옮기기" });
+  const open = () => page.getByRole("button", { name: "4번 강좌 이동", exact: true }).click();
+
+  const roster = `**/api/admin/courses/${other.id}/students`;
+  await page.route(roster, (route) => route.fulfill({ status: 500, json: { error: { code: "x", message: "x" } } }));
+  await open();
+  await expect(status).toContainText("명단을 불러오지 못했습니다");
+  await expect(confirm).toBeDisabled();
+  await dialog.getByRole("button", { name: "취소" }).click();
+  await page.unroute(roster);
+
+  // 제안 번호를 그대로 눌렀는데 그 사이에 찼다
+  await open();
+  await expect(dialog).toContainText("새 강좌에서 볼 수 없습니다");
+  await expect(dialog).toContainText("「저장됨」을 확인하세요");
+  await expect(number).toHaveValue("4");
+  await addStudentsTo(other.id, [4]);
+  await confirm.click();
+  await expect(status).toContainText("그 사이 4번이 찼습니다. 빈 번호는 1번입니다");
+  await expect(number).toHaveValue("4");
+  await expect(confirm).toBeDisabled();
+
+  // 직접 넣은 번호가 그 사이에 찼다
+  await number.fill("7");
+  await addStudentsTo(other.id, [7]);
+  await confirm.click();
+  await expect(status).toContainText("7번은 옮길 반에 이미 있습니다(비활성 학생 포함). 빈 번호는 1번입니다");
+  await expect(number).toHaveValue("7");
+  await expect(confirm).toBeDisabled();
 });
