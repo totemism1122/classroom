@@ -1,6 +1,6 @@
 "use client";
 
-import { flexRender, getCoreRowModel, useReactTable, type ColumnDef } from "@tanstack/react-table";
+import { flexRender, getCoreRowModel, useReactTable, type CellContext, type ColumnDef } from "@tanstack/react-table";
 import { MessageSquareText, Plus, Trash2 } from "lucide-react";
 import { memo, useMemo, type RefObject } from "react";
 import type { RowData } from "@/modules/sheets/client/changes";
@@ -61,47 +61,53 @@ const IndexCell = memo(function IndexCell({ rowId, number, growable, disabled, o
   );
 });
 
+// 셀 렌더러는 모듈에 고정해 둔다. flexRender는 함수를 컴포넌트 타입으로 쓰므로, 열 정의 안에서 만들면 템플릿을 다시 읽을 때마다 모든 칸이 새로 마운트되어
+// 쓰던 칸의 초점·한글 조합·입력 중인 초안이 사라진다(이슈 205). 열마다 다른 것은 columnDef.meta로 넘긴다.
+type ColumnInfo = { column: SheetColumn };
+
+function RowNumberCell({ row, table }: CellContext<RowData, unknown>) {
+  const m = table.options.meta as Meta;
+  return <IndexCell rowId={row.original.id} number={row.index + 1} growable={m.growable} disabled={m.disabled} onRemoveRow={m.onRemoveRow} />;
+}
+
+function ValueCell({ row, column, table }: CellContext<RowData, unknown>) {
+  const m = table.options.meta as Meta;
+  const sheet = (column.columnDef.meta as ColumnInfo).column;
+  const rowId = row.original.id;
+  return (
+    <CellEditor
+      column={sheet}
+      rowId={rowId}
+      value={row.original.cells[sheet.key]}
+      disabled={m.disabled}
+      invalid={m.missing.has(cellId(rowId, sheet.key))}
+      label={`${row.index + 1}번째 행 ${sheet.label}`}
+      onCellChange={m.onCellChange}
+      onOpenLong={m.onOpenLong}
+      onOpenImage={m.onOpenImage}
+      onOpenProblem={m.onOpenProblem}
+      onLeave={m.onLeave}
+    />
+  );
+}
+
 export function SheetGrid({ scrollRef, mode, columns, rows, growable, atRowLimit, rowLimit, disabled, missing, notes, onCellChange, onOpenLong, onOpenImage, onOpenProblem, onOpenNote, onLeave, onAddRow, onRemoveRow }: Props) {
   const meta: Meta = { mode, disabled, missing, onCellChange, onOpenLong, onOpenImage, onOpenProblem, onLeave, growable, onRemoveRow };
 
   const defs = useMemo<ColumnDef<RowData>[]>(
     () => [
-      {
-        id: "__index",
-        header: () => "번호",
-        cell: ({ row, table }) => {
-          const m = table.options.meta as Meta;
-          return <IndexCell rowId={row.original.id} number={row.index + 1} growable={m.growable} disabled={m.disabled} onRemoveRow={m.onRemoveRow} />;
-        },
-      },
+      { id: "__index", header: () => "번호", cell: RowNumberCell },
       ...columns.map(
         (column): ColumnDef<RowData> => ({
           id: column.key,
+          meta: { column } satisfies ColumnInfo,
           header: () => (
             <>
               {column.label}
               {column.required && <span aria-label="필수" className="ml-1 text-danger">*</span>}
             </>
           ),
-          cell: ({ row, table }) => {
-            const m = table.options.meta as Meta;
-            const rowId = row.original.id;
-            return (
-              <CellEditor
-                column={column}
-                rowId={rowId}
-                value={row.original.cells[column.key]}
-                disabled={m.disabled}
-                invalid={m.missing.has(cellId(rowId, column.key))}
-                label={`${row.index + 1}번째 행 ${column.label}`}
-                onCellChange={m.onCellChange}
-                onOpenLong={m.onOpenLong}
-                onOpenImage={m.onOpenImage}
-                onOpenProblem={m.onOpenProblem}
-                onLeave={m.onLeave}
-              />
-            );
-          },
+          cell: ValueCell,
         }),
       ),
     ],
