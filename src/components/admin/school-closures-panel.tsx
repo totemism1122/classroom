@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { deleteRequest, getJson, postJson } from "@/lib/api-client";
 import { useHydrated } from "@/lib/use-hydrated";
 import { useLeaveGuard } from "@/lib/use-leave-guard";
@@ -19,6 +19,10 @@ export function SchoolClosuresPanel({ year }: { year: SchoolYearView }) {
   const [open, setOpen] = useState(false);
   const [closures, setClosures] = useState<ClosureView[] | null>(null);
   const [form, setForm] = useState(EMPTY);
+  const latest = useRef(form); // 더하기 응답이 올 때의 입력값
+  useEffect(() => {
+    latest.current = form;
+  }, [form]);
   const [busy, setBusy] = useState(false);
   const [deleting, setDeleting] = useState<ClosureView | null>(null);
   const [message, setMessage] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
@@ -48,9 +52,10 @@ export function SchoolClosuresPanel({ year }: { year: SchoolYearView }) {
     setBusy(true);
     const result = await postJson(base, form);
     if (result.ok) {
-      setForm((current) => (current === form ? EMPTY : current)); // 더하는 사이 고친 입력은 남긴다(이슈 246)
+      const edited = latest.current !== form; // 더하는 사이 고친 입력은 남기고 알린다(이슈 246)
+      if (!edited) setForm(EMPTY);
       await load();
-      setMessage({ kind: "ok", text: "휴업일을 더했습니다." });
+      setMessage({ kind: "ok", text: `휴업일을 더했습니다.${edited ? " 더하는 동안 고친 내용은 아직 더하지 않았습니다." : ""}` });
     } else setMessage({ kind: "error", text: result.message ?? "휴업일을 더하지 못했습니다. 다시 시도해 주세요." });
     setBusy(false);
   };
@@ -74,11 +79,10 @@ export function SchoolClosuresPanel({ year }: { year: SchoolYearView }) {
       {open && (
         <div id={`closures-body-${year.id}`} className="mt-3">
           <p className="text-cell text-fg-muted">방학·공휴일·재량휴업일을 기간으로 넣으면 그 날은 AI 일일 상한을 나누는 남은 수업일에서 빠집니다. 토·일은 늘 쉬는 날입니다.</p>
-          {message && (
-            <p role={message.kind === "error" ? "alert" : "status"} data-testid="closures-message" className={`mt-2 rounded border p-3 ${message.kind === "error" ? "border-danger text-danger" : "border-line bg-accent-soft"}`}>
-              {message.text}
-            </p>
-          )}
+          {/* 문구가 없을 때도 라이브 영역으로 남아 스크린리더가 새 문구를 읽는다. */}
+          <p role={message?.kind === "error" ? "alert" : "status"} data-testid="closures-message" className={message ? `mt-2 rounded border p-3 ${message.kind === "error" ? "border-danger text-danger" : "border-line bg-accent-soft"}` : "sr-only"}>
+            {message?.text}
+          </p>
           <div className="mt-2 overflow-x-auto">
             <table className="w-full border-collapse text-cell">
               <caption className="sr-only">{year.year}학년도 휴업일</caption>
