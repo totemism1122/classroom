@@ -416,3 +416,54 @@ test("그림을 올리고 그 칸에 머물러 있으면 커서는 넣은 그림
   await page.keyboard.type("!");
   await expect(body).toHaveValue(/^앞!\[[^\]]*\]\(blob:[0-9a-f-]{36}\)!뒤$/);
 });
+
+/** 그림 올리기 응답을 `release()`까지 붙잡는다. */
+async function holdUploads(page: Page): Promise<() => void> {
+  let release = () => {};
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  await page.route("**/problem-images?name=*", async (route) => {
+    await gate;
+    await route.continue();
+  });
+  return release;
+}
+
+async function openNewProblem(page: Page): Promise<void> {
+  const teacher = await createTeacherAccount("active");
+  const course = await createCourseFor(teacher.id, await ensureSchoolYear(YEAR));
+  const unit = await createUnitFor(course.id);
+  await loginAsTeacher(page, teacher);
+  await page.goto(`/admin/courses/${course.id}/units/${unit.id}/problems/new?difficulty=low`);
+}
+
+const IMAGE = "!\\[[^\\]]*\\]\\(blob:[0-9a-f-]{36}\\)";
+const pickImage = (page: Page) => page.locator('input[aria-label="그림 파일 (문항 본문)"]').setInputFiles({ name: "sample.png", mimeType: "image/png", buffer: fixture("sample.png") });
+
+test("그림 두 장을 겹쳐 올리고 다른 칸으로 옮겨도 두 장 다 커서 자리에 들어가고, 돌아와 이어 쓰면 그 뒤에 써진다", async ({ page }) => {
+  await openNewProblem(page);
+  const release = await holdUploads(page);
+  const body = page.getByLabel("문항 본문", { exact: true });
+  const answer = page.getByLabel("정답", { exact: true });
+  await body.fill("앞뒤");
+  await body.press("ArrowLeft"); // "앞|뒤"
+  await pickImage(page);
+  await pickImage(page);
+  await answer.click();
+  release();
+  await expect(body).toHaveValue(new RegExp(`^앞${IMAGE}${IMAGE}뒤$`));
+  await expect(answer).toBeFocused();
+  await body.focus(); // Tab으로 돌아온 것처럼 커서 자리를 그대로 둔 채 초점만 준다
+  await page.keyboard.type("!");
+  await expect(body).toHaveValue(new RegExp(`^앞${IMAGE}${IMAGE}!뒤$`));
+});
+
+test("올리는 사이 본문 글을 선택해 두어도 글은 남고 그림은 선택 끝에 들어간다", async ({ page }) => {
+  await openNewProblem(page);
+  const release = await holdUploads(page);
+  const body = page.getByLabel("문항 본문", { exact: true });
+  await body.fill("앞뒤");
+  await pickImage(page);
+  await body.selectText();
+  release();
+  await expect(body).toHaveValue(new RegExp(`^앞뒤${IMAGE}$`));
+});
