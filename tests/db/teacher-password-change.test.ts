@@ -4,6 +4,7 @@ import { POST as changeRoute } from "@/app/api/admin/me/password/route";
 import { POST as loginRoute } from "@/app/api/auth/teacher/route";
 import { db } from "@/lib/db";
 import { record } from "@/modules/audit";
+import { queryAuditLogs } from "@/modules/audit/read";
 import { hashPassword, verifyPassword } from "@/modules/auth/password";
 import { DEVICE_MAX_FAILURES } from "@/modules/auth/rate-limit";
 import { createSession, findActiveSession } from "@/modules/auth/session";
@@ -149,9 +150,34 @@ describe("POST /api/admin/me/password", () => {
 
   it("동시에 여러 번 보내도 검증은 5번까지다", async () => {
     const token = await session();
-    const results = await Promise.all(Array.from({ length: 12 }, () => change(token, { currentPassword: WRONG, newPassword: NEW_PASSWORD })));
+    // 연결 풀을 데워 두지 않으면 요청이 연결을 여는 순서대로 늘어서 동시에 겹치지 않는다.
+    await Promise.all(Array.from({ length: 20 }, () => db.$executeRaw`SELECT pg_sleep(0.05)`));
+    const results = await Promise.all(Array.from({ length: 40 }, () => change(token, { currentPassword: WRONG, newPassword: NEW_PASSWORD })));
     expect(results.filter((r) => r.status === 400)).toHaveLength(DEVICE_MAX_FAILURES);
-    expect(results.filter((r) => r.status === 429)).toHaveLength(12 - DEVICE_MAX_FAILURES);
+    expect(results.filter((r) => r.status === 429)).toHaveLength(40 - DEVICE_MAX_FAILURES);
+  });
+
+  it("5번째로 틀려 잠기는 순간 작업 기록을 한 번 남긴다. 입력값은 없고 관리 교사의 학교 전체에만 보인다", async () => {
+    const token = await session();
+    const wrong = { currentPassword: WRONG, newPassword: NEW_PASSWORD };
+    const locks = () => db.auditLog.findMany({ where: { action: "teacher.password_change.locked" } });
+    for (let i = 0; i < DEVICE_MAX_FAILURES - 1; i++) await change(token, wrong);
+    expect(await locks()).toHaveLength(0);
+    for (let i = 0; i < 3; i++) await change(token, wrong);
+    const rows = await locks();
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ actorType: "system", actorId: null, courseId: null, target: teacherId, meta: null });
+    const seen = async (role: "owner" | "teacher", id: string, scope: string) =>
+      (await queryAuditLogs({ teacherId: id, role }, new URLSearchParams({ scope }))).items.map((item) => item.action);
+    expect(await seen("owner", otherId, "system")).toContain("teacher.password_change.locked");
+    expect(await seen("teacher", teacherId, "account")).not.toContain("teacher.password_change.locked");
+  });
+
+  it("5번째가 맞는 값이면 잠금 기록을 남기지 않는다", async () => {
+    const token = await session();
+    for (let i = 0; i < DEVICE_MAX_FAILURES - 1; i++) await change(token, { currentPassword: WRONG, newPassword: NEW_PASSWORD });
+    expect((await change(token, good)).status).toBe(200);
+    expect(await db.auditLog.count({ where: { action: "teacher.password_change.locked" } })).toBe(0);
   });
 
   it("성공하면 그 시도 기록을 지운다", async () => {
@@ -174,13 +200,19 @@ describe("POST /api/admin/me/password", () => {
     expect(await hashOf(teacherId)).toBe(passwordHash);
   });
 
-  it("감사 기록이 실패하면 비밀번호와 세션이 그대로다", async () => {
+  it("감사 기록은 같은 트랜잭션에 쓴다: 쓴 뒤에 실패해도 기록·비밀번호·세션이 모두 그대로다", async () => {
     const token = await session();
-    vi.mocked(record).mockRejectedValueOnce(new Error("audit down"));
+    const actual = await vi.importActual<typeof import("@/modules/audit")>("@/modules/audit");
+    // 받은 client로 실제로 쓰고 실패한다. 트랜잭션 밖에 쓰면 이 행이 남는다.
+    vi.mocked(record).mockImplementationOnce(async (...args) => {
+      await actual.record(...args);
+      throw new Error("audit down");
+    });
     const error = vi.spyOn(console, "error").mockImplementation(() => {});
     expect((await change(token, good)).status).toBe(500);
     error.mockRestore();
     expect(await hashOf(teacherId)).toBe(passwordHash);
     expect(await alive(token)).toBe(true);
+    expect(await db.auditLog.count()).toBe(0);
   });
 });

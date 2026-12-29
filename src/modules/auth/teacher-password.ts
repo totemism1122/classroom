@@ -102,7 +102,11 @@ export async function changeOwnPassword(input: OwnPasswordChangeInput): Promise<
   if (lock) return { kind: "locked", retryAfterSeconds: lock.retryAfterSeconds };
   const [charged] = await bump([target], at);
   if (charged.failCount > target.max) return { kind: "locked", retryAfterSeconds: Math.ceil(target.lockMs / 1000) };
-  if (!(await verifyPassword(teacher.passwordHash, input.currentPassword))) return { kind: "wrong_password" };
+  if (!(await verifyPassword(teacher.passwordHash, input.currentPassword))) {
+    // 잠금이 걸리는 순간만 남긴다(teacher.login.locked와 같은 방식). 입력값은 싣지 않고 누구의 계정인지만 적는다.
+    if (charged.newlyLocked) await record({ actorType: "system", actorId: null, action: "teacher.password_change.locked", target: teacher.id });
+    return { kind: "wrong_password" };
+  }
 
   if (await verifyPassword(teacher.passwordHash, input.newPassword)) {
     return { kind: "policy", message: "지금 비밀번호와 다른 비밀번호를 입력해 주세요." };

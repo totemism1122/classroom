@@ -46,7 +46,7 @@ export function PasswordChangePanel({ email }: { email: string }) {
           비밀번호 바꾸기
         </h2>
         <p id="password-policy" className={`${LABEL} mt-1`}>
-          {MIN_PASSWORD_LENGTH}자 이상이어야 합니다. 바꾸면 이 화면 말고 다른 곳의 로그인과 「이 기기 기억」이 모두 풀립니다.
+          {MIN_PASSWORD_LENGTH}자 이상이어야 합니다. 바꾸면 다른 곳의 로그인은 모두 끊기고, 「이 기기 기억」은 이 기기까지 모두 풀립니다.
         </p>
         <form method="post" onSubmit={submit} noValidate className="mt-4 flex flex-col gap-4">
           {/* 비밀번호 관리자가 어느 계정의 비밀번호인지 알게 한다. */}
