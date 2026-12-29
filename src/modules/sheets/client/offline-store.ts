@@ -1,5 +1,6 @@
 // 오프라인 보관(ADR 0022 사용자 결정 J): 아직 서버가 확인하지 않은 변경을 이 기기의 IndexedDB에 학생·템플릿별로 둔다.
-// - 키는 `<학생 id>/<템플릿 id>`다(둘 다 uuid). 개별코드·이름 같은 다른 식별 정보는 키에도 값에도 넣지 않는다. 값은 학생이 쓴 셀 변경뿐이다.
+// - 키는 `<학생 id>/<템플릿 id>/<저장기 id>`다. 저장기(탭)마다 자기 행만 쓰고 지운다(ADR 0022, 이슈 237). 저장기 id가 없는 옛 행은 주인이 끝난 행이다.
+//   개별코드·이름 같은 다른 식별 정보는 키에도 값에도 넣지 않는다. 값은 학생이 쓴 셀 변경뿐이다.
 // - 조회는 항상 학생 id로 한다: 다른 학생이 같은 기기로 로그인해도 그 학생의 것만 보인다(섞이지 않는다).
 // - 마지막으로 바뀐 지 7일이 지난 보관분은 지운다.
 // 저장소 계층을 인터페이스(PendingStore)로 나눠 자동 저장 시험은 메모리 구현을 쓴다. IndexedDB 구현은 fake-indexeddb로 따로 시험한다.
@@ -11,7 +12,11 @@ export type PendingRecord = {
   studentId: string;
   courseId: string;
   templateId: string;
+  /** 이 행을 쓴 저장기(옛 행은 없다) */
+  writer?: string;
   changes: PendingChanges;
+  /** 칸마다 고치기 시작할 때 서버에 있던 값(rowId → key, 없었으면 null) */
+  base?: PendingChanges["cells"];
   /** 이 변경이 올라타 있는 서버 버전(엔트리가 없으면 0, ADR 0027 6절). 처음 보관할 때 정하고 자기 저장이 성공했을 때만 올린다. */
   baseVersion?: number;
   /** 마감으로 거부됐다: 서버가 마감 전이라고 할 때만 다시 본다. */
@@ -20,32 +25,45 @@ export type PendingRecord = {
   updatedAt: number;
 };
 
+export type RowChanges = { put?: Omit<PendingRecord, "key">[]; remove?: string[] };
+
 export interface PendingStore {
-  get(studentId: string, templateId: string): Promise<PendingRecord | null>;
+  get(studentId: string, templateId: string, writer?: string): Promise<PendingRecord | null>;
   put(record: Omit<PendingRecord, "key">): Promise<void>;
-  remove(studentId: string, templateId: string): Promise<void>;
+  remove(studentId: string, templateId: string, writer?: string): Promise<void>;
+  /** 이 학생·템플릿의 행들을 읽고 바꾸는 일을 한 트랜잭션으로 한다. change는 바로 돌려줘야 한다(그 안에서 기다리지 않는다). */
+  transact(studentId: string, templateId: string, change: (rows: PendingRecord[]) => RowChanges): Promise<void>;
   listForStudent(studentId: string): Promise<PendingRecord[]>;
   /** updatedAt이 cutoff보다 오래된 보관분을 모든 학생 것에서 지운다. 지운 수를 돌려준다. */
   purgeOlderThan(cutoff: number): Promise<number>;
 }
 
 export const PENDING_TTL_MS = 7 * 24 * 60 * 60 * 1000;
-export const pendingKey = (studentId: string, templateId: string) => `${studentId}/${templateId}`;
+export const pendingKey = (studentId: string, templateId: string, writer?: string) => (writer ? `${studentId}/${templateId}/${writer}` : `${studentId}/${templateId}`);
+const keyed = (r: Omit<PendingRecord, "key">): PendingRecord => ({ ...r, key: pendingKey(r.studentId, r.templateId, r.writer) });
 
 export function createMemoryStore(): PendingStore {
   const records = new Map<string, PendingRecord>();
   const clone = (r: PendingRecord): PendingRecord => structuredClone(r);
+  const put = (record: Omit<PendingRecord, "key">) => {
+    const row = keyed(record);
+    records.set(row.key, clone(row));
+  };
   return {
-    async get(studentId, templateId) {
-      const found = records.get(pendingKey(studentId, templateId));
+    async get(studentId, templateId, writer) {
+      const found = records.get(pendingKey(studentId, templateId, writer));
       return found ? clone(found) : null;
     },
     async put(record) {
-      const key = pendingKey(record.studentId, record.templateId);
-      records.set(key, clone({ ...record, key }));
+      put(record);
     },
-    async remove(studentId, templateId) {
-      records.delete(pendingKey(studentId, templateId));
+    async remove(studentId, templateId, writer) {
+      records.delete(pendingKey(studentId, templateId, writer));
+    },
+    async transact(studentId, templateId, change) {
+      const changed = change([...records.values()].filter((r) => r.studentId === studentId && r.templateId === templateId).map(clone));
+      for (const key of changed.remove ?? []) records.delete(key);
+      for (const record of changed.put ?? []) put(record);
     },
     async listForStudent(studentId) {
       return [...records.values()].filter((r) => r.studentId === studentId).map(clone);
@@ -104,19 +122,39 @@ export function createIndexedDbStore(factory: IDBFactory): PendingStore {
   };
 
   return {
-    async get(studentId, templateId) {
+    async get(studentId, templateId, writer) {
       const { os } = await store("readonly");
-      return ((await request(os.get(pendingKey(studentId, templateId)))) as PendingRecord | undefined) ?? null;
+      return ((await request(os.get(pendingKey(studentId, templateId, writer)))) as PendingRecord | undefined) ?? null;
     },
     async put(record) {
       const { tx, os } = await store("readwrite");
-      os.put({ ...record, key: pendingKey(record.studentId, record.templateId) });
+      os.put(keyed(record));
       await done(tx);
     },
-    async remove(studentId, templateId) {
+    async remove(studentId, templateId, writer) {
       const { tx, os } = await store("readwrite");
-      os.delete(pendingKey(studentId, templateId));
+      os.delete(pendingKey(studentId, templateId, writer));
       await done(tx);
+    },
+    async transact(studentId, templateId, change) {
+      const { tx, os } = await store("readwrite");
+      const finished = done(tx);
+      const read = os.index("studentId").getAll(studentId);
+      let failure: unknown;
+      // 읽은 바로 그 콜백에서 쓴다: 사이에 다른 탭의 쓰기가 끼지 못한다.
+      read.onsuccess = () => {
+        try {
+          const changed = change((read.result as PendingRecord[]).filter((r) => r.templateId === templateId));
+          for (const key of changed.remove ?? []) os.delete(key);
+          for (const record of changed.put ?? []) os.put(keyed(record));
+        } catch (error) {
+          failure = error;
+          tx.abort();
+        }
+      };
+      await finished.catch((error) => {
+        throw failure ?? error;
+      });
     },
     async listForStudent(studentId) {
       const { os } = await store("readonly");
@@ -158,9 +196,10 @@ export function withTimeout(inner: PendingStore, ms: number): PendingStore {
       );
     });
   return {
-    get: (studentId, templateId) => limit(inner.get(studentId, templateId)),
+    get: (studentId, templateId, writer) => limit(inner.get(studentId, templateId, writer)),
     put: (record) => limit(inner.put(record)),
-    remove: (studentId, templateId) => limit(inner.remove(studentId, templateId)),
+    remove: (studentId, templateId, writer) => limit(inner.remove(studentId, templateId, writer)),
+    transact: (studentId, templateId, change) => limit(inner.transact(studentId, templateId, change)),
     listForStudent: (studentId) => limit(inner.listForStudent(studentId)),
     purgeOlderThan: (cutoff) => limit(inner.purgeOlderThan(cutoff)),
   };

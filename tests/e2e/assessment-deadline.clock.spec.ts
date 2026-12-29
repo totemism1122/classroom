@@ -115,6 +115,45 @@ for (const pick of ["올리기", "버리기"] as const) test(`거부된 뒤 서�
   await expect.poll(() => serverData(seed), { timeout: 20_000 }).toContain(kept);
 });
 
+// 이슈 224: 두 탭이 같은 보관분을 함께 보내면 한쪽은 409·버전 차이를 본다. 서버에 이미 같은 글이 있으면 묻지 않고 보관분을 지운다.
+test("거부된 글을 두 탭이 함께 보내도 올리기·버리기를 묻지 않고 보관분이 남지 않는다", async ({ page, context }, info) => {
+  const seed = await seedSheetCourse(1, YEAR);
+  await setDue(seed, new Date(serverClockNow(info).getTime() + 45_000));
+  await loginStudent(page, seed.students[0].code, seed.courseId);
+  await openGrid(page, seed.courseId, "assessment", seed.assessmentId);
+  await page.getByLabel(NAME_CELL, { exact: true }).fill("처음 값");
+  await expect(saveState(page)).toHaveAttribute("data-state", "saved", { timeout: 20_000 });
+  await context.setOffline(true);
+  await page.getByLabel(NAME_CELL, { exact: true }).fill("내 글");
+  await expect(page.getByTestId("deadline-banner")).toBeVisible({ timeout: 90_000 });
+  await context.setOffline(false);
+  await expect(saveState(page)).toContainText("마감이 지나 서버에 저장되지 않았습니다", { timeout: 30_000 });
+
+  // 로그인이 끝난 사이 연장되고, 다른 탭에서 다시 로그인한다(이 탭은 새로 고쳐지고 두 탭이 같은 보관분을 보낸다)
+  await context.clearCookies();
+  const db = createTestDb();
+  try {
+    await db.sheetDueExtension.create({ data: { templateId: seed.assessmentId, studentId: seed.students[0].id, untilAt: new Date("2027-04-12T02:00:00Z") } });
+  } finally {
+    await db.$disconnect();
+  }
+  const other = await context.newPage();
+  await loginStudent(other, seed.students[0].code, seed.courseId);
+  await openGrid(other, seed.courseId, "assessment", seed.assessmentId);
+
+  // 한 탭이 보관분을 이어받아 올리고, 다른 탭은 그 탭이 끝낼 때까지 기다렸다가 「저장됨」이 된다
+  for (const tab of [page, other]) {
+    await expect(saveState(tab)).toHaveAttribute("data-state", "saved", { timeout: 30_000 });
+    await expect(tab.getByTestId("pending-choice")).toHaveCount(0);
+  }
+  expect(await serverData(seed)).toContain("내 글");
+  await expect.poll(() => pendingDump(other), { timeout: 20_000 }).not.toContain("내 글");
+  for (const tab of [page, other]) {
+    await tab.reload();
+    await expect(tab.getByLabel(NAME_CELL, { exact: true })).toHaveValue("내 글", { timeout: 30_000 });
+  }
+});
+
 test("마감이 지난 제출은 연장 시각을 함께 정해야 재작성이 허용되고, 오류는 창 안에 보인다", async ({ browser, baseURL }, info) => {
   const seed = await seedSheetCourse(1, YEAR);
   await setDue(seed, new Date("2027-04-12T00:00:00Z")); // 한국 09:00, 지금은 10:00

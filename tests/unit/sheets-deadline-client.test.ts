@@ -32,14 +32,11 @@ function setup(first: SendResult[] = [rejected]) {
   let clock = 1_000;
   const server: { value: DeadlineCheck; asked: number } = { value: found(entry(), true), asked: 0 };
   const make = async (confirmed: Confirmed = entry()) => {
-    const record = await store.get(S, T);
     return new Autosaver({
       studentId: S,
       courseId: C,
       templateId: T,
       confirmed,
-      pending: record?.changes,
-      stored: record ?? undefined,
       transport,
       store,
       checkDeadline: async () => {
@@ -415,7 +412,7 @@ describe("화면 없는 전송(PendingSync)", () => {
     const { patch, outcome, store } = await run(mine({ duePassed: true }));
     expect(patch).not.toHaveBeenCalled();
     expect(outcome.remaining).toBe(1);
-    expect((await store.get(S, T))!.updatedAt).toBe(10 * PENDING_TTL_MS);
+    expect((await store.listForStudent(S))[0].updatedAt).toBe(10 * PENDING_TTL_MS);
   });
 
   it("연장됐고 버전이 같으면 보낸다", async () => {

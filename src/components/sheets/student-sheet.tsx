@@ -98,19 +98,16 @@ export function StudentSheet({ courseId, studentId, student, template: initialTe
     let release = () => {};
     void (async () => {
       const store = browserPendingStore();
-      const record = (await store?.get(studentId, templateId).catch(() => null)) ?? null;
-      if (!alive) return;
       const held = getPendingSync().acquire(
         studentId,
         templateId,
-        () =>
+        (owner) =>
           new Autosaver({
+            ...owner,
             studentId,
             courseId,
             templateId,
             confirmed: initial,
-            pending: record?.changes,
-            stored: record ?? undefined,
             checkDeadline: async () => toDeadlineCheck(await fetchMyEntries(courseId, studentId), templateId),
             transport: createHttpTransport(courseId, studentId, setNotes),
             store,
@@ -140,7 +137,7 @@ export function StudentSheet({ courseId, studentId, student, template: initialTe
         }
       }
       setReady(true);
-      if (current.getSnapshot().unsaved) void current.flush();
+      void current.flush(); // 이 기기에 남은 보관 행을 이어받아 보낸다
     })();
     return () => {
       alive = false;
@@ -265,7 +262,7 @@ export function StudentSheet({ courseId, studentId, student, template: initialTe
       await saver.retry(); // 아직 보내지 못한 변경을 먼저 저장한다(제출은 서버에 저장된 내용을 확정한다)
       await saver.settled();
       const now = saver.getSnapshot();
-      if (now.unsaved) return setSubmitMessage("저장하지 못한 내용이 있어 아직 제출하지 않았습니다. 저장 상태를 확인한 뒤 다시 눌러 주세요.");
+      if (now.unsaved || now.state === "elsewhere") return setSubmitMessage("저장하지 못한 내용이 있어 아직 제출하지 않았습니다. 저장 상태를 확인한 뒤 다시 눌러 주세요.");
       if (now.entry.id === null) return setSubmitMessage("아직 입력한 내용이 없어 제출할 수 없습니다.");
       const result = await submitEntry(courseId, studentId, now.entry.id, now.entry.version);
       if (result.kind === "session_changed") {

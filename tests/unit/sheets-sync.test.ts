@@ -46,7 +46,7 @@ describe("보관분 전송(재방문·로그아웃)", () => {
     const { store, sync } = setup([myEntry("t1")], async () => ({ kind: "offline", message: "연결 없음" }));
     await put(store, "s1", "t1", "값");
     expect(await sync.flushAll("s1", C)).toMatchObject({ remaining: 1, unknown: false });
-    expect(await store.get("s1", "t1")).not.toBeNull();
+    expect(await store.listForStudent("s1")).toHaveLength(1); // 이어받은 저장기의 행으로 옮겨 간다
   });
 
   it("엔트리 목록을 읽지 못하면 아무것도 지우지 않고 남은 수를 돌려준다", async () => {
