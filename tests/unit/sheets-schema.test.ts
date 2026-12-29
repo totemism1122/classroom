@@ -342,6 +342,21 @@ describe("submitMessage(ADR 0036)", () => {
     expect(old.ok && "submitMessage" in old.value).toBe(false);
   });
 
+  it("이어진 빈 줄은 하나로 줄이고 5줄까지만 받는다. CR·CRLF도 줄바꿈이다", () => {
+    expect(value(parse("하나\r\n\r\n \r\n\r둘\r셋"))).toBe("하나\n\n둘\n셋");
+    expect(value(parse("1\n2\n3\n4\n5"))).toBe("1\n2\n3\n4\n5");
+    const six = parse("1\r\n2\r\n3\r\n4\r\n5\r\n6");
+    expect(six.ok ? [] : six.issues.map((i) => i.path)).toEqual(["submitMessage"]);
+  });
+
+  it("보이는 글자가 없으면 빈 것이다(너비 0 글자)", () => {
+    for (const empty of ["\u200B", "\u200B\n\u2060\uFEFF \u00AD"]) {
+      const r = parse(empty);
+      expect(r.ok && "submitMessage" in r.value).toBe(false);
+    }
+    expect(value(parse("가\n\u200B\n\n나"))).toBe("가\n\n나");
+  });
+
   it("200자까지, 글자가 아니거나 안전하지 않은 문자는 오류, 포트폴리오에는 둘 수 없다", () => {
     expect(value(parse("가".repeat(200)))).toHaveLength(200);
     for (const bad of ["가".repeat(201), 5, "a\u0000"]) expect(parse(bad).ok, String(bad).slice(0, 10)).toBe(false);

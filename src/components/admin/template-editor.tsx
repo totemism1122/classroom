@@ -185,7 +185,7 @@ export function TemplateEditor({ course, initial, presetSummaries }: Props) {
         </div>
         {state.mode === "assessment" && !observation && (
           <label className="mt-3 flex flex-col gap-1">
-            <span className={LABEL}>제출 확인 문구(선택, {LIMITS.submitMessageLength}자까지)</span>
+            <span className={LABEL}>제출 확인 문구(선택, {LIMITS.submitMessageLength}자, {LIMITS.submitMessageLines}줄까지)</span>
             <textarea aria-label="제출 확인 문구" rows={2} value={state.submitMessage} maxLength={LIMITS.submitMessageLength} disabled={disabled} onChange={(e) => patchState({ submitMessage: e.target.value })} className={INPUT} />
             <span className="text-head font-normal text-fg-muted">학생이 「제출」을 누르면 확인창 맨 위에 보입니다. 다시 고칠 수 없다는 안내는 늘 함께 보입니다. 표를 열어 둔 학생에게는 다시 연 뒤부터 바뀐 문구가 보입니다.</span>
           </label>
