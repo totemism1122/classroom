@@ -62,5 +62,13 @@ export function isUnanswered(messages: readonly { role: string; threadId?: strin
   return true;
 }
 
+/** 학교 쪽 까닭으로 질문을 받지 못할 때의 안내(이슈 270). 학생 질문 창과 서버의 거절 문구가 같이 쓴다. 금액은 싣지 않는다. */
+export const AI_BLOCKED_TEXT = {
+  monthly_budget: "이번 달 학교 AI 사용량을 모두 써서 질문할 수 없습니다. 다음 달에 다시 열립니다.",
+  daily_cap: "오늘 학교 전체 AI 사용량을 모두 썼습니다. 내일 다시 질문해 주세요.",
+  no_school_days: "이번 달에 남은 수업일이 없어 AI 질문을 받지 않습니다.",
+};
+export type AiBlocked = keyof typeof AI_BLOCKED_TEXT;
+
 /** 수행평가가 진행 중일 때(ADR 0024 2절) 서버의 423 안내이자 학생 질문 창의 안내. */
 export const AI_ASSESSMENT_BLOCK_MESSAGE = "수행평가 시간에는 AI에게 질문할 수 없습니다.";

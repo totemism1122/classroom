@@ -232,6 +232,15 @@ test("owner가 학교 전체 AI를 끄면 학생 질문이 403 안내로 막히�
     await expect(page.getByTestId("status-budget")).toContainText("예산 소진");
     await expect(page.getByTestId("status-budget")).toContainText("다시 열립니다");
     await expect(page.getByTestId("status-active")).toContainText("불가");
+
+    // 학생 화면: 창은 남아 까닭을 말하고, 보내면 403이다(이슈 270 후속)
+    await student.page.reload();
+    const panel = student.page.getByTestId("ai-panel");
+    await expect(panel.getByTestId("ai-quota")).toContainText("다음 달");
+    const denied = student.page.waitForResponse((r) => r.url().endsWith("/ai/ask"));
+    await ask(student.page, "어디서 시작해요?");
+    expect((await denied).status()).toBe(403);
+    await expect(panel.getByRole("alert")).toContainText("다음 달");
   } finally {
     await db.$disconnect();
     await student.close();

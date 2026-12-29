@@ -503,6 +503,20 @@ describe("남은 횟수(이슈 270)", () => {
     expect(await quotaOf()).toMatchObject({ available: false, quota: null });
   });
 
+  it("거절 문구도 창의 까닭과 같다. 코드와 상태 번호는 그대로다", async () => {
+    const denied = async () => {
+      const res = await ask(q());
+      const { error } = (await res.json()) as { error: { code: string; message: string } };
+      return [res.status, error.code, error.message];
+    };
+    await db.schoolClosure.create({ data: { schoolYearId: world.year.id, startsOn: toDateColumn("2094-12-01"), endsOn: toDateColumn("2094-12-31"), title: "방학" } });
+    expect(await denied()).toEqual([429, "ai_daily_cap", expect.stringContaining("남은 수업일")]);
+    await db.aiGlobal.create({ data: { id: 1, budgetStoppedMonth: toDateColumn("2094-12-01") } });
+    expect(await denied()).toEqual([403, "ai_disabled", expect.stringContaining("다음 달")]);
+    await db.aiGlobal.update({ where: { id: 1 }, data: { enabled: false } });
+    expect(await denied()).toEqual([403, "ai_disabled", "AI 질문을 쓸 수 없습니다."]);
+  });
+
   it("하루 전체 상한이 찼으면 daily_cap, 이번 달 수업일이 없으면 no_school_days다", async () => {
     await db.aiUsageDaily.create({ data: { onDate: toDateColumn("2094-12-02"), costUsd: "50", requestCount: 1 } });
     const body = await quotaOf();

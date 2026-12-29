@@ -4,6 +4,7 @@ import { HttpError } from "@/lib/errors";
 import { seoulInstant, today } from "@/lib/time";
 import { getBudgetSnapshot, studentDailyLimit, type BudgetSnapshot } from "./budget";
 import { estimateRequestCostUsd } from "./pricing";
+import { AI_BLOCKED_TEXT, type AiBlocked } from "./constants";
 import { buildMessages, buildSystem } from "./prompt";
 
 // 호출 전 한도 검사와 예약(ADR 0024 3절, 절대 규칙 6): 학생 일일 30회 → 일일 전체 상한.
@@ -56,18 +57,14 @@ export const reserveAiCall: AiLimitCheck = ({ studentId, now, estimatedCostUsd }
     if ((await studentUsed(studentId, now)) >= limit) throw new HttpError(429, `오늘 AI에게 질문할 수 있는 횟수(${limit}회)를 모두 썼습니다. 내일 다시 질문해 주세요.`, "ai_student_limit");
 
     // 오늘 쓴 금액 + 진행 중인 호출의 최악 비용 + 이 호출의 최악 비용이 오늘 상한을 넘으면 거부한다.
-    const reserved = reservedCost();
-    const snapshot = await getBudgetSnapshot(now);
-    if (snapshot.todaySpentUsd + reserved + estimatedCostUsd > snapshot.todayCapUsd) {
-      throw new HttpError(429, "오늘 학교 전체 AI 사용량을 모두 썼습니다. 내일 다시 질문해 주세요.", "ai_daily_cap");
-    }
+    const blocked = blockedBy(await getBudgetSnapshot(now), estimatedCostUsd);
+    if (blocked) throw new HttpError(429, AI_BLOCKED_TEXT[blocked], "ai_daily_cap");
 
     const id = randomUUID();
     state.held.set(id, { studentId, costUsd: estimatedCostUsd, expiresAt: clock() + RESERVATION_TTL_MS });
     return { release: () => void state.held.delete(id) };
   });
 
-export type AiBlocked = "monthly_budget" | "daily_cap" | "no_school_days";
 /** 학생 화면에 보이는 값(이슈 270). 금액은 싣지 않는다. */
 export type AiQuota = { remaining: number; blocked: AiBlocked | null; resetInMs: number };
 

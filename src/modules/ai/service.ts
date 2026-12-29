@@ -5,11 +5,11 @@ import { now as currentTime } from "@/lib/time";
 import { bodyId, invalid, onlyKeys } from "@/modules/courses/input";
 import { settleUsage } from "./budget";
 import { AiNotBilledError, getAiClient, type AiClient } from "./client";
-import { AI_HISTORY_TURNS, AI_MAX_OUTPUT_TOKENS, AI_QUESTION_MAX_CHARS, AI_WORK_MAX_CHARS } from "./constants";
+import { AI_BLOCKED_TEXT, AI_HISTORY_TURNS, AI_MAX_OUTPUT_TOKENS, AI_QUESTION_MAX_CHARS, AI_WORK_MAX_CHARS } from "./constants";
 import { reserveAiCall, type AiLimitCheck } from "./limits";
 import { costUsd, EMPTY_USAGE, estimateRequestCostUsd, totalInputTokens, type AiUsage } from "./pricing";
 import { buildMessages, buildSystem, type AiChatMessage } from "./prompt";
-import { isAiEnabled } from "./state";
+import { isAiEnabled, isAiSwitchedOn } from "./state";
 
 // AI 질답 서비스(이슈 149, ADR 0004·0024). 호출 전 검사 순서(ADR 0024 3절):
 // 라우트가 가드 바로 뒤에서 isOpen(423, 정적 시험이 모양을 강제한다)과 isAssessmentSession(423)을 먼저 확인한다. 이어서 형식 → 소유자 조건(내 스레드·이 강좌의 공개 문항, 아니면 403) → AI 켜짐(403 ai_disabled) → 한도 예약(429, limits.ts) → Anthropic 스트리밍 → 기록·예약 해제.
@@ -99,7 +99,11 @@ export async function prepareAsk(student: { studentId: string; courseId: string 
   }
 
   const now = deps.now();
-  if (!(await isAiEnabled(courseId, now))) throw new HttpError(403, "AI 질문을 쓸 수 없습니다.", "ai_disabled");
+  if (!(await isAiEnabled(courseId, now))) {
+    // 켜져 있는데 못 쓰면 이번 달 예산 소진이다.
+    const message = (await isAiSwitchedOn(courseId)) ? AI_BLOCKED_TEXT.monthly_budget : "AI 질문을 쓸 수 없습니다.";
+    throw new HttpError(403, message, "ai_disabled");
+  }
   // 대화 순서: 질문 시각은 스레드의 마지막 메시지보다 늦어야 한다(시계 오차·겹친 요청이 이어 묻기의 순서를 뒤집지 않게).
   const at = lastMessageAt === null ? now : new Date(Math.max(now.getTime(), lastMessageAt.getTime() + 1));
 

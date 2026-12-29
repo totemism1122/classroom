@@ -1,6 +1,8 @@
 // AI 질문 응답(SSE)의 클라이언트 쪽 해석. 서버(src/app/api/courses/[courseId]/ai/ask)는 `data: <JSON>\n\n` 줄만 보낸다.
 // 청크가 줄 중간에서 끊겨 올 수 있으므로 끝나지 않은 부분은 다음 청크까지 들고 있는다.
 
+import { AI_BLOCKED_TEXT, type AiBlocked } from "@/modules/ai/constants";
+
 export type AskStreamEvent =
   | { type: "text"; text: string }
   | { type: "done"; threadId: string }
@@ -19,15 +21,9 @@ export function savedNotice(messages: { role: "user" | "assistant" }[]): string 
   return messages.at(-1)?.role === "user" ? "연결이 끊겼습니다. 질문은 기록되었지만 답은 받지 못했습니다." : "연결이 끊겼지만 질문과 답은 저장되었습니다.";
 }
 
-const BLOCKED_TEXT = {
-  monthly_budget: "이번 달 학교 AI 사용량을 모두 써서 질문할 수 없어요. 다음 달에 다시 열립니다.",
-  daily_cap: "오늘 학교 전체 AI 사용량을 모두 썼어요. 내일 다시 질문해 주세요.",
-  no_school_days: "이번 달에 남은 수업일이 없어 AI 질문을 받지 않아요.",
-};
-
 /** 질문 창의 남은 횟수 줄(이슈 270). 학교 쪽 까닭으로 막혔으면 횟수가 남아도 그 까닭을 말한다. */
-export function quotaText({ remaining, blocked }: { remaining: number; blocked: keyof typeof BLOCKED_TEXT | null }): string {
-  if (blocked) return BLOCKED_TEXT[blocked];
+export function quotaText({ remaining, blocked }: { remaining: number; blocked: AiBlocked | null }): string {
+  if (blocked) return AI_BLOCKED_TEXT[blocked];
   return remaining > 0 ? `오늘 ${remaining}번 남음` : "오늘 질문 횟수를 모두 썼어요. 내일 다시 질문해 주세요.";
 }
 

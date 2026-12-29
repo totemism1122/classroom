@@ -264,8 +264,15 @@ test("남은 횟수와 안내를 보이고, 답 뒤와 다른 곳에서 물은 �
   } finally {
     await db.$disconnect();
   }
-  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  // 화면으로 돌아오면 focus와 visibilitychange가 함께 온다: 기록은 한 번만 읽는다.
+  let reads = 0;
+  page.on("request", (r) => void (r.url().includes("/ai/threads/mine") && reads++));
+  await page.evaluate(() => {
+    window.dispatchEvent(new Event("focus"));
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
   await expect(quota).toHaveText("오늘 28번 남음");
+  expect(reads).toBe(1);
 });
 
 // 이슈 #193: 수행평가가 진행 중이면 AI에게 물을 수 없다. 화면을 열어 둔 채 평가가 시작되고 끝나도 서버 시계를 따라 바뀐다.
@@ -353,6 +360,6 @@ test("월말 주말처럼 이번 달 남은 수업일이 0이면 질문이 막�
   const panel = page.getByTestId("ai-panel");
   await panel.getByLabel("질문", { exact: true }).fill("어디서 시작해요?");
   await panel.getByRole("button", { name: "질문하기" }).click();
-  await expect(panel.getByRole("alert")).toContainText("오늘 학교 전체 AI 사용량을 모두 썼습니다");
+  await expect(panel.getByRole("alert")).toContainText("이번 달에 남은 수업일이 없어");
   await expect(panel.locator('[data-role="assistant"]')).toHaveCount(0);
 });

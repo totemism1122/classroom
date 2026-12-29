@@ -84,8 +84,12 @@ export function AiAskPanel({ courseId, problemId }: { courseId: string; problemI
 
   useEffect(() => {
     if (!available) return;
-    const back = () => {
-      if (document.visibilityState === "visible") void refreshQuota();
+    let reading = false; // focus와 visibilitychange는 함께 온다: 읽는 중이면 다시 읽지 않는다
+    const back = async () => {
+      if (document.visibilityState !== "visible" || reading) return;
+      reading = true;
+      await refreshQuota();
+      reading = false;
     };
     window.addEventListener("focus", back);
     document.addEventListener("visibilitychange", back);
