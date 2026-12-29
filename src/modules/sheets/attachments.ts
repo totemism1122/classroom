@@ -1,7 +1,7 @@
 import { Prisma } from "@/generated/prisma/client";
 import { db } from "@/lib/db";
 import { HttpError } from "@/lib/errors";
-import { bump, checkLocked, limitTarget, type LimitRule } from "@/modules/auth/rate-limit";
+import { bump, checkLocked, studentLimitTarget, type LimitRule } from "@/modules/auth/rate-limit";
 import { invalid } from "@/modules/courses/input";
 import type { ServedFile } from "@/modules/files/serve";
 import { commitTemp, newEntryStorageKey, pathForKey, removePath, removeStored } from "@/modules/files/storage";
@@ -105,7 +105,7 @@ async function usedBytes(client: Pick<Prisma.TransactionClient, "entryAttachment
 
 /** 학생당 분당 한도에서 한 건을 센다(문항 열람과 같은 bump 패턴). 넘으면 429와 기다릴 초(Retry-After). */
 async function takeUpload(studentId: string, at: Date): Promise<void> {
-  const target = limitTarget("student:attachment-upload", studentId, UPLOAD_RULE, "attachment-upload");
+  const target = studentLimitTarget("student:attachment-upload", studentId, UPLOAD_RULE, "attachment-upload");
   const [used] = await bump([target], at);
   if (used.failCount <= UPLOAD_RULE.max) return;
   const wait = await checkLocked([target], at);

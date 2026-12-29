@@ -29,10 +29,14 @@ type Rule =
 const ENTRY_WRITE = (note: string): Rule => ({ kind: "exempt", reason: `엔트리 쓰기: ${note} tests/unit/entry-write-open-static.test.ts가 isOpen(템플릿 mode) 호출을 강제한다` });
 const READ_ALLOWED: Rule = { kind: "exempt", reason: "자료·문항 읽기는 시간 밖에도 허용(ADR 0024 2절)" };
 
+const MY_WORK: Rule = { kind: "exempt", reason: "내려받기: 수집 함수(student-export-data)가 과제가 속한 강좌마다 closedSheetTabs로 닫힌 수행평가를 뺀다(tests/db/student-self-export.test.ts, ADR 0028 7절)" };
+
 // 학생 API 라우트: route 디렉터리(src/app 기준) → 메서드 → 규칙
 const API_RULES: Record<string, Record<string, Rule>> = {
   "api/courses/[courseId]/access": { GET: { kind: "exempt", reason: "시간 밖에도 읽는다. 화면 안내의 근거(ADR 0024 6절)" } },
   "api/courses/[courseId]/materials": { GET: READ_ALLOWED },
+  "api/courses/[courseId]/my-work.xlsx": { GET: MY_WORK },
+  "api/courses/[courseId]/my-work-photos.zip": { GET: MY_WORK },
   "api/courses/[courseId]/materials/[materialId]": { GET: READ_ALLOWED },
   "api/courses/[courseId]/files/[fileId]": { GET: READ_ALLOWED },
   "api/courses/[courseId]/units": { GET: READ_ALLOWED },

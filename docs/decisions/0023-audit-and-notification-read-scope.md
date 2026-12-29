@@ -30,7 +30,7 @@
 `notifications`에는 FK가 있다(`teacher_id` CASCADE, `course_id`·`student_id` SET NULL). 교사 T가 보는 알림은 다음 조건을 만족하는 행이다(`docs/PLAN.md`의 이중 조건):
 `teacherId = T AND ( course: { teacherId: T } OR (courseId IS NULL AND studentId IS NULL) )`.
 - 앞쪽은 강좌 알림(지금의 `duplicate_session`·`remember_reuse`)이다. 받는 교사가 그 강좌의 **지금** 소유자일 때만 보인다. 강좌가 지워져 `course_id`가 null이 되고 `student_id`가 남은 알림은 보이지 않는다(지운 강좌의 기록과 같은 취급).
-- 뒤쪽은 강좌·학생과 무관한 교사 개인 알림이다. 4단계의 `ai_budget` 중 학교 공용 월 예산(ADR 0004) 알림처럼 강좌가 없는 것이 여기에 든다(누구에게 보낼지는 4단계 AI 이슈가 정한다). 받는 교사 본인만 본다.
+- 뒤쪽은 강좌·학생과 무관한 교사 개인 알림이다. 4단계의 `ai_budget` 중 학교 공용 월 예산(ADR 0004) 알림처럼 강좌가 없는 것이 여기에 든다(누구에게 보낼지는 4단계 AI 이슈가 정한다). 학생 개인 삭제의 `student_erased`(uuid와 날짜뿐, ADR 0028 6절)도 여기에 든다. 받는 교사 본인만 본다.
 - 본문(`body`)은 저장된 문장 그대로다. 강좌 알림의 본문에는 만들 때의 `"<번호>번 <이름>"`이 들어 있고, 그때 그 학생은 받는 교사의 강좌 학생이었다(만들 때 `student.course.teacherId`를 받는 교사로 쓴다). 학생이 나중에 내 다른 강좌로 옮겨도 알림은 옛 강좌에 남고 본문은 그때의 기록이다(옛 강좌도 내 강좌라 그대로 보인다). 교사 사이 이동은 지금 없다. 생기면 옛 강좌에 남은 알림의 이름을 옛 교사가 계속 보게 되므로 그때 이 줄을 다시 본다.
 - 알림을 만들 때 "읽지 않은 같은 알림이 이미 있는지" 보는 조건(`src/modules/auth/duplicate-session.ts`의 `{ studentId, kind, readAt: null }`)에 지금 강좌를 더한다(`courseId: student.courseId`). 그러지 않으면 지운 강좌에 남은 읽지 않은 알림(위 조건으로 아무도 볼 수도, 읽음 처리할 수도 없다)이 그 학생의 새 강좌 알림을 영원히 막는다. 4단계 구현 이슈에서 고친다.
 

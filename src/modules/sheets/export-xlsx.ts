@@ -61,15 +61,15 @@ const leadingHeaders = (data: ExportData): Header[] => [
   { text: "행", width: 10 },
 ];
 
-const columnHeader = (c: SheetColumn): Header => ({ text: c.hidden ? `${c.label} (삭제된 열)` : c.label, width: Math.min(60, Math.max(10, Math.round((c.width ?? 120) / 7))) });
+export const columnHeader = (c: SheetColumn): Header => ({ text: c.hidden ? `${c.label} (삭제된 열)` : c.label, width: Math.min(60, Math.max(10, Math.round((c.width ?? 120) / 7))) });
 
-function setText(cell: ExcelJS.Cell, raw: string): void {
+export function setText(cell: ExcelJS.Cell, raw: string): void {
   cell.value = raw.replace(NONCHARS, "");
   if (startsLikeFormula(raw)) cell.numFmt = "@";
   cell.alignment = { vertical: "top", wrapText: true };
 }
 
-function setValue(cell: ExcelJS.Cell, column: SheetColumn, value: unknown, row: ExportRow): void {
+export function setValue(cell: ExcelJS.Cell, column: SheetColumn, value: unknown, row: Pick<ExportRow, "images">): void {
   cell.alignment = { vertical: "top", wrapText: true };
   switch (column.type) {
     case "number":
@@ -102,6 +102,11 @@ function setValue(cell: ExcelJS.Cell, column: SheetColumn, value: unknown, row: 
   }
 }
 
+/** 셀 메모. XML 금지 문자가 남으면 comments XML이 깨진다. */
+export function setNote(cell: ExcelJS.Cell, note: string | undefined): void {
+  if (note !== undefined) cell.note = { texts: [{ text: note.replace(NONCHARS, "") }] };
+}
+
 function writeStudent(sheet: ExcelJS.Worksheet, data: ExportData, student: ExportStudent): void {
   const lead = leadingHeaders(data).length;
   student.rows.forEach((row, index) => {
@@ -125,8 +130,7 @@ function writeStudent(sheet: ExcelJS.Worksheet, data: ExportData, student: Expor
     data.columns.forEach((column, i) => {
       const cell = out.getCell(lead + i + 1);
       setValue(cell, column, column.teacherOnly ? row.teacher[column.key] : row.cells[column.key], row);
-      const note = row.notes[column.key];
-      if (note !== undefined) cell.note = { texts: [{ text: note.replace(NONCHARS, "") }] };
+      setNote(cell, row.notes[column.key]);
     });
   });
 }
