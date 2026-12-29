@@ -66,16 +66,18 @@ describe("uploadAttachment: 서버가 바쁠 때 다시 시도(ADR 0031)", () =>
   }
   const send = () => {
     const waits: number[] = [];
-    const result = uploadAttachment({ path: "/p", studentId: "s", column: "photo", row: "r1", name: "a.jpg", file: new Blob(["x"]) }, async (ms) => void waits.push(ms));
-    return { result, waits };
+    const waiting: boolean[] = [];
+    const result = uploadAttachment({ path: "/p", studentId: "s", column: "photo", row: "r1", name: "a.jpg", file: new Blob(["x"]), onWaiting: (value) => waiting.push(value) }, async (ms) => void waits.push(ms));
+    return { result, waits, waiting };
   };
 
   it("upload_busy면 몇 초 뒤 다시 보내 성공한다", async () => {
     const sent = answering([429, "upload_busy"], [201]);
-    const { result, waits } = send();
+    const { result, waits, waiting } = send();
     expect(await result).toMatchObject({ kind: "ok" });
     expect(sent.count).toBe(2);
     expect(waits).toEqual([3000]);
+    expect(waiting).toEqual([true, false]); // 기다리는 동안 화면이 알 수 있다
   });
 
   it("두 번 다시 시도해도 바쁘면 안내를 돌려준다", async () => {

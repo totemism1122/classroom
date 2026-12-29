@@ -32,6 +32,8 @@ type Props = {
   /** 올린 사진 id를 셀 값에 더한다. 저장할 수 없는 상태면 false */
   onAdd: (id: string) => boolean;
   onRemove: (id: string) => void;
+  /** 올리기(다시 보내기를 기다리는 시간 포함)를 시작한다. 돌려주는 함수를 끝날 때 부른다. 창을 닫아도 올리기는 이어진다. */
+  onUploadStart: () => () => void;
   onClose: () => void;
 };
 
@@ -59,15 +61,24 @@ export function Thumb({ src, label, onRemove, removable }: { src: string; label:
   );
 }
 
-export function ImageDialog({ title, courseId, studentId, entryId, templateId, column, rowId, maxCount, ids, editable, lockedNote, prepare, onEntryCreated, onAdd, onRemove, onClose }: Props) {
+export function ImageDialog({ title, courseId, studentId, entryId, templateId, column, rowId, maxCount, ids, editable, lockedNote, prepare, onEntryCreated, onAdd, onRemove, onUploadStart, onClose }: Props) {
   const { sectionRef, onKeyDown } = useDialogFocus(onClose);
   const cameraRef = useRef<HTMLInputElement>(null);
   const pickRef = useRef<HTMLInputElement>(null);
-  const [busy, setBusy] = useState<{ name: string; fraction: number } | null>(null);
+  const [busy, setBusy] = useState<{ name: string; fraction: number; waiting?: boolean } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const full = ids.length >= maxCount;
 
   async function upload(files: File[]) {
+    const finish = onUploadStart();
+    try {
+      await uploadAll(files);
+    } finally {
+      finish();
+    }
+  }
+
+  async function uploadAll(files: File[]) {
     setError(null);
     if (!navigator.onLine) return setError(OFFLINE_MESSAGE);
     let room = maxCount - ids.length;
@@ -89,6 +100,7 @@ export function ImageDialog({ title, courseId, studentId, entryId, templateId, c
           name: prepared.name,
           file,
           onProgress: (fraction) => setBusy({ name: prepared.name, fraction }),
+          onWaiting: (waiting) => setBusy({ name: prepared.name, fraction: 0, waiting }),
         });
         if (result.kind === "error") return setError(result.message);
         if (result.entry) onEntryCreated(result.entry);
@@ -133,7 +145,7 @@ export function ImageDialog({ title, courseId, studentId, entryId, templateId, c
 
         {busy && (
           <div role="status" data-testid="photo-progress" className="flex flex-col gap-1">
-            <p className="text-head font-normal">{busy.name} 올리는 중… {Math.round(busy.fraction * 100)}%</p>
+            <p className="text-head font-normal">{busy.waiting ? `${busy.name}: 서버가 바빠 곧 다시 보냅니다…` : `${busy.name} 올리는 중… ${Math.round(busy.fraction * 100)}%`}</p>
             <progress value={busy.fraction} max={1} aria-label="업로드 진행률" className="h-2 w-full" />
           </div>
         )}

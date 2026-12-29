@@ -73,7 +73,7 @@ test("올린 사진에서 촬영 정보는 지워지고, 돌려 찍은 사진은
   }
 });
 
-test("서버가 바빠 거절되면 스스로 다시 보내고, 남은 사진도 고른 순서대로 올라간다(ADR 0031)", async ({ page }) => {
+test("서버가 바빠 거절되면 스스로 다시 보내고, 남은 사진도 고른 순서대로 올라간다. 올리는 동안에는 제출되지 않는다(ADR 0031)", async ({ page }) => {
   const seed = await seedSheetCourse();
   const [student] = seed.students;
   const template = await db.sheetTemplate.findUniqueOrThrow({ where: { id: seed.assessmentId } });
@@ -87,13 +87,20 @@ test("서버가 바빠 거절되면 스스로 다시 보내고, 남은 사진도
     if (sent.length > 2) return route.continue();
     await route.fulfill({ status: 429, json: { error: { code: "upload_busy", message: "잠시 뒤에 다시 올려 주세요." } } });
   });
+  const dialogs = acceptDialogs(page);
   await loginStudent(page, student.code, seed.courseId);
   await openGrid(page, seed.courseId, "assessment", seed.assessmentId);
   await openPhotos(page);
   await page.getByTestId("photo-pick-input").setInputFiles(["a.png", "b.png", "c.png"].map((name) => ({ name, mimeType: "image/png", buffer: fixture("sample.png") })));
-  await expect(page.getByTestId("photo-item")).toHaveCount(3, { timeout: 30_000 });
+  await expect(page.getByTestId("photo-progress")).toContainText("서버가 바빠 곧 다시 보냅니다");
+
+  await dialog(page).getByRole("button", { name: "완료" }).click();
+  await page.getByRole("button", { name: "제출" }).click();
+  await expect(page.getByTestId("submit-message")).toContainText("올리고 있는 사진이 있습니다");
+  expect(dialogs).toEqual([]); // 제출할지 묻지도 않는다
+
+  await expect(photoButton(page, 1)).toContainText("사진 3장", { timeout: 30_000 });
   expect(sent).toEqual(["a.png", "a.png", "a.png", "b.png", "c.png"]);
-  await expect(page.getByTestId("photo-error")).toHaveCount(0);
   await expectSaved(page);
   const entry = (await readEntry(seed.assessmentId, student.id))!;
   expect((await readAttachments(entry.id)).map((a) => a.originalName)).toEqual(["a.png", "b.png", "c.png"]);

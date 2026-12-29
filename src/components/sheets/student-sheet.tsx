@@ -250,8 +250,20 @@ export function StudentSheet({ courseId, studentId, student, template: initialTe
     [saver, edit],
   );
 
+  // 올리고 있는 사진 수(사진 창을 닫아도 올리기는 이어진다). 끝나기 전에는 사진 없이 제출되지 않게 막는다.
+  const uploadingRef = useRef(0);
+  const onUploadStart = useCallback(() => {
+    uploadingRef.current++;
+    return () => void uploadingRef.current--;
+  }, []);
+  const blockedByUpload = () => {
+    if (uploadingRef.current === 0) return false;
+    setSubmitMessage("올리고 있는 사진이 있습니다. 사진이 올라간 뒤 다시 눌러 주세요.");
+    return true;
+  };
+
   const submit = async () => {
-    if (!saver || submitting) return;
+    if (!saver || submitting || blockedByUpload()) return;
     if (!window.confirm("제출하면 선생님이 재작성을 허용하기 전에는 고칠 수 없습니다. 제출할까요?")) return;
     setSubmitting(true);
     setSubmitMessage(null);
@@ -259,6 +271,7 @@ export function StudentSheet({ courseId, studentId, student, template: initialTe
     try {
       await saver.retry(); // 아직 보내지 못한 변경을 먼저 저장한다(제출은 서버에 저장된 내용을 확정한다)
       await saver.settled();
+      if (blockedByUpload()) return; // 저장을 기다리는 사이에 시작한 업로드
       const now = saver.getSnapshot();
       if (now.unsaved) return setSubmitMessage("저장하지 못한 내용이 있어 아직 제출하지 않았습니다. 저장 상태를 확인한 뒤 다시 눌러 주세요.");
       if (now.entry.id === null) return setSubmitMessage("아직 입력한 내용이 없어 제출할 수 없습니다.");
@@ -421,6 +434,7 @@ export function StudentSheet({ courseId, studentId, student, template: initialTe
           }}
           onAdd={(id) => onAddPhoto(openImage.rowId, openImage.key, id)}
           onRemove={(id) => onRemovePhoto(openImage.rowId, openImage.key, id)}
+          onUploadStart={onUploadStart}
           onClose={() => setOpenImage(null)}
         />
       )}

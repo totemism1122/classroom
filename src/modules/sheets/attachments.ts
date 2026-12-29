@@ -178,26 +178,23 @@ async function placeAttachment(tx: Prisma.TransactionClient, scope: Scope, entry
 const retryLater = (code: "too_many_uploads" | "upload_busy") => new HttpError(429, "잠시 뒤에 다시 올려 주세요.", code, { "Retry-After": "5" });
 
 /**
- * 동시 수신 자리를 잡고 본문 전 검사(분당 한도·총량)를 한 뒤 사진을 받는다.
- * 전체 자리가 없으면 `upload_busy`(화면이 스스로 다시 시도)이고 분당 횟수에 세지 않는다.
+ * 동시 수신 자리(학생당 → 전체)를 잡은 뒤 본문 전 검사(분당 한도·총량)를 하고 사진을 받는다. 자리 거절은 분당 횟수에 세지 않는다.
+ * 전체 자리가 없으면 `upload_busy`(화면이 스스로 다시 시도)다. 두 검사와 자리 잡기는 `await` 없이 이어져야 상한을 넘거나 한 학생이 전체 자리를 차지하지 못한다.
  */
 async function receiveInSlot(studentId: string, req: Request, slot: AttachmentSlot): Promise<ReceivedUpload> {
+  const mine = inFlight.get(studentId) ?? 0;
+  if (mine >= UPLOADS_IN_FLIGHT) throw retryLater("too_many_uploads");
   if (inFlightTotal >= UPLOADS_IN_FLIGHT_TOTAL) throw retryLater("upload_busy");
-  inFlightTotal++; // 검사와 같은 동기 구간에서 잡아야 상한을 넘지 않는다
+  inFlight.set(studentId, mine + 1);
+  inFlightTotal++;
   try {
     await admitUpload(studentId, req);
-    const mine = inFlight.get(studentId) ?? 0;
-    if (mine >= UPLOADS_IN_FLIGHT) throw retryLater("too_many_uploads");
-    inFlight.set(studentId, mine + 1);
-    try {
-      return await receivePhoto(req, slot.name, PHOTO_RESTRICTION);
-    } finally {
-      const left = inFlight.get(studentId)! - 1;
-      if (left > 0) inFlight.set(studentId, left);
-      else inFlight.delete(studentId);
-    }
+    return await receivePhoto(req, slot.name, PHOTO_RESTRICTION);
   } finally {
     inFlightTotal--;
+    const left = inFlight.get(studentId)! - 1;
+    if (left > 0) inFlight.set(studentId, left);
+    else inFlight.delete(studentId);
   }
 }
 
@@ -222,7 +219,7 @@ async function receiveAndPlace<T>(studentId: string, req: Request, slot: Attachm
 
 /**
  * 사진 한 장을 올린다(POST 엔트리 경로). `entry`는 라우트가 소유자 조건으로 읽은 엔트리다.
- * 순서: 열·행 400 → 제출 뒤 403 → 읽기 전용 409 → 칸 한도 409 → 분당 429 → 총량 409 → 본문(413·415·400) → 트랜잭션 재검사 → INSERT. 셀 값은 바꾸지 않는다.
+ * 순서: 열·행 400 → 제출 뒤 403 → 읽기 전용 409 → 칸 한도 409 → 동시 수신 429 → 분당 429 → 총량 409 → 본문(413·415·400) → 트랜잭션 재검사 → INSERT. 셀 값은 바꾸지 않는다.
  */
 export async function addAttachment(scope: Scope, entry: EntryRow, slot: AttachmentSlot, req: Request): Promise<AttachmentView> {
   const schema = schemaOf(entry.template);

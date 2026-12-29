@@ -355,6 +355,22 @@ describe("촬영 정보 지우기 (ADR 0031)", () => {
     for (const file of storedFiles()) expect(leaked(readFileSync(file))).toEqual([]);
   });
 
+  it("한 학생이 100개를 동시에 두드려도 전체 자리를 차지하지 못한다(다른 학생은 upload_busy를 받지 않고, 거절은 분당 횟수에 세지 않는다)", async () => {
+    const t = await seedTemplate(cid(), FIXED);
+    const e = await seedEntry(t.id, world.studentA1.id);
+    const other = await seedEntry(t.id, world.studentA2.id);
+    // 본문을 다 보내지 않은 요청 100개: 받아들여진 것은 자리를 잡은 채 남고 나머지는 바로 거절된다
+    const settled: Response[] = [];
+    const flood = Array.from({ length: 100 }, () => stalled(st1, e.id, { column: "single", row: "r1" }));
+    for (const one of flood) void one.response.then((res) => settled.push(res.clone()));
+    await vi.waitFor(() => expect(settled.length).toBeGreaterThanOrEqual(96), { timeout: 10_000 });
+    expect(await Promise.all(settled.map(errorCode))).toEqual(Array(96).fill("too_many_uploads"));
+    expect((await upload(st2, other.id, photoJpeg(1), "a.jpg")).status).toBe(201);
+    for (const one of flood) one.finish();
+    expect((await Promise.all(flood.map((one) => one.response))).filter((r) => r.status === 201)).toHaveLength(4);
+    await uploadOk(st1, e.id, "a.jpg", { column: "single" }, photoJpeg(1)); // 96번의 거절이 분당 20장에 들지 않았다
+  });
+
   it("보내다 멈춘 요청은 시간 제한 뒤 408로 끝나고 자리가 돌아온다", async () => {
     const real = AbortSignal.timeout.bind(AbortSignal);
     const spy = vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => real(ms === PHOTO_RECEIVE_TIMEOUT_MS ? 300 : ms));

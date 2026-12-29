@@ -43,6 +43,8 @@ type UploadInput = {
   name: string;
   file: Blob;
   onProgress?: (fraction: number) => void;
+  /** 서버가 바빠 다시 보내기를 기다리기 시작하고(true) 끝낼 때(false) */
+  onWaiting?: (waiting: boolean) => void;
   signal?: AbortSignal;
 };
 
@@ -78,7 +80,9 @@ export async function uploadAttachment(input: UploadInput, wait: (ms: number) =>
   for (const delay of BUSY_RETRY_MS) {
     const result = await sendAttachment(input);
     if (result.kind === "ok" || result.code !== "upload_busy" || input.signal?.aborted) return result;
+    input.onWaiting?.(true);
     await wait(delay);
+    input.onWaiting?.(false);
   }
   return sendAttachment(input);
 }
