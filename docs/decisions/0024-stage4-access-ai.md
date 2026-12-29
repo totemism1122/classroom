@@ -15,7 +15,7 @@
 
 ### 삭제 정책(FK)
 - 강좌 설정(`access_windows`·`access_overrides`·`manual_opens`·`ai_settings`) → `courses`는 **CASCADE**: 파일·학생 데이터가 없는 설정이라 이 행들 때문에 빈 강좌를 못 지우는 일을 막는다. 강좌는 학생·자료·소단원·템플릿이 없을 때만 지워진다(`deleteCourse`, RESTRICT 그대로).
-- 학생 데이터(`ai_threads`·`ai_messages`) → `courses`·`students`는 **RESTRICT**(학생을 빼는 방법은 inactive뿐, ADR 0009).
+- 학생 데이터(`ai_threads`·`ai_messages`) → `courses`·`students`는 **RESTRICT**(학생을 빼는 기본은 inactive, ADR 0009. 삭제 요청의 영구 삭제는 ADR 0028이 순서대로 지운다).
 - `ai_threads.entry_id`: 비어 있을 수 있고, 값이 있으면 **(entry_id, student_id) → sheet_entries(id, student_id) 복합 FK**(RESTRICT, ON UPDATE NO ACTION)가 엔트리의 학생과 스레드의 학생이 같음을 DB가 보장한다. PostgreSQL의 기본 `MATCH SIMPLE`은 열 하나라도 null이면 검사하지 않으므로 `entry_id`가 null인 스레드가 가능하고, Prisma도 이 관계(필수 열 `student_id` + 선택 열 `entry_id`)를 받는다(`prisma validate`로 확인). 엔트리가 이 강좌의 템플릿 것임은 DB가 아니라 서비스가 만들 때 검사한다. 엔트리 삭제 경로는 없다(ADR 0022).
 - 인덱스: `access_windows` 유일 제약이 `(course_id, tab, weekday, …)` 조회를 맡는다. `access_overrides` 유일 제약이 `(course_id, tab, on_date)`, `manual_opens` 유일 제약이 `(course_id, tab)`, `ai_settings`는 `course_id` 유일 제약이 맡는다. `school_closures(school_year_id, starts_on)`. `ai_threads(course_id, created_at)`·`(student_id, created_at)`·`(created_at)`(보존 정리)·`(entry_id, student_id)`·`(problem_id)`(FK), `ai_messages(thread_id, created_at)`(최근 4턴)·`(student_id, created_at)`(학생 일일 30회 세기)·`(course_id, created_at)`·`(created_at)`(보존 정리). `ai_usage_daily`는 기본 키가 맡는다.
 

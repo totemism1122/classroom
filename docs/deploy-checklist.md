@@ -162,12 +162,13 @@ DB 백업에는 pg-boss 큐 스키마(`pgboss`)를 담지 않는다(이슈 183).
         docker compose exec -T db sh -c 'dropdb --force -U "$POSTGRES_USER" --maintenance-db=postgres "$POSTGRES_DB" && createdb -U "$POSTGRES_USER" --maintenance-db=postgres "$POSTGRES_DB"'
         ```
      4. 위의 복원 명령을 `--clean` 없이 실행한다.
-     5. 5번의 `db:deploy`를 실행한 뒤 앱을 올린다.
+     5. 5번의 `db:deploy`와 6번의 재적용을 한 뒤 앱을 올린다.
    - **옛 백업으로 되돌리면 그 뒤에 올라온 파일은 DB에 기록이 없어 worker 정리가 지운다.** worker를 켜기 전에 현재 볼륨을 백업해 둔다(위 2번의 백업에 파일 볼륨이 들어 있다).
 5. 저장소의 코드가 백업한 때보다 새것이면 앱을 올리기 전에 0절 3번의 `docker build --target build`와 `pnpm db:deploy`를 실행한다(같은 버전이면 `No pending migrations`).
-6. `docker compose up -d` 로 전체를 올리고 확인한다: 학생 코드 로그인, 교사 로그인(이메일·비밀번호), 강좌·명단 열람, 파일이 있으면 내려받기, `docker compose logs worker`의 `worker ready`, 교사 화면에서 docx 하나를 올려 변환되는지.
-7. 소요 시간과 막힌 곳을 운영 노트에 적는다. 새 서버로 옮기는 실제 장애 복구 목표는 DNS 변경 포함 1시간이다.
-8. **뒷정리를 한다.** 받아 온 비밀키 사본을 지운다(원본 보관처 두 곳은 그대로 둔다).
+6. **앱을 열기 전에** 운영 노트의 삭제 목록을 다시 적용한다(14절 "복구 뒤 재적용", 5번의 마이그레이션 뒤). 복원은 지웠던 학생을 되살린다. 리허설은 운영 노트에 줄이 있을 때만 한다.
+7. `docker compose up -d` 로 전체를 올리고 확인한다: 학생 코드 로그인, 교사 로그인(이메일·비밀번호), 강좌·명단 열람, 파일이 있으면 내려받기, `docker compose logs worker`의 `worker ready`, 교사 화면에서 docx 하나를 올려 변환되는지.
+8. 소요 시간과 막힌 곳을 운영 노트에 적는다. 새 서버로 옮기는 실제 장애 복구 목표는 DNS 변경 포함 1시간이다.
+9. **뒷정리를 한다.** 받아 온 비밀키 사본을 지운다(원본 보관처 두 곳은 그대로 둔다).
    - 리허설이면 `docker compose ls`로 프로젝트 이름을 확인하고, **리허설 폴더에서만** `docker compose down -v`를 실행한다. 이어서 그 폴더의 `.env` 사본과 받은 백업 파일을 지운다.
    - **운영 서버에서는 `docker compose down -v`를 실행하지 않는다**(DB와 업로드 파일이 모두 지워진다). 장애 복구 뒤에는 `.env`를 두고, 따로 받아 온 비밀키와 백업 사본만 지운다.
 
@@ -247,3 +248,16 @@ docker compose logs --since 2027-03-02T10:00:00 --until 2027-03-02T11:00:00 cadd
 - 앱 쪽 원인은 같은 시각의 `docker compose logs app`에서 본다.
 - 컨테이너를 새로 만들면(`--force-recreate`, `down`) 그 전 로그는 사라진다. 원인을 보기 전에는 다시 만들지 않는다.
 - 자동 알림은 없다. 외부 감시 서비스를 둘지는 서버를 준비할 때 정한다.
+
+## 14. 학생 개인 삭제 요청 (ADR 0028)
+교사가 화면에서 처리한다. 명단에서 ① 학생이 원하면 먼저 '내 작성 자료 내려받기'를 안내하고 ② 비활성화한 뒤 ③ '삭제'에서 건수를 보고 "번호 이름"을 입력한다. 되돌릴 수 없다.
+- **운영 노트**(서버와 백업 밖): 삭제가 끝나면 화면과 owner 알림에 학생 uuid와 날짜가 나온다. 노트에는 **그 둘만** 적는다(이름·번호·강좌·담당 교사는 적지 않는다). 가장 오래된 백업이 지워지면 그 줄을 지운다.
+- **남는 것**: 지운 자료는 그동안의 암호화 백업(서버 DB 30개·파일 7개, 서버 밖은 저장소의 수명 규칙)에만 남는다. 서버 밖 수명 규칙 기간을 정해 개인정보 안내에 적는다. 교사가 이미 받은 xlsx·zip과 AI 제공자에게 보낸 질문은 지워지지 않는다. 파일은 늦어도 24시간 안에 지워진다. 컨테이너 로그는 지우지 못하며 크기 제한(서비스마다 20MB 10개)으로 밀려난다.
+- **스크립트 실행**: app 이미지에는 `scripts`와 `tsx`가 없으므로 빌드 단계 이미지(0절 3번의 `classroom-migrate`, 배포마다 다시 빌드)를 compose 네트워크에 붙이고 파일 볼륨을 마운트해 돌린다. `.env`의 `DATABASE_URL`·`FILES_DIR`·`SESSION_SECRET`이 필요하다. 같은 이미지에서 tsx 스크립트를 실행하는 방식은 이슈 182의 연습(0절 5번 `pnpm teacher:create`)에서 확인했고, 이 스크립트를 파일 볼륨을 마운트해 이미지에서 돌려 본 적은 없다(**미확인**). 볼륨 이름은 `docker volume ls`로 확인한다.
+  - DB 계정은 `.env`의 `DATABASE_URL`, 즉 지금은 app과 같은 소유자 계정을 쓴다. 행 삭제·수정만 하고 스키마는 바꾸지 않는다. ADR 0030(PR 210, 제안)이 채택돼도 `.env`의 `DATABASE_URL`은 소유자 값이라 이 명령은 그대로다.
+  ```
+  docker build --target build -t classroom-migrate .
+  docker run --rm -i --network <프로젝트이름>_default --env-file .env -v <프로젝트이름>_files:/data/files classroom-migrate node --import tsx scripts/reapply-erasures.ts <학생 uuid>...
+  ```
+- **복구 뒤 재적용**: 5절의 순서(복원 → 마이그레이션 → 재적용 → 앱 열기)를 따른다. 운영 노트의 uuid를 모두 넘긴다. 없는 학생은 건너뛰므로 여러 번 돌려도 같다. 끝에 "지움 n, 없음 m"이 나오고, 없는 uuid는 따로 알린다(이미 지워졌으면 정상, 종료 코드 0). `restore.sh`가 끝에 이 절차를 알린다.
+- **첫 삭제**(화면에서 할 수 없을 때, 예: 담당 교사 계정이 비활성): 위 명령의 끝을 `scripts/reapply-erasures.ts --first <학생 uuid>`로 바꾸고 `-it`로 돌린다. 건수를 보고 "번호 이름"을 입력하면 지우고 uuid와 날짜를 출력한다. 그 값을 노트에 적는다. uuid는 `docker compose exec db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'`에서 `students`를 `courses`·`teachers`와 이어 담당 교사 이메일·강좌·번호로 찾는다(조회한 이름 등은 노트에 옮기지 않는다. 같은 사람이 여러 강좌에 있으면 강좌마다 찾는다).
