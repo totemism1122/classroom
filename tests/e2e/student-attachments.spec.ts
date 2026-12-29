@@ -211,6 +211,28 @@ test("창을 닫은 뒤 건너뛰거나 실패해 올리지 못한 사진은 모
   await expect(message).toHaveCount(0);
 });
 
+test("실패 안내는 그 실패 뒤에 시작한 업로드가 성공할 때만 지운다", async ({ page }) => {
+  const seed = await seedSheetCourse();
+  const [student] = seed.students;
+  await setPhotoLimit(seed.assessmentId, 5);
+  const release = await holdUploads(page);
+  await prepareEntry(page, student.code, seed);
+  const message = page.getByTestId("submit-message");
+
+  await uploadAndClose(page, fixture("sample.png"), 2);
+  await uploadAndClose(page, fixture("sample.png"), 1);
+  expect(await release(500, 1)).toBe(500);
+  await expect(message).toContainText("a.png 사진을 올리지 못했습니다.");
+  expect(await release()).toBe(201); // 실패 전에 시작한 2번째 행
+  await expect(photoButton(page, 2)).toContainText("사진 1장");
+  await expectSaved(page);
+  await expect(message).toContainText("a.png 사진을 올리지 못했습니다.");
+
+  await uploadAndClose(page, fixture("sample.png"), 1);
+  expect(await release()).toBe(201);
+  await expect(message).toHaveCount(0);
+});
+
 test("사진 올리기 → 미리보기 → 새로고침 후 유지 → 삭제 (엔트리가 없던 학생도 올릴 수 있다)", async ({ page }) => {
   const seed = await seedSheetCourse();
   const [student] = seed.students;

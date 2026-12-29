@@ -258,6 +258,21 @@ describe("마감 판정 (여섯 쓰기 경로)", () => {
     expect(await db.entryAttachment.count()).toBe(0);
   });
 
+  it("엔트리 잠금을 기다리는 동안 마감이 된 사진은 423이고 첨부가 남지 않는다", async () => {
+    const e = await entryOf((await template()).id);
+    let pending!: Promise<Response>;
+    await db.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM sheet_entries WHERE id = ${e.id}::uuid FOR UPDATE`;
+      pending = upload(st1, e.id);
+      await expect
+        .poll(async () => (await db.$queryRaw<{ n: number }[]>`SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`)[0].n)
+        .toBeGreaterThan(0);
+      clock.at = DUE;
+    });
+    expect(await errorCode(await pending)).toBe("deadline_passed");
+    expect(await db.entryAttachment.count()).toBe(0);
+  });
+
   it("마감을 앞당기는 동안 기다린 쓰기는 새 마감으로 판정한다", async () => {
     const t = await template({ dueAt: LATER });
     const e = await entryOf(t.id);

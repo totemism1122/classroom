@@ -259,18 +259,22 @@ export function StudentSheet({ courseId, studentId, student, template: initialTe
 
   // 올리고 있는 사진 수(사진 창을 닫아도 올리기는 이어진다). 제출은 막지 않고, 그 사진이 빠진다는 것을 확인창에서 알린다.
   const uploadingRef = useRef(0);
+  // 사진 창을 닫은 뒤의 실패 안내. 그 실패 뒤에 시작한 업로드가 모두 성공하면 그 안내만 지운다(제출 안내는 남긴다).
+  const startedRef = useRef(0);
+  const photoFailureRef = useRef<{ message: string; startedBefore: number } | null>(null);
   const onUploadStart = useCallback(() => {
     uploadingRef.current++;
-    return () => void uploadingRef.current--;
+    const order = ++startedRef.current;
+    return (uploaded: boolean) => {
+      uploadingRef.current--;
+      const failure = photoFailureRef.current;
+      if (uploaded && failure && order > failure.startedBefore) setSubmitMessage((current) => (current === failure.message ? null : current));
+    };
   }, []);
-
-  // 사진 창을 닫은 뒤의 실패 안내. 다음 업로드가 성공하면 그 안내만 지운다(제출 안내는 남긴다).
-  const photoFailureRef = useRef<string | null>(null);
   const onPhotoFailed = useCallback((message: string) => {
-    photoFailureRef.current = message;
+    photoFailureRef.current = { message, startedBefore: startedRef.current };
     setSubmitMessage(message);
   }, []);
-  const onPhotosUploaded = useCallback(() => setSubmitMessage((current) => (current === photoFailureRef.current ? null : current)), []);
 
   const submit = async () => {
     if (!saver || submitting) return;
@@ -473,7 +477,6 @@ export function StudentSheet({ courseId, studentId, student, template: initialTe
           onRemove={(id) => onRemovePhoto(openImage.rowId, openImage.key, id)}
           onUploadStart={onUploadStart}
           onFailedAfterClose={onPhotoFailed}
-          onUploaded={onPhotosUploaded}
           onClose={() => setOpenImage(null)}
         />
       )}

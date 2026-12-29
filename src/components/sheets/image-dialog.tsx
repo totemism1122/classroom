@@ -32,12 +32,10 @@ type Props = {
   /** 올린 사진 id를 셀 값에 더한다. 저장할 수 없는 상태면 false */
   onAdd: (id: string) => boolean;
   onRemove: (id: string) => void;
-  /** 올리기(다시 보내기를 기다리는 시간 포함)를 시작한다. 돌려주는 함수를 끝날 때 부른다. 창을 닫아도 올리기는 이어진다. */
-  onUploadStart: () => () => void;
+  /** 올리기(다시 보내기를 기다리는 시간 포함)를 시작한다. 돌려주는 함수를 끝날 때 부른다(고른 사진이 모두 올라갔으면 true). 창을 닫아도 올리기는 이어진다. */
+  onUploadStart: () => (uploaded: boolean) => void;
   /** 창을 닫은 뒤에 올리기가 실패했다(창 안의 안내를 볼 수 없다) */
   onFailedAfterClose: (message: string) => void;
-  /** 고른 사진이 모두 올라갔다(앞서 표 화면에 알린 실패를 지운다) */
-  onUploaded: () => void;
   onClose: () => void;
 };
 
@@ -65,7 +63,7 @@ export function Thumb({ src, label, onRemove, removable }: { src: string; label:
   );
 }
 
-export function ImageDialog({ title, courseId, studentId, entryId, templateId, column, rowId, maxCount, ids, editable, lockedNote, prepare, onEntryCreated, onAdd, onRemove, onUploadStart, onFailedAfterClose, onUploaded, onClose }: Props) {
+export function ImageDialog({ title, courseId, studentId, entryId, templateId, column, rowId, maxCount, ids, editable, lockedNote, prepare, onEntryCreated, onAdd, onRemove, onUploadStart, onFailedAfterClose, onClose }: Props) {
   const { sectionRef, onKeyDown } = useDialogFocus(onClose);
   const cameraRef = useRef<HTMLInputElement>(null);
   const pickRef = useRef<HTMLInputElement>(null);
@@ -80,22 +78,27 @@ export function ImageDialog({ title, courseId, studentId, entryId, templateId, c
 
   async function upload(files: File[]) {
     const finish = onUploadStart();
+    let uploaded = false;
     try {
-      await uploadAll(files);
+      uploaded = await uploadAll(files);
     } finally {
-      finish();
+      finish(uploaded);
     }
   }
 
-  /** 고른 사진 가운데 올리지 못한 것을 알린다: 창이 열려 있으면 창에, 닫았으면 표 화면에. 모두 올라가면 앞서 알린 실패를 지운다. */
-  async function uploadAll(files: File[]) {
+  /** 고른 사진 가운데 올리지 못한 것을 알린다: 창이 열려 있으면 창에, 닫았으면 표 화면에. 모두 올라갔으면 true. */
+  async function uploadAll(files: File[]): Promise<boolean> {
     setError(null);
-    if (!navigator.onLine) return setError(OFFLINE_MESSAGE);
+    if (!navigator.onLine) {
+      setError(OFFLINE_MESSAGE);
+      return false;
+    }
     const problems: string[] = [];
     const fail = (message: string) => {
       problems.push(message);
       if (openRef.current) setError(problems.join(" "));
       else onFailedAfterClose(problems.join(" "));
+      return false;
     };
     let room = maxCount - ids.length;
     for (const [index, file] of files.entries()) {
@@ -108,7 +111,7 @@ export function ImageDialog({ title, courseId, studentId, entryId, templateId, c
       /** 올리기에 실패하면 남은 사진은 올리지 않는다 */
       const stop = (message: string) => {
         const rest = files.length - index - 1;
-        fail(`${prepared.name} 사진을 올리지 못했습니다. ${message}${rest > 0 ? ` 뒤의 사진 ${rest}장은 올리지 않았습니다.` : ""}`);
+        return fail(`${prepared.name} 사진을 올리지 못했습니다. ${message}${rest > 0 ? ` 뒤의 사진 ${rest}장은 올리지 않았습니다.` : ""}`);
       };
       setBusy({ name: prepared.name, fraction: 0 });
       try {
@@ -135,7 +138,7 @@ export function ImageDialog({ title, courseId, studentId, entryId, templateId, c
         setBusy(null);
       }
     }
-    if (problems.length === 0) onUploaded();
+    return problems.length === 0;
   }
 
   const choose = (event: React.ChangeEvent<HTMLInputElement>) => {
