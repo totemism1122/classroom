@@ -9,6 +9,7 @@ import { DeadlineText } from "./deadline-text";
 import { DroppedValues } from "./dropped-values";
 import { combinePhase, createTimeGate, type TimeGate } from "./time-gate";
 import type { WatermarkStudent } from "@/components/protect/watermark";
+import { onEntryChange } from "@/lib/entry-channel";
 import { setSidebarOverride } from "@/lib/sidebar-state";
 import { useHydrated } from "@/lib/use-hydrated";
 import type { MissingRequired } from "@/modules/sheets/cells";
@@ -104,6 +105,7 @@ export function StudentSheet({ courseId, studentId, student, template: initialTe
   useEffect(() => {
     let alive = true;
     let release = () => {};
+    let unlisten = () => {};
     void (async () => {
       const store = browserPendingStore();
       // 양식을 다시 읽는 일. 화면 없는 전송이 먼저 만든 저장기를 빌릴 때도 붙인다.
@@ -138,23 +140,31 @@ export function StudentSheet({ courseId, studentId, student, template: initialTe
       const current = held.saver;
       setSaver(current);
 
-      const fetched = await fetchMyEntries(courseId, studentId);
-      if (!alive) return;
-      if (fetched.kind === "session_changed") current.stopForSessionChange();
-      else if (fetched.kind === "ok") {
-        const found = fetched.entries.find((e) => e.template.id === templateId);
-        const mine = current.getSnapshot().entry;
-        if (found && (found.entry.version > mine.version || found.entry.status !== mine.status)) current.setConfirmed(confirmedOf(found.entry));
-        if (found) {
-          setTemplate(found.template);
-          setNotes(found.entry.notes);
+      // 서버의 지금 상태를 읽어 화면을 맞춘다. 읽는 동안 쓴 글은 그대로 그 위에 얹힌다.
+      const reread = async () => {
+        const fetched = await fetchMyEntries(courseId, studentId);
+        if (!alive) return;
+        if (fetched.kind === "session_changed") current.stopForSessionChange();
+        else if (fetched.kind === "ok") {
+          const found = fetched.entries.find((e) => e.template.id === templateId);
+          const mine = current.getSnapshot().entry;
+          if (found && (found.entry.version > mine.version || found.entry.status !== mine.status)) current.setConfirmed(confirmedOf(found.entry));
+          if (found) {
+            setTemplate(found.template);
+            setNotes(found.entry.notes);
+          }
         }
-      }
+      };
+      // 다른 탭이 이 표에 썼다(「포트폴리오에 담기」, ADR 0037 6절): 보내던 저장이 끝난 뒤 다시 읽는다.
+      unlisten = onEntryChange({ studentId, templateId }, () => void current.settled().then(reread));
+      await reread();
+      if (!alive) return;
       setReady(true);
       void current.flush(); // 이 기기에 남은 보관 행을 이어받아 보낸다
     })();
     return () => {
       alive = false;
+      unlisten();
       release(); // 빌린 저장기를 돌려준다(보내던 것은 끝까지 보내고, 쓰는 곳이 없으면 정리한다)
     };
   }, [courseId, studentId, templateId, initial, reloadTemplate, initialTemplate.title, initialTemplate.columns]);
