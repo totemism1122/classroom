@@ -3,10 +3,9 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DroppedValues } from "@/components/sheets/dropped-values";
-import type { MyEntry } from "@/modules/sheets/entries";
 import { Autosaver, type Confirmed, type DroppedValue, type Revalidated, type SaveTransport, type SendResult } from "@/modules/sheets/client/autosave";
-import { emptyChanges, setCell, type PendingChanges } from "@/modules/sheets/client/changes";
-import { createMemoryStore, PENDING_TTL_MS, type PendingRecord } from "@/modules/sheets/client/offline-store";
+import { emptyChanges, isEmptyChanges, setCell, type PendingChanges } from "@/modules/sheets/client/changes";
+import { createMemoryStore, PENDING_TTL_MS, type PendingStore } from "@/modules/sheets/client/offline-store";
 import { PendingSync } from "@/modules/sheets/client/sync";
 
 const S = "s1";
@@ -29,27 +28,27 @@ const revalidate = async (changes: PendingChanges): Promise<Revalidated> => {
   return { changes: kept, dropped };
 };
 
-function make(results: SendResult[], options: { store?: ReturnType<typeof createMemoryStore>; revalidate?: typeof revalidate | null; stored?: PendingRecord | null } = {}) {
-  const store = options.store ?? createMemoryStore();
-  const calls: unknown[] = [];
-  const send = async (body: unknown) => {
-    calls.push(body);
-    return results.shift() ?? ok;
-  };
-  const transport: SaveTransport = { createFirst: (_t, body) => send(body), patch: (_id, _v, body) => send(body) };
+function make(results: SendResult[], options: { store?: PendingStore | null; revalidate?: typeof revalidate | null } = {}) {
+  const store = options.store === undefined ? createMemoryStore() : options.store;
+  const send = async () => results.shift() ?? ok;
+  const transport: SaveTransport = { createFirst: send, patch: send };
+  let clock = 1_000;
   const saver = new Autosaver({
     studentId: S,
     courseId: C,
     templateId: T,
+    writer: `w${++writers}`,
     confirmed: entry(),
-    pending: options.stored?.changes,
-    stored: options.stored ?? undefined,
     transport,
     store,
+    checkDeadline: async () => ({ kind: "found", entry: entry(), duePassed: false }),
     revalidate: options.revalidate === null ? undefined : (options.revalidate ?? revalidate),
+    now: () => (clock += 1_000),
   });
-  return { saver, store, calls };
+  return { saver, store: store as PendingStore };
 }
+let writers = 0;
+const lostRows = async (store: PendingStore) => (await store.listForStudent(S)).filter((r) => r.lost);
 
 async function write(saver: Autosaver, key: string, value: string) {
   saver.edit((p) => setCell(p, "r1", key, value));
@@ -61,23 +60,74 @@ beforeEach(() => vi.useFakeTimers());
 afterEach(() => vi.useRealTimers());
 
 describe("떼어 낸 값", () => {
-  it("닫을 때까지 전문이 남고, 새 저장기(새로 고침)에도 보이며, 닫으면 기기에서도 지운다", async () => {
+  it("떼어 낸 글은 따로 한 행이 되어, 새 저장기에도 보이고 닫으면 기기에서도 지운다", async () => {
     const first = make([invalid]);
     await write(first.saver, "gone", LONG);
     await vi.advanceTimersByTimeAsync(60_000);
-    expect(first.saver.getSnapshot().dropped).toMatchObject([{ key: "gone", text: LONG }]);
+    expect(first.saver.getSnapshot()).toMatchObject({ lostUnsaved: false, dropped: [{ key: "gone", text: LONG }] });
+    expect(await first.store.listForStudent(S)).toMatchObject([{ changes: emptyChanges(), lost: { text: LONG } }]);
 
-    const record = await first.store.get(S, T);
-    expect(record).toMatchObject({ changes: emptyChanges(), dropped: [{ text: LONG }] });
-    const again = make([], { store: first.store, stored: record });
+    const again = make([], { store: first.store });
+    await again.saver.flush();
     expect(again.saver.getSnapshot()).toMatchObject({ unsaved: false, dropped: [{ text: LONG }] });
-    await write(again.saver, "a", "다음 글");
-    expect(again.saver.getSnapshot().dropped).toHaveLength(1);
+    const [before] = await lostRows(first.store);
+    await write(again.saver, "a", "다음 글"); // 다른 칸을 써도 7일이 새로 시작하지 않는다
+    expect(await lostRows(first.store)).toEqual([before]);
 
     again.saver.closeDropped();
     await again.saver.settled();
     expect(again.saver.getSnapshot().dropped).toEqual([]);
-    expect(await first.store.get(S, T)).toBeNull();
+    expect(await first.store.listForStudent(S)).toEqual([]);
+    // 닫기 전에 읽어 둔 다른 탭이 더 써도 되살아나지 않고, 다시 읽으면 화면에서도 사라진다
+    await write(first.saver, "a", "첫 탭의 글");
+    await first.saver.flush();
+    expect(first.saver.getSnapshot().dropped).toEqual([]);
+    expect(await lostRows(first.store)).toEqual([]);
+  });
+
+  it("긴 글 창이 넘긴 글은 바로 기기에 둔다", async () => {
+    const { saver, store } = make([]);
+    saver.setAside({ rowId: "r1", key: "memo", label: "소감", text: "창의 글", reason: "열이 없어졌습니다." });
+    await saver.settled();
+    expect(await lostRows(store)).toMatchObject([{ lost: { text: "창의 글" } }]);
+  });
+
+  it("다른 탭이 둔 같은 칸의 글과는 긴 것 하나로 합치고, 닫으면 둘 다 되살아나지 않는다", async () => {
+    const first = make([]);
+    const second = make([], { store: first.store });
+    const value = (text: string) => ({ rowId: "r1", key: "memo", label: "소감", text, reason: "열이 없어졌습니다." });
+    first.saver.setAside(value("이어 쓴"));
+    await first.saver.settled();
+    second.saver.setAside(value("이어 쓴 글"));
+    await second.saver.settled();
+    first.saver.setAside(value("이어"));
+    await first.saver.settled();
+    expect((await lostRows(first.store)).map((r) => r.lost?.text)).toEqual(["이어 쓴 글"]);
+    second.saver.closeDropped();
+    await second.saver.settled();
+    expect(await lostRows(first.store)).toEqual([]);
+  });
+
+  it("기기에 두지 못하면 알린다", async () => {
+    const broken: PendingStore = { ...createMemoryStore(), transact: async () => Promise.reject(new Error("blocked")) };
+    for (const store of [broken, null]) {
+      const { saver } = make([], { store });
+      saver.setAside({ rowId: "r1", key: "memo", label: "소감", text: "글", reason: "열이 없어졌습니다." });
+      await saver.settled();
+      expect(saver.getSnapshot()).toMatchObject({ lostUnsaved: true, dropped: [{ text: "글" }] });
+    }
+  });
+
+  it("이어받은 변경은 지금 양식으로 검사한다: 마감에 거부된 뒤 열이 없어진 글도 떼어 내고 마감 표시를 지운다", async () => {
+    const store = createMemoryStore();
+    await store.put({ studentId: S, courseId: C, templateId: T, writer: "dead", changes: setCell(emptyChanges(), "r1", "gone", "마감 글"), baseVersion: 1, deadlineRejected: true, updatedAt: 1 });
+    const { saver } = make([], { store });
+    let checked: Revalidated | undefined;
+    saver.attach({ validate: (changes) => (checked = { changes: emptyChanges(), dropped: isEmptyChanges(changes) ? [] : [{ rowId: "r1", key: "gone", label: "소감", text: "마감 글", reason: "열이 없어졌습니다." }] }) });
+    await saver.flush();
+    expect(checked).toBeDefined();
+    expect(saver.getSnapshot()).toMatchObject({ state: "saved", unsaved: false, dropped: [{ text: "마감 글" }] });
+    expect(await store.listForStudent(S)).toMatchObject([{ lost: { text: "마감 글" } }]);
   });
 
   it("여러 번 떼어 낸 값은 모두 남고, 같은 칸을 이어 쓴 것은 긴 것 하나로 둔다", async () => {
@@ -93,7 +143,7 @@ describe("떼어 낸 값", () => {
   it("없어진 열은 키만 남아도 먼저 알던 이름을 잇는다", () => {
     const { saver } = make([]);
     saver.setAside({ rowId: "r1", key: "gone", label: "소감", text: "글", reason: "열이 없어졌습니다." });
-    saver.setAside({ rowId: "r1", key: "gone", label: "gone", text: "글 더", reason: "열이 없어졌습니다." });
+    saver.setAside({ rowId: "r1", key: "gone", label: "1번째 행 없어진 열", text: "글 더", reason: "열이 없어졌습니다." });
     expect(saver.getSnapshot().dropped).toMatchObject([{ label: "소감", text: "글 더" }]);
   });
 
@@ -107,7 +157,7 @@ describe("떼어 낸 값", () => {
       }
       return revalidate(changes);
     };
-    const { saver, calls } = make([invalid, invalid], { revalidate: slow });
+    const { saver } = make([invalid, invalid], { revalidate: slow });
     saver.edit((p) => setCell(setCell(p, "r1", "a", "남는 글"), "r1", "gone1", "하나"));
     const done = saver.flush();
     await vi.advanceTimersByTimeAsync(0);
@@ -117,7 +167,6 @@ describe("떼어 낸 값", () => {
     await saver.settled();
     expect(saver.getSnapshot()).toMatchObject({ state: "saved", unsaved: false });
     expect(saver.getSnapshot().dropped.map((d) => d.text)).toEqual(["하나", "둘"]);
-    expect(calls).toHaveLength(3);
   });
 
   it("제출된 것을 알아도 떼어 낸 값은 남는다", async () => {
@@ -138,36 +187,31 @@ describe("떼어 낸 값", () => {
   });
 });
 
-describe("화면 없는 전송과 떼어 낸 값이 있는 보관분", () => {
-  const dropped: DroppedValue[] = [{ rowId: "r1", key: "gone", label: "gone", text: "글", reason: "열이 없어졌습니다." }];
-  const found = (status: "draft" | "submitted") => ({ template: { id: T }, duePassed: false, entry: { id: "e1", templateId: T, version: 2, status, data: { rows: [] }, teacher: {}, notes: [] } }) as unknown as MyEntry;
-
-  async function run(changes: PendingChanges, status: "draft" | "submitted") {
+describe("화면 없는 전송과 떼어 낸 글", () => {
+  it("못 보낸 것으로 세지 않고 따로 세며, 서버에 묻지 않고, 제출된 기록이어도 남긴다", async () => {
     const store = createMemoryStore();
-    await store.put({ studentId: S, courseId: C, templateId: T, changes, dropped, updatedAt: 10 * PENDING_TTL_MS });
-    const fetchEntries = vi.fn(async () => ({ kind: "ok" as const, entries: [found(status)] }));
-    const sync = new PendingSync({ store, transportFor: () => ({ createFirst: vi.fn(), patch: vi.fn(async () => ok) }) as unknown as SaveTransport, fetchEntries, now: () => 10 * PENDING_TTL_MS });
-    return { out: await sync.flushAll(S, C), store, fetchEntries };
-  }
-
-  it("못 보낸 것으로 세지 않고 서버에 묻지 않는다", async () => {
-    const { out, store, fetchEntries } = await run(emptyChanges(), "draft");
-    expect(out.remaining).toBe(0);
+    await store.put({ studentId: S, courseId: C, templateId: T, writer: "lost.1", changes: emptyChanges(), lost: { rowId: "r1", key: "gone", label: "소감", text: "글", reason: "열이 없어졌습니다." }, updatedAt: 10 * PENDING_TTL_MS });
+    const fetchEntries = vi.fn(async () => ({ kind: "ok" as const, entries: [] }));
+    const sync = new PendingSync({ store, transportFor: () => ({}) as SaveTransport, fetchEntries, now: () => 10 * PENDING_TTL_MS });
+    expect(await sync.flushAll(S, C)).toMatchObject({ remaining: 0, lost: 1 });
     expect(fetchEntries).not.toHaveBeenCalled();
-    expect((await store.get(S, T))!.dropped).toHaveLength(1);
-  });
-
-  it("제출된 엔트리의 보낼 변경은 버려도 떼어 낸 값은 남긴다", async () => {
-    const { out, store } = await run(setCell(emptyChanges(), "r1", "a", "A"), "submitted");
-    expect(out).toMatchObject({ discarded: 1, remaining: 0 });
-    expect(await store.get(S, T)).toMatchObject({ changes: emptyChanges(), dropped });
+    const { saver } = make([], { store });
+    saver.setConfirmed(entry({ status: "submitted" }));
+    await saver.flush();
+    expect(saver.getSnapshot()).toMatchObject({ state: "locked", dropped: [{ text: "글" }] });
+    expect(await lostRows(store)).toHaveLength(1);
   });
 });
 
 describe("떼어 낸 값 안내", () => {
+  it("기기에 두지 못했으면 그 사실을 말한다", () => {
+    const html = renderToStaticMarkup(createElement(DroppedValues, { values: [{ rowId: "r1", key: "memo", label: "소감", text: "글", reason: "열이 없어졌습니다." }], unsaved: true, onClose: () => {} }));
+    expect(html).toContain("이 기기에도 저장되지 않았습니다");
+  });
+
   it("전문을 읽기 전용 상자에 보이고 복사·닫기가 있다", () => {
     const html = renderToStaticMarkup(createElement(DroppedValues, { values: [{ rowId: "r1", key: "memo", label: "소감", text: LONG, reason: "열이 없어졌습니다." }], onClose: () => {} }));
-    expect(html).toContain("템플릿이 바뀌어 표에서 빠진 값");
+    expect(html).toContain("이 기기에만 7일 동안 남으니");
     expect(html).toContain(`${LONG}</textarea>`);
     expect(html).toContain("readOnly");
     expect(html).toContain("복사");

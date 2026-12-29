@@ -12,15 +12,17 @@ const readable = (value: unknown): string | null => {
 };
 
 export function movedValues(records: PendingRecord[]): DroppedValue[] {
-  return records.flatMap((record) => {
+  const values = records.flatMap((record) => {
     const title = record.about?.title ?? "과제";
-    const kept = (record.dropped ?? []).map((v) => ({ ...v, label: `${title} · ${v.label}`, reason: REASON }));
-    const unsent = Object.entries(record.changes.cells).flatMap(([rowId, row]) =>
+    const named = (value: DroppedValue) => ({ ...value, label: `${title} · ${value.label}`, reason: REASON });
+    if (record.lost) return [named(record.lost)];
+    return Object.entries(record.changes.cells).flatMap(([rowId, row]) =>
       Object.entries(row).flatMap(([key, value]) => {
         const text = readable(value);
-        return text === null ? [] : [{ rowId, key, label: `${title} · ${record.about?.labels[key] ?? "적은 값"}`, text, reason: REASON }];
+        return text === null ? [] : [named({ rowId, key, label: record.about?.labels[key] ?? "적은 값", text, reason: REASON })];
       }),
     );
-    return [...kept, ...unsent];
   });
+  // 탭마다 행이 따로라 같은 글이 겹칠 수 있다.
+  return [...new Map(values.map((value) => [JSON.stringify([value.rowId, value.key, value.label, value.text]), value])).values()];
 }

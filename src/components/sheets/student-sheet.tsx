@@ -16,7 +16,7 @@ import { addRow, removeRow, setCell, type PendingChanges, type RowData } from "@
 import { confirmedOf, createHttpTransport, fetchMyEntries, submitEntry, toDeadlineCheck } from "@/modules/sheets/client/http";
 import { browserPendingStore } from "@/modules/sheets/client/offline-store";
 import { getPendingSync } from "@/modules/sheets/client/sync-singleton";
-import { dropInvalidChanges } from "@/modules/sheets/client/validate";
+import { dropInvalidChanges, type Known } from "@/modules/sheets/client/validate";
 import type { EntryView, NoteView } from "@/modules/sheets/entries";
 import type { StudentTemplate } from "@/modules/sheets/templates";
 import { LIMITS } from "@/modules/sheets/types";
@@ -26,6 +26,7 @@ import { LongTextDialog } from "./long-text-dialog";
 import { NoteDialog } from "./note-dialog";
 import { ProblemDialog } from "./problem-dialog";
 import { SaveStatus } from "./save-status";
+import { submitQuestion } from "./submit-question";
 import { cellId, SheetGrid } from "./sheet-grid";
 import { gridMaxHeight, placeActiveCell } from "./viewport";
 
@@ -64,6 +65,9 @@ export function StudentSheet({ courseId, studentId, student, template: initialTe
   // 열린 긴 글 창. 창의 글을 여기에도 둔다: 창을 연 채 그 열이 없어지면 셀 값이 표에서 빠지기 때문이다(이슈 207).
   const [openLong, setOpenLong] = useState<{ rowId: string; key: string; label: string; text: string } | null>(null);
   const [goneLong, setGoneLong] = useState<DroppedValue | null>(null);
+  // 지금 양식과, 화면이 본 적 있는 열 이름·행 번호(양식에서 빠진 값의 이름을 잇는다)
+  const templateRef = useRef(initialTemplate);
+  const known = useRef<Known>({ labels: {}, rowNumbers: {} });
   const [openImage, setOpenImage] = useState<{ rowId: string; key: string } | null>(null);
   const [openProblem, setOpenProblem] = useState<{ rowId: string; key: string; kind: "pick" | "view" } | null>(null);
   const [notes, setNotes] = useState<NoteView[]>(entry.notes);
@@ -79,7 +83,7 @@ export function StudentSheet({ courseId, studentId, student, template: initialTe
   const templateId = initialTemplate.id;
   const initial = useMemo(() => confirmedOf(entry), [entry]);
   const fallback = useMemo<SaveSnapshot>(
-    () => ({ state: "saved", message: null, entry: { id: initial.id, version: initial.version, status: initial.status }, rows: initial.rows, unsaved: false, readOnly: false, notice: null, dropped: [], choice: false }),
+    () => ({ state: "saved", message: null, entry: { id: initial.id, version: initial.version, status: initial.status }, rows: initial.rows, unsaved: false, readOnly: false, notice: null, dropped: [], lostUnsaved: false, choice: false }),
     [initial],
   );
   const snapshot = useSyncExternalStore(saver?.subscribe ?? noopSubscribe, saver?.getSnapshot ?? (() => fallback), () => fallback);
@@ -101,8 +105,6 @@ export function StudentSheet({ courseId, studentId, student, template: initialTe
     let release = () => {};
     void (async () => {
       const store = browserPendingStore();
-      const record = (await store?.get(studentId, templateId).catch(() => null)) ?? null;
-      if (!alive) return;
       // 양식을 다시 읽는 일. 화면 없는 전송이 먼저 만든 저장기를 빌릴 때도 붙인다.
       const screen = {
         refreshTemplate: async () => {
@@ -110,20 +112,20 @@ export function StudentSheet({ courseId, studentId, student, template: initialTe
         },
         revalidate: async (changes: PendingChanges) => {
           const fresh = await reloadTemplate();
-          return fresh ? dropInvalidChanges(fresh, changes) : null;
+          return fresh ? dropInvalidChanges(fresh, changes, known.current) : null;
         },
+        validate: (changes: PendingChanges) => dropInvalidChanges(templateRef.current, changes, known.current),
       };
       const held = getPendingSync().acquire(
         studentId,
         templateId,
-        () =>
+        (owner) =>
           new Autosaver({
+            ...owner,
             studentId,
             courseId,
             templateId,
             confirmed: initial,
-            pending: record?.changes,
-            stored: record ?? undefined,
             checkDeadline: async () => toDeadlineCheck(await fetchMyEntries(courseId, studentId), templateId),
             transport: createHttpTransport(courseId, studentId, setNotes),
             store,
@@ -149,7 +151,7 @@ export function StudentSheet({ courseId, studentId, student, template: initialTe
         }
       }
       setReady(true);
-      if (current.getSnapshot().unsaved) void current.flush();
+      void current.flush(); // 이 기기에 남은 보관 행을 이어받아 보낸다
     })();
     return () => {
       alive = false;
@@ -225,9 +227,10 @@ export function StudentSheet({ courseId, studentId, student, template: initialTe
   const onOpenLong = useCallback(
     (rowId: string, key: string) => {
       const text = saver?.getSnapshot().rows.find((r) => r.id === rowId)?.cells[key];
-      setOpenLong({ rowId, key, label: template.columns.find((c) => c.key === key)?.label ?? key, text: typeof text === "string" ? text : "" });
+      const number = known.current.rowNumbers[rowId];
+      setOpenLong({ rowId, key, label: `${number}번째 행 ${known.current.labels[key]}`, text: typeof text === "string" ? text : "" });
     },
-    [saver, template],
+    [saver],
   );
   const onOpenImage = useCallback((rowId: string, key: string) => setOpenImage({ rowId, key }), []);
   const onOpenNote = useCallback((rowId: string, key: string) => setOpenNote({ rowId, key }), []);
@@ -270,9 +273,27 @@ export function StudentSheet({ courseId, studentId, student, template: initialTe
     [saver, edit],
   );
 
+  // 올리고 있는 사진 수(사진 창을 닫아도 올리기는 이어진다). 제출은 막지 않고, 그 사진이 빠진다는 것을 확인창에서 알린다.
+  const uploadingRef = useRef(0);
+  // 사진 창을 닫은 뒤의 실패 안내. 그 실패 뒤에 시작한 업로드가 모두 성공하면 그 안내만 지운다(제출 안내는 남긴다).
+  const startedRef = useRef(0);
+  const photoFailureRef = useRef<{ message: string; startedBefore: number } | null>(null);
+  const onUploadStart = useCallback(() => {
+    uploadingRef.current++;
+    const order = ++startedRef.current;
+    return (uploaded: boolean) => {
+      uploadingRef.current--;
+      const failure = photoFailureRef.current;
+      if (uploaded && failure && order > failure.startedBefore) setSubmitMessage((current) => (current === failure.message ? null : current));
+    };
+  }, []);
+  const onPhotoFailed = useCallback((message: string) => {
+    photoFailureRef.current = { message, startedBefore: startedRef.current };
+    setSubmitMessage(message);
+  }, []);
+
   const submit = async () => {
     if (!saver || submitting) return;
-    if (!window.confirm("제출하면 선생님이 재작성을 허용하기 전에는 고칠 수 없습니다. 제출할까요?")) return;
     setSubmitting(true);
     setSubmitMessage(null);
     setMissing(new Set());
@@ -280,8 +301,10 @@ export function StudentSheet({ courseId, studentId, student, template: initialTe
       await saver.retry(); // 아직 보내지 못한 변경을 먼저 저장한다(제출은 서버에 저장된 내용을 확정한다)
       await saver.settled();
       const now = saver.getSnapshot();
-      if (now.unsaved) return setSubmitMessage("저장하지 못한 내용이 있어 아직 제출하지 않았습니다. 저장 상태를 확인한 뒤 다시 눌러 주세요.");
+      if (now.unsaved || now.state === "offline") return setSubmitMessage("저장하지 못한 내용이 있어 아직 제출하지 않았습니다. 저장 상태를 확인한 뒤 다시 눌러 주세요.");
       if (now.entry.id === null) return setSubmitMessage("아직 입력한 내용이 없어 제출할 수 없습니다.");
+      // 저장을 마친 뒤에 한 번만 묻는다. 다른 탭의 글은 막지 않는다: 찾지 못하는 멈춘 탭이 있어도 제출할 수 있어야 한다.
+      if (!window.confirm(submitQuestion({ uploading: uploadingRef.current > 0, elsewhere: now.state === "elsewhere" }))) return;
       const result = await submitEntry(courseId, studentId, now.entry.id, now.entry.version);
       if (result.kind === "session_changed") {
         saver.stopForSessionChange();
@@ -318,6 +341,11 @@ export function StudentSheet({ courseId, studentId, student, template: initialTe
     if (text) setGoneLong({ rowId, key, label, text, reason: dialogRow ? "열이 없어졌습니다." : "행이 없어졌습니다." });
     setOpenLong(null);
   }
+  useEffect(() => {
+    templateRef.current = template;
+    for (const column of template.columns) known.current.labels[column.key] = column.label;
+    rows.forEach((row, i) => (known.current.rowNumbers[row.id] = i + 1));
+  }, [template, rows]);
   useEffect(() => {
     if (goneLong) saver?.setAside(goneLong);
   }, [goneLong, saver]);
@@ -416,7 +444,7 @@ export function StudentSheet({ courseId, studentId, student, template: initialTe
           </ul>
         </div>
       )}
-      <DroppedValues values={droppedValues} onClose={() => saver?.closeDropped()} />
+      <DroppedValues values={droppedValues} unsaved={snapshot.lostUnsaved} focus={goneLong} onClose={() => saver?.closeDropped()} />
       {submitMessage && (
         <p role="alert" data-testid="submit-message" className={`rounded border p-3 ${missing.size > 0 || !snapshot.readOnly ? "border-danger text-danger" : "border-line text-fg"}`}>
           {submitMessage}
@@ -464,6 +492,8 @@ export function StudentSheet({ courseId, studentId, student, template: initialTe
           }}
           onAdd={(id) => onAddPhoto(openImage.rowId, openImage.key, id)}
           onRemove={(id) => onRemovePhoto(openImage.rowId, openImage.key, id)}
+          onUploadStart={onUploadStart}
+          onFailedAfterClose={onPhotoFailed}
           onClose={() => setOpenImage(null)}
         />
       )}

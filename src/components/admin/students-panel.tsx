@@ -14,9 +14,10 @@ import { CodeSlips, type Slip } from "./code-slips";
 import { ConfirmDialog } from "./confirm-dialog";
 import { EraseStudentDialog } from "./erase-student-dialog";
 import { LoginLockCard } from "./login-lock-card";
+import { MoveStudentDialog } from "./move-student-dialog";
 import { PanelMessage, type PanelMessageValue } from "./panel-message";
 import { RosterImport } from "./roster-import";
-import { BTN, BTN_PRIMARY, CARD, INPUT, SELECT, LABEL, TD, TH } from "./ui";
+import { BTN, BTN_PRIMARY, CARD, INPUT, LABEL, TD, TH } from "./ui";
 
 // 명단 화면(이슈 #9, ADR 0007·0016). 서버가 내 강좌의 명단을 처음 한 번 내려주고, 이후에는 API 응답으로 이 상태를 갱신한다.
 // 평문 코드는 발급·재발급·명단 확정 응답을 받아 이 컴포넌트의 상태(codes: 번호 → 코드)에만 둔다(절대 규칙 5).
@@ -27,7 +28,7 @@ export type TargetCourse = { id: string; label: string };
 export type CourseHeader = { id: string; subject: string; grade: number; classNo: number; year: number; readOnly: boolean };
 
 type Props = { course: CourseHeader; initialStudents: StudentView[]; targets: TargetCourse[] };
-type Pending = { kind: "reissue" | "deactivate" | "move"; student: StudentView } | null;
+type Pending = { kind: "reissue" | "deactivate"; student: StudentView } | null;
 
 const LEAVE_MESSAGE = "발급한 코드 쪽지가 사라집니다. 인쇄하지 않았다면 이 화면에 머물러 주세요. 떠날까요?";
 
@@ -39,7 +40,7 @@ export function StudentsPanel({ course, initialStudents, targets }: Props) {
   const [busy, setBusy] = useState(false);
   const hydrated = useHydrated(); // 인원 수 폼은 하이드레이션이 끝나야 입력·제출할 수 있다(이슈 #24)
   const [pending, setPending] = useState<Pending>(null);
-  const [moveTarget, setMoveTarget] = useState("");
+  const [moving, setMoving] = useState<StudentView | null>(null);
   const [erasing, setErasing] = useState<ErasurePreview | null>(null);
   const [erased, setErased] = useState<ErasureResult[]>([]);
 
@@ -115,22 +116,23 @@ export function StudentsPanel({ course, initialStudents, targets }: Props) {
         setStudents((rows) => rows.map((s) => (s.id === student.id ? result.data.student : s)));
         ok(`${student.number}번의 코드를 재발급했습니다. 이전 코드는 쓸 수 없고 로그인된 기기는 로그아웃됩니다.`);
       } else fail(result.message ?? "재발급하지 못했습니다. 다시 시도해 주세요.");
-    } else if (kind === "deactivate") {
+    } else {
       const result = await patchJson<{ student: StudentView }>(`${base}/${student.id}`, { status: "inactive" });
       if (result.ok) {
         setStudents((rows) => rows.map((s) => (s.id === student.id ? result.data.student : s)));
         ok(`${student.number}번을 비활성화했습니다. 로그인된 기기는 로그아웃됩니다.`);
       } else fail(result.message ?? "비활성화하지 못했습니다. 다시 시도해 주세요.");
-    } else {
-      const result = await postJson<{ student: StudentView }>(`${base}/${student.id}/move`, { targetCourseId: moveTarget });
-      if (result.ok) {
-        setStudents((rows) => rows.filter((s) => s.id !== student.id));
-        setCodes((current) => Object.fromEntries(Object.entries(current).filter(([number]) => Number(number) !== student.number)));
-        ok(`${student.number}번을 ${targets.find((t) => t.id === moveTarget)?.label ?? "다른 강좌"}로 옮겼습니다. 코드는 그대로이고, 새 강좌에서 다시 로그인해야 합니다.`);
-      } else fail(result.message ?? "옮기지 못했습니다. 다시 시도해 주세요.");
     }
     setBusy(false);
     setPending(null);
+  };
+
+  const moved = (student: StudentView, to: TargetCourse, newNumber: number) => {
+    setMoving(null);
+    setStudents((rows) => rows.filter((s) => s.id !== student.id));
+    setCodes((current) => Object.fromEntries(Object.entries(current).filter(([number]) => Number(number) !== student.number)));
+    const renumbered = newNumber === student.number ? "" : ` 새 번호는 ${newNumber}번입니다.`;
+    ok(`${student.number}번을 ${to.label}로 옮겼습니다.${renumbered} 코드는 그대로이고, 새 강좌에서 다시 로그인해야 합니다.`);
   };
 
   const activate = async (student: StudentView) => {
@@ -260,10 +262,7 @@ export function StudentsPanel({ course, initialStudents, targets }: Props) {
                         type="button"
                         disabled={busy || readOnly || targets.length === 0 || !hydrated}
                         title={targets.length === 0 ? "옮길 수 있는 다른 내 강좌가 없습니다" : undefined}
-                        onClick={() => {
-                          setMoveTarget(targets[0]?.id ?? "");
-                          setPending({ kind: "move", student });
-                        }}
+                        onClick={() => setMoving(student)}
                         className={BTN}
                         aria-label={`${student.number}번 강좌 이동`}
                       >
@@ -340,27 +339,7 @@ export function StudentsPanel({ course, initialStudents, targets }: Props) {
         <p>자료 삭제를 요청한 학생이라면, 비활성화하기 전에 &apos;내 작성 자료 내려받기&apos;를 먼저 안내하세요. 비활성화한 뒤에는 &apos;삭제&apos; 단추가 생깁니다.</p>
       </ConfirmDialog>
 
-      <ConfirmDialog
-        open={pending?.kind === "move"}
-        title={`${pending?.student.number}번을 다른 강좌로 옮길까요?`}
-        confirmLabel="옮기기"
-        pending={busy}
-        confirmDisabled={moveTarget === ""}
-        onConfirm={confirmPending}
-        onCancel={() => setPending(null)}
-      >
-        <label className="flex flex-col gap-1">
-          <span className={LABEL}>옮길 강좌 (내 강좌만)</span>
-          <select value={moveTarget} onChange={(event) => setMoveTarget(event.target.value)} className={SELECT}>
-            {targets.map((t) => (
-              <option key={t.id} value={t.id}>
-                {t.label}
-              </option>
-            ))}
-          </select>
-        </label>
-        <p>코드는 그대로입니다. 로그인된 기기는 로그아웃되어 새 강좌에서 다시 로그인해야 합니다. 같은 번호가 이미 있으면 옮길 수 없습니다.</p>
-      </ConfirmDialog>
+      <MoveStudentDialog base={base} student={moving} targets={targets} onMoved={moved} onError={fail} onClose={() => setMoving(null)} />
     </>
   );
 }

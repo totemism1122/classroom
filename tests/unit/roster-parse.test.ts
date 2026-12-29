@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { MAX_NAME_LENGTH, MAX_ROSTER_ROWS, parseRosterText } from "@/modules/courses/roster-parse";
+import { MAX_NAME_LENGTH, MAX_ROSTER_ROWS, MAX_STUDENT_NUMBER, parseRosterText, suggestStudentNumber } from "@/modules/courses/roster-parse";
 
 const BOM = String.fromCharCode(0xfeff);
 
@@ -96,5 +96,14 @@ describe("붙여넣기 명단 파서", () => {
   it("빈 입력은 행도 오류도 없다 (호출하는 쪽이 빈 명단을 거절한다)", () => {
     expect(parseRosterText("")).toEqual({ rows: [], issues: [] });
     expect(parseRosterText("\n \n")).toEqual({ rows: [], issues: [] });
+  });
+});
+
+describe("옮길 때 제안하는 번호", () => {
+  it("지금 번호가 비어 있으면 그대로, 겹치면 가장 작은 빈 번호, 빈 번호가 없으면 없음", () => {
+    expect(suggestStudentNumber([1, 2], 3)).toBe(3);
+    expect(suggestStudentNumber([1, 2, 4], 2)).toBe(3);
+    expect(suggestStudentNumber([2, 3], 2)).toBe(1);
+    expect(suggestStudentNumber(Array.from({ length: MAX_STUDENT_NUMBER }, (_, i) => i + 1), 5)).toBeUndefined();
   });
 });

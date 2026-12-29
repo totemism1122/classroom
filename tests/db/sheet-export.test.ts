@@ -323,6 +323,16 @@ describe("xlsx: 권한", () => {
     expect(statuses).toEqual([200, 429]);
     expect((await xlsx(sA, t.id)).status).toBe(200); // 끝나면 풀린다
   });
+
+  it("?check=1도 교사당 동시 1건이고(자료를 읽는 비용이 같다), 확인이 끝난 직후의 내려받기는 거절되지 않는다", async () => {
+    const t = await seedTemplate(cid());
+    const results = await Promise.all(Array.from({ length: 10 }, () => xlsx(sA, t.id, "?check=1")));
+    expect(results.some((r) => r.status === 200)).toBe(true);
+    const refused = results.filter((r) => r.status !== 200);
+    expect(refused.length).toBeGreaterThan(0);
+    for (const res of refused) expect(await errorCode(res)).toBe("export_busy");
+    expect((await xlsx(sA, t.id)).status).toBe(200);
+  });
 });
 
 describe("사진 zip", () => {

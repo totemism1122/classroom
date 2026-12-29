@@ -84,7 +84,7 @@ describe("IndexedDB 보관소", () => {
 
 describe("시간 제한(withTimeout)", () => {
   it("응답하지 않는 저장소는 제한 시간 뒤 거부되어 호출자가 멈추지 않는다", async () => {
-    const hung: PendingStore = { get: () => new Promise(() => {}), put: () => new Promise(() => {}), remove: () => new Promise(() => {}), listForStudent: () => new Promise(() => {}), purgeOlderThan: () => new Promise(() => {}) };
+    const hung: PendingStore = { transact: () => new Promise(() => {}), get: () => new Promise(() => {}), put: () => new Promise(() => {}), remove: () => new Promise(() => {}), listForStudent: () => new Promise(() => {}), purgeOlderThan: () => new Promise(() => {}) };
     const store = withTimeout(hung, 20);
     await expect(store.get("s", "t")).rejects.toThrow("timeout");
     await expect(store.put({ studentId: "s", courseId: "c", templateId: "t", changes: emptyChanges(), updatedAt: 1 })).rejects.toThrow("timeout");

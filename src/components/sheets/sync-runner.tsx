@@ -20,12 +20,18 @@ const LOGOUT_FLUSH_MS = 5000;
 const DEADLINE_NOTE = "마감이 지난 과제는 선생님이 연장해야 올릴 수 있습니다.";
 
 const RESEND_NOTE = "이 반에 다시 로그인할 때 다시 보냅니다. 그 전에 반을 옮기면 보내지 않고, 적은 글을 보고 복사만 할 수 있습니다.";
-const MOVED_HEADING = "이전에 듣던 반에 저장하지 못한 글이 이 기기에 있습니다. 새 반에는 저장되지 않으니 필요하면 복사해 두세요. 마지막으로 쓴 지 7일이 지나면 지워집니다.";
+const MOVED_MESSAGE = "이전에 듣던 반에 쓴 글입니다. 서버에 저장되지 않았습니다. 이 기기에만 7일 동안 남으니 필요하면 복사하세요.";
+
+function unsentWarning(outcome: FlushOutcome | "timeout"): string | null {
+  if (outcome === "timeout" || outcome.unknown) return `남은 변경을 확인하지 못했습니다. 이 기기에 보관된 내용이 있을 수 있고, ${RESEND_NOTE} ${DEADLINE_NOTE}`;
+  if (outcome.remaining > 0) return `아직 서버에 보내지 못한 내용이 이 기기에 보관되어 있습니다. 이대로 로그아웃해도 남습니다. ${RESEND_NOTE} ${DEADLINE_NOTE}`;
+  return null;
+}
 
 export function warningFor(outcome: FlushOutcome | "timeout"): string | null {
-  if (outcome === "timeout" || outcome.unknown) return `남은 변경을 확인하지 못했습니다. 이 기기에 보관된 내용이 있을 수 있고, ${RESEND_NOTE} ${DEADLINE_NOTE} 로그아웃할까요?`;
-  if (outcome.remaining > 0) return `아직 서버에 보내지 못한 내용이 이 기기에 보관되어 있습니다. 이대로 로그아웃해도 남습니다. ${RESEND_NOTE} ${DEADLINE_NOTE} 로그아웃할까요?`;
-  return null;
+  const lost = outcome !== "timeout" && outcome.lost > 0 ? `표에서 빠진 글 ${outcome.lost}개는 서버에 저장되지 않았고 이 기기에만 7일 동안 남습니다. 필요하면 먼저 복사하세요.` : null;
+  const parts = [unsentWarning(outcome), lost].filter((part) => part !== null);
+  return parts.length > 0 ? `${parts.join(" ")} 로그아웃할까요?` : null;
 }
 
 export function PendingSyncRunner({ studentId, courseId }: { studentId: string; courseId: string }) {
@@ -74,7 +80,7 @@ export function PendingSyncRunner({ studentId, courseId }: { studentId: string; 
   }, [studentId, courseId]);
 
   const close = () => {
-    void getPendingSync().discard(studentId, moved.map((record) => record.templateId));
+    void getPendingSync().discard(studentId, moved);
     setMoved([]);
   };
   return (
@@ -86,7 +92,7 @@ export function PendingSyncRunner({ studentId, courseId }: { studentId: string; 
       )}
       {moved.length > 0 && (
         <div className="mb-4">
-          <DroppedValues values={movedValues(moved)} onClose={close} heading={MOVED_HEADING} name="이전 반에 쓴 글" testId="moved-drafts" />
+          <DroppedValues values={movedValues(moved)} onClose={close} message={MOVED_MESSAGE} name="이전 반에 쓴 글" testId="moved-drafts" />
         </div>
       )}
     </>

@@ -98,6 +98,39 @@ export function applyChanges(rows: RowData[], p: PendingChanges): RowData[] {
   return [...map.values()];
 }
 
+/** 값이 하나라도 다르면 false: 배열은 순서까지, 객체는 키까지 본다. 빈 글·빈 배열은 없는 값과 다르다. */
+export function sameValue(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true;
+  if (typeof a !== "object" || typeof b !== "object" || a === null || b === null || Array.isArray(a) !== Array.isArray(b)) return false;
+  const keys = Object.keys(a);
+  return keys.length === Object.keys(b).length && keys.every((k) => k in b && sameValue((a as Record<string, unknown>)[k], (b as Record<string, unknown>)[k]));
+}
+
+/** 칸마다 보냈지만 답을 받지 못한 값(rowId → key). 서버에 반영됐을 수 있다. */
+export type SentValues = Record<string, Record<string, unknown[]>>;
+
+/** 칸마다 기억하는 수. 넘으면 오래된 것을 잊는다: 그 값이 서버에 있으면 남이 바꾼 것으로 보고 묻는다. */
+export const MAX_SENT = 10;
+
+export function addSent(sent: SentValues, changes: PendingChanges): SentValues {
+  const next = { ...sent };
+  for (const [rowId, row] of Object.entries(changes.cells))
+    for (const [key, value] of Object.entries(row)) {
+      const rest = (next[rowId]?.[key] ?? []).filter((v) => !sameCell(v, value));
+      next[rowId] = { ...next[rowId], [key]: [...rest, value].slice(-MAX_SENT) };
+    }
+  return next;
+}
+
+/** 셀 값이 같은가. 문항 칸은 보낸 값 `{id}`에 서버가 요약 등을 덧붙여 돌려주므로 id만 본다. */
+export function sameCell(a: unknown, b: unknown): boolean {
+  const id = (v: unknown) => (typeof v === "object" && v !== null && "id" in v ? v.id : v);
+  return sameValue(id(a), id(b));
+}
+
+/** 이 변경을 올려도 서버가 확인한 행들이 그대로인가(이미 반영된 내용). 참이면 버려도 잃는 것이 없다. */
+export const changesNothing = (rows: RowData[], p: PendingChanges): boolean => sameValue(applyChanges(rows, p), rows);
+
 /** 대기 변경의 problem_ref 셀 값 `{id}` 중 서버가 거부한 문항을 가리키는 것만 뗀다(그 셀의 변경만 사라지고 서버의 기존 값은 그대로다). 뗀 셀 목록을 함께 돌려준다. */
 export function removeProblemRefs(p: PendingChanges, ids: string[]): { changes: PendingChanges; affected: { rowId: string; key: string }[] } {
   const bad = new Set(ids.map((id) => id.toLowerCase()));
