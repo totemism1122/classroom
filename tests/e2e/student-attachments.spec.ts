@@ -135,7 +135,7 @@ test("올리는 응답이 오지 않아도 확인을 거쳐 제출할 수 있고
   await uploadAndClose(page, fixture("sample.png"));
 
   await page.getByRole("button", { name: "제출" }).click(); // 취소하면 제출하지 않는다
-  expect(asked).toHaveLength(1); // 확인창은 하나다
+  await expect.poll(() => asked.length).toBe(1); // 확인창은 하나다(저장을 마친 뒤에 뜬다)
   expect(asked[0]).toContain(UPLOADING);
   expect((await readEntry(seed.assessmentId, student.id))!.status).toBe("draft");
 
@@ -181,7 +181,7 @@ test("응답이 끝내 오지 않으면 시간 제한으로 끝나 실패를 알
   );
 
   await page.getByRole("button", { name: "제출" }).click();
-  expect(asked).toHaveLength(1);
+  await expect.poll(() => asked.length).toBe(1);
   expect(asked[0]).not.toContain("올라가는 중");
 });
 

@@ -25,6 +25,7 @@ import { LongTextDialog } from "./long-text-dialog";
 import { NoteDialog } from "./note-dialog";
 import { ProblemDialog } from "./problem-dialog";
 import { SaveStatus } from "./save-status";
+import { submitQuestion } from "./submit-question";
 import { cellId, SheetGrid } from "./sheet-grid";
 import { gridMaxHeight, placeActiveCell } from "./viewport";
 
@@ -52,8 +53,6 @@ function lockedText(snapshot: SaveSnapshot): string {
   if (snapshot.entry.status === "graded") return "채점이 끝난 기록입니다. 고칠 수 없습니다.";
   return snapshot.message ?? "지금은 고칠 수 없습니다.";
 }
-
-const UPLOADING_NOTE = "사진이 아직 올라가는 중입니다. 지금 제출하면 그 사진은 빠집니다.";
 
 export function StudentSheet({ courseId, studentId, student, template: initialTemplate, entry, dueAt, duePassed }: Props) {
   const hydrated = useHydrated();
@@ -275,22 +274,17 @@ export function StudentSheet({ courseId, studentId, student, template: initialTe
 
   const submit = async () => {
     if (!saver || submitting) return;
-    const agreedWithoutPhoto = uploadingRef.current > 0;
-    if (!window.confirm(`${agreedWithoutPhoto ? `${UPLOADING_NOTE}\n` : ""}제출하면 선생님이 재작성을 허용하기 전에는 고칠 수 없습니다. 제출할까요?`)) return;
     setSubmitting(true);
     setSubmitMessage(null);
     setMissing(new Set());
     try {
       await saver.retry(); // 아직 보내지 못한 변경을 먼저 저장한다(제출은 서버에 저장된 내용을 확정한다)
       await saver.settled();
-      // 저장을 기다리는 사이에 시작한 업로드는 아직 동의를 받지 않았다
-      if (!agreedWithoutPhoto && uploadingRef.current > 0 && !window.confirm(`${UPLOADING_NOTE} 제출할까요?`)) return;
       const now = saver.getSnapshot();
       if (now.unsaved || now.state === "offline") return setSubmitMessage("저장하지 못한 내용이 있어 아직 제출하지 않았습니다. 저장 상태를 확인한 뒤 다시 눌러 주세요.");
       if (now.entry.id === null) return setSubmitMessage("아직 입력한 내용이 없어 제출할 수 없습니다.");
-      // 다른 탭의 글은 막지 않고 묻는다: 찾지 못하는 멈춘 탭이 있어도 제출할 수 있어야 한다.
-      const elsewhere = now.state === "elsewhere" ? "다른 탭에 저장하지 않은 글이 있습니다. 그대로 제출하면 그 글은 올라가지 않습니다. " : "";
-      if (!window.confirm(`제출하면 선생님이 재작성을 허용하기 전에는 고칠 수 없습니다.${elsewhere ? `\n\n${elsewhere}` : " "}제출할까요?`)) return;
+      // 저장을 마친 뒤에 한 번만 묻는다. 다른 탭의 글은 막지 않는다: 찾지 못하는 멈춘 탭이 있어도 제출할 수 있어야 한다.
+      if (!window.confirm(submitQuestion({ uploading: uploadingRef.current > 0, elsewhere: now.state === "elsewhere" }))) return;
       const result = await submitEntry(courseId, studentId, now.entry.id, now.entry.version);
       if (result.kind === "session_changed") {
         saver.stopForSessionChange();
