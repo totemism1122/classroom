@@ -15,7 +15,7 @@ soffice는 worker의 자식이고 같은 uid(1001)다. 악성 문서가 LibreOff
 | (다) bubblewrap·Landlock | Docker 기본 seccomp는 `CAP_SYS_ADMIN` 없이는 새 사용자 네임스페이스를 거절해 bubblewrap은 설정을 풀어야 한다. Landlock은 허용되지만 전용 도우미가 필요하고 범위가 호스트 커널에 달렸다. 기각 |
 | (라) 학생 첨부 볼륨 분리 | worker는 고아 첨부 정리(ADR 0022)에 `entry/`가 필요하고, (나)의 변환기에는 파일 볼륨이 없다. 하지 않는다 |
 
-## 결정 
+## 결정
 ### 구성
 새 서비스 `converter`(`converter/Dockerfile`: LibreOffice·글꼴·node, npm 의존성 없음)를 두고 worker 이미지에서 LibreOffice를 뺀다.
 - `network_mode: none`, `read_only: true`, `tmpfs: /tmp:size=512m`, `cap_drop: [ALL]`, `security_opt: [no-new-privileges:true]`(직접 `setuid` 호출은 막지 않는다), `pids_limit`, `restart: unless-stopped`.
