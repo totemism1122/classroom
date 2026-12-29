@@ -28,6 +28,10 @@ const usesLocalTime = (text: string) =>
 // 시간표 표 접근: 델리게이트(점·괄호 접근)와 표 이름 문자열
 const TABLE_ACCESS = /\.(accessWindow|accessOverride|manualOpen|sheetDueExtension)\b|\[\s*["'`](accessWindow|accessOverride|manualOpen|sheetDueExtension)["'`]\s*\]|\b(access_windows|access_overrides|manual_opens|sheet_due_extensions)\b/;
 
+// 학생 개인 삭제(ADR 0028 3절)는 연장 행을 지운다: 시각 판정 없이 표 이름만 쓰므로 이 두 파일의 `sheet_due_extensions` 문자열은 뺀다(델리게이트는 여전히 잡는다).
+const ERASURE_FILES = [join("src", "modules", "courses", "erasure.ts"), join("src", "components", "admin", "erase-student-dialog.tsx")];
+const withoutErasureName = (f: { path: string; text: string }) => (ERASURE_FILES.includes(f.path) ? f.text.replace(/\bsheet_due_extensions\b/g, "") : f.text);
+
 const files = [...sourceFiles(SRC), ...sourceFiles(join(process.cwd(), "worker", "src"))].map((path) => ({ path: relative(process.cwd(), path), text: readFileSync(path, "utf8") }));
 
 function stripComments(text: string): string {
@@ -38,7 +42,7 @@ describe("시간표 판정은 access 모듈 한 곳 (절대 규칙 3)", () => {
   it("시간표 표(델리게이트·괄호 접근·표 이름)는 src/modules/access/ 안에서만 쓴다", () => {
     const offenders = files
       .filter((f) => !f.path.startsWith(ACCESS_DIR))
-      .filter((f) => TABLE_ACCESS.test(stripComments(f.text)))
+      .filter((f) => TABLE_ACCESS.test(stripComments(withoutErasureName(f))))
       .map((f) => f.path);
     expect(offenders).toEqual([]);
   });
