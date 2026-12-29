@@ -157,7 +157,7 @@ export function StudentsPanel({ course, initialStudents, targets }: Props) {
     setStudents((rows) => rows.filter((s) => s.id !== result.studentId));
     setCodes((current) => Object.fromEntries(Object.entries(current).filter(([n]) => Number(n) !== number)));
     setErased((list) => [...list, result]);
-    ok(`${number}번의 자료를 지웠습니다. 파일은 늦어도 24시간 안에 지워집니다.`);
+    ok(`${number}번의 자료를 지웠습니다. 파일은 보통 바로 지워지고, 실패하면 하루 남짓 걸립니다.`);
   };
 
   return (
