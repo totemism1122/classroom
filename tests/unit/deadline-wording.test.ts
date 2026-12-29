@@ -16,15 +16,15 @@ const kst = (time: string) => new Date(`2027-04-12T${time}:00+09:00`);
 describe("로그아웃 경고", () => {
   const outcome = { discarded: 0, sessionChanged: false };
   it.each([
-    ["남은 내용", { ...outcome, remaining: 1, unknown: false }],
-    ["확인 못 함", { ...outcome, remaining: 0, unknown: true }],
+    ["남은 내용", { ...outcome, lost: 0, lostUnsaved: false, remaining: 1, unknown: false }],
+    ["확인 못 함", { ...outcome, lost: 0, lostUnsaved: false, remaining: 0, unknown: true }],
     ["시간 초과", "timeout" as const],
   ])("%s: 마감이 지난 과제는 연장해야 올린다고 말한다", (_name, value) => {
     expect(warningFor(value)).toContain("마감이 지난 과제는 선생님이 연장해야 올릴 수 있습니다");
   });
 
   it("남은 것이 없으면 묻지 않는다", () => {
-    expect(warningFor({ ...outcome, remaining: 0, unknown: false })).toBeNull();
+    expect(warningFor({ ...outcome, lost: 0, lostUnsaved: false, remaining: 0, unknown: false })).toBeNull();
   });
 });
 
@@ -105,5 +105,11 @@ describe("교사의 마감 문구", () => {
     [null, "10:30", null],
   ])("연장 %s, 지금 %s의 연장 취소", (until, now, expected) => {
     expect(cancelWarning(current(until), kst(now))).toBe(expected);
+  });
+});
+
+describe("로그아웃 경고: 떼어 낸 글을 기기에 두지 못했을 때", () => {
+  it("남은 것이 없어도 알린다", () => {
+    expect(warningFor({ remaining: 0, lost: 0, lostUnsaved: true, unknown: false, discarded: 0, sessionChanged: false })).toContain("이 기기에도 저장하지 못한");
   });
 });

@@ -492,7 +492,7 @@ describe("보관분 폐기는 제출·채점된 경우뿐(사용자 결정 O)", 
 describe("무효가 된 값(사용자 결정 P, M2)", () => {
   const dropped = (key: string) => ({ rowId: "r1", key, label: "소감", text: "옛 값", reason: "열이 없어졌습니다." });
 
-  it("셀 오류 400이면 템플릿을 다시 읽고 무효 셀만 떼어 낸 채 나머지를 보낸다. 떼어 낸 값은 잠깐 보인다", async () => {
+  it("셀 오류 400이면 템플릿을 다시 읽고 무효 셀만 떼어 낸 채 나머지를 보낸다. 떼어 낸 값은 닫을 때까지 남는다", async () => {
     const revalidate = vi.fn(async (changes: PendingChanges): Promise<Revalidated> => {
       const kept = { ...changes, cells: { r1: { name: changes.cells.r1.name } } };
       return { changes: kept, dropped: [dropped("memo")] };
@@ -505,9 +505,9 @@ describe("무효가 된 값(사용자 결정 P, M2)", () => {
     expect(revalidate).toHaveBeenCalledTimes(1);
     expect(calls[1].body).toEqual({ cells: [{ rowId: "r1", key: "name", value: "홍길동" }] });
     expect(saver.getSnapshot()).toMatchObject({ state: "saved", unsaved: false, dropped: [dropped("memo")] });
-    expect(await store!.get(S, T)).toBeNull();
+    expect(await store!.listForStudent(S)).toMatchObject([{ changes: emptyChanges(), lost: dropped("memo") }]);
     await vi.advanceTimersByTimeAsync(10_000);
-    expect(saver.getSnapshot().dropped).toEqual([]);
+    expect(saver.getSnapshot().dropped).toEqual([dropped("memo")]);
   });
 
   it("템플릿을 다시 읽는 동안 쓴 변경은 사라지지 않고 함께 보낸다", async () => {
@@ -558,14 +558,14 @@ describe("무효가 된 값(사용자 결정 P, M2)", () => {
     expect(await store!.get(S, T)).not.toBeNull();
   });
 
-  it("다시 검사를 마친 뒤에도 거부되면 반복하지 않는다", async () => {
+  it("다시 검사해도 더 뗄 것이 없는데 거부되면 반복하지 않는다", async () => {
     const revalidate = vi.fn(async (changes: PendingChanges): Promise<Revalidated> => ({ changes, dropped: [dropped("x")] }));
     const { transport, calls } = fakeTransport([{ kind: "invalid_cells", message: "계속 거부" }]);
     const { saver } = make({ transport, revalidate });
     saver.edit((p) => setCell(p, "r1", "a", "값"));
     saver.blur();
     await saver.settled();
-    expect(revalidate).toHaveBeenCalledTimes(1);
+    expect(revalidate).toHaveBeenCalledTimes(2); // 두 번째는 뗄 것이 더 있는지 보는 검사
     expect(calls).toHaveLength(2);
     expect(saver.getSnapshot().state).toBe("rejected");
   });

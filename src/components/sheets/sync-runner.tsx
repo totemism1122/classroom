@@ -15,10 +15,17 @@ const LOGOUT_FLUSH_MS = 5000;
 // 마감에 거부된 내용은 다시 로그인해도 마감 뒤에는 보내지 않는다(ADR 0027 6절).
 const DEADLINE_NOTE = "마감이 지난 과제는 선생님이 연장해야 올릴 수 있습니다.";
 
-export function warningFor(outcome: FlushOutcome | "timeout"): string | null {
-  if (outcome === "timeout" || outcome.unknown) return `남은 변경을 확인하지 못했습니다. 이 기기에 보관된 내용이 있을 수 있고, 같은 번호로 다시 로그인할 때 다시 보냅니다. ${DEADLINE_NOTE} 로그아웃할까요?`;
-  if (outcome.remaining > 0) return `아직 서버에 보내지 못한 내용이 이 기기에 보관되어 있습니다. 이대로 로그아웃하면 같은 번호로 다시 로그인할 때 다시 보냅니다. ${DEADLINE_NOTE} 로그아웃할까요?`;
+function unsentWarning(outcome: FlushOutcome | "timeout"): string | null {
+  if (outcome === "timeout" || outcome.unknown) return `남은 변경을 확인하지 못했습니다. 이 기기에 보관된 내용이 있을 수 있고, 같은 번호로 다시 로그인할 때 다시 보냅니다. ${DEADLINE_NOTE}`;
+  if (outcome.remaining > 0) return `아직 서버에 보내지 못한 내용이 이 기기에 보관되어 있습니다. 이대로 로그아웃하면 같은 번호로 다시 로그인할 때 다시 보냅니다. ${DEADLINE_NOTE}`;
   return null;
+}
+
+export function warningFor(outcome: FlushOutcome | "timeout"): string | null {
+  const lost = outcome !== "timeout" && outcome.lost > 0 ? `표에서 빠진 글 ${outcome.lost}개는 서버에 저장되지 않았고 이 기기에만 7일 동안 남습니다. 필요하면 먼저 복사하세요.` : null;
+  const unkept = outcome !== "timeout" && outcome.lostUnsaved ? "표에서 빠진 글 중 이 기기에도 저장하지 못한 것이 있습니다. 로그아웃하면 사라지니 먼저 복사하세요." : null;
+  const parts = [unsentWarning(outcome), lost, unkept].filter((part) => part !== null);
+  return parts.length > 0 ? `${parts.join(" ")} 로그아웃할까요?` : null;
 }
 
 export function PendingSyncRunner({ studentId, courseId }: { studentId: string; courseId: string }) {

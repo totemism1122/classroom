@@ -28,12 +28,17 @@ describe("템플릿이 바뀐 뒤 대기 변경 다시 검사", () => {
     const result = dropInvalidChanges(template(), p);
     expect(result.changes.cells).toEqual({ r1: { name: "홍길동" }, r2: { name: "김철수" } });
     expect(result.dropped.map((d) => [d.rowId, d.key, d.label, d.text])).toEqual([
-      ["r1", "memo", "memo", "없어진 열의 값"],
+      ["r1", "memo", "없어진 열", "없어진 열의 값"],
       ["r2", "score", "점수", "150"],
       ["r2", "grade", "등급", "하"],
     ]);
     expect(result.dropped[0].reason).toContain("열");
     expect(result.dropped[1].reason).toContain("100 이하");
+  });
+
+  it("다시 읽기 전 화면이 알던 열 이름과 행 번호를 잇는다", () => {
+    const result = dropInvalidChanges(template(), setCell(emptyChanges(), "r2", "memo", "글"), { labels: { memo: "소감" }, rowNumbers: { r2: 2 } });
+    expect(result.dropped[0].label).toBe("2번째 행 소감");
   });
 
   it("지움(null)은 값이 아니므로 조용히 뗀다", () => {
@@ -64,7 +69,9 @@ describe("템플릿이 바뀐 뒤 대기 변경 다시 검사", () => {
   });
 
   it("긴 값은 줄여서 보여 준다", () => {
-    expect(describeValue("가".repeat(100))).toBe(`${"가".repeat(40)}…`);
-    expect(describeValue(true)).toBe("true");
+    expect(describeValue("가".repeat(100))).toBe("가".repeat(100)); // 되찾을 수 있게 전문(이슈 207)
+    expect(describeValue(true)).toBe("체크함");
+    expect(describeValue(["a", "b"])).toBe("사진 2장");
+    expect(describeValue({ id: "q1" })).toBe("연습문제");
   });
 });

@@ -17,7 +17,7 @@
 // - 시스템은 제출하지 않는다. 제출은 UI가 따로 부른다.
 
 import { applyChanges, changesNothing, countChanges, emptyChanges, isEmptyChanges, mergeChanges, sameCell, addSent, removeAttachmentIds, removeProblemRefs, toBody, type ChangeBody, type PendingChanges, type RowData, type SentValues } from "./changes";
-import type { PendingRecord, PendingStore } from "./offline-store";
+import { pendingKey, type PendingRecord, type PendingStore } from "./offline-store";
 
 export type EntryStatus = "empty" | "draft" | "submitted" | "graded";
 
@@ -64,8 +64,10 @@ export type SaveSnapshot = {
   readOnly: boolean;
   /** 보관분을 버렸다는 알림(제출·채점된 엔트리라 보내지 못한 변경을 버림) */
   notice: string | null;
-  /** 템플릿이 바뀌어 저장하지 못하고 버린 값(잠깐 보인다) */
+  /** 템플릿이 바뀌어 저장하지 못하고 떼어 낸 것. 글·값은 학생이 닫을 때까지, 사진·문항 칸의 안내는 잠깐 보인다 */
   dropped: DroppedValue[];
+  /** 떼어 낸 글을 기기에 두지 못했다(화면을 벗어나면 사라진다) */
+  lostUnsaved: boolean;
   /** 마감에 거부됐던 보관분과 서버 내용이 달라 학생이 올리기·버리기를 골라야 한다 */
   choice: boolean;
 };
@@ -97,7 +99,7 @@ export type AutosaveOptions = {
   refreshTemplate?: () => Promise<void>;
   /** 셀 오류 400·403 뒤: 템플릿을 다시 읽고 대기 변경 중 맞지 않는 셀만 떼어 낸다. 읽지 못하면 null. */
   revalidate?: (changes: PendingChanges) => Promise<Revalidated | null>;
-  /** 버린 값을 화면에 두는 시간 */
+  /** 사진·문항 칸의 안내를 화면에 두는 시간 */
   droppedTtlMs?: number;
   now?: () => number;
   debounceMs?: number;
@@ -126,6 +128,11 @@ export const MESSAGES = {
   choice: "이 기기에 올리지 못한 내용이 있는데 그 뒤 서버의 내용이 달라졌습니다. 올리거나 버려 주세요.",
 } as const;
 
+type Lost = { id: string; value: DroppedValue; at: number; stored: boolean };
+const NO_COLUMN = "없어진 열";
+/** 같은 칸에서 a가 b를 이어 쓴 글이다(같은 글 포함) */
+const covers = (a: DroppedValue, b: DroppedValue | undefined) => b !== undefined && a.rowId === b.rowId && a.key === b.key && a.text.startsWith(b.text);
+
 export class Autosaver {
   private readonly o: Required<Pick<AutosaveOptions, "debounceMs" | "offlineRetryMs" | "maxConflicts">> & AutosaveOptions;
   private confirmed: Confirmed;
@@ -153,6 +160,12 @@ export class Autosaver {
   private discardedRows = 0;
   private signal: AbortSignal | undefined;
   private notice: string | null = null;
+  /** 떼어 낸 글·값: 닫을 때까지 화면과 기기에 남는다. stored가 아니면 아직 기기에 못 두었다. */
+  private lost: Lost[] = [];
+  private lostFailed = false;
+  /** 닫은 행: 지우기 전에 읽은 것이 다시 보이지 않게 */
+  private readonly closed = new Set<string>();
+  /** 사진·문항 칸의 안내: 잠깐 보인다 */
   private dropped: DroppedValue[] = [];
   private droppedTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly listeners = new Set<() => void>();
@@ -199,7 +212,8 @@ export class Autosaver {
       unsaved: !isEmptyChanges(this.unconfirmed()),
       readOnly: this.state === "locked" || this.state === "session_changed" || this.choice,
       notice: this.notice,
-      dropped: this.dropped,
+      dropped: [...this.lost.map((l) => l.value), ...this.dropped],
+      lostUnsaved: this.lost.some((l) => !l.stored) && (this.lostFailed || !this.o.store),
       choice: this.choice,
     };
   }
@@ -272,6 +286,47 @@ export class Autosaver {
     this.set("session_changed", MESSAGES.sessionChanged);
   }
 
+  /** 화면이 없어진 칸의 글을 떼어 낸 값으로 넘긴다(긴 글 창을 연 채 열·행이 없어진 때, 이슈 207). */
+  setAside(value: DroppedValue): void {
+    this.showDropped([value]);
+    this.persist();
+  }
+
+  /** 학생이 떼어 낸 값을 닫았다: 지금 보이는 것만 화면과 기기에서 지운다. */
+  closeDropped(): void {
+    const { store, studentId, templateId } = this.o;
+    const closed = this.lost.map((l) => l.value);
+    for (const l of this.lost) this.closed.add(l.id);
+    this.lost = [];
+    if (store) this.chain = this.chain.then(() => store.transact(studentId, templateId, (rows) => ({ remove: rows.filter((r) => closed.some((value) => covers(value, r.lost))).map((r) => r.key) }))).catch(() => {});
+    this.emit();
+  }
+
+  /** 화면 없는 전송이 만든 저장기를 표 화면이 빌릴 때, 양식을 다시 읽는 일을 붙인다. 그 전송이 도는 중이면 끝난 뒤 한 번 더 본다. */
+  attach(hooks: Pick<AutosaveOptions, "refreshTemplate" | "revalidate">): void {
+    Object.assign(this.o, hooks);
+    void this.running?.then(() => this.flush());
+  }
+
+  /** 마감에 거부된 글은 보내지 않아 서버의 거절을 받을 수 없다: 양식을 다시 읽어 맞지 않는 것만 떼어 낸다. 읽지 못하면 그대로 둔다. */
+  private async checkHeld(): Promise<void> {
+    const base = this.pending;
+    const fresh = await this.o.revalidate?.(base).catch(() => null);
+    if (!fresh?.dropped.length || this.disposed || this.pending !== base) return;
+    this.pending = fresh.changes;
+    if (isEmptyChanges(this.pending)) {
+      this.choice = false;
+      this.baseVersion = null;
+      this.deadlineRejected = false;
+      if (this.state !== "locked") {
+        this.state = "saved";
+        this.message = null;
+      }
+    }
+    this.showDropped(fresh.dropped);
+    this.persist();
+  }
+
   /** 사진을 올리기 직전: 대기 중인 변경(행 추가 등)을 먼저 서버에 보내고, 서버에 있는 엔트리 id(없으면 null)를 돌려준다. */
   async entryIdAfterFlush(): Promise<string | null> {
     await this.flush();
@@ -335,14 +390,28 @@ export class Autosaver {
   }
 
   private showDropped(values: DroppedValue[]): void {
-    this.dropped = values;
-    if (this.droppedTimer !== null) clearTimeout(this.droppedTimer);
-    this.droppedTimer = setTimeout(() => {
-      this.droppedTimer = null;
-      this.dropped = [];
-      this.emit();
-    }, this.o.droppedTtlMs ?? 10_000);
+    for (const value of values.filter((v) => v.kind === undefined)) this.addLost(value);
+    const notices = values.filter((v) => v.kind !== undefined);
+    if (notices.length > 0) {
+      this.dropped = notices;
+      if (this.droppedTimer !== null) clearTimeout(this.droppedTimer);
+      this.droppedTimer = setTimeout(() => {
+        this.droppedTimer = null;
+        this.dropped = [];
+        this.emit();
+      }, this.o.droppedTtlMs ?? 10_000);
+    }
     this.emit();
+  }
+
+  /** 같은 칸을 이어 쓴 것은 긴 것 하나로 둔다. 다른 글이면 둘 다 남긴다. */
+  private addLost(value: DroppedValue): void {
+    // 기기에 둔 것은 그사이 다른 탭이 닫았을 수 있어, 있다고 믿지 않고 다시 둔다(남아 있으면 쓸 때 합친다).
+    if (this.lost.some((l) => !l.stored && covers(l.value, value))) return;
+    const older = this.lost.find((l) => covers(value, l.value) || covers(l.value, value));
+    // 없어진 열은 이름을 모를 수 있다: 먼저 알던 이름을 잇는다.
+    const label = older && value.label.endsWith(NO_COLUMN) ? older.value.label : value.label;
+    this.lost = [...this.lost.filter((l) => l !== older), { id: `lost.${crypto.randomUUID()}`, value: { ...value, label }, at: (this.o.now ?? Date.now)(), stored: false }];
   }
 
   // ---- 보관 ----
@@ -357,24 +426,48 @@ export class Autosaver {
     this.chain = this.chain
       .then(async () => {
         this.persistQueued = false;
+        const { studentId, courseId, templateId, writer } = this.o;
         const all = this.unconfirmed();
+        let own: Omit<PendingRecord, "key"> | null = null;
         if (isEmptyChanges(all)) {
           this.baseVersion = null;
           this.deadlineRejected = false;
           this.written = null;
           this.base = {};
           this.sent = {};
-          await store.remove(this.o.studentId, this.o.templateId, this.o.writer);
-          return;
+        } else {
+          // 내용이 그대로면 updatedAt을 바꾸지 않는다(거부가 반복돼도 7일 정리가 걸리게).
+          const json = this.fingerprint(all);
+          const updatedAt = this.written?.json === json ? this.written.updatedAt : (this.o.now ?? Date.now)();
+          this.written = { json, updatedAt };
+          own = { studentId, courseId, templateId, writer, changes: all, base: this.base, sent: this.sent, baseVersion: this.baseVersion ?? this.confirmed.version, deadlineRejected: this.deadlineRejected, updatedAt };
         }
-        // 내용이 그대로면 updatedAt을 바꾸지 않는다(거부가 반복돼도 7일 정리가 걸리게).
-        const json = this.fingerprint(all);
-        const updatedAt = this.written?.json === json ? this.written.updatedAt : (this.o.now ?? Date.now)();
-        this.written = { json, updatedAt };
-        await store.put({ studentId: this.o.studentId, courseId: this.o.courseId, templateId: this.o.templateId, writer: this.o.writer, changes: all, base: this.base, sent: this.sent, baseVersion: this.baseVersion ?? this.confirmed.version, deadlineRejected: this.deadlineRejected, updatedAt });
+        const added = this.lost.filter((l) => !l.stored);
+        if (added.length === 0) return own ? store.put(own) : store.remove(studentId, templateId, writer);
+        // 떼어 낸 글을 두는 것과 내 행에서 빼는 것은 한 트랜잭션이다. 다른 탭이 둔 글과도 여기서 합친다.
+        await store.transact(studentId, templateId, (rows) => {
+          const put = own ? [own] : [];
+          const remove = own ? [] : [pendingKey(studentId, templateId, writer)];
+          for (const l of added) {
+            const same = rows.find((r) => r.lost && covers(r.lost, l.value));
+            if (same) {
+              Object.assign(l, { id: same.writer, value: same.lost, at: same.updatedAt });
+              this.emit();
+              continue;
+            }
+            remove.push(...rows.filter((r) => covers(l.value, r.lost)).map((r) => r.key));
+            put.push({ studentId, courseId, templateId, writer: l.id, changes: emptyChanges(), lost: l.value, updatedAt: l.at });
+          }
+          return { put, remove };
+        });
+        for (const l of added) l.stored = true;
       })
       .catch(() => {
         this.persistQueued = false; // IndexedDB를 쓸 수 없어도 저장은 계속된다
+        if (this.lost.some((l) => !l.stored)) {
+          this.lostFailed = true;
+          this.emit();
+        }
       });
   }
 
@@ -485,6 +578,7 @@ export class Autosaver {
   private async drain(): Promise<void> {
     for (;;) {
       this.flushAgain = false;
+      if (this.deadlineRejected && !isEmptyChanges(this.pending)) await this.checkHeld();
       if (this.deadlineRejected && !isEmptyChanges(this.pending) && !(await this.releaseHeld())) return;
       this.askIfOverwrites();
       await this.sendAll();
@@ -553,7 +647,10 @@ export class Autosaver {
     try {
       await this.chain;
       // 행을 먼저 읽고 누가 살아 있는지 본 뒤에 서버를 읽는다: 그때 이미 끝난 주인의 저장은 모두 서버 상태에 들어 있다.
-      const rows = (await store.listForStudent(studentId)).filter((r) => r.templateId === templateId);
+      const all = (await store.listForStudent(studentId)).filter((r) => r.templateId === templateId);
+      this.showStored(all);
+      // 떼어 낸 글의 행은 보이기만 한다: 이어받지도 지우지도 않는다.
+      const rows = all.filter((r) => !r.lost);
       if (rows.length === 0) return found;
       const alive = this.o.alive ? await this.o.alive().catch(() => null) : new Set<string>();
       const dead = new Map(rows.filter((r) => (r.writer ?? "") === me || (alive !== null && !alive.has(r.writer ?? ""))).map((r) => [r.key, JSON.stringify(r)]));
@@ -562,7 +659,7 @@ export class Autosaver {
       await store.transact(studentId, templateId, (current) => {
         const put: PendingRecord[] = [];
         const remove: string[] = [];
-        for (const row of current.sort((a, b) => a.updatedAt - b.updatedAt)) {
+        for (const row of current.filter((r) => !r.lost).sort((a, b) => a.updatedAt - b.updatedAt)) {
           if (dead.get(row.key) !== JSON.stringify(row)) {
             found.busy = true; // 살아 있는 탭의 행이거나, 서버를 읽기 전에 본 것과 다르다
             continue;
@@ -614,6 +711,16 @@ export class Autosaver {
     else if (this.state === "locked") this.set("saved");
     else this.emit();
     return true;
+  }
+
+  /** 보관소에 있는 떼어 낸 글을 화면에 맞춘다. 아직 기기에 못 둔 것은 그대로 둔다. */
+  private showStored(rows: PendingRecord[]): void {
+    const kept = rows.flatMap((r) => (r.lost && !this.closed.has(r.writer!) ? [{ id: r.writer!, value: r.lost, at: r.updatedAt, stored: true }] : []));
+    kept.sort((a, b) => a.at - b.at);
+    const lost = [...kept, ...this.lost.filter((l) => !l.stored && !kept.some((k) => k.id === l.id))];
+    if (lost.map((l) => l.id).join() === this.lost.map((l) => l.id).join()) return;
+    this.lost = lost;
+    this.emit(); // 「닫기」가 화면에 없는 글을 지우지 않게 바로 보인다
   }
 
   private load(row: PendingRecord): void {
@@ -773,18 +880,18 @@ export class Autosaver {
         continue;
       }
       if (result.kind === "invalid_cells") {
-        // 템플릿이 바뀌어 대기 변경의 일부가 맞지 않게 됐다: 한 번만 다시 검사해 무효한 셀을 떼어 내고 나머지를 보낸다(사용자 결정 P).
+        // 템플릿이 바뀌어 대기 변경의 일부가 맞지 않게 됐다: 다시 검사해 무효한 셀을 떼어 내고 나머지를 보낸다(사용자 결정 P). 두 번째부터는 뗄 것이 있을 때만 잇는다.
         // 다시 읽는 동안 쓴 변경이 사라지지 않게, 검사 대상은 보내는 중인 묶음(inflight)으로 두고 새 변경은 pending에 쌓는다.
         const base = this.pending;
         let fresh: Revalidated | null | undefined;
-        if (!revalidated && this.o.revalidate) {
+        if (this.o.revalidate) {
           this.inflight = base;
           this.pending = emptyChanges();
           fresh = await this.o.revalidate(base).catch(() => null);
           this.inflight = emptyChanges();
           this.pending = mergeChanges(fresh?.changes ?? base, this.pending);
         }
-        if (fresh === undefined || (fresh !== null && fresh.dropped.length === 0 && countChanges(fresh.changes) === countChanges(base))) {
+        if (fresh === undefined || (fresh !== null && countChanges(fresh.changes) === countChanges(base) && (revalidated || fresh.dropped.length === 0))) {
           this.persist();
           return this.set("rejected", result.message || MESSAGES.invalid);
         }
