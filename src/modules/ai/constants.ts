@@ -50,10 +50,16 @@ export const FIXED_INSTRUCTIONS = `당신은 학교 수업에서 학생의 문�
 
 /** 답 없는 질문에 보일 때만 붙이는 표시(학생·교사 화면, 학생 xlsx. 저장하지 않는다, ADR 0024 3절). */
 export const UNANSWERED_LABEL = "(답을 받지 못했습니다)";
-/** messages[index]가 같은 대화의 바로 뒤에 답이 없는 질문인가 */
+/** messages[index]가 답 없는 질문인가. 질문이 겹치면 "질문·질문·답·답" 순으로 저장되므로, 같은 대화의 뒤를 질문 +1·답 -1로 세어 0이 되면 답이 있다. */
 export function isUnanswered(messages: readonly { role: string; threadId?: string }[], index: number): boolean {
-  const [message, next] = [messages[index], messages[index + 1]];
-  return message.role === "user" && (next?.role !== "assistant" || next.threadId !== message.threadId);
+  const message = messages[index];
+  if (message.role !== "user") return false;
+  let waiting = 1;
+  for (let i = index + 1; i < messages.length && messages[i].threadId === message.threadId; i++) {
+    waiting += messages[i].role === "user" ? 1 : -1;
+    if (waiting === 0) return false;
+  }
+  return true;
 }
 
 /** 수행평가가 진행 중일 때(ADR 0024 2절) 서버의 423 안내이자 학생 질문 창의 안내. */

@@ -40,4 +40,15 @@ describe("AI 응답 SSE 해석", () => {
     const messages = [{ role: "user" }, { role: "user" }, { role: "assistant" }, { role: "user" }] as const;
     expect(messages.map((_, i) => isUnanswered(messages, i))).toEqual([true, false, false, true]);
   });
+
+  it("질문이 겹쳐 저장돼도 답의 수만큼 뒤의 질문부터 답이 있다고 본다(같은 대화 안에서만)", () => {
+    const marks = (rows: string[]) => {
+      const messages = rows.map((r) => ({ role: r[0] === "q" ? "user" : "assistant", threadId: r.slice(1) }));
+      return messages.map((_, i) => isUnanswered(messages, i));
+    };
+    expect(marks(["q", "q", "a"])).toEqual([true, false, false]);
+    expect(marks(["q", "q", "a", "a"])).toEqual([false, false, false, false]);
+    expect(marks(["q1", "q2", "a2"])).toEqual([true, false, false]);
+    expect(marks(["q1", "a2"])).toEqual([true, false]);
+  });
 });

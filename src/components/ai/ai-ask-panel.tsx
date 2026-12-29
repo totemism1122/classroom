@@ -14,12 +14,12 @@ import { createSseParser, savedNotice, threadIdOf } from "./sse";
 // 끊긴 시점이 첫 글자 전이든 뒤든(이슈 151) 서버가 아직 받는 중일 수 있어, 몇 초 간격으로 기록을 몇 번 다시 읽어 저장되면 반영한다(그동안 보내기 버튼은 막혀 있다). 다시 확인해도 기록이 없을 때만
 // 첫 글자 전이면 "다시 보내기"를 내고(서버가 아직 받는 중일 수 있어 보냈는지는 모른다), 글자를 받은 뒤면 중복 질문·비용을 피하려고 다시 보내기 없이 "기록에서 확인"만 안내한다.
 
-type Message = { id: string; role: "user" | "assistant"; content: string; failed?: boolean };
+type Message = { id: string; role: "user" | "assistant"; content: string; failed?: string };
 type Mine = { available: boolean; threads: { id: string; messages: Message[] }[] };
 
 /** 답이 끊긴 뒤 기록을 다시 읽는 간격과 횟수(서버는 끊긴 뒤에도 끝까지 받아 기록한다) */
 const RECHECK_MS = 3000;
-const RECHECK_TRIES = 5;
+const RECHECK_TRIES = 8;
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 const FIELD = "w-full rounded border border-line-strong bg-bg px-3 py-2";
@@ -89,6 +89,7 @@ export function AiAskPanel({ courseId, problemId }: { courseId: string; problemI
     let disconnected = false;
     let recorded = false; // 서버가 이 질문을 기록했다고 알렸는가(done, 또는 질문이 기록된 error)
     let gotText = false; // 답을 한 조각이라도 받았는가
+    let saveFailed = false; // 서버가 받은 답을 저장하지 못했다고 알렸는가
     try {
       const res = await fetch(`/api/courses/${courseId}/ai/ask`, {
         method: "POST",
@@ -115,7 +116,10 @@ export function AiAskPanel({ courseId, problemId }: { courseId: string; problemI
             if (event.type === "text") {
               gotText = true;
               setMessages((all) => all.map((m) => (m.id === `a${mark}` ? { ...m, content: m.content + event.text } : m)));
-            } else if (event.type === "error") failed = event.message;
+            } else if (event.type === "error") {
+              failed = event.message;
+              saveFailed = event.code === "record_failed";
+            }
           }
         }
         // 끝 표시(done·error) 없이 스트림이 닫혔다: 받은 글자가 있으면 끊긴 것이고, 없으면 답을 못 받은 것이다.
@@ -167,9 +171,10 @@ export function AiAskPanel({ courseId, problemId }: { courseId: string; problemI
     if (failed !== null) {
       setNotice(failed);
       if (!gotText) giveBack();
-      // 기록되지 않은 질문은 "답을 받지 못했습니다"로 표시해 다시 보낼 수 있게 하고, 빈 답 자리는 지운다.
+      // 기록되지 않은 질문은 까닭을 표시해 다시 보낼 수 있게 하고, 빈 답 자리는 지운다.
+      const label = saveFailed && gotText ? "저장하지 못했습니다." : "답을 받지 못했습니다.";
       setMessages((all) =>
-        all.filter((m) => !(m.id === `a${mark}` && m.content === "")).map((m) => (m.id === `u${mark}` && !recorded ? { ...m, failed: true } : m)),
+        all.filter((m) => !(m.id === `a${mark}` && m.content === "")).map((m) => (m.id === `u${mark}` && !recorded ? { ...m, failed: label } : m)),
       );
     }
     setSending(false);
@@ -189,7 +194,7 @@ export function AiAskPanel({ courseId, problemId }: { courseId: string; problemI
               {!m.failed && isUnanswered(messages, i) && <p className="mt-1 text-cell text-fg-muted">{UNANSWERED_LABEL}</p>}
               {m.failed && (
                 <div className="mt-1 flex flex-wrap items-center gap-2">
-                  <span className="text-cell text-danger">답을 받지 못했습니다.</span>
+                  <span className="text-cell text-danger">{m.failed}</span>
                   <button type="button" className={BTN_RETRY} disabled={sending || blocked} onClick={() => void send(m.content)}>
                     다시 보내기
                   </button>

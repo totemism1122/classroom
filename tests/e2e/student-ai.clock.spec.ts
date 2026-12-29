@@ -113,13 +113,14 @@ test("연결이 끊겨도 서버가 기록했으면 저장된 대화를 보이�
 });
 
 test("연결이 끊겨 서버에 닿지 못했으면 몇 번 다시 확인한 뒤에야 다시 보내기가 남는다", async ({ page }) => {
+  test.slow();
   const s = await seed(true);
   await openProblems(page, s);
   await page.route("**/ai/ask", (route) => route.abort("connectionreset"));
   const panel = page.getByTestId("ai-panel");
   await panel.getByLabel("질문", { exact: true }).fill("어디서 시작해요?");
   await panel.getByRole("button", { name: "질문하기" }).click();
-  // 다시 확인하는 동안(약 12초)은 보내기 버튼이 막혀 있고 다시 보내기는 나오지 않는다.
+  // 다시 확인하는 동안(약 20초)은 보내기 버튼이 막혀 있고 다시 보내기는 나오지 않는다.
   await expect(panel.getByRole("button", { name: "답하는 중…" })).toBeDisabled();
   await expect(panel.getByRole("button", { name: "다시 보내기" })).toHaveCount(0);
   await expect(panel.getByRole("button", { name: "다시 보내기" })).toBeVisible({ timeout: 30_000 });
@@ -162,9 +163,10 @@ test("답을 받던 중 끊겼는데 서버가 기록했으면 저장된 대화�
 });
 
 test("답을 받던 중 끊겼고 기록이 확인되지 않으면 기록에서 확인하라고만 안내하고 다시 보내기는 없다", async ({ page }) => {
+  test.slow();
   const s = await seed(true);
   await openProblems(page, s);
-  // 서버에 닿지 않은 채 첫 조각만 온 응답: 기록이 생기지 않는다. 몇 번 다시 확인한 뒤(약 12초) 안내만 남긴다.
+  // 서버에 닿지 않은 채 첫 조각만 온 응답: 기록이 생기지 않는다. 몇 번 다시 확인한 뒤(약 20초) 안내만 남긴다.
   await page.route("**/ai/ask", (route) => route.fulfill({ status: 200, headers: { "content-type": "text/event-stream" }, body: 'data: {"type":"text","text":"맞는 부분은"}\n\n' }));
   const panel = page.getByTestId("ai-panel");
   await panel.getByLabel("질문", { exact: true }).fill("어디서 시작해요?");
@@ -174,6 +176,19 @@ test("답을 받던 중 끊겼고 기록이 확인되지 않으면 기록에서 
   await expect(panel.getByRole("button", { name: "다시 보내기" })).toHaveCount(0);
   await expect(panel.getByText("답을 받지 못했습니다")).toHaveCount(0);
   await expect(panel.locator('[data-role="assistant"]')).toContainText("맞는 부분은");
+});
+
+test("답을 다 받은 뒤 저장만 실패하면 저장하지 못했다고 보인다", async ({ page }) => {
+  const s = await seed(true);
+  await openProblems(page, s);
+  const events = ['{"type":"text","text":"맞는 부분은"}', '{"type":"error","code":"record_failed","message":"답을 저장하지 못했습니다. 다시 질문해 주세요."}'];
+  await page.route("**/ai/ask", (route) => route.fulfill({ status: 200, headers: { "content-type": "text/event-stream" }, body: events.map((e) => `data: ${e}\n\n`).join("") }));
+  const panel = page.getByTestId("ai-panel");
+  await panel.getByLabel("질문", { exact: true }).fill("어디서 시작해요?");
+  await panel.getByRole("button", { name: "질문하기" }).click();
+  await expect(panel.getByText("저장하지 못했습니다.", { exact: true })).toBeVisible();
+  await expect(panel.getByText("답을 받지 못했습니다.", { exact: true })).toHaveCount(0);
+  await expect(panel.getByRole("button", { name: "다시 보내기" })).toBeVisible();
 });
 
 // 이슈 #264: 답을 받지 못한 질문은 질문 칸에 되돌려 주고, 저장된 것은 볼 때만 "(답을 받지 못했습니다)"를 붙인다.
