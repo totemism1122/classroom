@@ -5,12 +5,13 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import { closingAdvice, TabAccessBanner } from "@/components/access/tab-access-banner";
 import { useTabAccess } from "@/components/access/use-tab-access";
 import { DeadlineText } from "./deadline-text";
+import { DroppedValues } from "./dropped-values";
 import { combinePhase, createTimeGate, type TimeGate } from "./time-gate";
 import type { WatermarkStudent } from "@/components/protect/watermark";
 import { setSidebarOverride } from "@/lib/sidebar-state";
 import { useHydrated } from "@/lib/use-hydrated";
 import type { MissingRequired } from "@/modules/sheets/cells";
-import { Autosaver, type SaveSnapshot } from "@/modules/sheets/client/autosave";
+import { Autosaver, type DroppedValue, type SaveSnapshot } from "@/modules/sheets/client/autosave";
 import { addRow, removeRow, setCell, type PendingChanges, type RowData } from "@/modules/sheets/client/changes";
 import { confirmedOf, createHttpTransport, fetchMyEntries, submitEntry, toDeadlineCheck } from "@/modules/sheets/client/http";
 import { browserPendingStore } from "@/modules/sheets/client/offline-store";
@@ -60,7 +61,9 @@ export function StudentSheet({ courseId, studentId, student, template: initialTe
   const [missing, setMissing] = useState<ReadonlySet<string>>(new Set());
   const [submitMessage, setSubmitMessage] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
-  const [openLong, setOpenLong] = useState<{ rowId: string; key: string } | null>(null);
+  // 열린 긴 글 창. 창의 글을 여기에도 둔다: 창을 연 채 그 열이 없어지면 셀 값이 표에서 빠지기 때문이다(이슈 207).
+  const [openLong, setOpenLong] = useState<{ rowId: string; key: string; label: string; text: string } | null>(null);
+  const [goneLong, setGoneLong] = useState<DroppedValue | null>(null);
   const [openImage, setOpenImage] = useState<{ rowId: string; key: string } | null>(null);
   const [openProblem, setOpenProblem] = useState<{ rowId: string; key: string; kind: "pick" | "view" } | null>(null);
   const [notes, setNotes] = useState<NoteView[]>(entry.notes);
@@ -100,6 +103,16 @@ export function StudentSheet({ courseId, studentId, student, template: initialTe
       const store = browserPendingStore();
       const record = (await store?.get(studentId, templateId).catch(() => null)) ?? null;
       if (!alive) return;
+      // 양식을 다시 읽는 일. 화면 없는 전송이 먼저 만든 저장기를 빌릴 때도 붙인다.
+      const screen = {
+        refreshTemplate: async () => {
+          if (!(await reloadTemplate())) throw new Error("template gone");
+        },
+        revalidate: async (changes: PendingChanges) => {
+          const fresh = await reloadTemplate();
+          return fresh ? dropInvalidChanges(fresh, changes) : null;
+        },
+      };
       const held = getPendingSync().acquire(
         studentId,
         templateId,
@@ -114,15 +127,10 @@ export function StudentSheet({ courseId, studentId, student, template: initialTe
             checkDeadline: async () => toDeadlineCheck(await fetchMyEntries(courseId, studentId), templateId),
             transport: createHttpTransport(courseId, studentId, setNotes),
             store,
-            refreshTemplate: async () => {
-              if (!(await reloadTemplate())) throw new Error("template gone");
-            },
-            revalidate: async (changes: PendingChanges) => {
-              const fresh = await reloadTemplate();
-              return fresh ? dropInvalidChanges(fresh, changes) : null;
-            },
+            ...screen,
           }),
       );
+      held.saver.attach(screen);
       release = held.release;
       const current = held.saver;
       setSaver(current);
@@ -213,7 +221,13 @@ export function StudentSheet({ courseId, studentId, student, template: initialTe
     [edit],
   );
   const onLeave = useCallback(() => saver?.blur(), [saver]);
-  const onOpenLong = useCallback((rowId: string, key: string) => setOpenLong({ rowId, key }), []);
+  const onOpenLong = useCallback(
+    (rowId: string, key: string) => {
+      const text = saver?.getSnapshot().rows.find((r) => r.id === rowId)?.cells[key];
+      setOpenLong({ rowId, key, label: template.columns.find((c) => c.key === key)?.label ?? key, text: typeof text === "string" ? text : "" });
+    },
+    [saver, template],
+  );
   const onOpenImage = useCallback((rowId: string, key: string) => setOpenImage({ rowId, key }), []);
   const onOpenNote = useCallback((rowId: string, key: string) => setOpenNote({ rowId, key }), []);
   const noteMap = useMemo(() => new Map(notes.map((n) => [cellId(n.rowId, n.key), n.body])), [notes]);
@@ -297,6 +311,15 @@ export function StudentSheet({ courseId, studentId, student, template: initialTe
   const dialogRow = openLong ? rows.find((r) => r.id === openLong.rowId) : undefined;
   const dialogColumn = openLong ? template.columns.find((c) => c.key === openLong.key) : undefined;
   const dialogLabel = dialogRow && dialogColumn ? `${rows.indexOf(dialogRow) + 1}번째 행 ${dialogColumn.label}` : "";
+  // 창의 열·행이 없어졌다: 창을 닫고 글은 떼어 낸 값으로 넘긴다.
+  if (openLong && !(dialogRow && dialogColumn?.type === "long_text")) {
+    const { rowId, key, label, text } = openLong;
+    if (text) setGoneLong({ rowId, key, label, text, reason: dialogRow ? "열이 없어졌습니다." : "행이 없어졌습니다." });
+    setOpenLong(null);
+  }
+  useEffect(() => {
+    if (goneLong) saver?.setAside(goneLong);
+  }, [goneLong, saver]);
   const imageRow = openImage ? rows.find((r) => r.id === openImage.rowId) : undefined;
   const imageColumn = openImage ? template.columns.find((c) => c.key === openImage.key) : undefined;
   const problemRow = openProblem ? rows.find((r) => r.id === openProblem.rowId) : undefined;
@@ -309,7 +332,7 @@ export function StudentSheet({ courseId, studentId, student, template: initialTe
   const noteOf = openNote ? notes.find((n) => n.rowId === openNote.rowId && n.key === openNote.key) : undefined;
   const submittable = template.mode === "assessment";
   const advice = closingAdvice(snapshot);
-  // 템플릿이 바뀌어 버린 값이 있던 칸도 잠깐 강조한다(남아 있는 칸만 보인다).
+  // 템플릿이 바뀌어 떼어 낸 값이 있던 칸도 안내가 보이는 동안 강조한다(남아 있는 칸만 보인다).
   const droppedPhotos = useMemo(() => snapshot.dropped.filter((d) => d.kind === "photo"), [snapshot.dropped]);
   const droppedProblems = useMemo(() => snapshot.dropped.filter((d) => d.kind === "problem"), [snapshot.dropped]);
   const droppedValues = useMemo(() => snapshot.dropped.filter((d) => d.kind === undefined), [snapshot.dropped]);
@@ -392,18 +415,7 @@ export function StudentSheet({ courseId, studentId, student, template: initialTe
           </ul>
         </div>
       )}
-      {droppedValues.length > 0 && (
-        <div role="status" data-testid="dropped-values" className="rounded border border-warning p-3 text-warning">
-          <p className="font-semibold">템플릿이 바뀌어 저장하지 못한 값:</p>
-          <ul className="mt-1 list-disc pl-5">
-            {droppedValues.map((d) => (
-              <li key={`${d.rowId}|${d.key}`}>
-                {d.label}: {d.text} <span className="text-head font-normal">({d.reason})</span>
-              </li>
-            ))}
-          </ul>
-        </div>
-      )}
+      <DroppedValues values={droppedValues} onClose={() => saver?.closeDropped()} />
       {submitMessage && (
         <p role="alert" data-testid="submit-message" className={`rounded border p-3 ${missing.size > 0 || !snapshot.readOnly ? "border-danger text-danger" : "border-line text-fg"}`}>
           {submitMessage}
@@ -482,7 +494,10 @@ export function StudentSheet({ courseId, studentId, student, template: initialTe
           title={dialogLabel}
           readOnly={disabled}
           value={typeof dialogRow.cells[openLong.key] === "string" ? (dialogRow.cells[openLong.key] as string) : ""}
-          onChange={(value) => onCellChange(openLong.rowId, openLong.key, value)}
+          onChange={(value) => {
+            setOpenLong({ ...openLong, text: value ?? "" });
+            onCellChange(openLong.rowId, openLong.key, value);
+          }}
           onClose={() => {
             setOpenLong(null);
             onLeave();

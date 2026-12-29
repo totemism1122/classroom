@@ -7,12 +7,8 @@ import type { TemplateSchema } from "../types";
 import type { DroppedValue, Revalidated } from "./autosave";
 import { emptyChanges, type PendingChanges } from "./changes";
 
-const SHOWN_MAX = 40;
-
-export function describeValue(value: unknown): string {
-  const text = typeof value === "string" ? value : JSON.stringify(value);
-  return text.length > SHOWN_MAX ? `${text.slice(0, SHOWN_MAX)}…` : text;
-}
+/** 떼어 낸 값의 글. 학생이 되찾아 복사할 수 있게 자르지 않는다(이슈 207). */
+export const describeValue = (value: unknown): string => (typeof value === "string" ? value : JSON.stringify(value));
 
 /**
  * 맞지 않는 셀(없어진 열·바뀐 규칙에 맞지 않는 값·없는 행)은 떼어 내 dropped로 돌려주고 나머지는 그대로 둔다. 지움(null)은 값이 아니므로 보이지 않고 조용히 뗀다.

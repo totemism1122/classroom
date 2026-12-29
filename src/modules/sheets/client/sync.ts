@@ -5,9 +5,9 @@
 
 import type { MyEntry } from "../entries";
 import { Autosaver, type SaveTransport } from "./autosave";
-import { countChanges } from "./changes";
+import { countChanges, emptyChanges, isEmptyChanges } from "./changes";
 import { confirmedOf, toDeadlineCheck, type MyEntriesResult } from "./http";
-import { PENDING_TTL_MS, pendingKey, type PendingStore } from "./offline-store";
+import { PENDING_TTL_MS, pendingKey, type PendingRecord, type PendingStore } from "./offline-store";
 
 export type SyncDeps = {
   store: PendingStore | null;
@@ -29,6 +29,9 @@ export type FlushOutcome = {
 };
 
 type Entry = { saver: Autosaver; refs: number; studentId: string };
+
+/** 서버에 보낼 것이 있는 보관분. 떼어 낸 값만 남은 것(이슈 207)은 보내지 않고 못 보낸 것으로 세지 않는다. */
+const unsent = (record: PendingRecord) => !isEmptyChanges(record.changes);
 
 export class PendingSync {
   private readonly savers = new Map<string, Entry>();
@@ -105,7 +108,7 @@ export class PendingSync {
     if (!store) return { ...out, remaining: liveUnsaved };
 
     try {
-      const records = (await store.listForStudent(studentId)).filter((r) => r.courseId === courseId && !this.savers.has(pendingKey(studentId, r.templateId)));
+      const records = (await store.listForStudent(studentId)).filter((r) => r.courseId === courseId && unsent(r) && !this.savers.has(pendingKey(studentId, r.templateId)));
       if (records.length > 0 && !out.sessionChanged) {
         const fetched = await this.deps.fetchEntries(courseId, studentId, signal);
         if (fetched.kind === "session_changed") out.sessionChanged = true;
@@ -116,7 +119,8 @@ export class PendingSync {
           if (!found) continue;
           if (found.entry.status === "submitted" || found.entry.status === "graded") {
             out.discarded += countChanges(record.changes);
-            await store.remove(studentId, record.templateId);
+            if (record.dropped) await store.put({ ...record, changes: emptyChanges(), baseVersion: undefined, deadlineRejected: false });
+            else await store.remove(studentId, record.templateId);
             continue;
           }
           const held = this.acquire(
@@ -142,7 +146,7 @@ export class PendingSync {
           held.release();
         }
       }
-      return { ...out, remaining: (await store.listForStudent(studentId)).length };
+      return { ...out, remaining: (await store.listForStudent(studentId)).filter(unsent).length };
     } catch {
       return { ...out, unknown: true }; // 보관소를 읽지 못하면 남은 것을 알 수 없다
     }

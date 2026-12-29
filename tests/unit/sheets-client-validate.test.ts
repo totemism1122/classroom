@@ -64,7 +64,7 @@ describe("템플릿이 바뀐 뒤 대기 변경 다시 검사", () => {
   });
 
   it("긴 값은 줄여서 보여 준다", () => {
-    expect(describeValue("가".repeat(100))).toBe(`${"가".repeat(40)}…`);
+    expect(describeValue("가".repeat(100))).toBe("가".repeat(100)); // 되찾을 수 있게 전문(이슈 207)
     expect(describeValue(true)).toBe("true");
   });
 });

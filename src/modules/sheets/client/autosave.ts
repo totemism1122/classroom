@@ -64,7 +64,7 @@ export type SaveSnapshot = {
   readOnly: boolean;
   /** 보관분을 버렸다는 알림(제출·채점된 엔트리라 보내지 못한 변경을 버림) */
   notice: string | null;
-  /** 템플릿이 바뀌어 저장하지 못하고 버린 값(잠깐 보인다) */
+  /** 템플릿이 바뀌어 저장하지 못하고 떼어 낸 것. 글·값은 학생이 닫을 때까지, 사진·문항 칸의 안내는 잠깐 보인다 */
   dropped: DroppedValue[];
   /** 마감에 거부됐던 보관분과 서버 내용이 달라 학생이 올리기·버리기를 골라야 한다 */
   choice: boolean;
@@ -82,7 +82,7 @@ export type AutosaveOptions = {
   pending?: PendingChanges;
   transport: SaveTransport;
   /** pending과 함께 보관돼 있던 값 */
-  stored?: { baseVersion?: number; deadlineRejected?: boolean; updatedAt?: number };
+  stored?: { baseVersion?: number; deadlineRejected?: boolean; updatedAt?: number; dropped?: DroppedValue[] };
   /** 마감에 거부된 보관분을 다시 보기 전에 서버에 묻는다. */
   checkDeadline?: () => Promise<DeadlineCheck>;
   /** 보관 저장소. 없으면(IndexedDB 불가) 보관 없이 동작한다. */
@@ -91,7 +91,7 @@ export type AutosaveOptions = {
   refreshTemplate?: () => Promise<void>;
   /** 셀 오류 400·403 뒤: 템플릿을 다시 읽고 대기 변경 중 맞지 않는 셀만 떼어 낸다. 읽지 못하면 null. */
   revalidate?: (changes: PendingChanges) => Promise<Revalidated | null>;
-  /** 버린 값을 화면에 두는 시간 */
+  /** 사진·문항 칸의 안내를 화면에 두는 시간 */
   droppedTtlMs?: number;
   now?: () => number;
   debounceMs?: number;
@@ -139,6 +139,9 @@ export class Autosaver {
   private disposed = false;
   private signal: AbortSignal | undefined;
   private notice: string | null = null;
+  /** 떼어 낸 글·값: 닫을 때까지 화면과 기기에 남는다 */
+  private lost: DroppedValue[];
+  /** 사진·문항 칸의 안내: 잠깐 보인다 */
   private dropped: DroppedValue[] = [];
   private droppedTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly listeners = new Set<() => void>();
@@ -150,6 +153,7 @@ export class Autosaver {
     this.pending = options.pending ?? emptyChanges();
     this.baseVersion = options.stored?.baseVersion ?? null;
     this.deadlineRejected = options.stored?.deadlineRejected ?? false;
+    this.lost = options.stored?.dropped ?? [];
     this.written = options.stored?.updatedAt === undefined ? null : { json: this.fingerprint(this.pending), updatedAt: options.stored.updatedAt };
     if (isLockedStatus(this.confirmed.status)) {
       this.notice = discardedNotice(countChanges(this.pending));
@@ -192,7 +196,7 @@ export class Autosaver {
       unsaved: !isEmptyChanges(this.unconfirmed()),
       readOnly: this.state === "locked" || this.state === "session_changed" || this.choice,
       notice: this.notice,
-      dropped: this.dropped,
+      dropped: [...this.lost, ...this.dropped],
       choice: this.choice,
     };
   }
@@ -255,6 +259,24 @@ export class Autosaver {
     this.set("session_changed", MESSAGES.sessionChanged);
   }
 
+  /** 화면이 없어진 칸의 글을 떼어 낸 값으로 넘긴다(긴 글 창을 연 채 열·행이 없어진 때, 이슈 207). */
+  setAside(value: DroppedValue): void {
+    this.showDropped([value]);
+    this.persist();
+  }
+
+  /** 학생이 떼어 낸 값을 닫았다: 화면과 기기에서 지운다. */
+  closeDropped(): void {
+    this.lost = [];
+    this.persist();
+    this.emit();
+  }
+
+  /** 화면 없는 전송이 만든 저장기를 표 화면이 빌릴 때, 양식을 다시 읽는 일을 붙인다. */
+  attach(hooks: Pick<AutosaveOptions, "refreshTemplate" | "revalidate">): void {
+    Object.assign(this.o, hooks);
+  }
+
   /** 사진을 올리기 직전: 대기 중인 변경(행 추가 등)을 먼저 서버에 보내고, 서버에 있는 엔트리 id(없으면 null)를 돌려준다. */
   async entryIdAfterFlush(): Promise<string | null> {
     await this.flush();
@@ -312,13 +334,23 @@ export class Autosaver {
   }
 
   private showDropped(values: DroppedValue[]): void {
-    this.dropped = values;
-    if (this.droppedTimer !== null) clearTimeout(this.droppedTimer);
-    this.droppedTimer = setTimeout(() => {
-      this.droppedTimer = null;
-      this.dropped = [];
-      this.emit();
-    }, this.o.droppedTtlMs ?? 10_000);
+    for (const value of values.filter((v) => v.kind === undefined)) {
+      // 같은 칸을 이어 쓴 것은 긴 것 하나로 둔다. 다른 글이면 둘 다 남긴다.
+      const at = this.lost.findIndex((v) => v.rowId === value.rowId && v.key === value.key && value.text.startsWith(v.text));
+      // 없어진 열은 이름 대신 키만 남는다: 먼저 알던 이름을 잇는다.
+      const next = at >= 0 && value.label === value.key ? { ...value, label: this.lost[at].label } : value;
+      this.lost = [...this.lost.filter((_, i) => i !== at), next];
+    }
+    const notices = values.filter((v) => v.kind !== undefined);
+    if (notices.length > 0) {
+      this.dropped = notices;
+      if (this.droppedTimer !== null) clearTimeout(this.droppedTimer);
+      this.droppedTimer = setTimeout(() => {
+        this.droppedTimer = null;
+        this.dropped = [];
+        this.emit();
+      }, this.o.droppedTtlMs ?? 10_000);
+    }
     this.emit();
   }
 
@@ -338,15 +370,18 @@ export class Autosaver {
         if (isEmptyChanges(all)) {
           this.baseVersion = null;
           this.deadlineRejected = false;
-          this.written = null;
-          await store.remove(this.o.studentId, this.o.templateId);
-          return;
+          if (this.lost.length === 0) {
+            this.written = null;
+            await store.remove(this.o.studentId, this.o.templateId);
+            return;
+          }
         }
         // 내용이 그대로면 updatedAt을 바꾸지 않는다(거부가 반복돼도 7일 정리가 걸리게).
         const json = this.fingerprint(all);
+        const dropped = this.lost.length > 0 ? this.lost : undefined;
         const updatedAt = this.written?.json === json ? this.written.updatedAt : (this.o.now ?? Date.now)();
         this.written = { json, updatedAt };
-        await store.put({ studentId: this.o.studentId, courseId: this.o.courseId, templateId: this.o.templateId, changes: all, baseVersion: this.baseVersion ?? this.confirmed.version, deadlineRejected: this.deadlineRejected, updatedAt });
+        await store.put({ studentId: this.o.studentId, courseId: this.o.courseId, templateId: this.o.templateId, changes: all, dropped, baseVersion: this.baseVersion ?? this.confirmed.version, deadlineRejected: this.deadlineRejected, updatedAt });
       })
       .catch(() => {
         this.persistQueued = false; // IndexedDB를 쓸 수 없어도 저장은 계속된다
@@ -354,7 +389,7 @@ export class Autosaver {
   }
 
   private fingerprint(changes: PendingChanges): string {
-    return JSON.stringify(changes);
+    return JSON.stringify([changes, this.lost]);
   }
 
   /** 쓸 수 없는 엔트리의 보관분은 폐기한다. */
@@ -572,18 +607,18 @@ export class Autosaver {
         continue;
       }
       if (result.kind === "invalid_cells") {
-        // 템플릿이 바뀌어 대기 변경의 일부가 맞지 않게 됐다: 한 번만 다시 검사해 무효한 셀을 떼어 내고 나머지를 보낸다(사용자 결정 P).
+        // 템플릿이 바뀌어 대기 변경의 일부가 맞지 않게 됐다: 다시 검사해 무효한 셀을 떼어 내고 나머지를 보낸다(사용자 결정 P). 두 번째부터는 뗄 것이 있을 때만 잇는다.
         // 다시 읽는 동안 쓴 변경이 사라지지 않게, 검사 대상은 보내는 중인 묶음(inflight)으로 두고 새 변경은 pending에 쌓는다.
         const base = this.pending;
         let fresh: Revalidated | null | undefined;
-        if (!revalidated && this.o.revalidate) {
+        if (this.o.revalidate) {
           this.inflight = base;
           this.pending = emptyChanges();
           fresh = await this.o.revalidate(base).catch(() => null);
           this.inflight = emptyChanges();
           this.pending = mergeChanges(fresh?.changes ?? base, this.pending);
         }
-        if (fresh === undefined || (fresh !== null && fresh.dropped.length === 0 && countChanges(fresh.changes) === countChanges(base))) {
+        if (fresh === undefined || (fresh !== null && countChanges(fresh.changes) === countChanges(base) && (revalidated || fresh.dropped.length === 0))) {
           this.persist();
           return this.set("rejected", result.message || MESSAGES.invalid);
         }
