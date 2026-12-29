@@ -47,6 +47,7 @@ async function seed(aiEnabled: boolean): Promise<Seed> {
 const hydrated = (page: Page) => page.waitForFunction(() => Object.keys(document).some((k) => k.startsWith("__reactContainer")));
 
 async function openProblems(page: Page, s: Seed): Promise<void> {
+  await traceInputs(page, "#ai-question"); // 이슈 241 진단
   await page.goto("/login");
   await page.getByLabel("개별 코드").fill(s.code);
   await page.waitForURL(`**/courses/${s.courseId}`);
@@ -162,7 +163,6 @@ test("답을 받던 중 끊겼는데 서버가 기록했으면 저장된 대화�
 
 test("답을 받던 중 끊겼고 기록이 확인되지 않으면 기록에서 확인하라고만 안내하고 다시 보내기는 없다", async ({ page }) => {
   const s = await seed(true);
-  await traceInputs(page, "#ai-question"); // 이슈 241 진단
   await openProblems(page, s);
   // 서버에 닿지 않은 채 첫 조각만 온 응답: 기록이 생기지 않는다. 몇 번 다시 확인한 뒤(약 12초) 안내만 남긴다.
   await page.route("**/ai/ask", (route) => route.fulfill({ status: 200, headers: { "content-type": "text/event-stream" }, body: 'data: {"type":"text","text":"맞는 부분은"}\n\n' }));
