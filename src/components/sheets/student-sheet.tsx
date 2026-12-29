@@ -376,7 +376,7 @@ export function StudentSheet({ courseId, studentId, student, template: initialTe
           {submittable && (
             <button type="button" onClick={() => void submit()} disabled={disabled || submitting} className={BTN_PRIMARY}>
               <Send aria-hidden className="size-4" />
-              제출
+              {submitting ? "저장하는 중…" : "제출"}
             </button>
           )}
         </div>
