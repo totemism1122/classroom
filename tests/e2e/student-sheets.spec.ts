@@ -541,7 +541,7 @@ test("긴 글 창을 연 채 그 열이 없어지면 창이 닫히고, 글 전�
   await expect(page.getByRole("dialog")).toHaveCount(0, { timeout: 20_000 });
   const dropped = page.getByTestId("dropped-values");
   await expect(dropped.getByRole("textbox")).toHaveValue(long);
-  await expect(dropped).toContainText("서버에 저장되지 않았습니다. 이 기기에만 7일");
+  await expect(dropped).toContainText(/서버에 저장되지 않았습니다\. \d+월 \d+일부터 지워질 수 있습니다/);
   await expect(dropped).toBeFocused();
   await expectSaved(page);
   await page.reload();

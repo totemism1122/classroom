@@ -236,7 +236,7 @@ describe("연장 확인의 결과 세 가지", () => {
     await saver.settled();
     expect(t.server.asked).toBe(1);
     expect(saver.getSnapshot()).toMatchObject({ state: "offline", message: MESSAGES.loggedOutHeld, unsaved: true });
-    expect(MESSAGES.loggedOutHeld).toBe("로그인이 끝났습니다. 다시 로그인하면 마감을 다시 확인합니다. 쓴 내용은 이 기기에 남아 있습니다.");
+    expect(MESSAGES.loggedOutHeld).toBe("로그인이 끝났습니다. 같은 반에 다시 로그인하면 마감을 다시 확인합니다. 쓴 내용은 이 기기에 남아 있습니다.");
 
     // 거부된 글 위에 아직 보내지 않은 글을 더 써도 같은 문구다.
     saver.edit((p) => setCell(p, "r2", "a", "B"));

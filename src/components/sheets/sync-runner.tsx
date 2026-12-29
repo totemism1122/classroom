@@ -7,7 +7,7 @@ import type { PendingRecord } from "@/modules/sheets/client/offline-store";
 import type { FlushOutcome } from "@/modules/sheets/client/sync";
 import { getPendingSync } from "@/modules/sheets/client/sync-singleton";
 import { DroppedValues } from "./dropped-values";
-import { movedValues } from "./moved-values";
+import { MOVED_CLOSE_CONFIRM, movedNotice } from "./moved-values";
 
 // 학생 화면 어디에서든 기기에 보관된 변경을 챙긴다(ADR 0022 결정 J·O): 들어올 때·온라인으로 돌아올 때·탭이 다시 보일 때 보내고,
 // 7일 지난 보관분을 지우며, 로그아웃 직전에 마지막으로 보내 본다(수 초 안에). 못 보냈거나 남은 것을 확인하지 못했으면 경고하고 기기에 남긴다(같은 학생이 같은 반에 다시 들어오면 보낸다).
@@ -19,8 +19,7 @@ const LOGOUT_FLUSH_MS = 5000;
 // 마감에 거부된 내용은 다시 로그인해도 마감 뒤에는 보내지 않는다(ADR 0027 6절).
 const DEADLINE_NOTE = "마감이 지난 과제는 선생님이 연장해야 올릴 수 있습니다.";
 
-const RESEND_NOTE = "이 반에 다시 로그인할 때 다시 보냅니다. 그 전에 반을 옮기면 보내지 않고, 적은 글을 보고 복사만 할 수 있습니다.";
-const MOVED_MESSAGE = "이전에 듣던 반에 쓴 글입니다. 서버에 저장되지 않았습니다. 이 기기에만 7일 동안 남으니 필요하면 복사하세요.";
+const RESEND_NOTE = "반을 옮기면 보내지 않습니다. 옮기기 전에 「저장됨」을 확인하거나 복사해 두세요.";
 
 function unsentWarning(outcome: FlushOutcome | "timeout"): string | null {
   if (outcome === "timeout" || outcome.unknown) return `남은 변경을 확인하지 못했습니다. 이 기기에 보관된 내용이 있을 수 있고, ${RESEND_NOTE} ${DEADLINE_NOTE}`;
@@ -29,7 +28,7 @@ function unsentWarning(outcome: FlushOutcome | "timeout"): string | null {
 }
 
 export function warningFor(outcome: FlushOutcome | "timeout"): string | null {
-  const lost = outcome !== "timeout" && outcome.lost > 0 ? `표에서 빠진 글 ${outcome.lost}개는 서버에 저장되지 않았고 이 기기에만 7일 동안 남습니다. 필요하면 먼저 복사하세요.` : null;
+  const lost = outcome !== "timeout" && outcome.lost > 0 ? `표에서 빠진 글 ${outcome.lost}개는 서버에 저장되지 않았고 이 기기에만 남으며 오래되면 지워집니다. 필요하면 먼저 복사하세요.` : null;
   const unkept = outcome !== "timeout" && outcome.lostUnsaved ? "표에서 빠진 글 중 이 기기에도 저장하지 못한 것이 있습니다. 로그아웃하면 사라지니 먼저 복사하세요." : null;
   const parts = [unsentWarning(outcome), lost, unkept].filter((part) => part !== null);
   return parts.length > 0 ? `${parts.join(" ")} 로그아웃할까요?` : null;
@@ -48,7 +47,7 @@ export function PendingSyncRunner({ studentId, courseId }: { studentId: string; 
       });
     void sync.purgeExpired().then(async () => {
       run();
-      setMoved((await sync.elsewhere(studentId, courseId)).filter((record) => movedValues([record]).length > 0));
+      setMoved(await sync.elsewhere(studentId, courseId));
     });
 
     const onVisible = () => document.visibilityState === "visible" && run();
@@ -80,8 +79,9 @@ export function PendingSyncRunner({ studentId, courseId }: { studentId: string; 
     };
   }, [studentId, courseId]);
 
+  const old = movedNotice(moved);
   const close = () => {
-    void getPendingSync().discard(studentId, moved);
+    void getPendingSync().discard(studentId, old.shown);
     setMoved([]);
   };
   return (
@@ -91,9 +91,9 @@ export function PendingSyncRunner({ studentId, courseId }: { studentId: string; 
           {notice}
         </p>
       )}
-      {moved.length > 0 && (
+      {old.shown.length > 0 && (
         <div className="mb-4">
-          <DroppedValues values={movedValues(moved)} onClose={close} message={MOVED_MESSAGE} name="이전 반에 쓴 글" testId="moved-drafts" />
+          <DroppedValues values={old.values} more={old.hidden} onClose={close} message={old.message} confirm={MOVED_CLOSE_CONFIRM} name="이전 반에 쓴 글" testId="moved-drafts" />
         </div>
       )}
     </>

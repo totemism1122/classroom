@@ -68,6 +68,8 @@ export type SaveSnapshot = {
   dropped: DroppedValue[];
   /** 떼어 낸 글을 기기에 두지 못했다(화면을 벗어나면 사라진다) */
   lostUnsaved: boolean;
+  /** 떼어 낸 글 중 가장 먼저 떼어 낸 시각(ms) */
+  lostSince?: number;
   /** 마감에 거부됐던 보관분과 서버 내용이 달라 학생이 올리기·버리기를 골라야 한다 */
   choice: boolean;
 };
@@ -125,8 +127,8 @@ export const MESSAGES = {
   invalid: "표가 바뀌어 저장하지 못했습니다. 새로 고친 뒤 다시 시도하세요.",
   deadline: "마감이 지나 서버에 저장되지 않았습니다. 이 기기에만 남아 있습니다.",
   unchecked: "서버에 확인하지 못해 이 기기에 보관해 두었습니다. 잠시 뒤 자동으로 다시 확인합니다.",
-  loggedOut: "로그인이 끝났습니다. 내용은 이 기기에 보관했고, 다시 로그인하면 다시 보냅니다.",
-  loggedOutHeld: "로그인이 끝났습니다. 다시 로그인하면 마감을 다시 확인합니다. 쓴 내용은 이 기기에 남아 있습니다.",
+  loggedOut: "로그인이 끝났습니다. 내용은 이 기기에 보관했습니다. 같은 반에 다시 로그인하면 다시 보냅니다. 반이 바뀌었으면 보내지 않으니 복사해 두세요.",
+  loggedOutHeld: "로그인이 끝났습니다. 같은 반에 다시 로그인하면 마감을 다시 확인합니다. 쓴 내용은 이 기기에 남아 있습니다.",
   choice: "이 기기에 올리지 못한 내용이 있는데 그 뒤 서버의 내용이 달라졌습니다. 올리거나 버려 주세요.",
 } as const;
 
@@ -219,6 +221,7 @@ export class Autosaver {
       notice: this.notice,
       dropped: [...this.lost.map((l) => l.value), ...this.dropped],
       lostUnsaved: this.lost.some((l) => !l.stored) && (this.lostFailed || !this.o.store),
+      lostSince: this.lost.length > 0 ? Math.min(...this.lost.map((l) => l.at)) : undefined,
       choice: this.choice,
     };
   }
@@ -445,7 +448,7 @@ export class Autosaver {
           const json = this.fingerprint(all);
           const updatedAt = this.written?.json === json ? this.written.updatedAt : (this.o.now ?? Date.now)();
           this.written = { json, updatedAt };
-          own = { studentId, courseId, templateId, writer, changes: all, about: this.about, base: this.base, sent: this.sent, baseVersion: this.baseVersion ?? this.confirmed.version, deadlineRejected: this.deadlineRejected, updatedAt };
+          own = { studentId, courseId, templateId, writer, changes: all, about: this.about, rowNumbers: this.rowNumbers(all), base: this.base, sent: this.sent, baseVersion: this.baseVersion ?? this.confirmed.version, deadlineRejected: this.deadlineRejected, updatedAt };
         }
         const added = this.lost.filter((l) => !l.stored);
         if (added.length === 0) return own ? store.put(own) : store.remove(studentId, templateId, writer);
@@ -474,6 +477,12 @@ export class Autosaver {
           this.emit();
         }
       });
+  }
+
+  /** 고친 행의 화면 번호: 고정 행은 id의 번호, 늘리는 행은 지금 순서 */
+  private rowNumbers(changes: PendingChanges): Record<string, number> {
+    const order = applyChanges(this.confirmed.rows, changes).map((row) => row.id);
+    return Object.fromEntries(Object.keys(changes.cells).map((id) => [id, Number(/^r(\d+)$/.exec(id)?.[1] ?? order.indexOf(id) + 1)]));
   }
 
   private fingerprint(changes: PendingChanges): string {

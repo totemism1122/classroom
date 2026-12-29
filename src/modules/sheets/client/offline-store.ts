@@ -18,6 +18,8 @@ export type PendingRecord = {
   changes: PendingChanges;
   /** 과제·열 이름. 반을 옮긴 뒤에는 서버에 물을 수 없어 함께 둔다(이슈 232). */
   about?: { title: string; labels: Record<string, string> };
+  /** changes에 있는 행의 화면 번호(이슈 232) */
+  rowNumbers?: Record<string, number>;
   /** 양식이 바뀌어 떼어 낸 값 하나(이슈 207). 값마다 따로 한 행이고 다시 쓰지 않는다: updatedAt은 떼어 낸 때다. 서버로 보내지 않고 「닫기」와 7일 정리로만 지운다. */
   lost?: DroppedValue;
   /** 칸마다 고치기 시작할 때 서버에 있던 값(rowId → key, 없었으면 null) */
@@ -48,6 +50,8 @@ export interface PendingStore {
 export const aboutOf = (title: string, columns: { key: string; label: string }[]): NonNullable<PendingRecord["about"]> => ({ title, labels: Object.fromEntries(columns.map((c) => [c.key, c.label])) });
 
 export const PENDING_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+/** updatedAt인 보관분은 이 시각이 지나면 정리에서 지워진다 */
+export const purgeableFrom = (updatedAt: number) => updatedAt + PENDING_TTL_MS;
 export const pendingKey = (studentId: string, templateId: string, writer?: string) => (writer ? `${studentId}/${templateId}/${writer}` : `${studentId}/${templateId}`);
 const keyed = (r: Omit<PendingRecord, "key">): PendingRecord => ({ ...r, key: pendingKey(r.studentId, r.templateId, r.writer) });
 

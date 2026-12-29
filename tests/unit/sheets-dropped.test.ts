@@ -261,8 +261,9 @@ describe("떼어 낸 값 안내", () => {
   });
 
   it("전문을 읽기 전용 상자에 보이고 복사·닫기가 있다", () => {
-    const html = renderToStaticMarkup(createElement(DroppedValues, { values: [{ rowId: "r1", key: "memo", label: "소감", text: LONG, reason: "열이 없어졌습니다." }], onClose: () => {} }));
-    expect(html).toContain("이 기기에만 7일 동안 남으니");
+    const html = renderToStaticMarkup(createElement(DroppedValues, { values: [{ rowId: "r1", key: "memo", label: "소감", text: LONG, reason: "열이 없어졌습니다." }], since: Date.parse("2026-12-28T15:30:00Z"), onClose: () => {} }));
+    expect(html).toContain("1월 5일부터 지워질 수 있습니다. 지금 복사하세요.");
+    expect(html).not.toContain("7일");
     expect(html).toContain(`${LONG}</textarea>`);
     expect(html).toContain("readOnly");
     expect(html).toContain("복사");

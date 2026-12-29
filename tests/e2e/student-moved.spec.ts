@@ -43,6 +43,8 @@ test("오프라인으로 쓴 뒤 반을 옮기면 새 반 화면에서 그 글�
   const moved = page.getByTestId("moved-drafts");
   await expect(moved.getByRole("textbox")).toHaveValue(TEXT);
   await expect(moved).toContainText(ASSESSMENT_TITLE);
+  await expect(moved).toContainText("저장됐는지 확인하지 못한 글입니다.");
+  await expect(moved).toContainText(/\d+월 \d+일부터 지워질 수 있습니다/);
   await expect(moved).toContainText("이름");
   await moved.getByRole("button", { name: "복사" }).click();
   await expect(moved.getByRole("listitem").getByRole("status")).toContainText("복사");

@@ -1,11 +1,12 @@
 // 반을 옮긴 학생의 기기에 남은 글(이슈 232).
 import { describe, expect, it, vi } from "vitest";
-import { movedValues } from "@/components/sheets/moved-values";
+import { MOVED_CLOSE_CONFIRM, movedNotice, movedValues } from "@/components/sheets/moved-values";
 import { warningFor } from "@/components/sheets/sync-runner";
-import { Autosaver, type SaveTransport } from "@/modules/sheets/client/autosave";
+import { Autosaver, MESSAGES, type SaveTransport, type SendResult } from "@/modules/sheets/client/autosave";
 import { addRow, emptyChanges, setCell } from "@/modules/sheets/client/changes";
-import { createMemoryStore, PENDING_TTL_MS } from "@/modules/sheets/client/offline-store";
+import { createMemoryStore, PENDING_TTL_MS, purgeableFrom, type PendingRecord } from "@/modules/sheets/client/offline-store";
 import { PendingSync } from "@/modules/sheets/client/sync";
+import type { MyEntry } from "@/modules/sheets/entries";
 
 const S = "s1";
 const OLD = "old-course";
@@ -92,3 +93,73 @@ describe("로그아웃 경고", () => {
     }
   });
 });
+
+describe("옛 반 글의 안내", () => {
+  const record = (over: Partial<PendingRecord> = {}): PendingRecord => ({ key: "k", studentId: S, courseId: OLD, templateId: "t1", changes: setCell(emptyChanges(), "r1", "memo", "글"), about, updatedAt: at, ...over });
+  // 2026-12-28T15:30Z에 고친 행은 7일 뒤인 서울 1월 5일 0시 30분부터 지워진다
+  const edited = Date.parse("2026-12-28T15:30:00Z");
+
+  it("남은 기간이 아니라 지워질 수 있는 날짜를 가장 이른 행 기준으로 말하고, 저장 여부를 단정하지 않는다", () => {
+    const { message } = movedNotice([record({ updatedAt: edited + PENDING_TTL_MS }), record({ updatedAt: edited })]);
+    expect(message).toContain("1월 5일부터 지워질 수 있습니다. 지금 복사하세요.");
+    expect(message).toContain("저장됐는지 확인하지 못한 글입니다.");
+    expect(message).not.toContain("7일");
+    expect(movedValues([record()])[0].reason).not.toContain("저장하지 못");
+  });
+
+  it("그 날짜는 실제로 지우는 계산과 같다", async () => {
+    const { store, sync } = await setup();
+    const purged = async (now: number) => {
+      await store.put(record({ updatedAt: edited }));
+      await new PendingSync({ store, transportFor: () => ({}) as SaveTransport, fetchEntries: async () => ({ kind: "ok", entries: [] }), now: () => now }).purgeExpired();
+      return (await sync.elsewhere(S, NEW)).every((r) => r.updatedAt !== edited);
+    };
+    expect(await purged(purgeableFrom(edited))).toBe(false);
+    expect(await purged(purgeableFrom(edited) + 1)).toBe(true);
+  });
+
+  it("사진·체크·문항만 남은 행도 상자를 보이고 여기 보이지 않는다고 말한다", () => {
+    const only = record({ changes: setCell(emptyChanges(), "r1", "photo", ["a"]) });
+    expect(movedNotice([only])).toMatchObject({ values: [], shown: [only], hidden: true });
+    expect(movedNotice([record()]).hidden).toBe(false);
+    expect(movedNotice([record({ changes: setCell(emptyChanges(), "r1", "memo", null) })]).shown).toEqual([]);
+  });
+
+  it("같은 열의 여러 행은 행 번호를 붙인다", () => {
+    const changes = setCell(setCell(emptyChanges(), "a", "memo", "하나"), "b", "memo", "둘");
+    expect(movedValues([record({ changes, rowNumbers: { a: 2, b: 3 } })]).map((v) => v.label)).toEqual(["탐구 보고서 · 2번째 행 소감", "탐구 보고서 · 3번째 행 소감"]);
+    expect(movedValues([record({ rowNumbers: { r1: 1 } })])[0].label).toBe("탐구 보고서 · 소감");
+  });
+
+  it("저장기는 행 번호를 함께 둔다(고정 행은 id의 번호, 늘리는 행은 화면 순서)", async () => {
+    const store = createMemoryStore();
+    const saver = new Autosaver({ studentId: S, courseId: OLD, templateId: "t1", confirmed: { id: "e1", version: 1, status: "draft", rows: [{ id: "u1", cells: {} }] }, transport: {} as SaveTransport, store });
+    saver.edit((p) => setCell(setCell(addRow(p, "u2"), "u2", "memo", "글"), "r3", "memo", "글"));
+    await saver.settled();
+    expect((await store.get(S, "t1"))!.rowNumbers).toEqual({ u2: 2, r3: 3 });
+    saver.dispose();
+  });
+
+  it("떼어 낸 글의 행에도, 화면 없는 전송이 쓴 행에도 과제·열 이름이 있다", async () => {
+    const store = createMemoryStore();
+    const offline = async (): Promise<SendResult> => ({ kind: "offline", message: "끊김" });
+    const saver = new Autosaver({ studentId: S, courseId: OLD, templateId: "t1", about, confirmed: { id: "e1", version: 1, status: "draft", rows: [] }, transport: {} as SaveTransport, store });
+    saver.setAside({ rowId: "r1", key: "x", label: "옛 열", text: "글", reason: "열이 없어졌습니다." });
+    await saver.settled();
+    expect((await store.listForStudent(S))[0]).toMatchObject({ lost: { text: "글" }, about });
+    saver.dispose();
+
+    const headless = createMemoryStore();
+    await headless.put({ studentId: S, courseId: OLD, templateId: "t1", changes: setCell(emptyChanges(), "r1", "memo", "글"), updatedAt: at });
+    const entry = { template: { id: "t1", title: about.title, columns: [{ key: "memo", label: "소감" }] }, entry: { id: "e1", templateId: "t1", version: 1, status: "draft", data: { rows: [] }, teacher: {}, notes: [] }, duePassed: false } as unknown as MyEntry;
+    await new PendingSync({ store: headless, transportFor: () => ({ createFirst: offline, patch: offline }), fetchEntries: async () => ({ kind: "ok", entries: [entry] }), now: () => at }).flushAll(S, OLD);
+    expect((await headless.listForStudent(S))[0].about).toEqual(about);
+  });
+
+  it("닫기 확인은 원래 반으로 돌아가도 보낼 수 없다고 말하고, 옮겨진 것을 모르는 문구는 양쪽 다 맞다", () => {
+    expect(MOVED_CLOSE_CONFIRM).toContain("닫으면 원래 반으로 돌아가도 보낼 수 없습니다");
+    for (const message of [MESSAGES.loggedOut, MESSAGES.loggedOutHeld]) expect(message).toContain("같은 반에 다시 로그인하면");
+    expect(MESSAGES.loggedOut).toContain("반이 바뀌었으면");
+  });
+});
+
