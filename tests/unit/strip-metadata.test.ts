@@ -96,6 +96,13 @@ it("남기는 조각이 1만 개를 넘으면 null이다", () => {
   }
 });
 
+it("WebP 조각 상한은 ANMF 안까지 파일 전체를 함께 센다", () => {
+  const frame = webpChunk("ANMF", Buffer.concat([Buffer.alloc(16), ...Array<Buffer>(99).fill(webpChunk("VP8L", Buffer.alloc(0)))]));
+  const file = (frames: number) => webpFile(Array<Buffer>(frames).fill(frame));
+  expect(stripMetadata("image/webp", file(90))).not.toBeNull();
+  expect(stripMetadata("image/webp", file(101))).toBeNull();
+});
+
 it("리틀 엔디언 EXIF의 방향도 읽는다", () => {
   expect(exifTags(stripMetadata("image/jpeg", photoJpeg(8, true))!)).toEqual([[ORIENTATION, 8]]);
 });

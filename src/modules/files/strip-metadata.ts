@@ -140,11 +140,11 @@ function stripPng(file: Buffer): Buffer | null {
 type Chunk = { type: string; data: Buffer };
 
 /** RIFF 청크 나열. 길이가 어긋나거나 상한을 넘으면 null. */
-function riffChunks(body: Buffer): Chunk[] | null {
+function riffChunks(body: Buffer, budget: { pieces: number }): Chunk[] | null {
   const chunks: Chunk[] = [];
   let at = 0;
   while (at < body.length) {
-    if (chunks.length >= MAX_PIECES || at + 8 > body.length) return null;
+    if (budget.pieces-- <= 0 || at + 8 > body.length) return null;
     const length = body.readUInt32LE(at + 4);
     if (at + 8 + length > body.length) return null;
     chunks.push({ type: body.toString("latin1", at, at + 4), data: body.subarray(at + 8, at + 8 + length) });
@@ -170,7 +170,8 @@ function stripWebp(file: Buffer): Buffer | null {
   if (file.length < 12 || !startsWith(file, "RIFF") || file.toString("latin1", 8, 12) !== "WEBP") return null;
   const end = 8 + file.readUInt32LE(4);
   if (end < 12 || end > file.length) return null;
-  const chunks = riffChunks(file.subarray(12, end));
+  const budget = { pieces: MAX_PIECES }; // ANMF 안의 청크까지 파일 전체를 함께 센다
+  const chunks = riffChunks(file.subarray(12, end), budget);
   if (!chunks || !chunks.some((c) => c.type === "VP8 " || c.type === "VP8L" || c.type === "ANMF")) return null;
 
   // 방향은 VP8X가 있는 파일만 EXIF를 가질 수 있다
@@ -187,7 +188,7 @@ function stripWebp(file: Buffer): Buffer | null {
       data = Buffer.from(data);
       data[0] = (data[0] & ~(VP8X_EXIF | VP8X_XMP)) | (orientation ? VP8X_EXIF : 0);
     } else if (chunk.type === "ANMF") {
-      const inner = data.length >= ANMF_HEADER ? riffChunks(data.subarray(ANMF_HEADER)) : null;
+      const inner = data.length >= ANMF_HEADER ? riffChunks(data.subarray(ANMF_HEADER), budget) : null;
       if (!inner) return null;
       data = Buffer.concat([data.subarray(0, ANMF_HEADER), ...inner.filter((c) => WEBP_FRAME.has(c.type)).map(riffChunk)]);
     }

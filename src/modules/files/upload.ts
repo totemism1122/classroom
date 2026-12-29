@@ -124,6 +124,9 @@ export async function receiveUpload(req: Request, rawName: string | null, restri
   }
 }
 
+/** 사진 본문을 다 받기까지의 시간(ADR 0031). 멈춘 연결이 동시 수신 자리를 오래 잡지 못하게 한다. */
+export const PHOTO_RECEIVE_TIMEOUT_MS = 120_000;
+
 /**
  * 사진 전용(ADR 0031): 본문을 메모리로만 받아 촬영 정보를 지운 결과만 임시 파일에 쓴다. 원본은 디스크에 닿지 않는다.
  * size·sha256은 저장할 결과의 것이다. 지우지 못하면 415.
@@ -137,7 +140,13 @@ export async function receivePhoto(req: Request, rawName: string | null, restric
       callback();
     },
   });
-  await pipeline(body, meter(format.maxBytes).stream, collect);
+  const signal = AbortSignal.timeout(PHOTO_RECEIVE_TIMEOUT_MS);
+  try {
+    await pipeline(body, meter(format.maxBytes).stream, collect, { signal });
+  } catch (error) {
+    if (!signal.aborted) throw error;
+    throw new HttpError(408, "사진을 보내는 데 시간이 너무 오래 걸려 멈췄습니다. 인터넷 연결을 확인하고 다시 올려 주세요.", "upload_timeout");
+  }
   const original = Buffer.concat(chunks);
   chunks.length = 0;
   await sniffedFormat(name, bufferSource(original), restriction);

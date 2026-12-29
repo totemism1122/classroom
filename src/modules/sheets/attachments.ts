@@ -175,18 +175,29 @@ async function placeAttachment(tx: Prisma.TransactionClient, scope: Scope, entry
   return { attachment, removedKeys };
 }
 
+const retryLater = (code: "too_many_uploads" | "upload_busy") => new HttpError(429, "잠시 뒤에 다시 올려 주세요.", code, { "Retry-After": "5" });
+
+/**
+ * 동시 수신 자리를 잡고 본문 전 검사(분당 한도·총량)를 한 뒤 사진을 받는다.
+ * 전체 자리가 없으면 `upload_busy`(화면이 스스로 다시 시도)이고 분당 횟수에 세지 않는다.
+ */
 async function receiveInSlot(studentId: string, req: Request, slot: AttachmentSlot): Promise<ReceivedUpload> {
-  const busy = inFlight.get(studentId) ?? 0;
-  if (busy >= UPLOADS_IN_FLIGHT || inFlightTotal >= UPLOADS_IN_FLIGHT_TOTAL) throw new HttpError(429, "잠시 뒤에 다시 올려 주세요.", "too_many_uploads", { "Retry-After": "5" });
-  inFlight.set(studentId, busy + 1);
-  inFlightTotal++;
+  if (inFlightTotal >= UPLOADS_IN_FLIGHT_TOTAL) throw retryLater("upload_busy");
+  inFlightTotal++; // 검사와 같은 동기 구간에서 잡아야 상한을 넘지 않는다
   try {
-    return await receivePhoto(req, slot.name, PHOTO_RESTRICTION);
+    await admitUpload(studentId, req);
+    const mine = inFlight.get(studentId) ?? 0;
+    if (mine >= UPLOADS_IN_FLIGHT) throw retryLater("too_many_uploads");
+    inFlight.set(studentId, mine + 1);
+    try {
+      return await receivePhoto(req, slot.name, PHOTO_RESTRICTION);
+    } finally {
+      const left = inFlight.get(studentId)! - 1;
+      if (left > 0) inFlight.set(studentId, left);
+      else inFlight.delete(studentId);
+    }
   } finally {
     inFlightTotal--;
-    const left = inFlight.get(studentId)! - 1;
-    if (left > 0) inFlight.set(studentId, left);
-    else inFlight.delete(studentId);
   }
 }
 
@@ -220,7 +231,6 @@ export async function addAttachment(scope: Scope, entry: EntryRow, slot: Attachm
   assertWritableEntry(entry);
   const max = column.maxCount ?? LIMITS.imageDefaultMaxCount;
   if (cellCount(dataOf(entry), slot) >= max) throw limitReached(max);
-  await admitUpload(scope.studentId, req);
   return receiveAndPlace(scope.studentId, req, slot, async (received, storageKey) => {
     const placed = await db.$transaction((tx) => placeAttachment(tx, scope, entry.id, slot, received, storageKey, now()));
     return { placed, result: toAttachmentView(placed.attachment) };
@@ -240,7 +250,6 @@ export async function addFirstAttachment(scope: Scope, template: FirstTemplate, 
   assertRowSaved(schema, {}, slot);
   const course = await db.course.findFirstOrThrow({ where: { id: scope.courseId }, select: { schoolYear: { select: { readOnly: true } } } });
   assertEntryWritable({ template: { course } });
-  await admitUpload(scope.studentId, req);
 
   return receiveAndPlace(scope.studentId, req, slot, async (received, storageKey) => {
     for (let attempt = 0; ; attempt++) {

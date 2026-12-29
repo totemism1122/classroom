@@ -2,11 +2,14 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
 import { stripMetadata } from "../../src/modules/files/strip-metadata";
+import { createTestDb } from "../db/helpers";
 import { exifTags, leaked, photoJpeg, photoPng, photoWebp } from "../support/photo";
 import { expectSaved, loginStudent, openGrid, readAttachments, readEntry, saveState, seedSheetCourse } from "./support/sheets";
 
 // 이슈 109: 이미지 셀(사진 올리기·미리보기·삭제·형식 거부). iPad(1024×768)·크롬북(1366×768) 둘 다에서 돈다.
 test.describe.configure({ timeout: 120_000 });
+const db = createTestDb();
+test.afterAll(() => db.$disconnect());
 
 const fixture = (name: string) => readFileSync(join(import.meta.dirname, "..", "fixtures", "files", name));
 const cell = (page: Page, row: number, label: string) => page.getByLabel(`${row}번째 행 ${label}`, { exact: true });
@@ -68,6 +71,32 @@ test("올린 사진에서 촬영 정보는 지워지고, 돌려 찍은 사진은
     // Chromium은 WebP의 EXIF 방향을 원본에서도 적용하지 않는다. 그래서 WebP는 원본과 같은지 본다(시험 WebP는 단색이라 크기만 가려진다).
     expect(await oriented(page, stripMetadata("image/webp", photoWebp(orientation))!, "image/webp"), `WebP 방향 ${orientation}`).toEqual(await oriented(page, photoWebp(orientation), "image/webp"));
   }
+});
+
+test("서버가 바빠 거절되면 스스로 다시 보내고, 남은 사진도 고른 순서대로 올라간다(ADR 0031)", async ({ page }) => {
+  const seed = await seedSheetCourse();
+  const [student] = seed.students;
+  const template = await db.sheetTemplate.findUniqueOrThrow({ where: { id: seed.assessmentId } });
+  const schema = template.schemaJson as { columns: { key: string; maxCount?: number }[] };
+  for (const column of schema.columns) if (column.key === "photo") column.maxCount = 3;
+  await db.sheetTemplate.update({ where: { id: template.id }, data: { schemaJson: schema } });
+
+  const sent: string[] = [];
+  await page.route("**/attachments?*", async (route) => {
+    sent.push(new URL(route.request().url()).searchParams.get("name")!);
+    if (sent.length > 2) return route.continue();
+    await route.fulfill({ status: 429, json: { error: { code: "upload_busy", message: "잠시 뒤에 다시 올려 주세요." } } });
+  });
+  await loginStudent(page, student.code, seed.courseId);
+  await openGrid(page, seed.courseId, "assessment", seed.assessmentId);
+  await openPhotos(page);
+  await page.getByTestId("photo-pick-input").setInputFiles(["a.png", "b.png", "c.png"].map((name) => ({ name, mimeType: "image/png", buffer: fixture("sample.png") })));
+  await expect(page.getByTestId("photo-item")).toHaveCount(3, { timeout: 30_000 });
+  expect(sent).toEqual(["a.png", "a.png", "a.png", "b.png", "c.png"]);
+  await expect(page.getByTestId("photo-error")).toHaveCount(0);
+  await expectSaved(page);
+  const entry = (await readEntry(seed.assessmentId, student.id))!;
+  expect((await readAttachments(entry.id)).map((a) => a.originalName)).toEqual(["a.png", "b.png", "c.png"]);
 });
 
 test("사진 올리기 → 미리보기 → 새로고침 후 유지 → 삭제 (엔트리가 없던 학생도 올릴 수 있다)", async ({ page }) => {

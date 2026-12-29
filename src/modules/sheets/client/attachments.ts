@@ -69,8 +69,22 @@ function parseBody(text: string): UploadBody | null {
   }
 }
 
-/** 사진 한 장 올리기. fetch는 업로드 진행률을 주지 못해 XMLHttpRequest를 쓴다. */
-export function uploadAttachment({ path, studentId, column, row, name, file, onProgress, signal }: UploadInput): Promise<UploadResult> {
+/** 서버가 전체 상한으로 바쁠 때(429 `upload_busy`) 스스로 다시 보내기 전에 기다리는 시간. 다른 429는 다시 보내지 않는다. */
+const BUSY_RETRY_MS = [3_000, 6_000];
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+/** 사진 한 장 올리기. 서버가 바쁘면 두 번까지 다시 보낸다(ADR 0031). */
+export async function uploadAttachment(input: UploadInput, wait: (ms: number) => Promise<void> = sleep): Promise<UploadResult> {
+  for (const delay of BUSY_RETRY_MS) {
+    const result = await sendAttachment(input);
+    if (result.kind === "ok" || result.code !== "upload_busy" || input.signal?.aborted) return result;
+    await wait(delay);
+  }
+  return sendAttachment(input);
+}
+
+/** 한 번 보내기. fetch는 업로드 진행률을 주지 못해 XMLHttpRequest를 쓴다. */
+function sendAttachment({ path, studentId, column, row, name, file, onProgress, signal }: UploadInput): Promise<UploadResult> {
   return new Promise((resolve) => {
     const xhr = new XMLHttpRequest();
     const query = new URLSearchParams({ column, row, name });

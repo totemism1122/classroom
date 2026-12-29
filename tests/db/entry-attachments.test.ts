@@ -25,6 +25,7 @@ import { SITE, authHeaders, errorCode, json, routeCaller } from "./support/auth-
 import { makeCourse, makeSchoolYear, makeStudent, makeWorld, type World } from "./support/builders";
 import { dbSnapshot, expectOtherTeacherForbidden } from "./support/isolation";
 import { resetDb, resetRuntime } from "./support/reset";
+import { PHOTO_RECEIVE_TIMEOUT_MS } from "@/modules/files/upload";
 import { exifTags, leaked, photoJpeg, photoPng, photoWebp } from "../support/photo";
 
 // 학생 첨부(이슈 109, ADR 0022 2·4절): 업로드·조회·삭제 권한, 형식·용량, 셀 값 검증, 삭제·정리. 라우트 핸들러를 실제 DB·실제 디스크(임시 폴더)로 부른다.
@@ -344,6 +345,7 @@ describe("촬영 정보 지우기 (ADR 0031)", () => {
 
     const fifth = await upload(st1, e.id, photoJpeg(1), "a.jpg", { column: "single" });
     expect(fifth.status).toBe(429);
+    expect(await errorCode(fifth.clone())).toBe("too_many_uploads");
     expect(fifth.headers.get("retry-after")).not.toBeNull();
     expect((await upload(st2, other.id, photoJpeg(1), "a.jpg")).status).toBe(201);
 
@@ -351,6 +353,29 @@ describe("촬영 정보 지우기 (ADR 0031)", () => {
     expect((await Promise.all(open.map((one) => one.response))).map((r) => r.status)).toEqual([201, 201, 201, 201]);
     await uploadOk(st1, e.id, "a.jpg", { column: "single" }, photoJpeg(1)); // 끝난 뒤에는 다시 받는다
     for (const file of storedFiles()) expect(leaked(readFileSync(file))).toEqual([]);
+  });
+
+  it("보내다 멈춘 요청은 시간 제한 뒤 408로 끝나고 자리가 돌아온다", async () => {
+    const real = AbortSignal.timeout.bind(AbortSignal);
+    const spy = vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => real(ms === PHOTO_RECEIVE_TIMEOUT_MS ? 300 : ms));
+    try {
+      const t = await seedTemplate(cid(), FIXED);
+      const e = await seedEntry(t.id, world.studentA1.id);
+      const open = [];
+      for (const row of ["r1", "r1", "r2", "r2"]) {
+        const one = stalled(st1, e.id, { column: "photo", row });
+        await one.reading;
+        open.push(one);
+      }
+      const responses = await Promise.all(open.map((one) => one.response));
+      expect(responses.map((r) => r.status)).toEqual([408, 408, 408, 408]);
+      expect((await json<{ error: { message: string } }>(responses[0])).error.message).toContain("시간이 너무 오래 걸려");
+      expect(storedFiles()).toEqual([]);
+    } finally {
+      spy.mockRestore();
+    }
+    const e = await db.sheetEntry.findFirstOrThrow({ where: { studentId: world.studentA1.id } });
+    await uploadOk(st1, e.id, "a.jpg", { column: "single" }, photoJpeg(1));
   });
 
   it("모든 학생을 합쳐 동시에 받는 사진은 40장까지다(30명이 한 장씩은 걸리지 않고, 끊기거나 거절되면 자리가 빈다)", async () => {
@@ -375,6 +400,9 @@ describe("촬영 정보 지우기 (ADR 0031)", () => {
     const over = await upload(last.token, last.entry.id, photoJpeg(1), "a.jpg");
     expect(over.status).toBe(429);
     expect(over.headers.get("retry-after")).not.toBeNull();
+    expect(await errorCode(over)).toBe("upload_busy");
+    // 전체 상한의 거절은 분당 횟수(20)에 세지 않는다: 많이 거절돼도 자리가 나면 올라간다
+    for (let i = 0; i < 20; i++) expect((await upload(last.token, last.entry.id, photoJpeg(1), "a.jpg")).status).toBe(429);
 
     // 끊긴 연결(본문 오류)과 깨진 사진(415)도 자리를 돌려준다
     for (const one of open.slice(0, 20)) one.abort();
@@ -384,6 +412,7 @@ describe("촬영 정보 지우기 (ADR 0031)", () => {
     for (let i = 0; i < 40; i++) again.push(await hold(i));
     for (const one of again) one.finish();
     expect((await Promise.all(again.map((one) => one.response))).map((r) => r.status)).toEqual(Array(40).fill(201));
+    expect((await upload(last.token, last.entry.id, photoJpeg(1), "a.jpg")).status).toBe(201);
   });
 });
 
