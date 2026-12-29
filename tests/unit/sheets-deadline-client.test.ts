@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Autosaver, MESSAGES, type Confirmed, type DeadlineCheck, type SaveTransport, type SendResult } from "@/modules/sheets/client/autosave";
-import { emptyChanges, setCell } from "@/modules/sheets/client/changes";
+import { emptyChanges, setCell, addRow, removeRow } from "@/modules/sheets/client/changes";
 import { toDeadlineCheck, toSendResult, type MyEntriesResult } from "@/modules/sheets/client/http";
 import { PENDING_TTL_MS, createMemoryStore } from "@/modules/sheets/client/offline-store";
 import { PendingSync } from "@/modules/sheets/client/sync";
@@ -186,6 +186,30 @@ describe("마감 거부와 보관", () => {
     await saver.retry();
     await saver.settled();
     expect(saver.getSnapshot().choice).toBe(true);
+  });
+});
+
+// 개인정보 안내의 "7일 동안 바뀌지 않으면"이 사실인지(이슈 185): 내용이 그대로인 재전송·확인 실패는 기간을 늘리지 않는다.
+describe("보관 기간", () => {
+  it("전송 실패·마감 확인 실패를 되풀이해도 updatedAt이 그대로다", async () => {
+    const t = setup();
+    const offline: SendResult = { kind: "offline", message: MESSAGES.offline };
+    t.results.splice(0, t.results.length, offline, offline, offline, rejected);
+    const saver = await t.make();
+    saver.edit((p) => removeRow(addRow(setCell(setCell(p, "r2", "b", "B"), "r1", "a", "A"), "n1"), "r9"));
+    await saver.flush();
+    await saver.settled();
+    const before = (await t.store.get(S, T))!.updatedAt;
+    for (let i = 0; i < 3; i++) await saver.retry();
+    for (const result of [{ kind: "unreachable" }, { kind: "unauthorized" }, { kind: "missing" }] as const) {
+      t.server.value = result;
+      await saver.retry();
+    }
+    await (await t.make()).retry(); // 새로 고친 뒤
+    await saver.settled();
+    expect(t.calls).toHaveLength(4);
+    expect(t.server.asked).toBe(4);
+    expect((await t.store.get(S, T))!.updatedAt).toBe(before);
   });
 });
 
