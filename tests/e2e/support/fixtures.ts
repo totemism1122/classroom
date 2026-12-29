@@ -74,6 +74,16 @@ export async function ensureSchoolYear(year: number, readOnly = false): Promise<
   }
 }
 
+/** 강좌가 없는 학년도를 지운다(화면으로 학년도를 만드는 시험의 재실행용). */
+export async function removeSchoolYear(year: number): Promise<void> {
+  const db = createTestDb();
+  try {
+    await db.schoolYear.deleteMany({ where: { year, courses: { none: {} } } });
+  } finally {
+    await db.$disconnect();
+  }
+}
+
 export type TestCourse = { id: string; subject: string; grade: number; classNo: number };
 
 /** 교사의 강좌(DB에 직접). 과목명을 시험마다 달리해 화면에서 구분한다. */

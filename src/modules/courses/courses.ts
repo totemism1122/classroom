@@ -31,6 +31,7 @@ const VIEW = {
 
 const toView = ({ _count, ...rest }: Prisma.CourseGetPayload<{ select: typeof VIEW }>): CourseView => ({ ...rest, studentCount: _count.students });
 
+const yearNotFound = () => new HttpError(400, "학년도를 찾을 수 없습니다.", "invalid_request");
 const isUniqueViolation = (error: unknown) => error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002";
 const duplicate = () => new HttpError(409, "같은 학년도·과목·학년·반의 강좌가 이미 있습니다.");
 
@@ -53,7 +54,7 @@ export type CourseInput = { schoolYearId: string; subject: string; grade: number
 
 export async function createCourse(teacherId: string, input: CourseInput): Promise<CourseView> {
   const year = await db.schoolYear.findUnique({ where: { id: input.schoolYearId }, select: { readOnly: true } });
-  if (!year) throw new HttpError(400, "학년도를 찾을 수 없습니다.", "invalid_request");
+  if (!year) throw yearNotFound();
   assertWritable({ schoolYear: year });
   try {
     return await db.$transaction(async (tx) => {
@@ -66,6 +67,8 @@ export async function createCourse(teacherId: string, input: CourseInput): Promi
     });
   } catch (error) {
     if (isUniqueViolation(error)) throw duplicate();
+    // 위에서 읽은 학년도가 그 사이에 지워지면 외래키 검사에서 걸린다.
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2003") throw yearNotFound();
     throw error;
   }
 }

@@ -1,9 +1,9 @@
-import type { Prisma } from "@/generated/prisma/client";
 import { db } from "@/lib/db";
 import { HttpError } from "@/lib/errors";
 import { fromDateColumn } from "@/lib/time";
 import { record } from "@/modules/audit";
 import { dateField, invalid, onlyKeys, textField } from "./input";
+import { lockWritableYear } from "./school-years";
 
 // 휴업일 기간(ADR 0024 1·4절). owner만 읽고 쓴다(호출하는 라우트가 requireOwner()를 통과한 뒤에만 부른다). 읽기 전용 학년도의 쓰기는 409 read_only.
 // 기간이 겹쳐도 합집합이라 거부하지 않는다. 학년도 밖의 날짜는 DB가 막지 못하므로(교차 표 검사) 여기서 400으로 거부한다.
@@ -15,21 +15,6 @@ export type ClosureInput = { startsOn: Date; endsOn: Date; title: string };
 
 const toView = (row: { id: string; startsOn: Date; endsOn: Date; title: string }): ClosureView => ({ id: row.id, startsOn: fromDateColumn(row.startsOn), endsOn: fromDateColumn(row.endsOn), title: row.title });
 const notFound = () => new HttpError(404, "학년도를 찾을 수 없습니다.");
-
-type YearForWrite = { year: number; startsOn: Date; endsOn: Date };
-
-/**
- * 쓰기 전에 학년도 행을 잠그고(FOR NO KEY UPDATE: 휴업일 INSERT가 거는 외래키 KEY SHARE와는 충돌하지 않는다) 읽기 전용 여부를 같은 트랜잭션에서 확인한다.
- * 읽기 전용으로 바꾸는 UPDATE가 이 쓰기 사이에 끼어들어, 읽기 전용이 된 학년도에 휴업일이 더해지거나 지워지는 일이 없다.
- */
-async function lockWritableYear(tx: Prisma.TransactionClient, schoolYearId: string): Promise<YearForWrite> {
-  const rows = await tx.$queryRaw<{ year: number; starts_on: Date; ends_on: Date; read_only: boolean }[]>`
-    SELECT year, starts_on, ends_on, read_only FROM school_years WHERE id = ${schoolYearId}::uuid FOR NO KEY UPDATE`;
-  const row = rows[0];
-  if (!row) throw notFound();
-  if (row.read_only) throw new HttpError(409, "읽기 전용 학년도입니다.", "read_only");
-  return { year: row.year, startsOn: row.starts_on, endsOn: row.ends_on };
-}
 
 /** 본문 `{startsOn, endsOn, title}`. 날짜는 YYYY-MM-DD, 시작 ≤ 끝, 이름 1~60자. */
 export function parseClosure(body: Record<string, unknown>): ClosureInput {
