@@ -296,8 +296,7 @@ describe("촬영 정보 지우기 (ADR 0031)", () => {
   });
 
   /** 앞부분만 보내고 멈춘 업로드. finish()로 나머지를 보낸다. */
-  function stalled(token: string, entryId: string, slot: { column: string; row: string }) {
-    const bytes = photoJpeg(6);
+  function stalled(token: string, entryId: string, slot: { column: string; row: string }, bytes = photoJpeg(6)) {
     let controller!: ReadableStreamDefaultController<Uint8Array>;
     let pulls = 0;
     let started!: () => void;
@@ -324,7 +323,11 @@ describe("촬영 정보 지우기 (ADR 0031)", () => {
       duplex: "half",
     } as RequestInit);
     const response = attachmentPost(req, { params: Promise.resolve({ courseId: cid(), entryId }) } as never);
-    return { reading, response, finish: () => { controller.enqueue(bytes.subarray(bytes.length - 10)); controller.close(); } };
+    const finish = () => {
+      controller.enqueue(bytes.subarray(bytes.length - 10));
+      controller.close();
+    };
+    return { reading, response, finish, abort: () => controller.error(new Error("연결 끊김")) };
   }
 
   it("받는 동안 원본은 디스크에 없고, 한 학생이 동시에 받는 사진은 4장까지다(다른 학생은 상관없다)", async () => {
@@ -348,6 +351,39 @@ describe("촬영 정보 지우기 (ADR 0031)", () => {
     expect((await Promise.all(open.map((one) => one.response))).map((r) => r.status)).toEqual([201, 201, 201, 201]);
     await uploadOk(st1, e.id, "a.jpg", { column: "single" }, photoJpeg(1)); // 끝난 뒤에는 다시 받는다
     for (const file of storedFiles()) expect(leaked(readFileSync(file))).toEqual([]);
+  });
+
+  it("모든 학생을 합쳐 동시에 받는 사진은 40장까지다(30명이 한 장씩은 걸리지 않고, 끊기거나 거절되면 자리가 빈다)", async () => {
+    const t = await seedTemplate(cid(), FIXED);
+    const students: { token: string; entry: { id: string } }[] = [];
+    for (let number = 40; number < 51; number++) {
+      const student = await makeStudent({ course: world.courseA, number });
+      const token = (await createSession({ studentId: student.id })).token;
+      studentOf.set(token, student.id);
+      students.push({ token, entry: await seedEntry(t.id, student.id) });
+    }
+    const hold = async (index: number, bytes?: Buffer) => {
+      const { token, entry } = students[Math.floor(index / 4)];
+      const one = stalled(token, entry.id, { column: "photo", row: index % 4 < 2 ? "r1" : "r2" }, bytes);
+      await one.reading;
+      return one;
+    };
+    const open = [];
+    for (let i = 0; i < 40; i++) open.push(await hold(i, i < 20 ? undefined : photoJpeg(6).subarray(0, 300))); // 뒤 20장은 잘린 사진
+
+    const last = students[10];
+    const over = await upload(last.token, last.entry.id, photoJpeg(1), "a.jpg");
+    expect(over.status).toBe(429);
+    expect(over.headers.get("retry-after")).not.toBeNull();
+
+    // 끊긴 연결(본문 오류)과 깨진 사진(415)도 자리를 돌려준다
+    for (const one of open.slice(0, 20)) one.abort();
+    for (const one of open.slice(20)) one.finish();
+    expect((await Promise.all(open.map((one) => one.response))).map((r) => r.status)).toEqual([...Array(20).fill(500), ...Array(20).fill(415)]);
+    const again = [];
+    for (let i = 0; i < 40; i++) again.push(await hold(i));
+    for (const one of again) one.finish();
+    expect((await Promise.all(again.map((one) => one.response))).map((r) => r.status)).toEqual(Array(40).fill(201));
   });
 });
 

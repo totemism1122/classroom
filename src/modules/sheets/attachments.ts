@@ -43,7 +43,10 @@ export const UPLOADS_PER_MINUTE = 20;
 const UPLOAD_RULE: LimitRule = { max: UPLOADS_PER_MINUTE, windowMs: 60_000, lockMs: 60_000 };
 /** 학생당 동시에 받는 사진 수(ADR 0031). 사진은 메모리에 받으므로 느린 요청이 쌓이지 않게 묶는다. 화면은 한 장씩 올린다. */
 export const UPLOADS_IN_FLIGHT = 4;
+/** 모든 학생을 합친 상한(ADR 0031). 30명 학급이 한 장씩 올리는 것은 걸리지 않는다. */
+export const UPLOADS_IN_FLIGHT_TOTAL = 40;
 const inFlight = new Map<string, number>(); // app 프로세스 1개 전제(ADR 0024)
+let inFlightTotal = 0;
 /** 엔트리당 '셀에 안 붙고 제출본도 가리키지 않는' 첨부 상한. 넘으면 10분 지난 것을 지워 자리를 비운다. */
 export const PENDING_MAX = 20;
 export const PENDING_STALE_MS = 10 * 60_000;
@@ -174,11 +177,13 @@ async function placeAttachment(tx: Prisma.TransactionClient, scope: Scope, entry
 
 async function receiveInSlot(studentId: string, req: Request, slot: AttachmentSlot): Promise<ReceivedUpload> {
   const busy = inFlight.get(studentId) ?? 0;
-  if (busy >= UPLOADS_IN_FLIGHT) throw new HttpError(429, "잠시 뒤에 다시 올려 주세요.", "too_many_uploads", { "Retry-After": "5" });
+  if (busy >= UPLOADS_IN_FLIGHT || inFlightTotal >= UPLOADS_IN_FLIGHT_TOTAL) throw new HttpError(429, "잠시 뒤에 다시 올려 주세요.", "too_many_uploads", { "Retry-After": "5" });
   inFlight.set(studentId, busy + 1);
+  inFlightTotal++;
   try {
     return await receivePhoto(req, slot.name, PHOTO_RESTRICTION);
   } finally {
+    inFlightTotal--;
     const left = inFlight.get(studentId)! - 1;
     if (left > 0) inFlight.set(studentId, left);
     else inFlight.delete(studentId);

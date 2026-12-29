@@ -21,19 +21,18 @@ export type UploadedBlob = { id: string; name: string; kind: UploadKind; mime: s
 const tooLarge = () => new HttpError(413, "파일이 너무 큽니다.", "payload_too_large");
 const unsupported = (message: string) => new HttpError(415, message, "unsupported_media_type");
 
-/** 받은 바이트를 세고 해시하며 한도를 넘는 순간 끊는다. */
-function meter(maxBytes: number) {
-  const hash = createHash("sha256");
+/** 받은 바이트를 세며 한도를 넘는 순간 끊는다. */
+function meter(maxBytes: number, onChunk?: (chunk: Buffer) => void) {
   let size = 0;
   const stream = new Transform({
     transform(chunk: Buffer, _encoding, callback) {
       size += chunk.length;
       if (size > maxBytes) return callback(tooLarge());
-      hash.update(chunk);
+      onChunk?.(chunk);
       callback(null, chunk);
     },
   });
-  return { stream, result: () => ({ size, sha256: hash.digest("hex") }) };
+  return { stream, size: () => size };
 }
 
 async function withFileSource<T>(path: string, size: number, run: (source: ByteSource) => Promise<T>): Promise<T> {
@@ -111,9 +110,11 @@ export async function receiveUpload(req: Request, rawName: string | null, restri
   const { name, format, body } = admitBody(req, rawName, restriction);
   const tempPath = await newTempPath();
   try {
-    const counter = meter(format.maxBytes);
+    const hash = createHash("sha256");
+    const counter = meter(format.maxBytes, (chunk) => hash.update(chunk));
     await pipeline(body, counter.stream, createWriteStream(tempPath));
-    const { size, sha256 } = counter.result();
+    const size = counter.size();
+    const sha256 = hash.digest("hex");
 
     const sniffed = await withFileSource(tempPath, size, (source) => sniffedFormat(name, source, restriction));
     return { name, format: sniffed, size, sha256, tempPath };

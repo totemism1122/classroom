@@ -55,6 +55,47 @@ it("색 프로필은 남긴다", () => {
   expect(stripMetadata("image/webp", photoWebp(6))!.includes("fake-color-profile")).toBe(true);
 });
 
+it("JPEG의 Adobe APP14(CMYK·RGB 색 변환 표시)는 남긴다", () => {
+  const jpg = fixture("sample.jpg");
+  const adobe = jpegSegment(0xee, Buffer.from("Adobe\0\x64\0\0\0\0\x02", "latin1"));
+  const input = Buffer.concat([jpg.subarray(0, 2), adobe, jpg.subarray(2)]);
+  expect(stripMetadata("image/jpeg", input)!.includes(adobe)).toBe(true);
+});
+
+it("재시작 표식이 든 JPEG 압축 데이터는 한 바이트도 바뀌지 않는다", () => {
+  const jpg = fixture("sample.jpg");
+  const restart = Buffer.from([0x12, 0xff, 0xd0, 0x34, 0xff, 0x00, 0x56, 0xff, 0xd7, 0x78]);
+  const input = Buffer.concat([jpg.subarray(0, -2), restart, jpg.subarray(-2)]);
+  expect(stripMetadata("image/jpeg", input)!.equals(input)).toBe(true);
+});
+
+it("PNG의 tIME(고친 시각)은 남지 않는다", () => {
+  expect(photoPng(6).includes("tIME")).toBe(true);
+  expect(stripMetadata("image/png", photoPng(6))!.includes("tIME")).toBe(false);
+});
+
+it("WebP VP8X의 EXIF·XMP 표시는 남은 청크와 맞춘다(색 프로필 표시는 그대로)", () => {
+  const flags = (orientation: number) => {
+    const out = stripMetadata("image/webp", photoWebp(orientation))!;
+    return out[out.indexOf("VP8X") + 8];
+  };
+  expect(flags(6)).toBe(0x20 | 0x08);
+  expect(flags(1)).toBe(0x20);
+});
+
+it("남기는 조각이 1만 개를 넘으면 null이다", () => {
+  const jpg = fixture("sample.jpg");
+  const png = fixture("sample.png");
+  const many = (chunk: Buffer, count: number) => Buffer.concat(Array<Buffer>(count).fill(chunk));
+  const jpeg = (count: number) => Buffer.concat([jpg.subarray(0, 2), many(jpegSegment(0xdb, Buffer.alloc(0)), count), jpg.subarray(2)]);
+  const apng = (count: number) => Buffer.concat([png.subarray(0, 33), many(pngChunk("fdAT", Buffer.alloc(0)), count), png.subarray(33)]);
+  const webp = (count: number) => webpFile([...Array<Buffer>(count).fill(webpChunk("UNKN", Buffer.alloc(0))), fixture("sample.webp").subarray(12)]);
+  for (const [mime, build] of [["image/jpeg", jpeg], ["image/png", apng], ["image/webp", webp]] as const) {
+    expect(stripMetadata(mime, build(9_000)), mime).not.toBeNull();
+    expect(stripMetadata(mime, build(10_001)), mime).toBeNull();
+  }
+});
+
 it("리틀 엔디언 EXIF의 방향도 읽는다", () => {
   expect(exifTags(stripMetadata("image/jpeg", photoJpeg(8, true))!)).toEqual([[ORIENTATION, 8]]);
 });

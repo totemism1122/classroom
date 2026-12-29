@@ -7,6 +7,9 @@ import { crc32 } from "node:zlib";
 const ascii = (text: string) => Buffer.from(text, "latin1");
 const startsWith = (data: Buffer, text: string) => data.subarray(0, text.length).equals(ascii(text));
 
+/** 결과로 모으는 조각(JPEG 표식·PNG 청크·WebP 청크) 상한. 빈 조각 수십만 개로 메모리를 부풀리지 못하게 한다. 정상 사진은 수백 개를 넘지 않는다. */
+const MAX_PIECES = 10_000;
+
 /** EXIF(TIFF) IFD0의 방향 값. 돌릴 필요가 없거나(1) 읽을 수 없으면 undefined. */
 function orientationOf(exif: Buffer): number | undefined {
   const tiff = startsWith(exif, "Exif\0\0") ? exif.subarray(6) : exif;
@@ -53,7 +56,7 @@ function stripJpeg(file: Buffer): Buffer | null {
   const kept: Buffer[] = [];
   let at = 2;
   for (;;) {
-    if (file[at] !== 0xff) return null;
+    if (kept.length > MAX_PIECES || file[at] !== 0xff) return null;
     while (file[at + 1] === 0xff) at++;
     const marker = file[at + 1];
     if (marker === 0xd9) break; // EOI: 뒤에 붙은 보조 이미지·영상·꼬리표는 버린다
@@ -118,7 +121,7 @@ function stripPng(file: Buffer): Buffer | null {
     const length = file.readUInt32BE(at);
     const type = file.toString("latin1", at + 4, at + 8);
     const end = at + 12 + length;
-    if (end > file.length || !/^[A-Za-z]{4}$/.test(type) || (at === 8 && (type !== "IHDR" || length !== 13))) return null;
+    if (kept.length > MAX_PIECES || end > file.length || !/^[A-Za-z]{4}$/.test(type) || (at === 8 && (type !== "IHDR" || length !== 13))) return null;
     if (PNG_KEEP.has(type)) kept.push(file.subarray(at, end));
     else if (type === "eXIf") orientation ??= orientationOf(file.subarray(at + 8, end - 4));
     else if (type[0] <= "Z") return null; // 모르는 필수 청크
@@ -136,12 +139,12 @@ function stripPng(file: Buffer): Buffer | null {
 
 type Chunk = { type: string; data: Buffer };
 
-/** RIFF 청크 나열. 길이가 어긋나면 null. */
+/** RIFF 청크 나열. 길이가 어긋나거나 상한을 넘으면 null. */
 function riffChunks(body: Buffer): Chunk[] | null {
   const chunks: Chunk[] = [];
   let at = 0;
   while (at < body.length) {
-    if (at + 8 > body.length) return null;
+    if (chunks.length >= MAX_PIECES || at + 8 > body.length) return null;
     const length = body.readUInt32LE(at + 4);
     if (at + 8 + length > body.length) return null;
     chunks.push({ type: body.toString("latin1", at, at + 4), data: body.subarray(at + 8, at + 8 + length) });
