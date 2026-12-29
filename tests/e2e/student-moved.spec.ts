@@ -1,7 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { createTestDb } from "../db/helpers";
 import { addStudentsTo, createCourseFor, ensureSchoolYear } from "./support/fixtures";
-import { ASSESSMENT_TITLE, loginStudent, openGrid, pendingKeys, readEntry, saveState, seedSheetCourse } from "./support/sheets";
+import { ASSESSMENT_TITLE, loginStudent, openGrid, pendingKeys, readEntry, saveState, seedSheetCourse, purgeDay } from "./support/sheets";
 
 // 이슈 232: 반을 옮긴 학생의 기기에 남은 글은 새 반 화면에서 보고 복사할 수 있다. 서버에 대신 저장하지 않는다.
 test.describe.configure({ timeout: 120_000 });
@@ -44,7 +44,7 @@ test("오프라인으로 쓴 뒤 반을 옮기면 새 반 화면에서 그 글�
   await expect(moved.getByRole("textbox")).toHaveValue(TEXT);
   await expect(moved).toContainText(ASSESSMENT_TITLE);
   await expect(moved).toContainText("저장됐는지 확인하지 못한 글입니다.");
-  await expect(moved).toContainText(/\d+월 \d+일부터 지워질 수 있습니다/);
+  await expect(moved).toContainText(`${purgeDay()}부터 지워질 수 있습니다`);
   await expect(moved).toContainText("이름");
   await moved.getByRole("button", { name: "복사" }).click();
   await expect(moved.getByRole("listitem").getByRole("status")).toContainText("복사");
@@ -64,7 +64,9 @@ test("오프라인으로 쓴 뒤 반을 옮기면 새 반 화면에서 그 글�
 
   await loginStudent(page, student.code, target.id);
   await expect(moved.getByRole("textbox")).toHaveValue(TEXT);
+  dialogs.length = 0;
   await moved.getByRole("button", { name: "닫기" }).click();
   await expect(moved).toHaveCount(0);
+  expect(dialogs.join()).toContain("원래 반으로 돌아가도 보낼 수 없습니다");
   await expect.poll(() => pendingKeys(page)).toEqual([]);
 });

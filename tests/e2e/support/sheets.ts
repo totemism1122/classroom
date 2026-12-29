@@ -273,3 +273,7 @@ export async function uploadAndClose(page: Page, buffer: Buffer, row = 1) {
   await expect(page.getByTestId("photo-progress")).toBeVisible();
   await page.getByTestId("photo-dialog").getByRole("button", { name: "완료" }).click();
 }
+
+/** 지금 고친 보관분이 지워질 수 있는 날(서울, "M월 D일") */
+export const purgeDay = () => new Intl.DateTimeFormat("ko-KR", { timeZone: "Asia/Seoul", month: "long", day: "numeric" }).format(new Date(Date.now() + 7 * 24 * 60 * 60 * 1000));
+

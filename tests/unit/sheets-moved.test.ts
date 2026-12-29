@@ -88,7 +88,7 @@ describe("옛 강좌의 보관분", () => {
 describe("로그아웃 경고", () => {
   it("다시 보내는 것은 같은 반일 때뿐이라고 알린다", () => {
     for (const outcome of ["timeout", { remaining: 1, lost: 0, lostUnsaved: false, unknown: false, discarded: 0, sessionChanged: false }] as const) {
-      expect(warningFor(outcome)).toContain("반을 옮기면");
+      expect(warningFor(outcome)).toContain("같은 반에 다시 로그인하면 다시 보냅니다. 반을 옮기면 보내지 않으니 먼저 복사해 두세요.");
       expect(warningFor(outcome)).not.toContain("같은 번호로");
     }
   });
@@ -123,6 +123,18 @@ describe("옛 반 글의 안내", () => {
     expect(movedNotice([only])).toMatchObject({ values: [], shown: [only], hidden: true });
     expect(movedNotice([record()]).hidden).toBe(false);
     expect(movedNotice([record({ changes: setCell(emptyChanges(), "r1", "memo", null) })]).shown).toEqual([]);
+  });
+
+  it("글 없이 사진·체크만 남은 상자는 따로 말하고, 닫기 확인은 보이지 않는 것도 지워진다고 말한다", () => {
+    const { message } = movedNotice([record({ changes: setCell(emptyChanges(), "r1", "done", true) })]);
+    expect(message).toBe("이전 반에서 넣은 사진이나 체크 표시가 저장됐는지 확인하지 못했습니다. 선생님께 말하세요.");
+    expect(MOVED_CLOSE_CONFIRM).toContain("보이지 않는 사진·체크 표시도 함께 지워집니다");
+  });
+
+  it("과제 제목에 가운뎃점이 있어도 행 번호는 열 이름 앞에 붙는다", () => {
+    const changes = setCell(setCell(emptyChanges(), "a", "memo", "하나"), "b", "memo", "둘");
+    const dotted = { ...about, title: "탐구 · 보고서" };
+    expect(movedValues([record({ changes, about: dotted, rowNumbers: { a: 1, b: 2 } })]).map((v) => v.label)).toEqual(["탐구 · 보고서 · 1번째 행 소감", "탐구 · 보고서 · 2번째 행 소감"]);
   });
 
   it("같은 열의 여러 행은 행 번호를 붙인다", () => {

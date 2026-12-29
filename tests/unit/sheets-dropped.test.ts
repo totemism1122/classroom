@@ -182,6 +182,16 @@ describe("떼어 낸 값", () => {
     expect(saver.getSnapshot().dropped.map((d) => d.text)).toEqual(["둘", "하나 더", "전혀 다른 글"]);
   });
 
+  it("지워질 날짜의 근거는 가장 먼저 떼어 낸 시각이다", () => {
+    const { saver } = make([]);
+    expect(saver.getSnapshot().lostSince).toBeUndefined();
+    saver.setAside({ rowId: "r1", key: "a", label: "소감", text: "먼저", reason: "열이 없어졌습니다." });
+    const first = saver.getSnapshot().lostSince;
+    expect(first).toEqual(expect.any(Number));
+    saver.setAside({ rowId: "r1", key: "b", label: "소감", text: "나중", reason: "열이 없어졌습니다." });
+    expect(saver.getSnapshot().lostSince).toBe(first);
+  });
+
   it("없어진 열은 키만 남아도 먼저 알던 이름을 잇는다", () => {
     const { saver } = make([]);
     saver.setAside({ rowId: "r1", key: "gone", label: "소감", text: "글", reason: "열이 없어졌습니다." });
