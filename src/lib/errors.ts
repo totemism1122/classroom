@@ -2,13 +2,14 @@ import { API_CSP } from "@/lib/csp";
 
 // 모든 API 오류 응답은 {error:{code,message}} (ARCHITECTURE 5절).
 
-export type HttpStatus = 400 | 401 | 403 | 404 | 409 | 413 | 415 | 423 | 429 | 503;
+export type HttpStatus = 400 | 401 | 403 | 404 | 408 | 409 | 413 | 415 | 423 | 429 | 503;
 
 const DEFAULT_CODES: Record<HttpStatus, string> = {
   400: "bad_request",
   401: "unauthorized",
   403: "forbidden",
   404: "not_found",
+  408: "request_timeout",
   409: "conflict",
   413: "payload_too_large",
   415: "unsupported_media_type",
