@@ -2,6 +2,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 import { GET as templateGet, PATCH as templatePatch, DELETE as templateDelete } from "@/app/api/admin/courses/[courseId]/templates/[templateId]/route";
 import { POST as duplicatePost } from "@/app/api/admin/courses/[courseId]/templates/[templateId]/duplicate/route";
 import { GET as templatesGet, POST as templatesPost } from "@/app/api/admin/courses/[courseId]/templates/route";
+import { PATCH as entryPatch } from "@/app/api/courses/[courseId]/entries/[entryId]/route";
 import { GET as studentTemplatesGet } from "@/app/api/courses/[courseId]/templates/route";
 import { db } from "@/lib/db";
 import { createSession } from "@/modules/auth/session";
@@ -471,6 +472,35 @@ describe("복제", () => {
     const copy = await template(await duplicateReq(sA, world.courseA.id, src.id));
     expect([...copy.title]).toHaveLength(100);
     expect(copy.title.endsWith(" (복사)")).toBe(true);
+  });
+});
+
+describe("제출 확인 문구(ADR 0036)", () => {
+  const WITH = { ...SCHEMA, submitMessage: "이름을 확인하세요." };
+
+  it("학생이 쓰던 표에서 문구만 고치면 version만 오르고, 학생은 쓰던 버전 그대로 이어 저장한다", async () => {
+    const t = await seed(world.courseA.id, { published: true });
+    const entry = await seedEntry(t.id);
+    const updated = await template(await patchReq(sA, world.courseA.id, t.id, { schema: WITH }));
+    expect([updated.version, updated.schema.submitMessage, updated.schema.columns]).toEqual([2, "이름을 확인하세요.", SCHEMA.columns]);
+    expect(await db.sheetEntry.findUniqueOrThrow({ where: { id: entry.id } })).toEqual(entry);
+
+    const saved = await call(entryPatch, "PATCH", `/api/courses/${world.courseA.id}/entries/${entry.id}`, {
+      as: stA,
+      params: { courseId: world.courseA.id, entryId: entry.id },
+      headers: { "if-match": `"${entry.version}"`, "x-student-id": world.studentA1.id },
+      body: { cells: [{ rowId: "r2", key: "memo", value: "이어 씀" }] },
+    });
+    expect(saved.status).toBe(200);
+  });
+
+  it("학생에게 문구가 가고, 없는 템플릿은 항목이 없다. 복제해도 따라간다", async () => {
+    await seed(world.courseA.id, { title: "옛", published: true, createdAt: new Date("2020-01-01") });
+    const t = await seed(world.courseA.id, { published: true, schema: WITH as TemplateSchema });
+    const { templates } = await json<{ templates: StudentTemplate[] }>(await studentList(stA, world.courseA.id));
+    expect(templates.map((x) => x.submitMessage)).toEqual([undefined, "이름을 확인하세요."]);
+    expect("submitMessage" in templates[0]).toBe(false);
+    expect((await template(await duplicateReq(sA, world.courseA.id, t.id))).schema.submitMessage).toBe("이름을 확인하세요.");
   });
 });
 

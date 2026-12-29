@@ -20,7 +20,7 @@ import {
   type TemplateSchema,
 } from "./types";
 
-const TOP_KEYS = ["version", "mode", "layout", "rowMode", "rowCount", "columns", "export"];
+const TOP_KEYS = ["version", "mode", "layout", "rowMode", "rowCount", "columns", "export", "submitMessage"];
 const COMMON_KEYS = ["key", "label", "type", "width", "required", "teacherOnly", "hidden"];
 const TYPE_KEYS: Record<ColumnType, string[]> = {
   text: [],
@@ -152,6 +152,7 @@ export function parseTemplateSchema(input: unknown): Result<TemplateSchema> {
   }
 
   const exp = parseExport(input.export, add);
+  const submitMessage = parseSubmitMessage(input.submitMessage, mode, add);
 
   if (issues.length > 0) return { ok: false, issues };
 
@@ -163,6 +164,7 @@ export function parseTemplateSchema(input: unknown): Result<TemplateSchema> {
     ...(rowMode === "fixed" ? { rowCount: input.rowCount as number } : {}),
     columns,
     ...(exp ? { export: exp } : {}),
+    ...(submitMessage ? { submitMessage } : {}),
   };
   if (jsonbTextBytes(schema) > LIMITS.schemaBytes) {
     return {
@@ -329,6 +331,19 @@ function parsePresets(
     } else out[rowId] = value.toLowerCase();
   }
   return ok ? out : undefined;
+}
+
+/** 제출 확인창의 교사 문구(ADR 0036). 다듬어 비면 없는 것이다. */
+function parseSubmitMessage(raw: unknown, mode: unknown, add: (path: string, code: string, message: string) => void): string | undefined {
+  if (raw === undefined) return undefined;
+  const bad = (code: string, message: string) => void add("submitMessage", code, `제출 확인 문구: ${message}`);
+  if (typeof raw !== "string") return bad("invalid_submit_message", "글자여야 합니다.");
+  const value = raw.replace(/\r\n?/g, "\n").trim();
+  if (value === "") return undefined;
+  if (mode === "portfolio") return bad("submit_message_not_allowed", "포트폴리오에는 제출이 없어 둘 수 없습니다.");
+  if (hasUnsafeChar(value)) return bad("unsafe_text", UNSAFE_CHAR_MESSAGE);
+  if (value.length > LIMITS.submitMessageLength) return bad("invalid_submit_message", `${LIMITS.submitMessageLength}자 이하여야 합니다.`);
+  return value;
 }
 
 function parseExport(

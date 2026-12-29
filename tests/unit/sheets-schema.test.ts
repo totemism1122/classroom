@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseTemplateSchema, jsonbTextBytes } from "@/modules/sheets/schema";
+import { jsonbTextBytes, mergeTemplateSchema, parseTemplateSchema } from "@/modules/sheets/schema";
 import { LIMITS } from "@/modules/sheets/types";
 
 const example = () => ({
@@ -325,5 +325,36 @@ describe("parseTemplateSchema 크기", () => {
     }
     // 같은 모양에서 열 하나는 통과한다.
     expect(parseTemplateSchema({ ...example(), columns: [col(0)] }).ok).toBe(true);
+  });
+});
+
+describe("submitMessage(ADR 0036)", () => {
+  const parse = (submitMessage: unknown, over: object = {}) => parseTemplateSchema({ ...example(), ...over, submitMessage });
+  const value = (r: ReturnType<typeof parse>) => (r.ok ? r.value.submitMessage : r.issues);
+
+  it("앞뒤 공백을 떼고 줄바꿈을 맞춘다. 비면 항목이 없다. 없는 옛 문서는 그대로다", () => {
+    expect(value(parse("  이름을 확인하세요.\r\n둘째 줄  "))).toBe("이름을 확인하세요.\n둘째 줄");
+    for (const empty of ["", "  \n "]) {
+      const r = parse(empty);
+      expect(r.ok && "submitMessage" in r.value).toBe(false);
+    }
+    const old = parseTemplateSchema(example());
+    expect(old.ok && "submitMessage" in old.value).toBe(false);
+  });
+
+  it("200자까지, 글자가 아니거나 안전하지 않은 문자는 오류, 포트폴리오에는 둘 수 없다", () => {
+    expect(value(parse("가".repeat(200)))).toHaveLength(200);
+    for (const bad of ["가".repeat(201), 5, "a\u0000"]) expect(parse(bad).ok, String(bad).slice(0, 10)).toBe(false);
+    const portfolio = parse("확인", { mode: "portfolio", rowMode: "growable", rowCount: undefined, columns: [{ key: "a", label: "글", type: "text" }] });
+    expect(portfolio.ok ? [] : portfolio.issues.map((i) => i.code)).toEqual(["submit_message_not_allowed"]);
+  });
+
+  it("병합은 새 문구를 따르고(지우면 없어지고) version이 오른다", () => {
+    const before = parseTemplateSchema({ ...example(), submitMessage: "옛 문구" });
+    const after = parseTemplateSchema(example());
+    if (!before.ok || !after.ok) throw new Error("fixture");
+    const merged = mergeTemplateSchema(before.value, after.value);
+    expect(merged.ok && "submitMessage" in merged.value.schema).toBe(false);
+    expect(merged.ok && merged.value.schema.version).toBe(before.value.version + 1);
   });
 });

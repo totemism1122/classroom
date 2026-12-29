@@ -295,6 +295,8 @@ export type StudentTemplate = {
   rowCount: number | null;
   /** 숨기지 않은 학생 열. teacherOnly 열은 정의도 주지 않는다(결정 L). */
   columns: SheetColumn[];
+  /** 제출 확인창의 교사 문구(ADR 0036). 없으면 항목이 없다. */
+  submitMessage?: string;
 };
 
 /** 학생에게 주는 템플릿 모양: hidden·teacherOnly 열 정의를 빼고 export 설정·사본 출처·게시 상태는 주지 않는다(결정 L). 관찰기록 표는 호출자가 먼저 거른다. */
@@ -308,6 +310,7 @@ export function toStudentTemplate(row: { id: string; title: string; schemaJson: 
     rowMode: schema.rowMode,
     rowCount: schema.rowCount ?? null,
     columns: schema.columns.filter((c) => !c.hidden && !c.teacherOnly),
+    ...(schema.submitMessage ? { submitMessage: schema.submitMessage } : {}),
   };
 }
 
