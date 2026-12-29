@@ -179,22 +179,25 @@ export function createIndexedDbStore(factory: IDBFactory): PendingStore {
   };
 }
 
+/** ms 안에 끝나지 않으면 거부한다. */
+export const within = <T>(work: Promise<T>, ms: number): Promise<T> =>
+  new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error("timeout")), ms);
+    work.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (error) => {
+        clearTimeout(timer);
+        reject(error);
+      },
+    );
+  });
+
 /** 저장소 호출마다 시간 제한을 건다. IndexedDB가 응답하지 않아도(사생활 보호 모드·차단된 저장소) 그리드·제출·로그아웃이 멈추지 않고, 호출은 거부되어 보관 없이 계속한다. */
 export function withTimeout(inner: PendingStore, ms: number): PendingStore {
-  const limit = <T>(work: Promise<T>): Promise<T> =>
-    new Promise<T>((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error("pending store timeout")), ms);
-      work.then(
-        (value) => {
-          clearTimeout(timer);
-          resolve(value);
-        },
-        (error) => {
-          clearTimeout(timer);
-          reject(error);
-        },
-      );
-    });
+  const limit = <T>(work: Promise<T>) => within(work, ms);
   return {
     get: (studentId, templateId, writer) => limit(inner.get(studentId, templateId, writer)),
     put: (record) => limit(inner.put(record)),

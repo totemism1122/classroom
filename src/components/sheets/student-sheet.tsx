@@ -254,7 +254,6 @@ export function StudentSheet({ courseId, studentId, student, template: initialTe
 
   const submit = async () => {
     if (!saver || submitting) return;
-    if (!window.confirm("제출하면 선생님이 재작성을 허용하기 전에는 고칠 수 없습니다. 제출할까요?")) return;
     setSubmitting(true);
     setSubmitMessage(null);
     setMissing(new Set());
@@ -262,8 +261,11 @@ export function StudentSheet({ courseId, studentId, student, template: initialTe
       await saver.retry(); // 아직 보내지 못한 변경을 먼저 저장한다(제출은 서버에 저장된 내용을 확정한다)
       await saver.settled();
       const now = saver.getSnapshot();
-      if (now.unsaved || now.state === "elsewhere") return setSubmitMessage("저장하지 못한 내용이 있어 아직 제출하지 않았습니다. 저장 상태를 확인한 뒤 다시 눌러 주세요.");
+      if (now.unsaved || now.state === "offline") return setSubmitMessage("저장하지 못한 내용이 있어 아직 제출하지 않았습니다. 저장 상태를 확인한 뒤 다시 눌러 주세요.");
       if (now.entry.id === null) return setSubmitMessage("아직 입력한 내용이 없어 제출할 수 없습니다.");
+      // 다른 탭의 글은 막지 않고 묻는다: 찾지 못하는 멈춘 탭이 있어도 제출할 수 있어야 한다.
+      const elsewhere = now.state === "elsewhere" ? "다른 탭에 저장하지 않은 글이 있습니다. 그대로 제출하면 그 글은 올라가지 않습니다. " : "";
+      if (!window.confirm(`제출하면 선생님이 재작성을 허용하기 전에는 고칠 수 없습니다.${elsewhere ? `\n\n${elsewhere}` : " "}제출할까요?`)) return;
       const result = await submitEntry(courseId, studentId, now.entry.id, now.entry.version);
       if (result.kind === "session_changed") {
         saver.stopForSessionChange();
