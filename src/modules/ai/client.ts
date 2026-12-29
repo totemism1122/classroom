@@ -1,3 +1,4 @@
+import { setTimeout as sleep } from "node:timers/promises";
 import Anthropic from "@anthropic-ai/sdk";
 import { HttpError } from "@/lib/errors";
 import { AI_MODEL } from "./constants";
@@ -66,6 +67,20 @@ function isNotBilled(error: unknown): boolean {
   return causes(error).some((cause) => cause instanceof AiNotBilledError);
 }
 
+/** 다시 시도 전 대기(ADR 0024 3절): retry-after(없으면 1초)가 상한 이하일 때만, 거기에 0~RETRY_JITTER_MS 무작위를 더한다. */
+const RETRY_AFTER_CAP_MS = 5_000;
+const DEFAULT_RETRY_AFTER_MS = 1_000;
+export const RETRY_JITTER_MS = 3_000;
+
+/** 한 번 다시 보내도 되는 거절(응답 헤더의 429·529, 월 한도 429 제외)이면 기다릴 시간, 아니면 null. */
+function retryDelayMs(error: unknown, jitterMs: number): number | null {
+  if (!(error instanceof Anthropic.APIError) || (error.status !== 429 && error.status !== 529)) return null;
+  if (error.errorCode === "enforced_spend_limit_reached" || error.headers?.get("x-should-retry") === "false") return null;
+  const seconds = Number(error.headers?.get("retry-after") ?? NaN);
+  const after = seconds >= 0 ? seconds * 1000 : DEFAULT_RETRY_AFTER_MS;
+  return after > RETRY_AFTER_CAP_MS ? null : after + Math.random() * jitterMs;
+}
+
 const unavailable = () => new HttpError(503, "AI 질문을 지금 쓸 수 없습니다.", "ai_unavailable");
 
 type RawUsage = { input_tokens?: number | null; output_tokens?: number | null; cache_creation_input_tokens?: number | null; cache_read_input_tokens?: number | null };
@@ -86,12 +101,13 @@ function mergeUsage(previous: AiUsage, raw: RawUsage): AiUsage {
  */
 export const REQUEST_DEADLINE_MS = 60_000;
 
-export function createAnthropicClient(sdk: Anthropic, deadlineMs: number = REQUEST_DEADLINE_MS): AiClient {
+export function createAnthropicClient(sdk: Anthropic, deadlineMs: number = REQUEST_DEADLINE_MS, jitterMs: number = RETRY_JITTER_MS): AiClient {
   return {
     async *stream({ system, messages, maxTokens }) {
-      // 거절 판정은 응답 헤더까지만 한다. 200 뒤의 오류(SSE error 이벤트 포함)는 이미 처리를 시작한 요청이다.
-      const events = await sdk.messages
-        .create(
+      // 마감 하나가 두 번의 시도와 그 사이 대기, 본문까지 덮는다.
+      const signal = AbortSignal.timeout(deadlineMs);
+      const send = () =>
+        sdk.messages.create(
           {
             model: AI_MODEL,
             max_tokens: maxTokens,
@@ -101,8 +117,19 @@ export function createAnthropicClient(sdk: Anthropic, deadlineMs: number = REQUE
             thinking: { type: "disabled" },
             stream: true,
           },
-          { signal: AbortSignal.timeout(deadlineMs) },
-        )
+          { signal },
+        );
+      // 거절 판정과 다시 시도는 응답 헤더까지만 한다. 200 뒤의 오류(SSE error 이벤트 포함)는 이미 처리를 시작한 요청이다.
+      const events = await send()
+        .catch(async (error: unknown) => {
+          const delay = retryDelayMs(error, jitterMs);
+          if (delay === null) throw error;
+          // 기다리는 중 마감이 오면 처음 거절을 그대로 알린다.
+          await sleep(delay, undefined, { signal }).catch(() => {
+            throw error;
+          });
+          return send();
+        })
         .catch((error: unknown) => {
           throw isNotBilled(error) ? new AiNotBilledError(error instanceof Error ? error.message : String(error), { cause: error }) : error;
         });
@@ -124,7 +151,7 @@ export function createAnthropicClient(sdk: Anthropic, deadlineMs: number = REQUE
   };
 }
 
-/** 헤더까지의 제한 시간(전체 마감은 REQUEST_DEADLINE_MS)과 재시도 횟수. SDK가 다시 보내면 청구될 수 있는 요청을 다 셀 수 없어 0이고, 다시 보낼지는 학생이 정한다. */
+/** 헤더까지의 제한 시간(전체 마감은 REQUEST_DEADLINE_MS)과 재시도 횟수. SDK가 다시 보내면 청구될 수 있는 요청을 다 셀 수 없어 0이다(429·529 한 번은 위에서 앱이 직접 한다). */
 const REQUEST_TIMEOUT_MS = 60_000;
 const MAX_RETRIES = 0;
 
