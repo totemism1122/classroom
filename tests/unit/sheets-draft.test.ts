@@ -148,3 +148,20 @@ describe("저장하면 사라질 지정 문항 안내", () => {
     expect(presetsLoss(toEditorState("표", SAVED))).toBeNull();
   });
 });
+
+describe("제출 확인 문구(ADR 0036)", () => {
+  const WITH: TemplateSchema = { ...SAVED, mode: "assessment", submitMessage: "이름 확인" };
+
+  it("저장된 문구를 편집 상태로 옮기고, 고치면 바뀐 것으로 본다. 비우면 보내지 않는다", () => {
+    const state = toEditorState("표", WITH);
+    expect(state.submitMessage).toBe("이름 확인");
+    expect(isDirty(state, "표", WITH)).toBe(false);
+    expect(isDirty({ ...state, submitMessage: "다른 말" }, "표", WITH)).toBe(true);
+    expect(buildSchema(state, WITH).submitMessage).toBe("이름 확인");
+    expect(buildSchema({ ...state, submitMessage: "  " }, WITH)).not.toHaveProperty("submitMessage");
+  });
+
+  it("포트폴리오로 바꾸면 빼고 보낸다", () => {
+    expect(buildSchema({ ...toEditorState("표", WITH), mode: "portfolio" }, WITH)).not.toHaveProperty("submitMessage");
+  });
+});
