@@ -40,7 +40,7 @@ describe("시험 시계의 이름은 허용된 파일에만 나온다 (ADR 0025 
   });
 
   it("운영 설정 파일이 실제로 있고, 시계 이름이 하나도 없다", () => {
-    const production = ["docker-compose.yml", "Dockerfile", "worker/Dockerfile", ".env.example", "Caddyfile", ".dockerignore", ".github/workflows/ci.yml"];
+    const production = ["docker-compose.yml", "Dockerfile", "worker/Dockerfile", "converter/Dockerfile", ".env.example", "Caddyfile", ".dockerignore", ".github/workflows/ci.yml"];
     for (const path of production) expect(existsSync(join(root, path)), path).toBe(true);
     for (const f of files.filter((f) => production.includes(f.path) || f.path.startsWith(".github/workflows/"))) {
       for (const name of Object.keys(ALLOWED)) expect(f.text.includes(name), `${f.path}에 ${name}`).toBe(false);

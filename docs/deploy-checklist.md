@@ -27,7 +27,7 @@
    docker compose run --rm --build migrate
    ```
    마지막 줄에 `DB 권한을 맞췄습니다: classroom_app, classroom_worker`가 나와야 한다. `docker compose build`는 `migrate` 이미지를 만들지 않으므로 **`--build`를 빼지 않는다**(빼면 옛 마이그레이션·옛 권한 목록이 돈다).
-4. 전체를 올린다: `docker compose up -d`. `docker compose ps`에서 네 서비스가 모두 `Up`이고(`Restarting`이 없다), `docker compose logs worker`에 `worker ready`와 `렌더 백필: ... 실패 0`이 보여야 한다.
+4. 전체를 올린다: `docker compose up -d`. `docker compose ps`에서 다섯 서비스가 모두 `Up`이고(`Restarting`이 없다. converter는 변환을 끝낼 때마다 종료하고 다시 뜨므로 변환 직후에 잠깐 보일 수 있다), `docker compose logs worker`에 `worker ready`와 `렌더 백필: ... 실패 0`이 보여야 한다.
    - 3번을 빼먹으면 app의 DB 접속이 실패하고 worker는 `DB 권한이 없습니다` 또는 접속 오류로 재시작을 반복한다. 3번을 실행한 뒤 `docker compose restart app worker`.
 5. 첫 owner 교사를 만든다. **`--password` 인자를 쓰지 않는다**(셸 기록에 남는다). 이메일을 묻고, 비밀번호(12자 이상)를 두 번 묻는데 입력은 화면에 보이지 않는다.
    ```
@@ -179,13 +179,16 @@ DB 복원에 실패하면: DB 복원은 한 트랜잭션이라 DB는 복원 전 
 
 파일 복원에 실패하면(`파일 복원 실패`): **DB는 이미 백업 시점으로 바뀌었고** 파일은 일부만 풀렸을 수 있다. app·worker를 켜지 말고(worker 정리가 기록과 맞지 않는 파일을 지운다) 원인(디스크 여유, 권한)을 고친 뒤 같은 명령을 `--clean`으로 다시 실행한다.
 
-## 6. 문서 변환 worker 운영 (ADR 0018 3절)
-docx·xlsx는 worker가 LibreOffice로 pdf 변환본을 만든다. `file_blobs.status`가 queued(대기)·ready(완료)·failed(실패)다.
-- [ ] 배포 때: `docker compose exec worker sh -c 'echo $SESSION_SECRET$ANTHROPIC_API_KEY'`가 비어 있어야 한다(worker에는 `DATABASE_URL`·`FILES_DIR`·`TZ`만 준다). `docker compose exec app sh -c 'echo $POSTGRES_PASSWORD$WORKER_DB_PASSWORD'`도 비어 있어야 하고, `docker compose exec worker sh -c 'u=${DATABASE_URL#*//}; echo "${u%%:*}"'`가 `classroom_worker`여야 한다. worker가 외부로 나가지 못하는지도 본다: `docker compose exec worker node -e "fetch('https://example.com').then(()=>console.log('열려 있음'),()=>console.log('막힘'))"`가 `막힘`이어야 한다(`worker_net`은 internal 네트워크). 확인함(날짜 2026-12-28, 로컬 연습): 환경변수는 비어 있었고(`CODE_PEPPER`도) 결과는 `막힘`이었다.
+## 6. 문서 변환 운영 (ADR 0018 3절, ADR 0032)
+docx·xlsx는 converter 컨테이너의 LibreOffice가 pdf 변환본을 만들고 worker가 받아 저장한다. converter에는 네트워크·파일 볼륨·DB 비밀번호가 없고, 변환 한 건마다 종료하고 다시 뜬다(정상). `file_blobs.status`가 queued(대기)·ready(완료)·failed(실패)다.
+- [ ] 배포 때: `docker compose exec worker sh -c 'echo $SESSION_SECRET$ANTHROPIC_API_KEY'`가 비어 있어야 한다(worker에는 `DATABASE_URL`·`FILES_DIR`·`CONVERTER_DIR`·`TZ`만 준다). `docker compose exec app sh -c 'echo $POSTGRES_PASSWORD$WORKER_DB_PASSWORD'`도 비어 있어야 하고, `docker compose exec worker sh -c 'u=${DATABASE_URL#*//}; echo "${u%%:*}"'`가 `classroom_worker`여야 한다. worker가 외부로 나가지 못하는지도 본다: `docker compose exec worker node -e "fetch('https://example.com').then(()=>console.log('열려 있음'),()=>console.log('막힘'))"`가 `막힘`이어야 한다(`worker_net`은 internal 네트워크). 확인함(날짜 2026-12-28, 로컬 연습): 환경변수는 비어 있었고(`CODE_PEPPER`도) 결과는 `막힘`이었다.
+- [ ] 배포 때 converter 격리: `docker compose ps converter`가 `Up`이고, `docker compose exec converter sh -c 'ls /data; echo $DATABASE_URL'`이 파일 없음과 빈 줄이어야 하며, `docker inspect -f '{{.HostConfig.NetworkMode}}' "$(docker compose ps -q converter)"`가 `none`이어야 한다. 서버에서는 **미확인**(같은 확인은 CI의 `soffice` 작업이 자동으로 한다).
+- **converter가 꺼져 있으면** worker 로그에 `변환기가 응답하지 않습니다`가 남고 파일은 queued로 남는다. `docker compose logs converter`를 보고 `docker compose up -d converter`로 올리면 다시 시도한다. 24시간을 넘기면 failed가 된다.
+- **변환 중에 converter만 다시 만들면** 그 문서는 failed가 된다. 평소 배포 순서(8절, worker를 먼저 멈춘다)로 하면 몇 분 뒤 다시 변환된다.
 - 변환 확인: 교사 화면에서 docx·xlsx를 하나씩 올려 `ready`가 되는지 본다(`docker compose exec db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "select original_name, status from file_blobs"'`). 확인함(날짜 2026-12-28, 로컬 연습): `scripts/fixtures`의 `lesson-notes.docx`·`score-table.xlsx`를 업로드 API로 올려 둘 다 `ready`. 변환본의 한글 모양은 눈으로 보지 않았다(**미확인**).
 - **실패 처리**: 변환이 실패(failed)하면 학생에게는 원본 다운로드만 제공되고, 교사 화면에 실패가 표시된다. 재변환 경로는 없다. 교사가 파일을 다시 올린다.
 - **worker 장기 중단**: worker가 24시간 넘게 멈춰 있으면, 그동안 올라온 docx·xlsx 중 한 번도 변환을 시도하지 못한 파일도 worker가 다시 뜬 뒤 첫 정리(10분 안)에서 failed가 된다(기준이 `created_at`이다). 장기 중단 뒤에는 최근 올린 자료의 변환 상태를 교사에게 확인해 달라고 알리고, 필요하면 다시 올리게 한다.
-- 변환·정리 로그는 `docker compose logs worker`에 `[worker]`로 남는다. 변환 실패는 이유가 한 줄로, 정리는 지운 수가 10분 주기로(0이면 생략) 찍힌다.
+- 변환·정리 로그는 `docker compose logs worker`에 `[worker]`로, 변환기의 작업 결과는 `docker compose logs converter`에 `[converter]`로 남는다. 변환 실패는 이유가 한 줄로, 정리는 지운 수가 10분 주기로(0이면 생략) 찍힌다.
 
 ## 7. 마크다운 렌더 결과 캐시 (ADR 0020)
 문항·자료의 렌더 결과(`body_html` 등)는 저장할 때 만들어 두고, 학생·교사의 읽기는 렌더하지 않는다. 열은 마이그레이션이 더하고 값은 worker가 채운다.
@@ -201,7 +204,9 @@ docx·xlsx는 worker가 LibreOffice로 pdf 변환본을 만든다. `file_blobs.s
 
 **계정 분리 전 버전으로 되돌릴 때**: 먼저 `docker compose exec db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SELECT id, command, status FROM pgboss.bam WHERE status <> '\''completed'\''"'`가 0행인지 본다. 옛 코드는 superuser로 접속해 남은 명령을 실행한다. 0행이 아니면 되돌리지 말고 내용을 확인한다. 0행이면 코드와 compose를 이전 버전으로 돌린다(소유자 계정은 그대로다).
 
-`20261107090000_remove_teacher_totp`는 `sessions.mfa_pending`이 켜진 행을 먼저 지운 뒤 열을 삭제한다. **옛 앱이 떠 있는 동안 적용하면 안 된다**: DELETE 뒤에 옛 앱이 넣은 비밀번호만 통과한 세션 행은 열이 삭제되면 정식 세션과 구별되지 않게 되고, 옛 코드는 사라진 열을 읽다가 실패한다. 반드시 이 순서로 한다. 서비스 이름은 `docker-compose.yml`의 `app`·`worker`·`db`·`caddy`다.
+**converter가 없는 버전으로 되돌릴 때**(ADR 0032 이전): 코드와 compose를 이전 버전으로 돌린 뒤 `docker compose build && docker compose up -d --remove-orphans`. `--remove-orphans`를 빼면 converter 컨테이너가 남는다. queued였던 파일은 이전 worker가 변환한다.
+
+`20261107090000_remove_teacher_totp`는 `sessions.mfa_pending`이 켜진 행을 먼저 지운 뒤 열을 삭제한다. **옛 앱이 떠 있는 동안 적용하면 안 된다**: DELETE 뒤에 옛 앱이 넣은 비밀번호만 통과한 세션 행은 열이 삭제되면 정식 세션과 구별되지 않게 되고, 옛 코드는 사라진 열을 읽다가 실패한다. 반드시 이 순서로 한다. 서비스 이름은 `docker-compose.yml`의 `app`·`worker`·`converter`·`db`·`caddy`다.
 1. 백업을 먼저 받는다(4절). 이 마이그레이션은 되돌릴 수 없다(저장된 TOTP 비밀이 삭제된다).
 2. 새 이미지를 만든다: `docker compose build`.
 3. 옛 앱과 worker를 멈춘다(db·caddy는 둔다. 이 동안 caddy는 502를 낸다): `docker compose stop app worker`.
