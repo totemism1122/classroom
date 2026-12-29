@@ -189,7 +189,7 @@ export function EntriesPanel({ course, template, entries, photoCount }: Props) {
                 <td className={TD}>{e.score === null ? "-" : e.score}</td>
                 {template.dueAt && (
                   <td className={TD}>
-                    <ExtensionCell who={`${e.number}번 ${e.name ?? ""}`} dueAt={e.dueAt} extendedUntil={e.extendedUntil} disabled={template.readOnly || !hydrated || busy !== null} onChange={(until) => void changeExtension(e, until)} />
+                    <ExtensionCell who={`${e.number}번 ${e.name ?? ""}`} templateDueAt={template.dueAt} dueAt={e.dueAt} extendedUntil={e.extendedUntil} disabled={template.readOnly || !hydrated || busy !== null} onChange={(until) => void changeExtension(e, until)} />
                   </td>
                 )}
                 <td className={TD}>

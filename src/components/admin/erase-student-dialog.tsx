@@ -11,6 +11,7 @@ import { INPUT, LABEL } from "./ui";
 
 const COUNT_LABELS: [keyof ErasurePreview["counts"], string][] = [
   ["sheet_entries", "작성한 표"],
+  ["sheet_due_extensions", "마감 연장"],
   ["sheet_entry_versions", "저장 이력"],
   ["cell_notes", "셀 메모"],
   ["entry_attachments", "사진"],

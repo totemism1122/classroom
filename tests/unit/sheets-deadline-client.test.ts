@@ -185,6 +185,55 @@ describe("마감 거부와 보관", () => {
   });
 });
 
+describe("연장 확인 실패와 보관소 없는 버리기", () => {
+  it("서버에 물어보지 못하면 offline으로 두고 잠시 뒤 다시 시도한다", async () => {
+    const t = setup();
+    const saver = await rejectedSaver(t);
+    t.server.value = null;
+    await saver.retry();
+    await saver.settled();
+    expect(saver.getSnapshot()).toMatchObject({ state: "offline", message: MESSAGES.offline, unsaved: true });
+    t.server.value = { entry: entry(), duePassed: false };
+    await vi.advanceTimersByTimeAsync(15_000);
+    await saver.settled();
+    expect(t.calls).toHaveLength(2);
+    expect(saver.getSnapshot()).toMatchObject({ state: "saved", unsaved: false });
+  });
+
+  it("IndexedDB가 없어도 버린 뒤의 새 입력은 그대로 보낸다", async () => {
+    const calls: number[] = [];
+    let current: SendResult = rejected;
+    let found = { entry: entry(), duePassed: true };
+    const saver = new Autosaver({
+      studentId: S,
+      courseId: C,
+      templateId: T,
+      confirmed: entry(),
+      store: null,
+      transport: {
+        createFirst: async () => current,
+        patch: async (_id, version) => {
+          calls.push(version);
+          return current;
+        },
+      },
+      checkDeadline: async () => found,
+    });
+    saver.edit((p) => setCell(p, "r1", "a", "A"));
+    await saver.flush();
+    found = { entry: entry({ version: 2, rows: row("B") }), duePassed: false };
+    await saver.retry();
+    expect(saver.getSnapshot().choice).toBe(true);
+    await saver.discardMine();
+    current = { kind: "ok", entry: entry({ version: 3, rows: row("C") }) };
+    saver.edit((p) => setCell(p, "r1", "a", "C"));
+    await saver.flush();
+    await saver.settled();
+    expect(calls).toEqual([1, 2]);
+    expect(saver.getSnapshot()).toMatchObject({ state: "saved", choice: false, unsaved: false });
+  });
+});
+
 describe("화면 없는 전송(PendingSync)", () => {
   const mine = (over: { version?: number; duePassed: boolean }): MyEntry =>
     ({ template: { id: T }, duePassed: over.duePassed, entry: { id: "e1", templateId: T, version: over.version ?? 1, status: "draft", data: { rows: [] }, teacher: {}, notes: [] } }) as unknown as MyEntry;

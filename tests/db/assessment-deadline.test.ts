@@ -21,6 +21,7 @@ import { db } from "@/lib/db";
 import { seoulParts, toDateColumn } from "@/lib/time";
 import { createSession } from "@/modules/auth/session";
 import { newEntryStorageKey } from "@/modules/files/storage";
+import { getTeacherEntry } from "@/modules/sheets/teacher-entries";
 import type { TemplateSchema } from "@/modules/sheets/types";
 import { errorCode, json, routeCaller } from "./support/auth-http";
 import { makeCourse, makeSchoolYear, makeStudent, makeWorld, type World } from "./support/builders";
@@ -385,5 +386,18 @@ describe("학생 access 응답의 deadlines", () => {
     expect(teacher).not.toHaveProperty("deadlines");
     await closeToday();
     expect((await access(st1)).deadlines).toEqual({});
+  });
+});
+
+describe("교사 엔트리 보기의 실제 마감", () => {
+  it("연장을 반영한 마감을 싣고, 마감이 없으면 null", async () => {
+    const t = await template();
+    const e = await entryOf(t.id);
+    const read = async () => (await getTeacherEntry(world.teacherA.id, cid(), e.id)).entry.dueAt;
+    expect(await read()).toBe(DUE.toISOString());
+    await extend(t.id, world.studentA1.id);
+    expect(await read()).toBe(LATER.toISOString());
+    await db.sheetTemplate.update({ where: { id: t.id }, data: { dueAt: null } });
+    expect(await read()).toBeNull();
   });
 });

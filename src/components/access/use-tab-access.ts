@@ -89,7 +89,7 @@ export type TabAccess = {
 };
 
 /** 보는 과제의 마감 상태(ADR 0027). 마감이 없거나 모르면 null. */
-export type DeadlineAccess = { at: string; phase: TabAccess["phase"]; sample: TabSample };
+export type DeadlineAccess = { phase: TabAccess["phase"] };
 
 /** 표본의 화면 상태. 경계 순간에만 바뀐다(초마다 다시 그리지 않는다). */
 function usePhase(sample: TabSample | null): TabView | null {
@@ -122,13 +122,12 @@ export function useTabAccess(courseId: string, tab: AccessKey | null, templateId
   const dueSample = useMemo(() => (data && templateId !== undefined ? deadlineSample(data, templateId, receivedAtMs) : null), [data, receivedAtMs, templateId]);
   const view = usePhase(sample);
   const due = usePhase(dueSample);
-  const at = templateId === undefined ? undefined : data?.deadlines?.[templateId];
 
   return {
     phase: view?.phase ?? "unknown",
     sample,
     opensAtMs: view?.opensAtMs ?? null,
-    deadline: at !== undefined && dueSample ? { at, phase: due?.phase ?? "unknown", sample: dueSample } : null,
+    deadline: dueSample ? { phase: due?.phase ?? "unknown" } : null,
     poll,
   };
 }

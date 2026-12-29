@@ -2,7 +2,7 @@ import { Prisma } from "@/generated/prisma/client";
 import type { SheetEntryStatus } from "@/generated/prisma/enums";
 import { db } from "@/lib/db";
 import { HttpError } from "@/lib/errors";
-import { listExtensions } from "@/modules/access/deadlines";
+import { listExtensions, loadDeadline } from "@/modules/access/deadlines";
 import { effectiveDeadline } from "@/modules/access/rules";
 import { assertWritable, loadOwnCourse } from "@/modules/courses/scope";
 import { preservedAttachmentIds, referencedAttachmentIds } from "./attachment-cells";
@@ -56,6 +56,8 @@ export type TeacherEntry = {
   attachments: TeacherAttachmentView[];
   /** 학생이 지운 가변 행 중 교사 값·메모가 남아 있는 행 id */
   removedRows: string[];
+  /** 연장을 반영한 이 학생의 실제 마감(마감 없는 과제는 null) */
+  dueAt: string | null;
   submittedAt: string | null;
   gradedAt: string | null;
   reopenedAt: string | null;
@@ -92,7 +94,7 @@ const ENTRY_SELECT = {
 } satisfies Prisma.SheetEntrySelect;
 export type TeacherEntryRow = Prisma.SheetEntryGetPayload<{ select: typeof ENTRY_SELECT }>;
 
-type Client = Pick<Prisma.TransactionClient, "sheetEntry" | "cellNote" | "entryAttachment" | "sheetEntryVersion" | "problem">;
+type Client = Pick<Prisma.TransactionClient, "sheetEntry" | "cellNote" | "entryAttachment" | "sheetEntryVersion" | "problem" | "sheetTemplate" | "sheetDueExtension">;
 
 export const teacherOf = (row: { teacherJson: unknown }) => row.teacherJson as TeacherData;
 export const scoreOf = (row: { score: Prisma.Decimal | null }) => row.score?.toNumber() ?? null;
@@ -164,6 +166,7 @@ export async function toTeacherEntry(client: Client, teacherId: string, row: Tea
     notes: shownNotes.map((n) => ({ id: n.id, rowId: n.rowId, key: n.columnKey, body: n.body, updatedAt: n.updatedAt.toISOString() })),
     attachments,
     removedRows,
+    dueAt: iso(effectiveDeadline(await loadDeadline(client, courseId, row.studentId, row.templateId))),
     submittedAt: iso(row.submittedAt),
     gradedAt: iso(row.gradedAt),
     reopenedAt: iso(row.reopenedAt),

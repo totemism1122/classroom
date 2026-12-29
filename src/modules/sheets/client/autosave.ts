@@ -356,7 +356,11 @@ export class Autosaver {
   /** 마감에 거부된 보관분을 지금 보내도 되는가. 마감 전이고 서버 버전이 baseVersion과 같을 때만이다. */
   private async releaseHeld(): Promise<boolean> {
     const found = await this.o.checkDeadline?.().catch(() => null);
-    if (!found || this.disposed) return false;
+    if (this.disposed) return false;
+    if (!found) {
+      this.goOffline(MESSAGES.offline);
+      return false;
+    }
     if (found.duePassed) {
       this.choice = false;
       this.set("closed", MESSAGES.deadline);
@@ -372,6 +376,13 @@ export class Autosaver {
       return false;
     }
     return true;
+  }
+
+  /** 보관한 채 offline으로 두고 잠시 뒤 다시 시도한다. */
+  private goOffline(message: string): void {
+    this.clearRetry();
+    this.set("offline", message);
+    if (!this.disposed) this.retryTimer = setTimeout(() => void this.flush(), this.o.offlineRetryMs);
   }
 
   private holdForChoice(): void {
@@ -395,6 +406,8 @@ export class Autosaver {
     if (!this.choice) return;
     this.choice = false;
     this.pending = emptyChanges();
+    this.deadlineRejected = false; // 보관소가 없으면 persist가 초기화하지 않는다
+    this.baseVersion = null;
     this.persist();
     this.set("saved");
     await this.chain;
@@ -551,9 +564,7 @@ export class Autosaver {
         }
         if (fresh === null) {
           this.persist();
-          this.set("offline", MESSAGES.offline);
-          if (!this.disposed) this.retryTimer = setTimeout(() => void this.flush(), this.o.offlineRetryMs);
-          return;
+          return this.goOffline(MESSAGES.offline);
         }
         revalidated = true;
         this.showDropped(fresh.dropped);
@@ -562,9 +573,7 @@ export class Autosaver {
       }
       this.persist();
       if (result.kind === "offline") {
-        this.set("offline", result.message);
-        if (!this.disposed) this.retryTimer = setTimeout(() => void this.flush(), this.o.offlineRetryMs);
-        return;
+        return this.goOffline(result.message);
       }
       return this.set(result.kind === "closed" ? "closed" : "rejected", result.message);
     }

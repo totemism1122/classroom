@@ -24,12 +24,13 @@ export function SaveStatus({ snapshot, onRetry }: { snapshot: SaveSnapshot; onRe
   const Icon = state === "saved" ? CheckCircle2 : state === "saving" || state === "dirty" ? Loader2 : state === "offline" ? CloudOff : state === "locked" ? Lock : AlertTriangle;
   // 마감에 거부된 것은 closed의 문구만 달리한다(ADR 0027 6절). 「다시 시도」는 서버가 마감 전이라고 할 때만 보내므로 두지 않는다.
   const deadline = message === MESSAGES.deadline;
-  const canRetry = !deadline && !snapshot.choice && state === "conflict" || state === "rejected" || state === "closed" || state === "offline";
+  const canRetry = !deadline && !snapshot.choice && (state === "conflict" || state === "rejected" || state === "closed" || state === "offline");
+  const label = snapshot.choice ? "올리기·버리기를 골라 주세요" : deadline ? message : LABEL[state];
   return (
     <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
       <p role="status" data-testid="save-status" data-state={state} className={`inline-flex items-center gap-2 text-head ${tone}`}>
         <Icon aria-hidden className={`size-4 shrink-0 ${state === "saving" ? "animate-spin motion-reduce:animate-none" : ""}`} />
-        {deadline ? message : LABEL[state]}
+        {label}
       </p>
       {message && !deadline && !snapshot.choice && state !== "saved" && <p className={`text-head font-normal ${tone}`}>{message}</p>}
       {canRetry && (

@@ -60,6 +60,8 @@ export function EntryReview({ course, template, initial, prevHref, nextHref, pos
   const [reopening, setReopening] = useState(false);
   /** 마감이 지난 학생이라 연장 시각을 함께 받아야 한다(서버가 409 extension_required로 알린다) */
   const [extendUntil, setExtendUntil] = useState<string | null>(null);
+  /** 재작성 허용 창 안에 보이는 오류(창이 열려 있는 동안 바깥 안내는 가려진다) */
+  const [reopenError, setReopenError] = useState<string | null>(null);
   const [openLong, setOpenLong] = useState<{ rowId: string; key: string } | null>(null);
   const [openImage, setOpenImage] = useState<{ rowId: string; key: string } | null>(null);
   const [openNote, setOpenNote] = useState<{ rowId: string; key: string } | null>(null);
@@ -153,11 +155,10 @@ export function EntryReview({ course, template, initial, prevHref, nextHref, pos
     if (!res.ok) {
       setBusy(false);
       if (res.code === "extension_required") {
-        if (extendUntil) fail("아직 오지 않은 시각으로 정해 주세요.");
+        setReopenError(extendUntil ? "아직 오지 않은 시각으로 정해 주세요." : null);
         return setExtendUntil(extendUntil ?? "");
       }
-      setReopening(false);
-      return fail(res.message ?? "재작성을 허용하지 못했습니다. 다시 시도해 주세요.");
+      return setReopenError(res.message ?? "재작성을 허용하지 못했습니다. 다시 시도해 주세요.");
     }
     const fresh = await getJson<{ entry: TeacherEntry }>(entryUrl);
     setBusy(false);
@@ -322,6 +323,7 @@ export function EntryReview({ course, template, initial, prevHref, nextHref, pos
         </button>
         <button type="button" disabled={disabled || !canReopen} onClick={() => {
             setExtendUntil(null);
+            setReopenError(null);
             setReopening(true);
           }} className={BTN}>
           <RotateCcw aria-hidden className="size-5" />
@@ -332,11 +334,17 @@ export function EntryReview({ course, template, initial, prevHref, nextHref, pos
 
       <ConfirmDialog open={reopening} title="재작성을 허용할까요?" confirmLabel="재작성 허용" pending={busy} confirmDisabled={extendUntil === ""} onConfirm={() => void reopen()} onCancel={() => setReopening(false)}>
         <p>학생이 다시 고치고 제출할 수 있게 됩니다. 학생이 쓴 내용·총점·교사 의견은 그대로 남고, 다시 {gradeLabel}이 되기 전까지 학생에게 메모가 보이지 않습니다.</p>
+        {entry.dueAt && <p data-testid="reopen-due">지금 적용되는 마감: {formatSeoulDateTime(entry.dueAt)}</p>}
         {extendUntil !== null && (
           <label className="flex flex-col gap-1">
             <span>이 학생은 마감이 지났습니다. 언제까지 다시 쓸 수 있게 할까요?(한국 시각)</span>
             <input type="datetime-local" aria-label="연장 시각" value={extendUntil} onChange={(e) => setExtendUntil(e.target.value)} className={INPUT} />
           </label>
+        )}
+        {reopenError && (
+          <p role="alert" data-testid="reopen-error" className="text-danger">
+            {reopenError}
+          </p>
         )}
         {dirty && <p className="text-danger">저장하지 않은 변경은 재작성을 허용해도 그대로 남아 있으니 저장해 주세요.</p>}
       </ConfirmDialog>

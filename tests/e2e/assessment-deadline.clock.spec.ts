@@ -72,7 +72,7 @@ test("마감까지 남은 시간이 보이고, 정각에 잠기며, 거부된 �
   await expect.poll(() => serverData(seed), { timeout: 20_000 }).toContain("보내지 못한 값");
 });
 
-test("거부된 뒤 서버 내용이 달라졌으면 올리기·버리기를 고른다. 교사는 템플릿에서 마감을 정한다", async ({ page, context, browser, baseURL }, info) => {
+for (const pick of ["올리기", "버리기"] as const) test(`거부된 뒤 서버 내용이 달라졌으면 ${pick}를 고른다. 교사는 템플릿에서 마감을 정한다`, async ({ page, context, browser, baseURL }, info) => {
   const seed = await seedSheetCourse(1, YEAR);
   const teacherContext = await newGuestContext(browser, baseURL!, info);
   const teacher = await teacherContext.newPage();
@@ -104,10 +104,46 @@ test("거부된 뒤 서버 내용이 달라졌으면 올리기·버리기를 고
   }
   const choice = page.getByTestId("pending-choice");
   await expect(choice).toBeVisible({ timeout: 90_000 });
+  await expect(saveState(page)).toContainText("올리기·버리기를 골라 주세요");
+  await expect(page.getByRole("button", { name: "다시 시도" })).toHaveCount(0);
   expect(await serverData(seed)).toContain("다른 기기 값");
-  page.once("dialog", (dialog) => void dialog.accept());
-  await choice.getByRole("button", { name: "버리기" }).click();
+  if (pick === "버리기") page.once("dialog", (dialog) => void dialog.accept());
+  await choice.getByRole("button", { name: pick }).click();
   await expect(choice).toHaveCount(0);
-  await expect(page.getByLabel(NAME_CELL, { exact: true })).toHaveValue("다른 기기 값");
-  expect(await serverData(seed)).toContain("다른 기기 값");
+  const kept = pick === "올리기" ? "이 기기 값" : "다른 기기 값";
+  await expect(page.getByLabel(NAME_CELL, { exact: true })).toHaveValue(kept);
+  await expect.poll(() => serverData(seed), { timeout: 20_000 }).toContain(kept);
+});
+
+test("마감이 지난 제출은 연장 시각을 함께 정해야 재작성이 허용되고, 오류는 창 안에 보인다", async ({ browser, baseURL }, info) => {
+  const seed = await seedSheetCourse(1, YEAR);
+  await setDue(seed, new Date("2027-04-12T00:00:00Z")); // 한국 09:00, 지금은 10:00
+  const db = createTestDb();
+  let entryId: string;
+  try {
+    const at = new Date("2027-04-11T23:00:00Z");
+    const entry = await db.sheetEntry.create({
+      data: { templateId: seed.assessmentId, studentId: seed.students[0].id, status: "submitted", dataJson: { rows: [{ id: "r1", cells: { name: "낸 값" } }] }, lastSavedAt: at, submittedAt: at },
+    });
+    entryId = entry.id;
+  } finally {
+    await db.$disconnect();
+  }
+  const context = await newGuestContext(browser, baseURL!, info);
+  const teacher = await context.newPage();
+  await loginAsTeacher(teacher, seed.teacher);
+  await teacher.goto(`/admin/courses/${seed.courseId}/templates/${seed.assessmentId}/entries/${entryId}`);
+  await teacher.getByRole("button", { name: "재작성 허용" }).click();
+  const dialog = teacher.getByRole("dialog");
+  await expect(dialog.getByTestId("reopen-due")).toContainText("2027-04-12 09:00");
+  await dialog.getByRole("button", { name: "재작성 허용" }).click();
+  await dialog.getByLabel("연장 시각").fill("2027-04-12T09:30");
+  await dialog.getByRole("button", { name: "재작성 허용" }).click();
+  await expect(dialog.getByTestId("reopen-error")).toContainText("아직 오지 않은 시각");
+  await dialog.getByLabel("연장 시각").fill("2027-04-12T11:00");
+  await dialog.getByRole("button", { name: "재작성 허용" }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(teacher.getByTestId("panel-message")).toContainText("재작성을 허용했습니다");
+  expect((await readEntry(seed.assessmentId, seed.students[0].id))?.status).toBe("draft");
+  await context.close();
 });

@@ -3,13 +3,15 @@
 import { useState } from "react";
 import { formatSeoulDateTime } from "@/lib/format";
 import { formatSeoulMinute, seoulMinuteToIso } from "@/lib/time";
-import { isPastInput } from "./past-input";
+import { extensionWarning } from "./past-input";
 import { BTN, INPUT } from "./ui";
 
 // 학생 한 명의 과제 마감 연장(ADR 0027 2절): 현재 실제 마감, 연장 지정·취소.
 
 type Props = {
   who: string;
+  /** 과제의 원래 마감 */
+  templateDueAt: string;
   /** 연장을 반영한 실제 마감 */
   dueAt: string | null;
   extendedUntil: string | null;
@@ -18,7 +20,7 @@ type Props = {
   onChange: (until: string | null) => void;
 };
 
-export function ExtensionCell({ who, dueAt, extendedUntil, disabled, onChange }: Props) {
+export function ExtensionCell({ who, templateDueAt, dueAt, extendedUntil, disabled, onChange }: Props) {
   const [editing, setEditing] = useState(false);
   const [value, setValue] = useState("");
   const open = () => {
@@ -26,7 +28,8 @@ export function ExtensionCell({ who, dueAt, extendedUntil, disabled, onChange }:
     setEditing(true);
   };
   const save = () => {
-    if (isPastInput(value) && !window.confirm("이미 지난 시각입니다. 지금 바로 닫힙니다. 저장할까요?")) return;
+    const warning = extensionWarning(value, templateDueAt);
+    if (warning && !window.confirm(warning)) return;
     setEditing(false);
     onChange(seoulMinuteToIso(value));
   };
