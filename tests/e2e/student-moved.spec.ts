@@ -45,7 +45,7 @@ test("오프라인으로 쓴 뒤 반을 옮기면 새 반 화면에서 그 글�
   await expect(moved).toContainText(ASSESSMENT_TITLE);
   await expect(moved).toContainText("이름");
   await moved.getByRole("button", { name: "복사" }).click();
-  await expect(moved.getByRole("status")).toContainText("복사");
+  await expect(moved.getByRole("listitem").getByRole("status")).toContainText("복사");
   expect(await readEntry(seed.assessmentId, student.id)).toBeNull(); // 대신 저장하지 않는다
 
   // 새 반에서 로그아웃할 때는 '다시 보낸다'고 하지 않는다
