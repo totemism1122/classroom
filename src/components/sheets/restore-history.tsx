@@ -123,6 +123,10 @@ function RestoreDialog({ courseId, studentId, entryId, columns, rowsOf, editable
     sectionRef.current?.focus();
   }, [busy, preview, stale, sectionRef]);
 
+  useEffect(() => {
+    if (sectionRef.current) sectionRef.current.scrollTop = 0;
+  }, [preview, sectionRef]);
+
   const show = (versionId: string) =>
     run("read", async () => {
       const result = await fetchVersion(courseId, studentId, entryId, versionId);
@@ -158,6 +162,7 @@ function RestoreDialog({ courseId, studentId, entryId, columns, rowsOf, editable
   };
 
   const rows = preview ? rowsOf(preview.rows) : [];
+  const changedCells = new Set(preview?.changedCells.map((c) => `${c.rowId}|${c.key}`));
   return (
     <div className="fixed inset-0 z-50" onKeyDown={onKeyDown}>
       <button type="button" tabIndex={-1} aria-label="이전 저장본 창 닫기" className="absolute inset-0 bg-fg/40" onClick={close} />
@@ -207,7 +212,7 @@ function RestoreDialog({ courseId, studentId, entryId, columns, rowsOf, editable
                   <p className="font-semibold">{i + 1}번째 행</p>
                   <dl>
                     {columns.map((column) => {
-                      const changed = preview.changedCells.some((c) => c.rowId === row.id && c.key === column.key);
+                      const changed = changedCells.has(`${row.id}|${column.key}`);
                       return (
                         <div key={column.key} data-changed={changed || undefined} className={`flex gap-2 ${changed ? "rounded bg-accent-soft px-2" : ""}`}>
                           <dt className="shrink-0 text-fg-muted">{column.label}</dt>

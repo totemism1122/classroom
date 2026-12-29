@@ -369,7 +369,7 @@ export function StudentSheet({ courseId, studentId, student, template: initialTe
     if (fetched.kind === "unauthorized") return "로그인이 끝났습니다. 화면을 새로 고쳐 다시 로그인해 주세요.";
     if (fetched.kind !== "ok") return "최신 내용을 불러오지 못했습니다. 연결을 확인하고 다시 불러와 주세요.";
     const found = fetched.entries.find((e) => e.template.id === templateId);
-    if (!found) return "표가 닫혀 있어 지금 내용을 읽지 못했습니다. 다시 열린 뒤 불러와 주세요.";
+    if (!found) return "표가 닫혀 있어 지금 내용을 읽지 못했습니다. 다시 열린 뒤 불러와 주세요. 다른 화면으로 가려면 새로 고쳐 주세요.";
     onRestored(found.entry);
     return null;
   };

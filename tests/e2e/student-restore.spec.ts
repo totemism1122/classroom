@@ -183,3 +183,15 @@ test("답을 잃은 뒤 다시 읽지 못하면 까닭을 그대로 말한다", 
   await dialog(page).getByRole("button", { name: "다시 불러오기" }).click();
   await expect(dialog(page)).toContainText("표가 닫혀 있어 지금 내용을 읽지 못했습니다.");
 });
+
+test("목록을 내려 맨 아래 것을 골라도 미리 보기는 요약부터 보인다(폭 375)", async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 600 });
+  const { student, entryId } = await prepare(page);
+  const entry = await db.sheetEntry.findUniqueOrThrow({ where: { id: entryId } });
+  await db.sheetEntryVersion.createMany({
+    data: Array.from({ length: 20 }, (_, n) => ({ entryId, studentId: student.id, version: entry.version + 100 + n, reason: "periodic" as const, dataJson: entry.dataJson as never, teacherJson: {}, status: "draft" as const, createdAt: new Date(Date.UTC(2026, 0, 1, 0, n)) })),
+  });
+  await page.getByRole("button", { name: "이전 저장본" }).click();
+  await dialog(page).getByRole("button", { name: DATE }).last().click(); // 내려서 누른다
+  await expect(dialog(page).getByTestId("restore-summary")).toBeInViewport();
+});
