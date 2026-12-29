@@ -141,7 +141,7 @@ test("올리는 응답이 오지 않아도 확인을 거쳐 제출할 수 있고
 
   accept = true;
   await page.getByRole("button", { name: "제출" }).click();
-  await expect(page.getByTestId("sheet-locked")).toContainText("제출했습니다");
+  await expect(page.getByTestId("sheet-locked")).toContainText(/제출 완료 \d\d-\d\d \d\d:\d\d/);
   expect(asked).toHaveLength(2);
 
   expect(await release()).toBe(403);
@@ -395,7 +395,7 @@ test("제출한 뒤에는 사진을 보기만 한다(올리기·삭제 버튼이
   await expectSaved(page);
 
   await page.getByRole("button", { name: "제출" }).click();
-  await expect(page.getByTestId("sheet-locked")).toContainText("제출했습니다");
+  await expect(page.getByTestId("sheet-locked")).toContainText(/제출 완료 \d\d-\d\d \d\d:\d\d/);
   await page.reload();
   await expect(photoButton(page, 2)).toContainText("사진 1장");
   await openPhotos(page, 2);
@@ -403,7 +403,7 @@ test("제출한 뒤에는 사진을 보기만 한다(올리기·삭제 버튼이
   await expect(page.getByRole("button", { name: "사진 1 삭제" })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "사진 찍기" })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "사진 고르기" })).toHaveCount(0);
-  await expect(dialog(page)).toContainText("제출했습니다");
+  await expect(dialog(page)).toContainText(/제출 완료 \d\d-\d\d \d\d:\d\d/);
   const entry = (await readEntry(seed.assessmentId, student.id))!;
   expect(entry.status).toBe("submitted");
   const [attachment] = await readAttachments(entry.id);

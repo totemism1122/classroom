@@ -3,7 +3,7 @@ import { HttpError } from "@/lib/errors";
 // 자료 링크 파서(ADR 0018 4절, ADR 0003). 교사가 붙인 주소에서 **종류와 ID만** 뽑고, 저장·임베드·공개 검사에 쓰는 주소는 모두 서버가 그 값으로 다시 만든다.
 // 교사 입력은 호스트·경로·쿼리 어디에도 그대로 들어가지 않는다(SSRF·오픈 리다이렉트·iframe 주입 방어).
 //  - 구글 문서: docs.google.com 의 문서·시트·슬라이드 → `https://docs.google.com/<종류>/d/<ID>/preview` (ID는 `^[A-Za-z0-9_-]{25,100}$`)
-//  - 유튜브: watch·youtu.be·shorts·embed → ID 11자 → 저장은 `https://www.youtube.com/watch?v=<ID>`, 임베드는 youtube-nocookie(rel=0)
+//  - 유튜브: watch·youtu.be·shorts·embed → ID 11자 → 저장은 `https://www.youtube.com/watch?v=<ID>`, 임베드는 youtube-nocookie(rel=0, playsinline=1)
 //  - Vimeo: vimeo.com/<숫자>, player.vimeo.com/video/<숫자> → 저장은 `https://vimeo.com/<숫자>`. 일부 공개 영상은 해시(`vimeo.com/<숫자>/<해시>`, `?h=<해시>`)가 있어야
 //    재생되므로 `^[0-9a-f]{6,20}$`를 통과한 해시를 함께 보관한다(`https://vimeo.com/<숫자>/<해시>`). 임베드는 서버가 `?h=<해시>&dnt=1`로 다시 조립한다.
 // 지원하지 않는 주소는 모두 같은 400(unsupported_link)과 안내 문구다.
@@ -105,7 +105,7 @@ export type LinkEmbed = { provider: "gdoc" | "youtube" | "vimeo"; embedUrl: stri
 export function linkEmbed(link: ParsedLink): LinkEmbed {
   if (link.kind === "gdoc_link") return { provider: "gdoc", embedUrl: link.url, openUrl: link.url };
   if (link.provider === "youtube") {
-    return { provider: "youtube", embedUrl: `https://www.youtube-nocookie.com/embed/${link.videoId}?rel=0&enablejsapi=1`, openUrl: link.url };
+    return { provider: "youtube", embedUrl: `https://www.youtube-nocookie.com/embed/${link.videoId}?rel=0&enablejsapi=1&playsinline=1`, openUrl: link.url };
   }
   const hash = link.hash ? `h=${link.hash}&` : "";
   return { provider: "vimeo", embedUrl: `https://player.vimeo.com/video/${link.videoId}?${hash}dnt=1`, openUrl: link.url };

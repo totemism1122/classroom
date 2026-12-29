@@ -453,7 +453,7 @@ describe("학생: 공개된 자료만", () => {
     expect(detail.files[2].link).toEqual({
       url: YT_WATCH,
       provider: "youtube",
-      embedUrl: "https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ?rel=0&enablejsapi=1",
+      embedUrl: "https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ?rel=0&enablejsapi=1&playsinline=1",
       openUrl: YT_WATCH,
     });
     for (const file of detail.files) expect(file).not.toHaveProperty("linkPublic");

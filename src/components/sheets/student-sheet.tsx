@@ -31,6 +31,7 @@ import { RestoreHistory, restoreBlocked } from "./restore-history";
 import { ProblemDialog } from "./problem-dialog";
 import { SaveStatus } from "./save-status";
 import { submitQuestion } from "./submit-question";
+import { lockedText } from "./locked-text";
 import { cellId, SheetGrid } from "./sheet-grid";
 import { gridMaxHeight, placeActiveCell } from "./viewport";
 
@@ -52,12 +53,6 @@ function displayRows(template: StudentTemplate, rows: RowData[]): RowData[] {
 }
 
 const newRowId = () => crypto.randomUUID();
-
-function lockedText(snapshot: SaveSnapshot): string {
-  if (snapshot.entry.status === "submitted") return "제출했습니다. 선생님이 재작성을 허용하기 전에는 고칠 수 없습니다.";
-  if (snapshot.entry.status === "graded") return "채점이 끝난 기록입니다. 고칠 수 없습니다.";
-  return snapshot.message ?? "지금은 고칠 수 없습니다.";
-}
 
 export function StudentSheet({ courseId, studentId, student, template: initialTemplate, entry, dueAt, duePassed }: Props) {
   const hydrated = useHydrated();
@@ -87,7 +82,7 @@ export function StudentSheet({ courseId, studentId, student, template: initialTe
   const templateId = initialTemplate.id;
   const initial = useMemo(() => confirmedOf(entry), [entry]);
   const fallback = useMemo<SaveSnapshot>(
-    () => ({ state: "saved", message: null, entry: { id: initial.id, version: initial.version, status: initial.status }, rows: initial.rows, unsaved: false, readOnly: false, notice: null, dropped: [], lostUnsaved: false, choice: false }),
+    () => ({ state: "saved", message: null, entry: { id: initial.id, version: initial.version, status: initial.status, submittedAt: initial.submittedAt }, rows: initial.rows, unsaved: false, readOnly: false, notice: null, dropped: [], lostUnsaved: false, choice: false }),
     [initial],
   );
   const snapshot = useSyncExternalStore(saver?.subscribe ?? noopSubscribe, saver?.getSnapshot ?? (() => fallback), () => fallback);
@@ -457,7 +452,7 @@ export function StudentSheet({ courseId, studentId, student, template: initialTe
       )}
       {snapshot.readOnly && !snapshot.choice && (
         <p role="status" data-testid="sheet-locked" className="rounded border border-line bg-bg-subtle p-3 text-fg-muted">
-          {lockedText(snapshot)}
+          {lockedText(snapshot.entry, snapshot.message)}
         </p>
       )}
       {snapshot.notice && (
@@ -545,7 +540,7 @@ export function StudentSheet({ courseId, studentId, student, template: initialTe
           maxCount={imageColumn.maxCount ?? LIMITS.imageDefaultMaxCount}
           ids={photoIds(openImage.rowId, openImage.key)}
           editable={!disabled}
-          lockedNote={snapshot.readOnly ? lockedText(snapshot) : null}
+          lockedNote={snapshot.readOnly ? lockedText(snapshot.entry, snapshot.message) : null}
           prepare={() => saver.entryIdAfterFlush()}
           onEntryCreated={(created) => {
             if (saver.getSnapshot().entry.id === null) saver.setConfirmed(confirmedOf(created), true); // 그사이 자동 저장이 먼저 만들었으면 그 기준을 둔다
