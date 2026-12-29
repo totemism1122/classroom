@@ -44,30 +44,50 @@ function TextEditor({ value, disabled, invalid, label, onChange, onLeave }: Edit
   );
 }
 
-/** 숫자·날짜처럼 입력 도중의 문자열이 값이 아닐 수 있는 입력기: 초안을 따로 두고 값이 되는 것만 올린다. 값이 될 수 없는 채로 칸을 떠나면 되돌리고 그 이유를 남긴다. */
-function useDraft(value: unknown, show: (v: unknown) => string) {
+/**
+ * 숫자·날짜처럼 입력 도중의 문자열이 값이 아닐 수 있는 입력기: 초안을 따로 두고 값이 되는 것만 올린다. 값이 될 수 없는 채로 칸을 떠나면 되돌리고 그 이유를 남긴다.
+ * 오류는 저장해 두지 않고 그릴 때마다 지금의 열 규칙으로 다시 구한다: 쓰는 중에 템플릿이 바뀌어도 칸은 그대로 남기 때문이다(이슈 205).
+ */
+function useDraft(value: unknown, show: (v: unknown) => string, problemOf: (draft: string) => string | null) {
   const [draft, setDraft] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
   const [reverted, setReverted] = useState<string | null>(null);
+  const error = draft === null ? null : problemOf(draft);
   return {
     text: draft ?? show(value),
     error,
     reverted,
-    set: (text: string, problem: string | null) => {
+    set: (text: string) => {
       setDraft(text);
-      setError(problem);
       setReverted(null);
     },
     reset: () => {
       if (error) setReverted(`${error} 이전 값으로 되돌렸습니다.`);
       setDraft(null);
-      setError(null);
     },
   };
 }
 
+/** 지금 규칙에는 맞지만 셀 값이 아닌 초안(보내지 않았거나 서버 값으로 바뀐 것)에 붙는 안내. */
+const NOT_SAVED = "저장되지 않았습니다. 다시 입력해 주세요.";
+
+/** 초안이 셀 값으로 남아 있지 않은 이유(없으면 null). 빈 칸은 지움이라 보이지 않는다. */
+function draftProblem(column: SheetColumn, typed: unknown, value: unknown): string | null {
+  const checked = validateCellValue(column, typed);
+  if (!checked.ok) return checked.message;
+  return typed === value ? null : NOT_SAVED;
+}
+
 function NumberEditor({ column, value, disabled, invalid, label, onChange, onLeave }: EditorProps & { column: Extract<SheetColumn, { type: "number" }> }) {
-  const draft = useDraft(value, (v) => (typeof v === "number" ? String(v) : ""));
+  const draft = useDraft(
+    value,
+    (v) => (typeof v === "number" ? String(v) : ""),
+    (text) => {
+      if (text.trim() === "") return null;
+      const n = Number(text);
+      if (!Number.isFinite(n)) return /^[-+.\d]*$/.test(text.trim()) ? null : "숫자만 입력할 수 있습니다."; // 입력 도중("-", "1.")은 말없이 기다린다
+      return draftProblem(column, n, value);
+    },
+  );
   const range = column.min !== undefined || column.max !== undefined ? `${column.min ?? ""}~${column.max ?? ""}` : null;
   return (
     <>
@@ -81,17 +101,10 @@ function NumberEditor({ column, value, disabled, invalid, label, onChange, onLea
         disabled={disabled}
         onChange={(e) => {
           const text = e.target.value;
-          if (text.trim() === "") {
-            draft.set(text, null);
-            onChange(null);
-            return;
-          }
+          draft.set(text);
+          if (text.trim() === "") return onChange(null);
           const n = Number(text);
-          if (!Number.isFinite(n)) return draft.set(text, /^[-+.\d]*$/.test(text.trim()) ? null : "숫자만 입력할 수 있습니다."); // 입력 도중("-", "1.")은 말없이 기다린다
-          const checked = validateCellValue(column, n);
-          if (!checked.ok) return draft.set(text, checked.message);
-          draft.set(text, null);
-          onChange(n);
+          if (Number.isFinite(n) && validateCellValue(column, n).ok) onChange(n);
         }}
         onBlur={() => {
           draft.reset();
@@ -105,7 +118,7 @@ function NumberEditor({ column, value, disabled, invalid, label, onChange, onLea
 }
 
 function DateEditor({ column, value, disabled, invalid, label, onChange, onLeave }: EditorProps) {
-  const draft = useDraft(value, asText);
+  const draft = useDraft(value, asText, (text) => (text === "" ? null : draftProblem(column, text, value)));
   return (
     <>
       <input
@@ -118,15 +131,9 @@ function DateEditor({ column, value, disabled, invalid, label, onChange, onLeave
         disabled={disabled}
         onChange={(e) => {
           const text = e.target.value;
-          if (text === "") {
-            draft.set(text, null);
-            onChange(null);
-            return;
-          }
-          const checked = validateCellValue(column, text);
-          if (!checked.ok) return draft.set(text, checked.message);
-          draft.set(text, null);
-          onChange(text);
+          draft.set(text);
+          if (text === "") return onChange(null);
+          if (validateCellValue(column, text).ok) onChange(text);
         }}
         onBlur={() => {
           draft.reset();
