@@ -39,7 +39,7 @@ export function SaveStatus({ snapshot, onRetry }: { snapshot: SaveSnapshot; onRe
   const hidden = retrying ? "invisible" : "";
   // 「제출」과 같은 줄에서 남는 폭만 쓴다. 안내가 길어지면 이 안에서 줄을 바꾼다.
   return (
-    <div className="flex min-w-0 flex-1 basis-0 flex-col items-end gap-1 text-right max-sm:order-last max-sm:basis-full">
+    <div className="flex min-w-0 flex-1 basis-0 flex-col items-end gap-1 text-right max-md:order-last max-md:basis-full">
       <div className="flex min-h-touch flex-wrap items-center justify-end gap-x-3 gap-y-1">
         <p role="status" data-testid="save-status" data-state={state} className={`inline-flex items-center gap-2 text-head ${tone}`}>
           <Icon aria-hidden className={`size-4 shrink-0 ${state === "saving" ? "animate-spin motion-reduce:animate-none" : ""}`} />

@@ -365,8 +365,8 @@ export function StudentSheet({ courseId, studentId, student, template: initialTe
 
   return (
     <div onFocusCapture={onFocusCapture} className="flex flex-col gap-4">
-      <header className="flex items-start gap-3 max-sm:flex-wrap">
-        <div className="min-w-0 max-w-[50%] max-sm:max-w-full max-sm:flex-1">
+      <header className="flex items-start gap-3 max-md:flex-wrap">
+        <div className="min-w-0 max-w-[50%] max-md:max-w-full max-md:flex-1">
           <p className="text-head font-normal text-fg-muted">{MODE_LABEL[template.mode]}</p>
           <h1 className="break-words text-2xl font-semibold">{template.title}</h1>
         </div>
