@@ -133,3 +133,23 @@ export function parseClock(text: string): number | null {
 export function formatClock(seconds: number): string {
   return `${String(Math.floor(seconds / 3600)).padStart(2, "0")}:${String(Math.floor((seconds % 3600) / 60)).padStart(2, "0")}`;
 }
+
+const INSTANT = /^(\d{4}-\d{2}-\d{2})T([01]\d|2[0-3]):[0-5]\d(:[0-5]\d(\.\d{1,3})?)?(Z|[+-]([01]\d|2[0-3]):[0-5]\d)$/;
+
+/** 오프셋이 있는 ISO 8601 시각 → 순간. 형식이 틀리거나 없는 날짜면 null. */
+export function parseInstant(text: string): Date | null {
+  const match = INSTANT.exec(text);
+  if (!match) return null;
+  const day = toDateColumn(match[1]);
+  if (Number.isNaN(day.getTime()) || fromDateColumn(day) !== match[1]) return null;
+  return new Date(text);
+}
+
+/** datetime-local 입력 칸의 한국 "YYYY-MM-DDTHH:MM" → API에 보내는 ISO 문자열(한국은 서머타임이 없다). */
+export const seoulMinuteToIso = (value: string): string => `${value}:00+09:00`;
+
+/** 순간 → 한국 "YYYY-MM-DDTHH:MM"(입력 칸의 값). */
+export function formatSeoulMinute(at: Date): string {
+  const { date, hour, minute } = seoulParts(at);
+  return `${date}T${formatClock(hour * 3600 + minute * 60)}`;
+}

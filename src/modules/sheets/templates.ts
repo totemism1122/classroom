@@ -1,6 +1,7 @@
 import { Prisma } from "@/generated/prisma/client";
 import { db } from "@/lib/db";
 import { HttpError } from "@/lib/errors";
+import { clearExtensions } from "@/modules/access/deadlines";
 import { record } from "@/modules/audit";
 import { assertWritable, loadOwnCourse } from "@/modules/courses/scope";
 import { isObservationSheet } from "./cells";
@@ -32,6 +33,8 @@ export type TemplateSummary = {
   version: number;
   published: boolean;
   archivedAt: string | null;
+  /** 수행평가 과제별 마감(ADR 0027). 없으면 null */
+  dueAt: string | null;
   copiedFromId: string | null;
   /** 교사 전용 열만 있는 관찰기록 표(결정 H): 학생에게 보이지 않는다. */
   observation: boolean;
@@ -50,6 +53,7 @@ const SUMMARY_SELECT = {
   version: true,
   published: true,
   archivedAt: true,
+  dueAt: true,
   copiedFromId: true,
   schemaJson: true,
   createdAt: true,
@@ -70,6 +74,7 @@ function toSummary(row: Row): TemplateSummary {
     version: row.version,
     published: row.published,
     archivedAt: row.archivedAt?.toISOString() ?? null,
+    dueAt: row.dueAt?.toISOString() ?? null,
     copiedFromId: row.copiedFromId,
     observation: isObservationSheet(schema),
     columnCount: schema.columns.filter((c) => !c.hidden).length,
@@ -140,7 +145,7 @@ export async function createTemplate(teacherId: string, courseId: string, input:
   });
 }
 
-export type TemplatePatch = { title?: string; /** 검증 전의 원본 문서 */ schema?: unknown; published?: boolean; archived?: boolean };
+export type TemplatePatch = { title?: string; /** 검증 전의 원본 문서 */ schema?: unknown; published?: boolean; archived?: boolean; /** null이면 마감과 연장을 지운다 */ dueAt?: Date | null };
 
 /** 숨긴 열의 위치 차이로 내용이 같은데 버전이 오르지 않게, 숨긴 열은 key 순으로 뒤에 모아 비교한다. */
 function withoutOrderOfHidden(schema: TemplateSchema): TemplateSchema {
@@ -204,9 +209,21 @@ export async function updateTemplate(teacherId: string, courseId: string, templa
       }
     }
 
+    const dueAt = patch.dueAt === undefined ? current.dueAt : patch.dueAt;
+    const nextSchema = data.schemaJson ? (data.schemaJson as unknown as TemplateSchema) : schemaOf(current);
+    if (dueAt !== null && (nextSchema.mode !== "assessment" || isObservationSheet(nextSchema))) {
+      throw new HttpError(400, "마감은 학생이 쓰는 수행평가에만 둘 수 있습니다. 마감을 먼저 지우세요.", "deadline_not_allowed");
+    }
+    const dueChanged = dueAt?.getTime() !== current.dueAt?.getTime();
+    if (dueChanged) {
+      data.dueAt = dueAt;
+      fields.push("due_at");
+      if (dueAt === null) await clearExtensions(tx, teacherId, courseId, templateId);
+    }
+
     if (fields.length === 0) return toDetail(current); // 바뀐 것이 없으면 쓰지도 기록하지도 않는다
     const row = await tx.sheetTemplate.update({ where: { id: templateId }, data, select: SUMMARY_SELECT });
-    await record({ actorType: "teacher", actorId: teacherId, courseId, action: "template.update", target: templateId, meta: { fields, version: row.version } }, tx);
+    await record({ actorType: "teacher", actorId: teacherId, courseId, action: "template.update", target: templateId, meta: { fields, version: row.version, ...(dueChanged ? { dueAt: row.dueAt?.toISOString() ?? null } : {}) } }, tx);
     return toDetail(row);
   });
 }

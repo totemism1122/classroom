@@ -8,7 +8,7 @@
   log default {
     format filter {
       request>headers delete
-      request>uri regexp "([?&](?:problemId|name|cursor|blob|row)=)[^/?&]+|(/(?:problems|images|students|entries|attachments|threads|notes)/)[0-9a-fA-F]+-[0-9a-fA-F-]+" "$1$2-"
+      request>uri regexp "([?&](?:problemId|name|cursor|blob|row)=)[^/?&]+|(/(?:problems|images|students|entries|attachments|threads|notes|extensions)/)[0-9a-fA-F]+-[0-9a-fA-F-]+" "$1$2-"
     }
   }
   # handle_errors가 있으면 502·413 오류는 debug로 적혀 기본 로그에서 빠진다. 그 로거만 debug까지 남긴다(이슈 204).
@@ -17,7 +17,7 @@
     include http.log.error
     format filter {
       request>headers delete
-      request>uri regexp "([?&](?:problemId|name|cursor|blob|row)=)[^/?&]+|(/(?:problems|images|students|entries|attachments|threads|notes)/)[0-9a-fA-F]+-[0-9a-fA-F-]+" "$1$2-"
+      request>uri regexp "([?&](?:problemId|name|cursor|blob|row)=)[^/?&]+|(/(?:problems|images|students|entries|attachments|threads|notes|extensions)/)[0-9a-fA-F]+-[0-9a-fA-F-]+" "$1$2-"
     }
   }
 }
