@@ -1,4 +1,4 @@
-import { expect, type Page } from "@playwright/test";
+import { expect, type Page, type Route } from "@playwright/test";
 import { toDateColumn, toTimeColumn, today, weekday } from "@/lib/time";
 import { createTestDb } from "../../db/helpers";
 import { addStudentsTo, createCourseFor, createTeacherAccount, ensureSchoolYear, type TestTeacher } from "./fixtures";
@@ -246,4 +246,29 @@ export async function changeProblem(problemId: string, change: { published?: boo
   } finally {
     await db.$disconnect();
   }
+}
+
+/** 업로드 요청을 붙잡아 응답하지 않는다. 돌려주는 함수는 다음에 붙잡힌 요청을 서버로 보내고(`fail`을 주면 보내지 않고 그 상태로 답하고, `index`로 붙잡힌 순서를 고른다) 응답 상태를 알려 준다. */
+export async function holdUploads(page: Page) {
+  const held: Route[] = [];
+  await page.route("**/attachments?*", (route) => void held.push(route));
+  return async (fail?: number, index = 0) => {
+    await expect.poll(() => held.length).toBeGreaterThan(index);
+    const [route] = held.splice(index, 1);
+    if (fail) {
+      await route.fulfill({ status: fail, json: {} });
+      return fail;
+    }
+    const response = page.waitForResponse((r) => r.request() === route.request());
+    await route.continue(); // route.fetch는 WebKit에서 파일 본문을 잃는다
+    return (await response).status();
+  };
+}
+
+/** `row`번째 행(기본 1)의 사진 창에서 한 장을 골라 올리는 중에 창을 닫는다. */
+export async function uploadAndClose(page: Page, buffer: Buffer, row = 1) {
+  await page.getByRole("button", { name: new RegExp(`^${row}번째 행 사진 \\(사진 창 열기\\)`) }).click();
+  await page.getByTestId("photo-pick-input").setInputFiles({ name: "a.png", mimeType: "image/png", buffer });
+  await expect(page.getByTestId("photo-progress")).toBeVisible();
+  await page.getByTestId("photo-dialog").getByRole("button", { name: "완료" }).click();
 }

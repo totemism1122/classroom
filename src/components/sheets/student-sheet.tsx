@@ -26,6 +26,7 @@ import { LongTextDialog } from "./long-text-dialog";
 import { NoteDialog } from "./note-dialog";
 import { ProblemDialog } from "./problem-dialog";
 import { SaveStatus } from "./save-status";
+import { submitQuestion } from "./submit-question";
 import { cellId, SheetGrid } from "./sheet-grid";
 import { gridMaxHeight, placeActiveCell } from "./viewport";
 
@@ -271,9 +272,27 @@ export function StudentSheet({ courseId, studentId, student, template: initialTe
     [saver, edit],
   );
 
+  // 올리고 있는 사진 수(사진 창을 닫아도 올리기는 이어진다). 제출은 막지 않고, 그 사진이 빠진다는 것을 확인창에서 알린다.
+  const uploadingRef = useRef(0);
+  // 사진 창을 닫은 뒤의 실패 안내. 그 실패 뒤에 시작한 업로드가 모두 성공하면 그 안내만 지운다(제출 안내는 남긴다).
+  const startedRef = useRef(0);
+  const photoFailureRef = useRef<{ message: string; startedBefore: number } | null>(null);
+  const onUploadStart = useCallback(() => {
+    uploadingRef.current++;
+    const order = ++startedRef.current;
+    return (uploaded: boolean) => {
+      uploadingRef.current--;
+      const failure = photoFailureRef.current;
+      if (uploaded && failure && order > failure.startedBefore) setSubmitMessage((current) => (current === failure.message ? null : current));
+    };
+  }, []);
+  const onPhotoFailed = useCallback((message: string) => {
+    photoFailureRef.current = { message, startedBefore: startedRef.current };
+    setSubmitMessage(message);
+  }, []);
+
   const submit = async () => {
     if (!saver || submitting) return;
-    if (!window.confirm("제출하면 선생님이 재작성을 허용하기 전에는 고칠 수 없습니다. 제출할까요?")) return;
     setSubmitting(true);
     setSubmitMessage(null);
     setMissing(new Set());
@@ -281,8 +300,10 @@ export function StudentSheet({ courseId, studentId, student, template: initialTe
       await saver.retry(); // 아직 보내지 못한 변경을 먼저 저장한다(제출은 서버에 저장된 내용을 확정한다)
       await saver.settled();
       const now = saver.getSnapshot();
-      if (now.unsaved || now.state === "elsewhere") return setSubmitMessage("저장하지 못한 내용이 있어 아직 제출하지 않았습니다. 저장 상태를 확인한 뒤 다시 눌러 주세요.");
+      if (now.unsaved || now.state === "offline") return setSubmitMessage("저장하지 못한 내용이 있어 아직 제출하지 않았습니다. 저장 상태를 확인한 뒤 다시 눌러 주세요.");
       if (now.entry.id === null) return setSubmitMessage("아직 입력한 내용이 없어 제출할 수 없습니다.");
+      // 저장을 마친 뒤에 한 번만 묻는다. 다른 탭의 글은 막지 않는다: 찾지 못하는 멈춘 탭이 있어도 제출할 수 있어야 한다.
+      if (!window.confirm(submitQuestion({ uploading: uploadingRef.current > 0, elsewhere: now.state === "elsewhere" }))) return;
       const result = await submitEntry(courseId, studentId, now.entry.id, now.entry.version);
       if (result.kind === "session_changed") {
         saver.stopForSessionChange();
@@ -470,6 +491,8 @@ export function StudentSheet({ courseId, studentId, student, template: initialTe
           }}
           onAdd={(id) => onAddPhoto(openImage.rowId, openImage.key, id)}
           onRemove={(id) => onRemovePhoto(openImage.rowId, openImage.key, id)}
+          onUploadStart={onUploadStart}
+          onFailedAfterClose={onPhotoFailed}
           onClose={() => setOpenImage(null)}
         />
       )}

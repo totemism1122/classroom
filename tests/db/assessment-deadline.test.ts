@@ -23,7 +23,7 @@ import { createSession } from "@/modules/auth/session";
 import { newEntryStorageKey } from "@/modules/files/storage";
 import { getTeacherEntry } from "@/modules/sheets/teacher-entries";
 import type { TemplateSchema } from "@/modules/sheets/types";
-import { errorCode, json, routeCaller } from "./support/auth-http";
+import { authHeaders, errorCode, json, routeCaller, SITE } from "./support/auth-http";
 import { makeCourse, makeSchoolYear, makeStudent, makeWorld, type World } from "./support/builders";
 import { resetDb, resetRuntime } from "./support/reset";
 
@@ -235,6 +235,42 @@ describe("마감 판정 (여섯 쓰기 경로)", () => {
     await db.accessOverride.deleteMany();
     expect(await errorCode(await save(st1, e.id, "기기 보관"))).toBe("deadline_passed");
     expect(await stored(e.id)).toEqual({ rows: [{ id: "r1", cells: { memo: "처음" } }] });
+  });
+
+  it("마감 전에 시작해 마감 뒤에 다 받은 사진은 423이고 첨부가 남지 않는다", async () => {
+    const e = await entryOf((await template()).id);
+    const body = new ReadableStream<Uint8Array>(
+      {
+        // 서버가 본문을 읽기 시작할 때(본문 전 검사는 지난 뒤) 마감이 된다
+        pull(controller) {
+          clock.at = DUE;
+          controller.enqueue(new Uint8Array(PNG));
+          controller.close();
+        },
+      },
+      { highWaterMark: 0 },
+    );
+    const headers = authHeaders({ session: st1, contentType: "application/octet-stream", headers: { "x-student-id": world.studentA1.id } });
+    cookie.token = st1;
+    const req = new Request(`${SITE}/api/courses/${cid()}/entries/${e.id}/attachments?column=photo&row=r1&name=a.png`, { method: "POST", headers, body, duplex: "half" } as RequestInit);
+    const res = await attachmentPost(req, { params: Promise.resolve(ep(e.id)) } as never);
+    expect(await errorCode(res)).toBe("deadline_passed");
+    expect(await db.entryAttachment.count()).toBe(0);
+  });
+
+  it("엔트리 잠금을 기다리는 동안 마감이 된 사진은 423이고 첨부가 남지 않는다", async () => {
+    const e = await entryOf((await template()).id);
+    let pending!: Promise<Response>;
+    await db.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM sheet_entries WHERE id = ${e.id}::uuid FOR UPDATE`;
+      pending = upload(st1, e.id);
+      await expect
+        .poll(async () => (await db.$queryRaw<{ n: number }[]>`SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`)[0].n)
+        .toBeGreaterThan(0);
+      clock.at = DUE;
+    });
+    expect(await errorCode(await pending)).toBe("deadline_passed");
+    expect(await db.entryAttachment.count()).toBe(0);
   });
 
   it("마감을 앞당기는 동안 기다린 쓰기는 새 마감으로 판정한다", async () => {

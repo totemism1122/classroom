@@ -738,3 +738,35 @@ for (const other of ["다른 칸을 저장해도", "끊긴 채 더 써도"] as c
     expect(data).toContain("둘째 탭의 글");
     expect(await pendingKeys(second)).toEqual([]);
   });
+
+test("다른 탭에 저장하지 않은 글이 있으면 제출 창에서 알리고 묻는다 (이슈 237)", async ({ page, context }) => {
+  const seed = await seedSheetCourse();
+  const [student] = seed.students;
+  await loginStudent(page, student.code, seed.courseId);
+  await openGrid(page, seed.courseId, "assessment", seed.assessmentId);
+  await page.route(/\/api\/courses\/[^/]+\/(entries\/[^/]+|templates\/[^/]+\/entry)$/, (route) => route.abort("internetdisconnected"));
+  await cell(page, 1, "이름").fill("끊긴 탭의 글");
+  await cell(page, 1, "점수").focus();
+  await expect(saveState(page)).toHaveAttribute("data-state", "offline", { timeout: 20_000 });
+
+  const second = await context.newPage();
+  await openGrid(second, seed.courseId, "assessment", seed.assessmentId);
+  await cell(second, 1, "이름").fill("홍길동");
+  await cell(second, 2, "이름").fill("김철수");
+  await cell(second, 1, "점수").focus();
+  await expect(saveState(second)).toHaveAttribute("data-state", "elsewhere", { timeout: 20_000 });
+
+  let message = "";
+  second.once("dialog", (dialog) => {
+    message = dialog.message();
+    void dialog.dismiss();
+  });
+  await second.getByRole("button", { name: "제출" }).click();
+  await expect.poll(() => message).toContain("다른 탭에 저장하지 않은 글이 있습니다. 그대로 제출하면 그 글은 올라가지 않습니다. 제출할까요?");
+  expect((await readEntry(seed.assessmentId, student.id))!.status).toBe("draft");
+
+  second.once("dialog", (dialog) => void dialog.accept());
+  await second.getByRole("button", { name: "제출" }).click();
+  await expect(second.getByTestId("submit-message")).toContainText("제출했습니다");
+  expect((await readEntry(seed.assessmentId, student.id))!.status).toBe("submitted");
+});

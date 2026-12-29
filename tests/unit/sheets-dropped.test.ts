@@ -41,6 +41,7 @@ function make(results: SendResult[], options: { store?: PendingStore | null; rev
     confirmed: entry(),
     transport,
     store,
+    checkDeadline: async () => ({ kind: "found", entry: entry(), duePassed: false }),
     revalidate: options.revalidate === null ? undefined : (options.revalidate ?? revalidate),
     now: () => (clock += 1_000),
   });
