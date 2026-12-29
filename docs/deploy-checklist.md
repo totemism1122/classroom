@@ -3,7 +3,7 @@
 운영 서버(VPS)에 올릴 때와 학기마다 확인하는 절차. 보안 점검표는 ARCHITECTURE.md 7절, 운영 원칙은 기획서 탭 4("백업은 자동, 복구는 학기마다 한 번 연습").
 
 ## 0. 첫 배포 (빈 서버에서 교사 로그인까지)
-아래 명령은 2026-12-28 로컬 연습(Docker Desktop, arm64, `SITE_DOMAIN=classroom.localhost`, 빈 볼륨)에서 1~6단계를 실제로 돌려 교사 로그인까지 확인했다. **실제 서버(amd64, 공인 도메인·인증서, 방화벽)에서는 아직 실행해 보지 않았다.** 모두 저장소 폴더에서 실행한다.
+1~6단계는 2026-12-28 로컬 연습(Docker Desktop, arm64, `SITE_DOMAIN=classroom.localhost`, 빈 볼륨)에서 교사 로그인까지 확인했으나, 그 뒤에 바뀐 DB 계정 분리(ADR 0030)의 `migrate` 서비스 명령(3·5단계)과 8절의 순서는 **Docker에서 아직 돌려 보지 않았다(미확인)**. **실제 서버(amd64, 공인 도메인·인증서, 방화벽)에서는 아직 실행해 보지 않았다.** 모두 저장소 폴더에서 실행한다.
 
 미리 준비할 것(서버에서만 가능, 미확인):
 - **저장소를 비공개로 되돌린다(10절).** 배포 전에 끝낸다.
@@ -19,24 +19,21 @@
    - `POSTGRES_PASSWORD`: `openssl rand -hex 24`. 같은 값을 `DATABASE_URL`의 비밀번호 자리에도 넣는다(URL에 들어가므로 hex처럼 특수문자 없는 값).
    - `SESSION_SECRET`, `CODE_PEPPER`: 각각 `openssl rand -base64 48`. 4절의 8번처럼 사본을 보관한다.
    - `ANTHROPIC_API_KEY`: 11절. 비워 두면 AI 질답만 쓸 수 없다(연습은 비워 두고 했다).
-   - **값을 따옴표로 감싸지 않는다.** 3·5단계의 `docker run --env-file`은 따옴표를 값의 일부로 읽는다(compose와 다르다).
+   - `APP_DB_PASSWORD`, `WORKER_DB_PASSWORD`: 각각 `openssl rand -hex 24`. app·worker 컨테이너가 쓰는 DB 계정의 비밀번호다(ADR 0030). compose가 접속 주소에 끼워 넣으므로 특수문자를 쓰지 않는다.
 2. 이미지를 만든다: `docker compose build`. 소요와 메모리는 12절.
-   - DB 볼륨이 한 번 만들어진 뒤에는 `.env`의 `POSTGRES_PASSWORD`만 바꿔도 DB의 비밀번호는 바뀌지 않는다(처음 초기화할 때만 읽는다). 바꾸려면 psql 안에서 `\password <사용자>`로 먼저 바꾸고(명령줄에 비밀번호를 적으면 셸 기록에 남는다) `POSTGRES_PASSWORD`·`DATABASE_URL`을 맞춘다.
-3. DB만 올리고 준비될 때까지 기다린 뒤 마이그레이션을 적용한다. 네트워크 이름은 `<프로젝트이름>_default`이고 프로젝트 이름은 기본이 폴더 이름이다(`docker network ls`로 확인).
+   - DB 볼륨이 한 번 만들어진 뒤에는 `.env`의 `POSTGRES_PASSWORD`만 바꿔도 DB의 비밀번호는 바뀌지 않는다(처음 초기화할 때만 읽는다). 바꾸려면 psql 안에서 `\password <사용자>`로 먼저 바꾸고(명령줄에 비밀번호를 적으면 셸 기록에 남는다) `POSTGRES_PASSWORD`·`DATABASE_URL`을 맞춘다. `APP_DB_PASSWORD`·`WORKER_DB_PASSWORD`는 `.env`를 바꾸고 3번과 `docker compose up -d`를 실행하면 된다.
+3. 마이그레이션, pg-boss 스키마, DB 계정·권한을 적용한다(`db`는 함께 뜬다).
    ```
-   docker compose up -d db
-   until docker compose exec db sh -c 'pg_isready -q -h 127.0.0.1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"'; do sleep 1; done
-   docker build --target build -t classroom-migrate .
-   docker run --rm --network <프로젝트이름>_default --env-file .env classroom-migrate pnpm db:deploy
+   docker compose run --rm --build migrate
    ```
-   마지막 줄에 `All migrations have been successfully applied.`가 나와야 한다.
+   마지막 줄에 `DB 권한을 맞췄습니다: classroom_app, classroom_worker`가 나와야 한다. `docker compose build`는 `migrate` 이미지를 만들지 않으므로 **`--build`를 빼지 않는다**(빼면 옛 마이그레이션·옛 권한 목록이 돈다).
 4. 전체를 올린다: `docker compose up -d`. `docker compose ps`에서 네 서비스가 모두 `Up`이고(`Restarting`이 없다), `docker compose logs worker`에 `worker ready`와 `렌더 백필: ... 실패 0`이 보여야 한다.
-   - 마이그레이션보다 먼저 올리면: caddy·app·worker는 뜨고 `/api/health`와 첫 화면도 200이지만(health는 DB 연결만 본다) 교사 로그인은 500이고 worker 로그에 `렌더 백필 실패`(테이블 없음)가 남는다. 마이그레이션을 적용한 뒤 `docker compose restart app worker`로 다시 띄운다. worker는 재시작하면 `실패 0`이 되는 것을 확인했고(2026-12-28 로컬 연습), app의 재시작은 **미확인**.
-5. 첫 owner 교사를 만든다. **`-it`로 실행하고 `--password` 인자를 쓰지 않는다**(셸 기록에 남는다). 이메일을 묻고, 비밀번호(12자 이상)를 두 번 묻는데 입력은 화면에 보이지 않는다.
+   - 3번을 빼먹으면 app의 DB 접속이 실패하고 worker는 `DB 권한이 없습니다` 또는 접속 오류로 재시작을 반복한다. 3번을 실행한 뒤 `docker compose restart app worker`.
+5. 첫 owner 교사를 만든다. **`--password` 인자를 쓰지 않는다**(셸 기록에 남는다). 이메일을 묻고, 비밀번호(12자 이상)를 두 번 묻는데 입력은 화면에 보이지 않는다.
    ```
-   docker run --rm -it --network <프로젝트이름>_default --env-file .env classroom-migrate pnpm teacher:create
+   docker compose run --rm --build migrate pnpm teacher:create
    ```
-   `.env not found. Continuing without it.`는 정상이다(값은 `--env-file`로 이미 넘어갔다). `owner 교사를 만들었습니다`가 나오면 된다. owner 복구(`--recover <이메일>`)도 같은 이미지에서 `pnpm teacher:create --recover <이메일>`로 한다(복구는 연습하지 않았다).
+   `.env not found. Continuing without it.`는 정상이다(값은 compose가 환경변수로 넘긴다). `owner 교사를 만들었습니다`가 나오면 된다. owner 복구(`--recover <이메일>`)도 `docker compose run --rm --build migrate pnpm teacher:create --recover <이메일>`로 한다(복구는 연습하지 않았다).
 6. `https://<도메인>/`에서 교사 로그인(이메일·비밀번호)을 확인한다. 연습에서는 로그인 API(`/api/auth/teacher`)가 200이었고, `docker compose down` 뒤 `docker compose up -d` 한 번으로 다시 떠서 같은 계정으로 로그인됐다(서버 재부팅은 미확인).
 7. **학생에게 열기 전에** 3절(접속 IP), 4절(백업), 9절(AI 응답)을 마친다.
 
@@ -116,7 +113,7 @@ CSP는 Caddy가 아니라 Next(`src/proxy.ts`, ADR 0019)가 내보내므로 두 
    - [ ] 실제로 복사됐는지 확인한다. 첫 실행 후 외부 저장소에 오늘 날짜의 `db-*.dump.age`와 `files-*.tar.age`가 있고 크기가 서버의 파일과 같은지 본다. 훅이 실패하면 cron 로그에 `서버 밖 복사 훅 실패`가 남는다.
 8. **`.env`도 별도로 보관한다.** 백업에는 `.env`가 들어 있지 않다. `CODE_PEPPER`를 잃으면 DB를 복원해도 학생 코드 로그인이 동작하지 않고, `SESSION_SECRET`을 잃으면 신뢰 기기 표시와 로그인 잠금 기록이 모두 무효가 된다. 비밀 관리 방식(교사 PC의 비밀번호 관리자)으로 `.env` 사본을 비밀키와 같은 수준으로 보관한다.
 
-DB 백업에는 pg-boss 큐 스키마(`pgboss`)를 담지 않는다(이슈 183). 날짜별 파티션 표가 있으면 `pg_restore --clean`이 `cannot drop inherited constraint`로 실패했기 때문이다. 큐는 worker가 시작할 때 다시 만들고, 대기 중이던 변환은 주기 정리가 다시 넣는다. 다만 올린 지 24시간이 지난 변환 대기 파일은 failed가 되니 교사가 다시 올린다.
+DB 백업에는 pg-boss 큐 스키마(`pgboss`)를 담지 않는다(이슈 183). 날짜별 파티션 표가 있으면 `pg_restore --clean`이 `cannot drop inherited constraint`로 실패했기 때문이다. 큐 스키마는 복원 뒤의 `migrate`가 만들고 예약은 worker가 시작할 때 다시 만들며, 대기 중이던 변환은 주기 정리가 다시 넣는다. 다만 올린 지 24시간이 지난 변환 대기 파일은 failed가 되니 교사가 다시 올린다.
 
 **백업 실패와 디스크 부족 알아차리기** (아직 정하지 않았고 설치하지 않았다. 월별 점검만으로는 늦게 안다)
 | 선택지 | 잡는 것 | 필요한 것 |
@@ -162,9 +159,9 @@ DB 백업에는 pg-boss 큐 스키마(`pgboss`)를 담지 않는다(이슈 183).
         docker compose exec -T db sh -c 'dropdb --force -U "$POSTGRES_USER" --maintenance-db=postgres "$POSTGRES_DB" && createdb -U "$POSTGRES_USER" --maintenance-db=postgres "$POSTGRES_DB"'
         ```
      4. 위의 복원 명령을 `--clean` 없이 실행한다.
-     5. 5번의 `db:deploy`를 실행한 뒤 앱을 올린다.
+     5. 복원 끝에 `migrate`가 성공했는지 보고(5번) 앱을 올린다.
    - **옛 백업으로 되돌리면 그 뒤에 올라온 파일은 DB에 기록이 없어 worker 정리가 지운다.** worker를 켜기 전에 현재 볼륨을 백업해 둔다(위 2번의 백업에 파일 볼륨이 들어 있다).
-5. 저장소의 코드가 백업한 때보다 새것이면 앱을 올리기 전에 0절 3번의 `docker build --target build`와 `pnpm db:deploy`를 실행한다(같은 버전이면 `No pending migrations`).
+5. docker 모드의 `restore.sh`는 복원에 성공하면 `docker compose run --rm --build migrate`를 스스로 실행한다(마이그레이션, pg-boss 스키마, app·worker 계정 권한). 마지막에 `DB 권한을 맞췄습니다`가 보여야 한다. 실패하면 app·worker를 켜지 말고 원인을 고친 뒤 같은 명령을 실행한다. 복원한 DB에는 이 단계 전까지 두 계정의 권한이 없거나 어긋나 있다(`--clean`이면 app은 정상으로 보이고 worker만 시작하지 못한다). 빈 서버에서도 이 명령이 계정을 만든다.
 6. `docker compose up -d` 로 전체를 올리고 확인한다: 학생 코드 로그인, 교사 로그인(이메일·비밀번호), 강좌·명단 열람, 파일이 있으면 내려받기, `docker compose logs worker`의 `worker ready`, 교사 화면에서 docx 하나를 올려 변환되는지.
 7. 소요 시간과 막힌 곳을 운영 노트에 적는다. 새 서버로 옮기는 실제 장애 복구 목표는 DNS 변경 포함 1시간이다.
 8. **뒷정리를 한다.** 받아 온 비밀키 사본을 지운다(원본 보관처 두 곳은 그대로 둔다).
@@ -183,7 +180,7 @@ DB 복원에 실패하면: DB 복원은 한 트랜잭션이라 DB는 복원 전 
 
 ## 6. 문서 변환 worker 운영 (ADR 0018 3절)
 docx·xlsx는 worker가 LibreOffice로 pdf 변환본을 만든다. `file_blobs.status`가 queued(대기)·ready(완료)·failed(실패)다.
-- [ ] 배포 때: `docker compose exec worker sh -c 'echo $SESSION_SECRET$ANTHROPIC_API_KEY'`가 비어 있어야 한다(worker에는 `DATABASE_URL`·`FILES_DIR`·`TZ`만 준다). worker가 외부로 나가지 못하는지도 본다: `docker compose exec worker node -e "fetch('https://example.com').then(()=>console.log('열려 있음'),()=>console.log('막힘'))"`가 `막힘`이어야 한다(`worker_net`은 internal 네트워크). 확인함(날짜 2026-12-28, 로컬 연습): 환경변수는 비어 있었고(`CODE_PEPPER`도) 결과는 `막힘`이었다.
+- [ ] 배포 때: `docker compose exec worker sh -c 'echo $SESSION_SECRET$ANTHROPIC_API_KEY'`가 비어 있어야 한다(worker에는 `DATABASE_URL`·`FILES_DIR`·`TZ`만 준다). `docker compose exec app sh -c 'echo $POSTGRES_PASSWORD$WORKER_DB_PASSWORD'`도 비어 있어야 하고, `docker compose exec worker sh -c 'u=${DATABASE_URL#*//}; echo "${u%%:*}"'`가 `classroom_worker`여야 한다. worker가 외부로 나가지 못하는지도 본다: `docker compose exec worker node -e "fetch('https://example.com').then(()=>console.log('열려 있음'),()=>console.log('막힘'))"`가 `막힘`이어야 한다(`worker_net`은 internal 네트워크). 확인함(날짜 2026-12-28, 로컬 연습): 환경변수는 비어 있었고(`CODE_PEPPER`도) 결과는 `막힘`이었다.
 - 변환 확인: 교사 화면에서 docx·xlsx를 하나씩 올려 `ready`가 되는지 본다(`docker compose exec db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "select original_name, status from file_blobs"'`). 확인함(날짜 2026-12-28, 로컬 연습): `scripts/fixtures`의 `lesson-notes.docx`·`score-table.xlsx`를 업로드 API로 올려 둘 다 `ready`. 변환본의 한글 모양은 눈으로 보지 않았다(**미확인**).
 - **실패 처리**: 변환이 실패(failed)하면 학생에게는 원본 다운로드만 제공되고, 교사 화면에 실패가 표시된다. 재변환 경로는 없다. 교사가 파일을 다시 올린다.
 - **worker 장기 중단**: worker가 24시간 넘게 멈춰 있으면, 그동안 올라온 docx·xlsx 중 한 번도 변환을 시도하지 못한 파일도 worker가 다시 뜬 뒤 첫 정리(10분 안)에서 failed가 된다(기준이 `created_at`이다). 장기 중단 뒤에는 최근 올린 자료의 변환 상태를 교사에게 확인해 달라고 알리고, 필요하면 다시 올리게 한다.
@@ -196,16 +193,22 @@ docx·xlsx는 worker가 LibreOffice로 pdf 변환본을 만든다. `file_blobs.s
 - 확인 SQL: `SELECT count(*) FROM problems WHERE render_version <> <RENDER_VERSION>;` 와 `materials`가 0이어야 한다.
 - 서버 로그에 `render_busy`(503)가 반복되면 렌더 대기열(8)이 찬 것이다. 한 교사가 아주 복잡한 글을 연달아 저장하고 있는지 본다(시간 제한 1.5초가 지나면 그 글은 400 `markdown_too_expensive`로 거절된다).
 
-## 8. 마이그레이션이 든 배포의 순서 (ADR 0021)
+## 8. 마이그레이션이 든 배포의 순서 (ADR 0021, ADR 0030)
+평소 업데이트도 같은 순서다: `git pull` → `docker compose build` → `docker compose stop app worker` → `docker compose run --rm --build migrate` → `docker compose up -d`.
+
+**계정 분리 전에 만든 DB에 적용할 때**: `.env`에 `APP_DB_PASSWORD`·`WORKER_DB_PASSWORD`를 넣고 아래 순서를 그대로 한다.
+
+**계정 분리 전 버전으로 되돌릴 때**: 먼저 `docker compose exec db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SELECT id, command, status FROM pgboss.bam WHERE status <> '\''completed'\''"'`가 0행인지 본다. 옛 코드는 superuser로 접속해 남은 명령을 실행한다. 0행이 아니면 되돌리지 말고 내용을 확인한다. 0행이면 코드와 compose를 이전 버전으로 돌린다(소유자 계정은 그대로다).
+
 `20261107090000_remove_teacher_totp`는 `sessions.mfa_pending`이 켜진 행을 먼저 지운 뒤 열을 삭제한다. **옛 앱이 떠 있는 동안 적용하면 안 된다**: DELETE 뒤에 옛 앱이 넣은 비밀번호만 통과한 세션 행은 열이 삭제되면 정식 세션과 구별되지 않게 되고, 옛 코드는 사라진 열을 읽다가 실패한다. 반드시 이 순서로 한다. 서비스 이름은 `docker-compose.yml`의 `app`·`worker`·`db`·`caddy`다.
 1. 백업을 먼저 받는다(4절). 이 마이그레이션은 되돌릴 수 없다(저장된 TOTP 비밀이 삭제된다).
 2. 새 이미지를 만든다: `docker compose build`.
 3. 옛 앱과 worker를 멈춘다(db·caddy는 둔다. 이 동안 caddy는 502를 낸다): `docker compose stop app worker`.
-4. 마이그레이션을 적용한다. app 이미지에는 Prisma CLI가 없고(standalone) DB 포트는 호스트에 열려 있지 않으므로, 빌드 단계 이미지를 compose 네트워크에서 돌린다(네트워크 이름은 `docker network ls`로 확인한다). 이미지에는 그때의 마이그레이션 파일이 들어 있으므로 **배포마다 다시 빌드한다.** 확인함(날짜 2026-12-28, 로컬 연습): 빈 DB에 전체 적용, app·worker를 멈춘 상태의 재실행(`No pending migrations`)까지 정상. 옛 버전 데이터가 있는 DB를 올리는 것은 **미확인**:
+4. 마이그레이션·pg-boss 스키마·DB 권한을 적용한다(app 이미지에는 Prisma CLI가 없어 `migrate` 서비스로 돌린다). `--build`를 빼지 않는다.
    ```
-   docker build --target build -t classroom-migrate .
-   docker run --rm --network <프로젝트이름>_default --env-file .env classroom-migrate pnpm db:deploy
+   docker compose run --rm --build migrate
    ```
+   옛 버전 데이터가 있는 DB를 올리는 것은 **미확인**.
 5. 새 이미지를 기동한다: `docker compose up -d`. **`Caddyfile`이 바뀐 배포는 이어서 `docker compose up -d --force-recreate caddy`를 실행한다.** 파일만 바뀌면 `up -d`는 caddy를 다시 띄우지 않아 옛 설정이 계속 적용된다(2026-12-28 로컬 연습에서 확인).
 6. 확인한다: `docker compose exec db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "\d teachers"'`에 `totp_` 열이 없고 `password_changed_at`이 있어야 한다. 교사 로그인(이메일·비밀번호)이 되는지 본다.
 

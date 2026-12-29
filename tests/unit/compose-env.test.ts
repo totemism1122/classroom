@@ -31,7 +31,7 @@ const APP_NOT_GIVEN = [
   "REMEMBER_DAYS", "REMEMBER_HARD_DAYS",
 ];
 /** 코드가 읽지만 compose가 주지 않는 것: 이미지·프레임워크가 정하거나 시험에서만 쓴다. ANTHROPIC_BASE_URL은 운영에서 loopback만 받으므로 주지 않는다. */
-const NOT_FROM_COMPOSE = ["NODE_ENV", "NEXT_RUNTIME", "CLASSROOM_RUNTIME", "E2E_CLOCK_FILE", "E2E_CLOCK_DB_TOKEN", "ANTHROPIC_BASE_URL"];
+const NOT_FROM_COMPOSE = ["NODE_ENV", "HOSTNAME", "NEXT_RUNTIME", "CLASSROOM_RUNTIME", "E2E_CLOCK_FILE", "E2E_CLOCK_DB_TOKEN", "ANTHROPIC_BASE_URL"];
 
 const exampleKeys = [...read(".env.example").matchAll(/^#?\s*([A-Z][A-Z0-9_]*)=/gm)].map((m) => m[1]);
 

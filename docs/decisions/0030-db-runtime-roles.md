@@ -36,7 +36,7 @@
 `students`, `sheet_entries`, `sheet_entry_versions`, `sheet_templates`, `cell_notes`, `teachers`, `sessions`, `remember_tokens`, `courses`, `access_*`, `ai_usage_daily`, `login_attempts` 등 나머지는 권한이 없다. 열 단위 제한은 학생 자료가 든 표에만 두고, 문항·자료는 표 단위 SELECT로 단순하게 한다(공유 라이브러리다).
 
 코드에서 바뀌어야 하는 곳은 다음 둘과 아래의 pg-boss 옵션, worker 시작 검사다.
-- **고아 학생 첨부 정리**(`maintenance.ts`의 `deleteOrphanAttachments`)는 `sheet_entries.data_json`과 제출 이력(학생 답)을 읽는다. 같은 SQL을 `SECURITY DEFINER` 함수로 옮기고(마이그레이션, `SET search_path = public, pg_temp`, `REVOKE ... FROM PUBLIC`) worker는 실행만 한다. 함수는 지운 행의 `storage_key`만 돌려준다. 인자는 함수 안에서 `least(cutoff, now() - interval '24 hours')`로 묶어, worker가 미래 시각을 넘겨도 올린 지 24시간이 안 된 첨부는 지우지 못한다(시각을 앞당겨 넣는 기존 시험은 행의 `created_at`을 과거로 넣게 고친다). `FOR UPDATE`에 필요한 `sheet_entries`의 UPDATE 권한도 worker에 주지 않게 된다.
+- **고아 학생 첨부 정리**(`maintenance.ts`의 `deleteOrphanAttachments`)는 `sheet_entries.data_json`과 제출 이력(학생 답)을 읽는다. 같은 SQL을 `SECURITY DEFINER` 함수로 옮기고(마이그레이션, `SET search_path = public, pg_temp`, `REVOKE ... FROM PUBLIC`) worker는 실행만 한다. 함수는 지운 행의 `storage_key`만 돌려준다. 인자는 함수 안에서 `least(cutoff, now() - interval '24 hours')`로 묶어, worker가 미래 시각을 넘겨도 올린 지 24시간이 안 된 첨부는 지우지 못한다. `now()`와 비교하므로 DB 시간대는 UTC여야 한다: Prisma의 pg 어댑터가 시각을 시간대 표시 없는 UTC로 저장한다. 운영 db 컨테이너(`TZ` 없음)는 UTC이고 시험 DB도 UTC로 띄운다(시각을 앞당겨 넣는 기존 시험은 행의 `created_at`을 과거로 넣게 고친다). `FOR UPDATE`에 필요한 `sheet_entries`의 UPDATE 권한도 worker에 주지 않게 된다.
 - **`audit.prune` 기록**: Prisma `create`는 `RETURNING *`라 `audit_log` 전체의 SELECT가 필요해 거부된다. `record()`가 `createMany`를 쓰게 바꾼다(반환값을 쓰는 곳이 없다. INSERT만으로 되는 것을 확인했다).
 
 ## pg-boss
@@ -51,9 +51,11 @@
 
 ## 적용 방법
 - `pnpm db:deploy`가 세 가지를 차례로 한다: `prisma migrate deploy`, `pg-boss migrate`, `scripts/db-roles.ts`(새로 만듦).
+- 권한 목록은 `src/lib/db-roles.ts`에 둔다(worker 이미지에는 `scripts/`가 없다). pg-boss 마이그레이션은 `scripts/pgboss-migrate.ts`가 `pg-boss migrate` CLI를 소유자 주소로 부른다(`db:deploy`·`db:migrate`·시험 DB가 함께 씀). 두 비밀번호는 비어 있거나 `A-Za-z0-9._~-` 밖의 글자가 있으면 거부한다(compose가 URL에 그대로 끼워 넣는다).
 - `db-roles.ts`는 **한 트랜잭션**이고 여러 번 돌려도 같은 결과다. 계정이 없으면 만들고, 비밀번호를 환경변수 값으로 맞추고, DB의 `PUBLIC` 권한을 거두고, 두 계정의 권한을 **모두 거둔 뒤 다시 준다**. 표에서 뺀 권한이 남지 않고, 중간에 실패하면 이전 권한이 그대로다. 비밀번호는 비어 있으면 실패한다.
 - 새 public 표: app은 `ALTER DEFAULT PRIVILEGES`(소유자, public)로 따라오고 스크립트도 다시 준다. worker는 목록에 적은 것만 갖는다(빠뜨리면 거부되는 쪽).
 - **worker는 시작할 때 필요한 권한이 있는지 카탈로그(`has_table_privilege` 등)로 확인하고, 하나라도 없으면 이유를 남기고 종료한다.** `worker ready`는 확인을 통과한 뒤에만 찍는다. 권한 목록은 `db-roles.ts`와 한곳을 쓴다.
+- `build` 단계 이미지에 `/data/files`를 uid 1001 소유로 만들어 둔다(빈 files 볼륨을 `migrate`가 먼저 붙여도 app·worker가 쓸 수 있게).
 - compose에 `migrate` 서비스(`profiles: ["tools"]`, `build` 단계 이미지, `env_file: .env`, files 볼륨, 명령 `pnpm db:deploy`)를 둔다. files 볼륨은 삭제 재적용 스크립트(ADR 0028)를 이 서비스로 돌리기 위해서다. db에는 healthcheck(`pg_isready`)를 두고 `migrate`는 `service_healthy`를 기다린다.
 - **명령은 항상 `docker compose run --rm --build migrate`로 적는다.** `docker compose build`는 꺼진 프로필의 서비스를 빌드하지 않아, `--build`가 없으면 두 번째 배포부터 옛 이미지(옛 마이그레이션·권한 목록)가 돈다. 점검표와 `restore.sh`의 모든 `run … migrate`에 `--build`가 있는지 정적 시험으로 본다.
 
@@ -64,7 +66,7 @@
 
 ### 환경변수와 compose
 - `.env`에 `APP_DB_PASSWORD`, `WORKER_DB_PASSWORD`를 더한다(`openssl rand -hex 24`). `.env.example`에도 더한다. `DATABASE_URL`·`POSTGRES_*`는 소유자 값 그대로다.
-- app: `env_file: .env`를 없애고 필요한 값만 `environment`에 적는다(`DATABASE_URL`은 `classroom_app`과 `APP_DB_PASSWORD`로 compose가 조립, `SESSION_SECRET`, `CODE_PEPPER`, `SITE_DOMAIN`(`test-clock-guard.ts`가 이 값이 있으면 시험 시계를 거부한다. 빼면 그 방어 하나가 사라진다), `ANTHROPIC_API_KEY`, `AI_*`, `REMEMBER_*`, `FILES_DIR`, `TZ`, `UV_THREADPOOL_SIZE`). 그대로 두면 app이 superuser 비밀번호를 계속 받는다.
+- app: `env_file: .env`를 없애고 필요한 값만 `environment`에 적는다(`DATABASE_URL`은 `classroom_app`과 `APP_DB_PASSWORD`로 compose가 조립, `SESSION_SECRET`, `CODE_PEPPER`, `SITE_DOMAIN`(`test-clock-guard.ts`가 이 값이 있으면 시험 시계를 거부한다. 빼면 그 방어 하나가 사라진다), `ANTHROPIC_API_KEY`, `AI_*`, `FILES_DIR`, `TZ`, `UV_THREADPOOL_SIZE`). `.env.example`의 `REMEMBER_DAYS`·`REMEMBER_HARD_DAYS`는 코드가 읽지 않고, `ANTHROPIC_BASE_URL`은 운영에서 loopback만 받으므로 주지 않는다. 그대로 두면 app이 superuser 비밀번호를 계속 받는다.
 - worker: `DATABASE_URL`을 `classroom_worker`로 조립해 준다. db 서비스는 바뀌지 않는다.
 - 정적 시험: `.env.example`의 모든 키가 "app에 준다 / 주지 않는다"로 분류돼야 하고(새 변수를 빠뜨리지 않게), app·worker에 `POSTGRES_*`와 상대 계정 비밀번호가 없어야 한다.
 
@@ -111,9 +113,8 @@
 - 리뷰에서 확인: `migrate` 기본값이면 worker가 넣은 `bam` 명령이 app 권한으로 실행된다. `migrate: false`이고 worker에 `bam` 권한이 없어도 시작·예약·supervise·정리·백필은 정상이다.
 
 못 함:
-- 함수 인자 묶기, worker 시작 검사, `restore.sh`의 자동 migrate(이번 개정은 문서만 고쳤다).
-- app의 모든 기능을 `classroom_app`으로 돌려 보지 않았다(구현 때 e2e로 확인).
-- 함수가 실제 고아 첨부를 지우는 경우, 백업 암호화까지 포함한 `restore.sh` 전 과정, 배포 이미지에서의 `migrate` 서비스.
+- 배포 이미지에서의 `migrate` 서비스·compose healthcheck, 백업 암호화까지 포함한 docker 모드 `restore.sh` 전 과정(가짜 docker로 호출 순서만 시험).
+- 함수 인자 묶기, 고아 첨부 삭제, worker 시작 검사, app의 `classroom_app` 접속(e2e), `--no-privileges` 복원 뒤 재적용은 구현 때 시험으로 확인했다(`tests/db/db-roles.test.ts`).
 - 03:30 예약 실행과 여러 날에 걸친 pg-boss 동작(날짜가 바뀐 뒤 파티션).
 
 ## 구현 순서
