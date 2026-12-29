@@ -3,7 +3,7 @@
 import { BookOpen, Bot, CalendarClock, ListChecks, Lock, Pencil, Table2, Users } from "lucide-react";
 import Link from "next/link";
 import { useState } from "react";
-import { getJson, patchJson, postJson } from "@/lib/api-client";
+import { deleteRequest, getJson, patchJson, postJson } from "@/lib/api-client";
 import { courseLabel } from "@/lib/format";
 import { useHydrated } from "@/lib/use-hydrated";
 import type { CourseView } from "@/modules/courses/courses";
@@ -11,10 +11,11 @@ import type { SchoolYearView } from "@/modules/courses/school-years";
 import { ConfirmDialog } from "./confirm-dialog";
 import { PanelMessage, type PanelMessageValue } from "./panel-message";
 import { SchoolClosuresPanel } from "./school-closures-panel";
+import { SchoolYearEditor } from "./school-year-editor";
 import { BTN, BTN_PRIMARY, CARD, INPUT, SELECT, LABEL, TD, TH } from "./ui";
 
 // 강좌 목록(이슈 #9, ADR 0016): 내 강좌만 보인다(서버가 teacherId 조건으로 내려준다). 생성·수정은 기존 /api/admin/courses를 부른다.
-// 읽기 전용 학년도의 강좌는 생성·이름 변경을 막되, 접근을 끊는 "자동 로그인 끄기"는 허용한다(서버도 같다, ARCHITECTURE 4절). 학년도 생성·읽기 전용 전환은 owner에게만 보인다(서버도 owner 전용).
+// 읽기 전용 학년도의 강좌는 생성·이름 변경을 막되, 접근을 끊는 "자동 로그인 끄기"는 허용한다(서버도 같다, ARCHITECTURE 4절). 학년도 생성·읽기 전용 전환·날짜 고치기·지우기는 owner에게만 보인다(서버도 owner 전용).
 
 type Props = { initialCourses: CourseView[]; initialYears: SchoolYearView[]; isOwner: boolean };
 type Edit = { id: string; subject: string; grade: string; classNo: string; rememberEnabled: boolean };
@@ -28,6 +29,7 @@ export function CoursesPanel({ initialCourses, initialYears, isOwner }: Props) {
   const [edit, setEdit] = useState<Edit | null>(null);
   // 읽기 전용 전환·해제 모두 확인 대화상자를 거친다
   const [readOnlyChange, setReadOnlyChange] = useState<{ year: SchoolYearView; readOnly: boolean } | null>(null);
+  const [deletingYear, setDeletingYear] = useState<SchoolYearView | null>(null);
   // 읽기 전용 학년도에서는 켜기를 되돌릴 수 없으므로 끄기도 확인을 거친다
   const [rememberOff, setRememberOff] = useState<CourseView | null>(null);
 
@@ -116,6 +118,17 @@ export function CoursesPanel({ initialCourses, initialYears, isOwner }: Props) {
     setBusy(false);
   };
 
+  const deleteYear = async (year: SchoolYearView) => {
+    setBusy(true);
+    const result = await deleteRequest(`/api/admin/school-years/${year.id}`);
+    setDeletingYear(null);
+    if (result.ok) {
+      await reload();
+      ok(`${year.year}학년도를 지웠습니다.`);
+    } else fail(result.message ?? "학년도를 지우지 못했습니다. 다시 시도해 주세요.");
+    setBusy(false);
+  };
+
   return (
     <>
       <h1 className="text-2xl font-semibold">강좌</h1>
@@ -187,7 +200,25 @@ export function CoursesPanel({ initialCourses, initialYears, isOwner }: Props) {
                   {year.readOnly ? "읽기 전용 풀기" : "읽기 전용으로 바꾸기"}
                 </button>
               )}
+              {isOwner && (
+                <button type="button" disabled={busy || year.readOnly || !hydrated} onClick={() => setDeletingYear(year)} className={BTN} aria-label={`${year.year}학년도 지우기`}>
+                  학년도 지우기
+                </button>
+              )}
             </div>
+            <p className="mt-1 text-cell text-fg-muted">
+              {year.startsOn} ~ {year.endsOn}
+            </p>
+            {isOwner && (
+              <SchoolYearEditor
+                year={year}
+                onError={fail}
+                onSaved={async (text) => {
+                  await reload();
+                  ok(text);
+                }}
+              />
+            )}
             <div className="mt-2 overflow-x-auto">
               <table className="w-full border-collapse text-cell">
                 <caption className="sr-only">{year.year}학년도 강좌</caption>
@@ -341,6 +372,18 @@ export function CoursesPanel({ initialCourses, initialYears, isOwner }: Props) {
         ) : (
           <p>이 학년도의 모든 교사의 강좌에서 강좌 생성·이름 변경·명단 반영·학생 이동을 다시 할 수 있게 됩니다.</p>
         )}
+      </ConfirmDialog>
+
+      <ConfirmDialog
+        open={deletingYear !== null}
+        title={deletingYear ? `${deletingYear.year}학년도를 지울까요?` : ""}
+        confirmLabel="학년도 지우기"
+        danger
+        pending={busy}
+        onConfirm={() => deletingYear && void deleteYear(deletingYear)}
+        onCancel={() => setDeletingYear(null)}
+      >
+        <p>강좌와 휴업일이 하나도 없는 학년도만 지울 수 있습니다. 다른 교사의 강좌가 있어도 지워지지 않습니다. 지우면 되돌릴 수 없습니다.</p>
       </ConfirmDialog>
 
       <ConfirmDialog
