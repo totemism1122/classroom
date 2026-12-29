@@ -691,6 +691,18 @@ async function seedSheetFixture(courseId: string, teacherId: string, studentNumb
   }
 }
 
+/** 그 학생의 저장본 하나(되돌리기 대상, ADR 0035). 내용은 지금 표와 다르다. */
+async function seedVersion(entryId: string): Promise<string> {
+  const db = createTestDb();
+  try {
+    const entry = await db.sheetEntry.findUniqueOrThrow({ where: { id: entryId } });
+    const data = { rows: [{ id: "r1", cells: { memo: "저장본의 글" } }] };
+    return (await db.sheetEntryVersion.create({ data: { entryId, studentId: entry.studentId, version: entry.version, reason: "periodic", dataJson: data, teacherJson: {}, status: "draft" } })).id;
+  } finally {
+    await db.$disconnect();
+  }
+}
+
 /** 한 강좌의 시트 데이터 전체(템플릿·엔트리·첨부·메모·스냅숏). 요청이 아무것도 바꾸지 않았음을 본다. */
 async function sheetSnapshot(courseId: string): Promise<string> {
   const db = createTestDb();
@@ -802,6 +814,7 @@ test("[3] 학생 간 403(엔트리·첨부): 같은 강좌의 다른 학생도 �
   const outsider = await createStudent();
   // 쓰기 시험은 제출한 엔트리(entry_locked 403으로 통과해 버린다)가 아니라 draft 엔트리로 한다. 소유 학생의 같은 요청이 200임을 마지막에 대조한다.
   const sheet = await seedSheetFixture(course.id, teacher.id, owner.number, "draft");
+  const versionId = await seedVersion(sheet.entryId);
   const before = await sheetSnapshot(course.id);
   const base = `/api/courses/${course.id}/entries/${sheet.entryId}`;
 
@@ -820,6 +833,9 @@ test("[3] 학생 간 403(엔트리·첨부): 같은 강좌의 다른 학생도 �
       { name: "첨부 읽기", method: "GET", path: `${base}/attachments/${sheet.attachmentId}` },
       { name: "첨부 삭제", method: "DELETE", path: `${base}/attachments/${sheet.attachmentId}` },
       { name: "첨부 올리기", method: "POST", path: `${base}/attachments?columnKey=photo&rowId=r1&name=a.png`, body: "x" },
+      { name: "저장본 목록", method: "GET", path: `${base}/versions` },
+      { name: "저장본 미리 보기", method: "GET", path: `${base}/versions/${versionId}` },
+      { name: "되돌리기", method: "POST", path: `${base}/versions/${versionId}/restore` },
     ];
     for (const [who, target, studentId] of [["같은 강좌 다른 학생", peerPage, peerId], ["다른 강좌 학생", outPage, outsider.id]] as const) {
       // 화면 클라이언트처럼 기대 학생 헤더(X-Student-Id)와 If-Match를 실어도 남의 엔트리는 403이다
@@ -861,6 +877,9 @@ test("[3] 학생 간 403(엔트리·첨부): 같은 강좌의 다른 학생도 �
       { path: base, studentId: await studentIdOf(course.id, owner.number) },
     );
     expect(own).toBe(200);
+    const ownerId = await studentIdOf(course.id, owner.number);
+    expect((await studentSend(ownerPage, ownerId, "GET", `${base}/versions/${versionId}`)).status).toBe(200);
+    expect((await studentSend(ownerPage, ownerId, "POST", `${base}/versions/${versionId}/restore`, undefined, 2)).status).toBe(200); // 위 PATCH 뒤라 version 2
   } finally {
     await Promise.all(contexts.map((context) => context.close()));
   }
@@ -884,15 +903,15 @@ const PORTFOLIO_PHOTO_SCHEMA = {
 const CLOSED_MESSAGE_AI = "지금은 AI에게 질문할 수 있는 시간이 아닙니다.";
 
 /** 화면 클라이언트처럼 기대 학생 헤더와 If-Match를 실어 페이지 안에서 fetch한다. */
-async function studentSend(page: Page, studentId: string, method: string, path: string, body?: string) {
+async function studentSend(page: Page, studentId: string, method: string, path: string, body?: string, version = 1) {
   const res = await page.evaluate(
-    async ({ studentId, method, path, body }) => {
-      const headers: Record<string, string> = { "x-student-id": studentId, "if-match": '"1"' };
+    async ({ studentId, method, path, body, version }) => {
+      const headers: Record<string, string> = { "x-student-id": studentId, "if-match": `"${version}"` };
       if (body?.startsWith("{")) headers["content-type"] = "application/json";
       const response = await fetch(path, { method, headers, body });
       return { status: response.status, text: await response.text() };
     },
-    { studentId, method, path, body },
+    { studentId, method, path, body, version },
   );
   return { status: res.status, text: res.text, code: res.status >= 400 ? errorCodeOf(JSON.parse(res.text)) : null };
 }
@@ -916,6 +935,7 @@ test.describe("[4] 시간 외 423", () => {
       await db.accessOverride.createMany({
         data: closed.flatMap((tab) => [today(), addDays(today(), 1)].map((date) => ({ courseId: course.id, tab, onDate: toDateColumn(date), mode: "closed" as const }))),
       });
+      const versionId = await seedVersion(sheet.entryId);
       const before = await sheetSnapshot(course.id);
 
       await page.goto("/");
@@ -931,6 +951,7 @@ test.describe("[4] 시간 외 423", () => {
         { method: "POST", path: `${base}/templates/${portfolio.id}/entry`, body: JSON.stringify({ cells: [] }) },
         { method: "POST", path: `${base}/templates/${portfolio.id}/entry/attachments?${slot}`, body: "x" },
         { method: "POST", path: `${base}/ai/ask`, body: JSON.stringify({ message: "어디서 시작해요?", problemId: problem.id }) },
+        { method: "POST", path: `${entry}/versions/${versionId}/restore` },
       ];
       // 새 학생 쓰기 라우트가 생기면 여기서 실패한다(막을지 정해 목록에 넣는다).
       const writeRoutes = routesUnder(["api/courses"], () => "ID").filter((route) => route.method !== "GET");
@@ -940,9 +961,13 @@ test.describe("[4] 시간 외 423", () => {
         const res = await studentSend(page, studentId, write.method, write.path, write.body);
         expect([res.status, res.code], `${write.method} ${write.path}`).toEqual([423, "closed"]);
       }
-      // 수행평가 읽기: 첨부는 423, 목록에서는 빠진다(포트폴리오와 AI 기록 읽기는 시간과 무관하다)
-      const read = await studentSend(page, studentId, "GET", `${entry}/attachments/${sheet.attachmentId}`);
-      expect([read.status, read.code]).toEqual([423, "closed"]);
+      // 수행평가 읽기: 첨부와 저장본은 423, 목록에서는 빠진다(포트폴리오와 AI 기록 읽기는 시간과 무관하다)
+      const reads = [`${entry}/attachments/${sheet.attachmentId}`, `${entry}/versions`, `${entry}/versions/${versionId}`];
+      for (const path of reads) {
+        const read = await studentSend(page, studentId, "GET", path);
+        expect([read.status, read.code], path).toEqual([423, "closed"]);
+        expect(read.text, path).not.toContain("저장본의 글");
+      }
       for (const path of [`${base}/templates`, `${base}/entries/mine`]) {
         const res = await studentSend(page, studentId, "GET", path);
         expect(res.status, path).toBe(200);
@@ -973,6 +998,10 @@ test.describe("[4] 시간 외 423", () => {
       // 양성 대조: 예외를 지우면 같은 엔트리 쓰기가 200이다(423이 요청 모양 때문이 아님을 보인다)
       await db.accessOverride.deleteMany({ where: { courseId: course.id } });
       expect((await studentSend(page, studentId, writes[0].method, writes[0].path, writes[0].body)).status).toBe(200);
+      const restore = writes[writes.length - 1];
+      const restored = await studentSend(page, studentId, restore.method, restore.path, undefined, 2); // 위 PATCH 뒤라 version 2
+      expect(restored.status).toBe(200);
+      expect(restored.text).toContain("저장본의 글");
     } finally {
       await db.$disconnect();
     }
