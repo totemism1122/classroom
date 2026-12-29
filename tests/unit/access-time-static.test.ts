@@ -30,7 +30,7 @@ const TABLE_ACCESS = /\.(accessWindow|accessOverride|manualOpen|sheetDueExtensio
 
 // 학생 개인 삭제(ADR 0028 3절)는 연장 행을 지운다: 시각 판정 없이 표 이름만 쓰므로 이 두 파일의 `sheet_due_extensions` 문자열은 뺀다(델리게이트는 여전히 잡는다).
 const ERASURE_FILES = [join("src", "modules", "courses", "erasure.ts"), join("src", "components", "admin", "erase-student-dialog.tsx")];
-const withoutErasureName = (f: { path: string; text: string }) => (ERASURE_FILES.includes(f.path) ? f.text.replace(/\bsheet_due_extensions\b/g, "") : f.text);
+const withoutErasureName = (f: { path: string; text: string }) => (ERASURE_FILES.includes(f.path) ? f.text.replace(/(?<=(?:^|\[)[ \t]*)"sheet_due_extensions"(?=\s*[,\]])|(?<=^[ \t]*)sheet_due_extensions(?=:)/gm, "") : f.text);
 
 const files = [...sourceFiles(SRC), ...sourceFiles(join(process.cwd(), "worker", "src"))].map((path) => ({ path: relative(process.cwd(), path), text: readFileSync(path, "utf8") }));
 
@@ -66,6 +66,9 @@ describe("시간표 판정은 access 모듈 한 곳 (절대 규칙 3)", () => {
       expect(TABLE_ACCESS.test(bad), bad).toBe(true);
     }
     expect(TABLE_ACCESS.test("const accessWindowRule = 1")).toBe(false);
+    const inErasure = (text: string) => TABLE_ACCESS.test(withoutErasureName({ path: ERASURE_FILES[0], text }));
+    for (const bad of ["SELECT until_at FROM sheet_due_extensions", 'SELECT until_at FROM "sheet_due_extensions" WHERE 1', "tx.sheetDueExtension.findMany()"]) expect(inErasure(bad), bad).toBe(true);
+    for (const good of ['["sheet_due_extensions", "마감 연장"]', '  "sheet_due_extensions",', "    sheet_due_extensions: Prisma.sql``,"]) expect(inErasure(good), good).toBe(false);
   });
 
   it("시간표 판정 모듈이 실제로 있다(위 검사가 빈 목록으로 통과하지 않게)", () => {

@@ -28,7 +28,7 @@ export function ExtensionCell({ who, templateDueAt, dueAt, extendedUntil, disabl
     setEditing(true);
   };
   const save = () => {
-    const warning = extensionWarning(value, templateDueAt);
+    const warning = extensionWarning(value, { dueAt: templateDueAt, extendedUntil });
     if (warning && !window.confirm(warning)) return;
     setEditing(false);
     onChange(seoulMinuteToIso(value));
@@ -37,7 +37,8 @@ export function ExtensionCell({ who, templateDueAt, dueAt, extendedUntil, disabl
     <div className="flex flex-col gap-2">
       <span data-testid="entry-due">
         {formatSeoulDateTime(dueAt)}
-        {extendedUntil && <span className="ml-2 rounded border border-line px-2 text-head font-normal text-fg-muted">연장</span>}
+        {/* 원래 마감 이전으로 저장한 연장은 효과가 없으므로 표시하지 않는다. */}
+        {extendedUntil && dueAt !== templateDueAt && <span className="ml-2 rounded border border-line px-2 text-head font-normal text-fg-muted">연장</span>}
       </span>
       {editing ? (
         <div className="flex flex-wrap gap-2">

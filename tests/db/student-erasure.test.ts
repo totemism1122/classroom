@@ -277,6 +277,15 @@ describe("중간 실패", () => {
     expect(existsSync(pathForKey(mine.storageKey))).toBe(true);
   });
 
+  it("다른 교사 강좌에 연장만 남은 학생의 삭제는 409이고 그 행이 남는다", async () => {
+    const { sid } = await seed();
+    const template = await db.sheetTemplate.create({ data: { courseId: world.courseB.id, title: "남의 과제", mode: "assessment", schemaJson: SHEET as object } });
+    await db.sheetDueExtension.create({ data: { templateId: template.id, studentId: sid, untilAt: new Date("2094-12-31T00:00:00Z") } });
+    const before = await dbSnapshot();
+    expect((await erase(sid)).status).toBe(409);
+    expect(await dbSnapshot()).toBe(before);
+  });
+
   it("다른 교사가 받는 알림이 이 학생을 가리키면 학생을 지우기 전 잔여 확인에서 되돌린다", async () => {
     const { sid } = await seed();
     await db.notification.create({ data: { teacherId: world.teacherB.id, courseId: world.courseB.id, studentId: sid, kind: "duplicate_session", body: "x" } });

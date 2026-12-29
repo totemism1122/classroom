@@ -4,7 +4,7 @@ import { getJson, patchJson, postEmpty, postJson, type ApiFailure, type ApiResul
 import type { MissingRequired } from "../cells";
 import type { EntryView, MyEntry, NoteView } from "../entries";
 import type { ChangeBody } from "./changes";
-import { MESSAGES, type Confirmed, type SaveTransport, type SendResult } from "./autosave";
+import { MESSAGES, type Confirmed, type DeadlineCheck, type SaveTransport, type SendResult } from "./autosave";
 
 export const confirmedOf = (view: EntryView): Confirmed => ({ id: view.id, version: view.version, status: view.status, rows: view.data.rows });
 
@@ -101,4 +101,12 @@ export async function fetchMyEntries(courseId: string, studentId: string, signal
   const result = await getJson<{ entries: MyEntry[] }>(`/api/courses/${courseId}/entries/mine`, { headers: studentHeader(studentId), signal });
   if (result.ok) return { kind: "ok", entries: result.data.entries };
   return result.code === "session_changed" ? { kind: "session_changed" } : { kind: "error" };
+}
+
+/** 마감 전인지 묻는 말(checkDeadline)의 결과로 바꾼다. */
+export function toDeadlineCheck(result: MyEntriesResult, templateId: string): DeadlineCheck {
+  if (result.kind === "session_changed") return { kind: "session_changed" };
+  if (result.kind !== "ok") return { kind: "unreachable" };
+  const mine = result.entries.find((e) => e.template.id === templateId);
+  return mine ? { kind: "found", entry: confirmedOf(mine.entry), duePassed: mine.duePassed } : { kind: "missing" };
 }

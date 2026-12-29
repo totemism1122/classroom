@@ -7,6 +7,8 @@
 //   두며 보관분은 지우지 않는다. 409 template_stale(첫 저장 중 템플릿이 바뀜): 템플릿을 다시 읽고 재시도(최대 2번).
 // - 423 deadline_passed(ADR 0027 6절): closed에 마감 문구, 보관분에 표시를 남기고 다시 보내지 않는다. 서버가 마감 전(duePassed: false)이라고 할 때만 본다:
 //   서버 버전이 baseVersion과 같으면 자동으로 보내고, 다르면(자동 전송의 409 포함) 학생이 올리기·버리기를 고른다(choice).
+//   묻지 못하면 offline(15초마다 다시 묻기), 과제가 목록에 없으면(탭 닫힘·게시 취소·보관) 마감 문구로 두고 다시 열리거나 화면으로 돌아올 때만 묻고,
+//   세션의 학생이 바뀌었으면 멈춘다. 선택 화면에서는 묻지 못해도·목록에 없어도 선택 설명을 그대로 둔다.
 // - 네트워크 실패·5xx·401은 offline(보관 유지, 15초마다·온라인 복귀 때 재시도). 423·게시 취소·읽기 전용 409·그 밖의 403은 closed(보관 유지, 멈춤, 다시 열리면 보낸다. 사용자 결정 O).
 //   엔트리가 이미 제출·채점된 경우(403 entry_locked·current의 상태)에만 locked로 두고 보관분을 버리며 몇 개를 버렸는지 알린다.
 //   셀 값 오류 400·403 teacher_only_column은 템플릿이 바뀐 것으로 보고 revalidate로 무효 셀만 떼어 내(사용자 결정 P) 나머지를 보낸다.
@@ -68,6 +70,9 @@ export type SaveSnapshot = {
   choice: boolean;
 };
 
+/** 마감 전인지 서버에 물은 결과. missing은 과제가 목록에 없음, unreachable은 묻지 못함. */
+export type DeadlineCheck = { kind: "found"; entry: Confirmed; duePassed: boolean } | { kind: "missing" } | { kind: "session_changed" } | { kind: "unreachable" };
+
 export type AutosaveOptions = {
   studentId: string;
   courseId: string;
@@ -78,8 +83,8 @@ export type AutosaveOptions = {
   transport: SaveTransport;
   /** pending과 함께 보관돼 있던 값 */
   stored?: { baseVersion?: number; deadlineRejected?: boolean; updatedAt?: number };
-  /** 마감에 거부된 보관분을 다시 보기 전에 서버에 묻는다. 모르면 null. */
-  checkDeadline?: () => Promise<{ entry: Confirmed; duePassed: boolean } | null>;
+  /** 마감에 거부된 보관분을 다시 보기 전에 서버에 묻는다. */
+  checkDeadline?: () => Promise<DeadlineCheck>;
   /** 보관 저장소. 없으면(IndexedDB 불가) 보관 없이 동작한다. */
   store: PendingStore | null;
   /** 409 template_stale 뒤 템플릿을 다시 읽는다. */
@@ -107,6 +112,7 @@ export const MESSAGES = {
   sessionChanged: "다른 학생으로 로그인되어 있습니다. 새로 고침하세요. 내 변경은 이 기기에 보관해 두었습니다.",
   invalid: "표가 바뀌어 저장하지 못했습니다. 새로 고친 뒤 다시 시도하세요.",
   deadline: "마감이 지나 서버에 저장되지 않았습니다. 이 기기에만 남아 있습니다.",
+  unchecked: "서버에 확인하지 못해 이 기기에 보관해 두었습니다. 잠시 뒤 자동으로 다시 확인합니다.",
   choice: "이 기기에 올리지 못한 내용이 있는데 그 뒤 서버의 내용이 달라졌습니다. 올리거나 버려 주세요.",
 } as const;
 
@@ -242,6 +248,7 @@ export class Autosaver {
   stopForSessionChange(): void {
     this.clearDebounce();
     this.clearRetry();
+    this.choice = false;
     this.persist();
     this.set("session_changed", MESSAGES.sessionChanged);
   }
@@ -260,6 +267,7 @@ export class Autosaver {
       this.notice = discardedNotice(countChanges(this.unconfirmed()));
       this.pending = emptyChanges();
       this.inflight = emptyChanges();
+      this.choice = false;
       this.forget();
       this.set("locked", MESSAGES.submitted);
     } else {
@@ -317,6 +325,8 @@ export class Autosaver {
   /** 서버가 아직 확인하지 않은 변경 전부(보내는 중 + 대기)를 기기에 둔다. 연달아 부르면 한 번에 쓴다. */
   private persist(): void {
     const { store } = this.o;
+    // 보관소가 없어도 baseVersion은 있어야 마감 뒤 서버 내용이 그대로인지 알 수 있다.
+    if (!isEmptyChanges(this.unconfirmed())) this.baseVersion ??= this.confirmed.version;
     if (!store || this.persistQueued) return;
     this.persistQueued = true;
     this.chain = this.chain
@@ -330,12 +340,11 @@ export class Autosaver {
           await store.remove(this.o.studentId, this.o.templateId);
           return;
         }
-        this.baseVersion ??= this.confirmed.version;
         // 내용이 그대로면 updatedAt을 바꾸지 않는다(거부가 반복돼도 7일 정리가 걸리게).
         const json = this.fingerprint(all);
         const updatedAt = this.written?.json === json ? this.written.updatedAt : (this.o.now ?? Date.now)();
         this.written = { json, updatedAt };
-        await store.put({ studentId: this.o.studentId, courseId: this.o.courseId, templateId: this.o.templateId, changes: all, baseVersion: this.baseVersion, deadlineRejected: this.deadlineRejected, updatedAt });
+        await store.put({ studentId: this.o.studentId, courseId: this.o.courseId, templateId: this.o.templateId, changes: all, baseVersion: this.baseVersion ?? this.confirmed.version, deadlineRejected: this.deadlineRejected, updatedAt });
       })
       .catch(() => {
         this.persistQueued = false; // IndexedDB를 쓸 수 없어도 저장은 계속된다
@@ -355,10 +364,17 @@ export class Autosaver {
 
   /** 마감에 거부된 보관분을 지금 보내도 되는가. 마감 전이고 서버 버전이 baseVersion과 같을 때만이다. */
   private async releaseHeld(): Promise<boolean> {
-    const found = await this.o.checkDeadline?.().catch(() => null);
+    const unreachable: DeadlineCheck = { kind: "unreachable" };
+    const found = (await this.o.checkDeadline?.().catch(() => unreachable)) ?? unreachable;
     if (this.disposed) return false;
-    if (!found) {
-      this.goOffline(MESSAGES.offline);
+    if (found.kind === "session_changed") {
+      this.stopForSessionChange();
+      return false;
+    }
+    if (found.kind !== "found") {
+      if (this.choice) return false;
+      if (found.kind === "unreachable") this.goOffline(MESSAGES.unchecked);
+      else this.set("closed", MESSAGES.deadline);
       return false;
     }
     if (found.duePassed) {

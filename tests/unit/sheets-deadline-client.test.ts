@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { Autosaver, MESSAGES, type Confirmed, type SaveTransport, type SendResult } from "@/modules/sheets/client/autosave";
+import { Autosaver, MESSAGES, type Confirmed, type DeadlineCheck, type SaveTransport, type SendResult } from "@/modules/sheets/client/autosave";
 import { emptyChanges, setCell } from "@/modules/sheets/client/changes";
-import { toSendResult, type MyEntriesResult } from "@/modules/sheets/client/http";
+import { toDeadlineCheck, toSendResult, type MyEntriesResult } from "@/modules/sheets/client/http";
 import { PENDING_TTL_MS, createMemoryStore } from "@/modules/sheets/client/offline-store";
 import { PendingSync } from "@/modules/sheets/client/sync";
 import type { MyEntry } from "@/modules/sheets/entries";
@@ -12,6 +12,7 @@ const C = "course-1";
 const T = "template-1";
 const entry = (over: Partial<Confirmed> = {}): Confirmed => ({ id: "e1", version: 1, status: "draft", rows: [], ...over });
 const row = (a: string) => [{ id: "r1", cells: { a } }];
+const found = (e: Confirmed, duePassed = false): DeadlineCheck => ({ kind: "found", entry: e, duePassed });
 const rejected: SendResult = { kind: "deadline", message: MESSAGES.deadline };
 
 function setup(first: SendResult[] = [rejected]) {
@@ -29,7 +30,7 @@ function setup(first: SendResult[] = [rejected]) {
     },
   };
   let clock = 1_000;
-  const server: { value: { entry: Confirmed; duePassed: boolean } | null } = { value: { entry: entry(), duePassed: true } };
+  const server: { value: DeadlineCheck; asked: number } = { value: found(entry(), true), asked: 0 };
   const make = async (confirmed: Confirmed = entry()) => {
     const record = await store.get(S, T);
     return new Autosaver({
@@ -41,7 +42,10 @@ function setup(first: SendResult[] = [rejected]) {
       stored: record ?? undefined,
       transport,
       store,
-      checkDeadline: async () => server.value,
+      checkDeadline: async () => {
+        server.asked++;
+        return server.value;
+      },
       now: () => (clock += 1_000),
     });
   };
@@ -103,7 +107,7 @@ describe("마감 거부와 보관", () => {
   it("연장 뒤 서버 버전이 같으면 자동으로 보내고 표시를 지운다", async () => {
     const t = setup();
     const saver = await rejectedSaver(t);
-    t.server.value = { entry: entry(), duePassed: false };
+    t.server.value = found(entry());
     await saver.retry();
     await saver.settled();
     expect(t.calls.map((c) => c.version)).toEqual([1, 1]);
@@ -124,7 +128,7 @@ describe("마감 거부와 보관", () => {
       return s;
     })();
     void saver;
-    t.server.value = { entry: entry({ version: 2, rows: row("B") }), duePassed: false };
+    t.server.value = found(entry({ version: 2, rows: row("B") }));
     const reopened = await t.make(entry({ version: 2, rows: row("B") })); // 화면을 다시 열어 최신을 읽어도 baseVersion은 그대로
     await reopened.retry();
     await reopened.settled();
@@ -136,7 +140,7 @@ describe("마감 거부와 보관", () => {
   async function heldChoice() {
     const t = setup();
     const saver = await rejectedSaver(t);
-    t.server.value = { entry: entry({ version: 2, rows: row("B") }), duePassed: false };
+    t.server.value = found(entry({ version: 2, rows: row("B") }));
     await saver.retry();
     await saver.settled();
     return { t, saver };
@@ -163,7 +167,7 @@ describe("마감 거부와 보관", () => {
   it("자동 전송한 순간 409가 와도 다시 얹지 않고 선택으로 보낸다", async () => {
     const t = setup([rejected, { kind: "conflict", current: entry({ version: 2, rows: row("B") }) }]);
     const saver = await rejectedSaver(t);
-    t.server.value = { entry: entry(), duePassed: false };
+    t.server.value = found(entry());
     await saver.retry();
     await saver.settled();
     expect(t.calls).toHaveLength(2);
@@ -178,32 +182,97 @@ describe("마감 거부와 보관", () => {
     await saver.flush();
     await saver.settled();
     expect((await t.store.get(S, T))!.baseVersion).toBe(0);
-    t.server.value = { entry: entry({ version: 1 }), duePassed: false };
+    t.server.value = found(entry({ version: 1 }));
     await saver.retry();
     await saver.settled();
     expect(saver.getSnapshot().choice).toBe(true);
   });
 });
 
-describe("연장 확인 실패와 보관소 없는 버리기", () => {
-  it("서버에 물어보지 못하면 offline으로 두고 잠시 뒤 다시 시도한다", async () => {
+describe("연장 확인의 결과 세 가지", () => {
+  const unreachable: DeadlineCheck = { kind: "unreachable" };
+
+  it("묻지 못하면 offline으로 두고 잠시 뒤 다시 묻는다", async () => {
     const t = setup();
     const saver = await rejectedSaver(t);
-    t.server.value = null;
+    t.server.value = unreachable;
     await saver.retry();
     await saver.settled();
-    expect(saver.getSnapshot()).toMatchObject({ state: "offline", message: MESSAGES.offline, unsaved: true });
-    t.server.value = { entry: entry(), duePassed: false };
+    expect(saver.getSnapshot()).toMatchObject({ state: "offline", message: MESSAGES.unchecked, unsaved: true });
+    t.server.value = found(entry());
     await vi.advanceTimersByTimeAsync(15_000);
     await saver.settled();
     expect(t.calls).toHaveLength(2);
     expect(saver.getSnapshot()).toMatchObject({ state: "saved", unsaved: false });
   });
 
-  it("IndexedDB가 없어도 버린 뒤의 새 입력은 그대로 보낸다", async () => {
+  it("과제가 목록에 없으면(탭 닫힘·게시 취소·보관) 마감 문구를 유지하고 되풀이해 묻지 않는다. 다시 확인하면 그때 보낸다", async () => {
+    const t = setup();
+    const saver = await rejectedSaver(t);
+    t.server.value = { kind: "missing" };
+    await saver.retry();
+    await vi.advanceTimersByTimeAsync(120_000);
+    await saver.settled();
+    expect(t.server.asked).toBe(1);
+    expect(saver.getSnapshot()).toMatchObject({ state: "closed", message: MESSAGES.deadline, unsaved: true });
+    t.server.value = found(entry());
+    await saver.retry();
+    await saver.settled();
+    expect(saver.getSnapshot()).toMatchObject({ state: "saved" });
+  });
+
+  it("세션의 학생이 바뀌었으면 저장기를 멈추고 보관분은 둔다", async () => {
+    const t = setup();
+    const saver = await rejectedSaver(t);
+    t.server.value = { kind: "session_changed" };
+    await saver.retry();
+    await vi.advanceTimersByTimeAsync(120_000);
+    await saver.settled();
+    expect(t.server.asked).toBe(1);
+    expect(saver.getSnapshot()).toMatchObject({ state: "session_changed", message: MESSAGES.sessionChanged, readOnly: true });
+    expect(await t.store.get(S, T)).not.toBeNull();
+  });
+
+  async function chosen() {
+    const t = setup();
+    const saver = await rejectedSaver(t);
+    t.server.value = found(entry({ version: 2, rows: row("B") }));
+    await saver.retry();
+    await saver.settled();
+    return { t, saver };
+  }
+
+  it.each([unreachable, { kind: "missing" } as const])("선택 화면에서 확인이 실패해도($kind) 올리기·버리기 설명을 유지한다", async (result) => {
+    const { t, saver } = await chosen();
+    t.server.value = result;
+    await saver.retry();
+    await vi.advanceTimersByTimeAsync(120_000);
+    await saver.settled();
+    expect(t.server.asked).toBe(2);
+    expect(saver.getSnapshot()).toMatchObject({ state: "closed", choice: true, message: MESSAGES.choice });
+  });
+
+  it("선택 화면에서 학생이 바뀐 것을 알면 선택을 거둔다", async () => {
+    const { t, saver } = await chosen();
+    t.server.value = { kind: "session_changed" };
+    await saver.retry();
+    await saver.settled();
+    expect(saver.getSnapshot()).toMatchObject({ state: "session_changed", choice: false });
+  });
+
+  it("조회 결과를 네 갈래로 나눈다", () => {
+    const mine = { template: { id: T }, duePassed: false, entry: { id: "e1", templateId: T, version: 1, status: "draft", data: { rows: [] }, teacher: {}, notes: [] } } as unknown as MyEntry;
+    expect(toDeadlineCheck({ kind: "ok", entries: [mine] }, T)).toMatchObject({ kind: "found", duePassed: false, entry: { id: "e1", version: 1 } });
+    expect(toDeadlineCheck({ kind: "ok", entries: [] }, T)).toEqual({ kind: "missing" });
+    expect(toDeadlineCheck({ kind: "session_changed" }, T)).toEqual({ kind: "session_changed" });
+    expect(toDeadlineCheck({ kind: "error" }, T)).toEqual({ kind: "unreachable" });
+  });
+});
+
+describe("보관소(IndexedDB)가 없는 기기", () => {
+  function bare() {
     const calls: number[] = [];
-    let current: SendResult = rejected;
-    let found = { entry: entry(), duePassed: true };
+    const state = { send: rejected as SendResult, check: found(entry(), true) };
     const saver = new Autosaver({
       studentId: S,
       courseId: C,
@@ -211,21 +280,37 @@ describe("연장 확인 실패와 보관소 없는 버리기", () => {
       confirmed: entry(),
       store: null,
       transport: {
-        createFirst: async () => current,
+        createFirst: async () => state.send,
         patch: async (_id, version) => {
           calls.push(version);
-          return current;
+          return state.send;
         },
       },
-      checkDeadline: async () => found,
+      checkDeadline: async () => state.check,
     });
+    return { saver, calls, state };
+  }
+
+  it("서버 내용이 그대로면 선택 화면 없이 보낸다", async () => {
+    const { saver, calls, state } = bare();
     saver.edit((p) => setCell(p, "r1", "a", "A"));
     await saver.flush();
-    found = { entry: entry({ version: 2, rows: row("B") }), duePassed: false };
+    state.check = found(entry());
+    state.send = { kind: "ok", entry: entry({ version: 2, rows: row("A") }) };
+    await saver.retry();
+    expect(calls).toEqual([1, 1]);
+    expect(saver.getSnapshot()).toMatchObject({ state: "saved", choice: false });
+  });
+
+  it("버린 뒤의 새 입력은 그대로 보낸다", async () => {
+    const { saver, calls, state } = bare();
+    saver.edit((p) => setCell(p, "r1", "a", "A"));
+    await saver.flush();
+    state.check = found(entry({ version: 2, rows: row("B") }));
     await saver.retry();
     expect(saver.getSnapshot().choice).toBe(true);
     await saver.discardMine();
-    current = { kind: "ok", entry: entry({ version: 3, rows: row("C") }) };
+    state.send = { kind: "ok", entry: entry({ version: 3, rows: row("C") }) };
     saver.edit((p) => setCell(p, "r1", "a", "C"));
     await saver.flush();
     await saver.settled();

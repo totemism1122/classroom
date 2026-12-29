@@ -6,7 +6,7 @@
 import type { MyEntry } from "../entries";
 import { Autosaver, type SaveTransport } from "./autosave";
 import { countChanges } from "./changes";
-import { confirmedOf, type MyEntriesResult } from "./http";
+import { confirmedOf, toDeadlineCheck, type MyEntriesResult } from "./http";
 import { PENDING_TTL_MS, pendingKey, type PendingStore } from "./offline-store";
 
 export type SyncDeps = {
@@ -130,11 +130,7 @@ export class PendingSync {
                 confirmed: confirmedOf(found.entry),
                 pending: record.changes,
                 stored: record,
-                checkDeadline: async () => {
-                  const latest = await this.deps.fetchEntries(courseId, studentId, signal);
-                  const mine = latest.kind === "ok" ? latest.entries.find((e) => e.template.id === record.templateId) : undefined;
-                  return mine ? { entry: confirmedOf(mine.entry), duePassed: mine.duePassed } : null;
-                },
+                checkDeadline: async () => toDeadlineCheck(await this.deps.fetchEntries(courseId, studentId, signal), record.templateId),
                 transport: this.deps.transportFor(courseId, studentId),
                 store,
                 now: this.deps.now,

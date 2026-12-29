@@ -12,7 +12,7 @@ import { useHydrated } from "@/lib/use-hydrated";
 import type { MissingRequired } from "@/modules/sheets/cells";
 import { Autosaver, type SaveSnapshot } from "@/modules/sheets/client/autosave";
 import { addRow, removeRow, setCell, type PendingChanges, type RowData } from "@/modules/sheets/client/changes";
-import { confirmedOf, createHttpTransport, fetchMyEntries, submitEntry } from "@/modules/sheets/client/http";
+import { confirmedOf, createHttpTransport, fetchMyEntries, submitEntry, toDeadlineCheck } from "@/modules/sheets/client/http";
 import { browserPendingStore } from "@/modules/sheets/client/offline-store";
 import { getPendingSync } from "@/modules/sheets/client/sync-singleton";
 import { dropInvalidChanges } from "@/modules/sheets/client/validate";
@@ -111,11 +111,7 @@ export function StudentSheet({ courseId, studentId, student, template: initialTe
             confirmed: initial,
             pending: record?.changes,
             stored: record ?? undefined,
-            checkDeadline: async () => {
-              const latest = await fetchMyEntries(courseId, studentId);
-              const mine = latest.kind === "ok" ? latest.entries.find((e) => e.template.id === templateId) : undefined;
-              return mine ? { entry: confirmedOf(mine.entry), duePassed: mine.duePassed } : null;
-            },
+            checkDeadline: async () => toDeadlineCheck(await fetchMyEntries(courseId, studentId), templateId),
             transport: createHttpTransport(courseId, studentId, setNotes),
             store,
             refreshTemplate: async () => {
