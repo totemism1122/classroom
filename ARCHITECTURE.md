@@ -26,8 +26,10 @@ teachers(email, password_hash, password_changed_at, role owner·teacher, must_ch
     { "key": "photo", "label": "풀이 사진", "type": "image", "maxCount": 1 },
     { "key": "score", "label": "점수", "type": "number", "teacherOnly": true, "min": 0, "max": 10 },
     { "key": "feedback", "label": "교사 의견", "type": "long_text", "teacherOnly": true } ],
-  "export": { "sheetName": "수행평가", "includeTeacherColumns": true } }
+  "export": { "sheetName": "수행평가", "includeTeacherColumns": true },
+  "submitMessage": "이름과 날짜를 확인했나요?" }
 ```
+`submitMessage`(선택, 수행평가만, 200자·5줄)는 제출 확인창 맨 위에 보이는 교사 문구다(ADR 0036).
 type: text · long_text · number · date · select · checkbox · image · problem_ref · (formula 2학기). mode=portfolio면 problem_ref·AI 패널·제출 없는 누적 작성이 켜지고 학생 화면 포트폴리오 탭에 노출. 열 삭제는 숨김 처리(데이터 보존), 템플릿 수정 시 version 증가·key 기준 병합. 고정 행·수행평가의 problem_ref 열은 선택 필드 `presets: {"r1": "<problemId>"}`로 행마다 문항을 미리 지정할 수 있다(ADR 0022 결정 T): 학생은 지정 칸을 바꾸지 못하고(400), 지정은 `data_json`에 저장하지 않고 읽을 때 덧씌우며, 엔트리가 있으면 지정 변경은 400 `presets_change`다. 템플릿을 라이브러리에서 복사하면 지정 문항도 내 강좌에 비공개 사본으로 복사되고 지정이 사본을 가리키도록 다시 쓴다.
 
 학생 삭제(ADR 0028): 학생을 빼는 기본은 `inactive`이고 삭제 요청을 받은 때만 파기한다. 한 트랜잭션에서 학생 행을 `FOR UPDATE`로 잠그고 `ai_messages` → `ai_threads` → `entry_attachments` → `cell_notes` → `sheet_entry_versions` → `sheet_entries` → `notifications` → `remember_tokens` → `sessions` → `students` 순으로 지운다(`src/modules/courses/erasure.ts`의 `ERASE_TABLES`, 학생을 가리키는 표가 늘면 시험이 실패한다). 첨부 파일은 커밋 뒤에 지우고, `ai_usage_daily`는 그대로다.

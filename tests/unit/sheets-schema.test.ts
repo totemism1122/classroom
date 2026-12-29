@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseTemplateSchema, jsonbTextBytes } from "@/modules/sheets/schema";
+import { jsonbTextBytes, mergeTemplateSchema, parseTemplateSchema } from "@/modules/sheets/schema";
 import { LIMITS } from "@/modules/sheets/types";
 
 const example = () => ({
@@ -325,5 +325,51 @@ describe("parseTemplateSchema 크기", () => {
     }
     // 같은 모양에서 열 하나는 통과한다.
     expect(parseTemplateSchema({ ...example(), columns: [col(0)] }).ok).toBe(true);
+  });
+});
+
+describe("submitMessage(ADR 0036)", () => {
+  const parse = (submitMessage: unknown, over: object = {}) => parseTemplateSchema({ ...example(), ...over, submitMessage });
+  const value = (r: ReturnType<typeof parse>) => (r.ok ? r.value.submitMessage : r.issues);
+
+  it("앞뒤 공백을 떼고 줄바꿈을 맞춘다. 비면 항목이 없다. 없는 옛 문서는 그대로다", () => {
+    expect(value(parse("  이름을 확인하세요.\r\n둘째 줄  "))).toBe("이름을 확인하세요.\n둘째 줄");
+    for (const empty of ["", "  \n "]) {
+      const r = parse(empty);
+      expect(r.ok && "submitMessage" in r.value).toBe(false);
+    }
+    const old = parseTemplateSchema(example());
+    expect(old.ok && "submitMessage" in old.value).toBe(false);
+  });
+
+  it("이어진 빈 줄은 하나로 줄이고 5줄까지만 받는다. CR·CRLF도 줄바꿈이다", () => {
+    expect(value(parse("하나\r\n\r\n \r\n\r둘\r셋"))).toBe("하나\n\n둘\n셋");
+    expect(value(parse("1\n2\n3\n4\n5"))).toBe("1\n2\n3\n4\n5");
+    const six = parse("1\r\n2\r\n3\r\n4\r\n5\r\n6");
+    expect(six.ok ? [] : six.issues.map((i) => i.path)).toEqual(["submitMessage"]);
+  });
+
+  it("보이는 글자가 없으면 빈 것이다(너비 0 글자)", () => {
+    for (const empty of ["\u200B", "\u200B\n\u2060\uFEFF \u00AD"]) {
+      const r = parse(empty);
+      expect(r.ok && "submitMessage" in r.value).toBe(false);
+    }
+    expect(value(parse("가\n\u200B\n\n나"))).toBe("가\n\n나");
+  });
+
+  it("200자까지, 글자가 아니거나 안전하지 않은 문자는 오류, 포트폴리오에는 둘 수 없다", () => {
+    expect(value(parse("가".repeat(200)))).toHaveLength(200);
+    for (const bad of ["가".repeat(201), 5, "a\u0000"]) expect(parse(bad).ok, String(bad).slice(0, 10)).toBe(false);
+    const portfolio = parse("확인", { mode: "portfolio", rowMode: "growable", rowCount: undefined, columns: [{ key: "a", label: "글", type: "text" }] });
+    expect(portfolio.ok ? [] : portfolio.issues.map((i) => i.code)).toEqual(["submit_message_not_allowed"]);
+  });
+
+  it("병합은 새 문구를 따르고(지우면 없어지고) version이 오른다", () => {
+    const before = parseTemplateSchema({ ...example(), submitMessage: "옛 문구" });
+    const after = parseTemplateSchema(example());
+    if (!before.ok || !after.ok) throw new Error("fixture");
+    const merged = mergeTemplateSchema(before.value, after.value);
+    expect(merged.ok && "submitMessage" in merged.value.schema).toBe(false);
+    expect(merged.ok && merged.value.schema.version).toBe(before.value.version + 1);
   });
 });
