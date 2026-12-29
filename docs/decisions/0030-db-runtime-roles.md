@@ -28,16 +28,16 @@
 | `entry_attachments` | SELECT(`id`, `storage_key`) | 학생 첨부 고아 파일 정리 |
 | `audit_log` | INSERT, SELECT(`id`, `created_at`), DELETE | 보존 정리와 그 기록 |
 | `notifications` | SELECT(`id`, `read_at`, `created_at`), DELETE | 보존 정리 |
-| `sessions`, `remember_tokens` | SELECT(`id`, `expires_at`, `revoked_at`), DELETE | 보존 정리(이슈 216). 토큰 해시·selector·validator·학생 id는 읽지 못한다 |
 | `ai_messages` | SELECT(`id`, `created_at`, `thread_id`), DELETE | 보존 정리 |
 | `ai_threads` | SELECT(`id`, `created_at`), DELETE | 보존 정리 |
 | pgboss 표(`bam` 제외)·함수 | DML, EXECUTE | 큐 |
 | 함수 `cleanup_orphan_attachments(cutoff)` | EXECUTE | 고아 학생 첨부 행 정리 |
+| 함수 `cleanup_ended_sessions(cutoff, batch)`, `cleanup_ended_remember_tokens(cutoff, batch)` | EXECUTE | 끝난 로그인 정리(이슈 216). 두 표에는 직접 권한이 없고, 기준 시각은 함수 안에서 `least(cutoff, now() - interval '30 days')`로 묶여 살아 있는 행은 지워지지 않는다(`search_path` 고정, `PUBLIC` 실행 회수) |
 
-`students`, `sheet_entries`, `sheet_entry_versions`, `sheet_templates`, `cell_notes`, `teachers`, `courses`, `access_*`, `ai_usage_daily`, `login_attempts` 등 나머지는 권한이 없다. 열 단위 제한은 학생 자료가 든 표에만 두고, 문항·자료는 표 단위 SELECT로 단순하게 한다(공유 라이브러리다).
+`students`, `sheet_entries`, `sheet_entry_versions`, `sheet_templates`, `cell_notes`, `teachers`, `sessions`, `remember_tokens`, `courses`, `access_*`, `ai_usage_daily`, `login_attempts` 등 나머지는 권한이 없다. 열 단위 제한은 학생 자료가 든 표에만 두고, 문항·자료는 표 단위 SELECT로 단순하게 한다(공유 라이브러리다).
 
 코드에서 바뀌어야 하는 곳은 다음 둘과 아래의 pg-boss 옵션, worker 시작 검사다.
-- **고아 학생 첨부 정리**(`maintenance.ts`의 `deleteOrphanAttachments`)는 `sheet_entries.data_json`과 제출 이력(학생 답)을 읽는다. 같은 SQL을 `SECURITY DEFINER` 함수로 옮기고(마이그레이션, `SET search_path = public, pg_temp`, `REVOKE ... FROM PUBLIC`) worker는 실행만 한다. 함수는 지운 행의 `storage_key`만 돌려준다. 인자는 함수 안에서 `least(cutoff, now() - interval '24 hours')`로 묶어, worker가 미래 시각을 넘겨도 올린 지 24시간이 안 된 첨부는 지우지 못한다. `now()`와 비교하므로 DB 시간대는 UTC여야 한다: Prisma의 pg 어댑터가 시각을 시간대 표시 없는 UTC로 저장한다. `db-roles.ts`가 `ALTER DATABASE ... SET timezone TO 'UTC'`로 고정하고(새 접속부터 적용), 시험 DB도 UTC로 띄운다. 이미 자료가 든 DB의 시간대가 UTC가 아니었다면 기존 시각이 어긋나 읽히니 적용 전에 `SHOW timezone`을 본다(시각을 앞당겨 넣는 기존 시험은 행의 `created_at`을 과거로 넣게 고친다). `FOR UPDATE`에 필요한 `sheet_entries`의 UPDATE 권한도 worker에 주지 않게 된다.
+- **고아 학생 첨부 정리**(`maintenance.ts`의 `deleteOrphanAttachments`)는 `sheet_entries.data_json`과 제출 이력(학생 답)을 읽는다. 같은 SQL을 `SECURITY DEFINER` 함수로 옮기고(마이그레이션, `SET search_path = public, pg_temp`, `REVOKE ... FROM PUBLIC`) worker는 실행만 한다. 함수는 지운 행의 `storage_key`만 돌려준다. 인자는 함수 안에서 `least(cutoff, now() - interval '24 hours')`로 묶어, worker가 미래 시각을 넘겨도 올린 지 24시간이 안 된 첨부는 지우지 못한다. `now()`와 비교하므로 DB 시간대는 UTC여야 한다: Prisma의 pg 어댑터가 시각을 시간대 표시 없는 UTC로 저장한다. `db-roles.ts`가 `ALTER DATABASE ... SET timezone TO 'UTC'`로 고정하고(새 접속부터 적용), 시험 DB도 UTC로 띄운다.(시각을 앞당겨 넣는 기존 시험은 행의 `created_at`을 과거로 넣게 고친다). `FOR UPDATE`에 필요한 `sheet_entries`의 UPDATE 권한도 worker에 주지 않게 된다.
 - **`audit.prune` 기록**: Prisma `create`는 `RETURNING *`라 `audit_log` 전체의 SELECT가 필요해 거부된다. `record()`가 `createMany`를 쓰게 바꾼다(반환값을 쓰는 곳이 없다. INSERT만으로 되는 것을 확인했다).
 
 ## pg-boss
@@ -77,7 +77,7 @@
   - **`--clean`**(같은 DB에 덮어쓰기): 기본 권한이 남아 있어 **app은 정상으로 보이고**, 다시 만들어진 표의 worker 권한만 사라진다. 빠뜨리면 변환·정리·보존이 멈춘다(worker 시작 검사가 종료로 드러낸다).
 - 그래서 `restore.sh`는 docker 모드에서 복원에 성공하면 **스스로** `docker compose run --rm --build migrate`를 실행한다. 실패하면 "app·worker를 켜지 말라"는 안내와 함께 실패로 끝낸다. local 모드(시험용)는 안내만 한다.
 - 새 서버(빈 볼륨): 별도 초기화 스크립트 없이 같은 명령이 계정을 만든다.
-- 이미 만든 DB에 적용: `.env`에 두 값 추가 → `docker compose build` → `stop app worker` → `run --rm --build migrate` → `up -d`.
+- 이미 만든 DB에 적용: **먼저 `SHOW timezone`을 본다**(이미 자료가 든 DB의 시간대가 UTC가 아니었다면 기존 시각이 어긋나 읽힌다). 이어서 `.env`에 두 값 추가 → `docker compose build` → `stop app worker` → `run --rm --build migrate` → `up -d`.
 - 되돌리기: **되돌리기 전에 `pgboss.bam`이 비었는지 본다**(`SELECT * FROM pgboss.bam WHERE status <> 'completed'`). 옛 코드는 superuser로 접속하고 `migrate`가 기본값이라 남은 명령을 실행한다. 비어 있으면 compose와 코드를 이전 버전으로 돌린다(소유자 계정은 그대로).
 - 함께 고칠 옛 설명: `scripts/backup.sh` 74행 근처("worker가 시작할 때 스키마와 예약을 다시 만든다"), 점검표 119행 근처의 같은 설명, `scripts/restore.sh` 134행의 `classroom-migrate` 안내, `docker-compose.yml`의 "worker의 DB 계정은 superuser라" 주석.
 
@@ -95,12 +95,12 @@
 - **계정 하나(일반 계정)를 app·worker가 함께 씀**: 서버 명령은 막지만 worker가 학생 자료를 모두 읽는다.
 - **마이그레이션 소유자도 일반 계정, 백업 계정 분리**: `.env` 비밀번호와 초기화 절차가 늘고, 막는 것은 서버 셸을 이미 가진 사람뿐이다.
 - **학생 자료를 다루는 정리를 app으로 옮김**: worker의 학생 표 권한이 0이 되지만 app에 예약 실행기를 새로 두어야 한다.
-- **보존 정리도 `SECURITY DEFINER` 함수로**: 뚫린 worker가 감사 기록·AI 기록을 기간과 상관없이 지우는 것까지 막는다. 지금은 보존 조건이 TS 한 곳에 있는 쪽을 택했다(아래 남는 위험). 리뷰에서 원하면 함수 하나를 더한다.
+- **감사 기록·AI 기록·알림의 보존 정리도 `SECURITY DEFINER` 함수로**: 뚫린 worker가 이 행들을 기간과 상관없이 지우는 것까지 막는다. 지금은 보존 조건이 TS 한 곳에 있는 쪽을 택했다(아래 남는 위험). 세션·기억 토큰만 함수로 했다(이슈 216): 살아 있는 행을 지우면 모두가 로그아웃되고, 직접 정리하려면 로그인 표의 권한이 필요하기 때문이다.
 
 ## 남는 위험 (이 결정으로 막지 못함)
 - **파일 볼륨**: worker는 `/data/files` 전체(학생 사진 `entry/` 포함)를 읽고 지울 수 있고, soffice는 worker와 같은 uid라 그 파일과 worker 프로세스의 환경(`classroom_worker` 비밀번호)을 읽을 수 있다. 별도 이슈(변환기를 다른 uid로)로 **개통 전에** 한다.
 - 두 계정은 같은 서버의 `postgres` DB에도 접속할 수 있다(`PUBLIC`의 기본 CONNECT, 그 DB에 학생 자료는 없다).
-- 뚫린 worker는 문항·자료의 `*_html`을 바꿀 수 있고(학생 화면에 나온다, 스크립트는 CSP가 막는다), `audit_log`·AI 기록·알림의 행과 `sessions`·`remember_tokens`의 행(살아 있는 것도: 모두 로그아웃된다. 값은 읽지 못한다)을 지울 수 있으며(내용은 읽지 못한다), **`audit_log`에 가짜 기록을 넣을 수 있다.**
+- 뚫린 worker는 문항·자료의 `*_html`을 바꿀 수 있고(학생 화면에 나온다, 스크립트는 CSP가 막는다), `audit_log`·AI 기록·알림의 행을 지울 수 있으며(내용은 읽지 못한다), **`audit_log`에 가짜 기록을 넣을 수 있다.**
 - worker는 큐의 작업·예약·버전 행을 바꿔 변환을 멈출 수 있다(서비스 방해).
 - `db-roles`가 `ALTER ROLE ... PASSWORD`를 보내므로, 그 문장이 오류를 내면 db 로그에 비밀번호가 남을 수 있다.
 

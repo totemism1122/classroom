@@ -11,7 +11,12 @@ export const DML = ["SELECT", "INSERT", "UPDATE", "DELETE"] as const;
 /** 두 계정이 DML을 갖는 pg-boss 표. `bam`(pg-boss가 SQL을 담아 두고 실행하는 표)은 어느 쪽에도 주지 않는다. */
 export const PGBOSS_TABLES = ["version", "queue", "schedule", "subscription", "warning", "job_dependency", "instance", "job", "job_common", "queue_stats"];
 
-export const CLEANUP_FUNCTION = "public.cleanup_orphan_attachments(timestamptz)";
+/** worker가 읽지 못하는 표를 대신 지우는 소유자 함수. 기간은 함수 안에서 묶는다. */
+export const CLEANUP_FUNCTIONS = [
+  "public.cleanup_orphan_attachments(timestamptz)",
+  "public.cleanup_ended_sessions(timestamptz,integer)",
+  "public.cleanup_ended_remember_tokens(timestamptz,integer)",
+];
 
 export type TableGrant = {
   table: string;
@@ -31,9 +36,6 @@ export const WORKER_GRANTS: TableGrant[] = [
   { table: "entry_attachments", select: ["id", "storage_key"] },
   { table: "audit_log", select: ["id", "created_at"], insert: true, delete: true },
   { table: "notifications", select: ["id", "read_at", "created_at"], delete: true },
-  // 끝난 로그인 정리(이슈 216). 토큰 해시·selector·validator·학생 id는 읽지 못한다.
-  { table: "sessions", select: ["id", "expires_at", "revoked_at"], delete: true },
-  { table: "remember_tokens", select: ["id", "expires_at", "revoked_at"], delete: true },
   { table: "ai_messages", select: ["id", "created_at", "thread_id"], delete: true },
   { table: "ai_threads", select: ["id", "created_at"], delete: true },
 ];
@@ -63,7 +65,8 @@ export async function missingWorkerPrivileges(client: Pick<PrismaClient, "$query
         WHEN w."column" IS NULL THEN has_table_privilege(c.oid, w.privilege)
         ELSE has_column_privilege(c.oid, w."column", w.privilege)
       END, false)`;
-  const [fn] = await client.$queryRaw<{ ok: boolean }[]>`
-    SELECT coalesce(has_function_privilege(to_regprocedure(${CLEANUP_FUNCTION})::oid, 'EXECUTE'), false) AS ok`;
-  return [...tables.map((row) => row.missing), ...(fn.ok ? [] : [`${CLEANUP_FUNCTION} EXECUTE`])];
+  const functions = await client.$queryRaw<{ missing: string }[]>`
+    SELECT f || ' EXECUTE' AS missing FROM jsonb_array_elements_text(${JSON.stringify(CLEANUP_FUNCTIONS)}::jsonb) AS f
+    WHERE NOT coalesce(has_function_privilege(to_regprocedure(f)::oid, 'EXECUTE'), false)`;
+  return [...tables, ...functions].map((row) => row.missing);
 }

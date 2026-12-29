@@ -122,7 +122,9 @@ describe("보존 정리: 배치와 기록", () => {
   });
 
   it("표·열 이름은 소문자와 밑줄뿐이다(SQL에 그대로 넣는 값이다)", () => {
-    for (const { table, columns } of RETENTION_TARGETS) for (const name of [table, ...columns]) expect(name).toMatch(/^[a-z_]+$/);
+    for (const target of RETENTION_TARGETS) {
+      for (const name of "ownerFunction" in target ? [target.ownerFunction] : [target.table, ...target.columns]) expect(name).toMatch(/^[a-z_]+$/);
+    }
   });
 
   it("정리 대상 목록의 이름이 audit.prune meta의 키다", () => {
@@ -131,7 +133,10 @@ describe("보존 정리: 배치와 기록", () => {
 });
 
 describe("보존 정리: 로그인 세션과 「이 기기 기억」(이슈 216)", () => {
-  const later = new Date(NOW.getTime() + DAY);
+  // 이 두 대상의 소유자 함수는 기준을 DB의 지금 − 30일로도 묶는다. 그래서 미래의 NOW 대신 실제 지금을 쓴다.
+  const BASE = new Date();
+  const ago = (days: number, extraMs = 0) => new Date(BASE.getTime() - days * DAY - extraMs);
+  const later = new Date(BASE.getTime() + DAY);
   const session = (over: { expiresAt: Date; revokedAt?: Date; teacher?: true }) =>
     db.session.create({
       data: {
@@ -155,25 +160,25 @@ describe("보존 정리: 로그인 세션과 「이 기기 기억」(이슈 216)
 
   it("세션은 만료 또는 폐기한 지 30일을 넘긴 것만 지운다(교사 세션도 같다)", async () => {
     const gone = [
-      await session({ expiresAt: ago(30, 1) }),
-      await session({ expiresAt: later, revokedAt: ago(30, 1) }),
-      await session({ expiresAt: ago(30, 1), teacher: true }),
+      await session({ expiresAt: ago(30, 1_000) }),
+      await session({ expiresAt: later, revokedAt: ago(30, 1_000) }),
+      await session({ expiresAt: ago(30, 1_000), teacher: true }),
     ];
     const kept = [
       await session({ expiresAt: later }), // 살아 있다
-      await session({ expiresAt: ago(30, -1) }),
-      await session({ expiresAt: later, revokedAt: ago(30, -1) }),
+      await session({ expiresAt: ago(30, -60_000) }),
+      await session({ expiresAt: later, revokedAt: ago(30, -60_000) }),
       await session({ expiresAt: later, teacher: true }),
     ];
-    const result = await pruneRetention(NOW);
+    const result = await pruneRetention(BASE);
     expect(result.sessions).toBe(gone.length);
     expect((await db.session.findMany()).map((r) => r.id).sort()).toEqual(kept.map((r) => r.id).sort());
   });
 
   it("기억한 기기는 만료 또는 폐기한 때부터 30일을 넘긴 것만 지운다", async () => {
-    const gone = [await remember({ expiresAt: ago(30, 1) }), await remember({ revokedAt: ago(30, 1) })];
-    const kept = [await remember({}), await remember({ expiresAt: ago(30, -1) }), await remember({ revokedAt: ago(30, -1) })];
-    const result = await pruneRetention(NOW);
+    const gone = [await remember({ expiresAt: ago(30, 1_000) }), await remember({ revokedAt: ago(30, 1_000) })];
+    const kept = [await remember({}), await remember({ expiresAt: ago(30, -60_000) }), await remember({ revokedAt: ago(30, -60_000) })];
+    const result = await pruneRetention(BASE);
     expect(result.remember_tokens).toBe(gone.length);
     expect((await db.rememberToken.findMany()).map((r) => r.id).sort()).toEqual(kept.map((r) => r.id).sort());
   });
@@ -181,8 +186,8 @@ describe("보존 정리: 로그인 세션과 「이 기기 기억」(이슈 216)
   it("많은 행은 묶음으로 나눠 지우고, 다시 돌리면 남은 것이 없고 살아 있는 것은 그대로다", async () => {
     const live = await session({ expiresAt: later });
     await db.session.createMany({ data: Array.from({ length: 250 }, (_, i) => ({ tokenHash: `bulk-${i}-${crypto.randomUUID()}`, studentId: world.studentA1.id, expiresAt: ago(40) })) });
-    expect((await pruneRetention(NOW, { batchSize: 100 })).sessions).toBe(250);
-    expect((await pruneRetention(NOW, { batchSize: 100 })).sessions).toBe(0);
+    expect((await pruneRetention(BASE, { batchSize: 100 })).sessions).toBe(250);
+    expect((await pruneRetention(BASE, { batchSize: 100 })).sessions).toBe(0);
     expect((await db.session.findMany()).map((r) => r.id)).toEqual([live.id]);
     expect(await pruneRows()).toHaveLength(1);
   });
