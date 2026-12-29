@@ -8,6 +8,7 @@ import { courseLabel, formatSeoulDateTime } from "@/lib/format";
 import { useHydrated } from "@/lib/use-hydrated";
 import type { EntryListItem, TeacherEntry } from "@/modules/sheets/teacher-entries";
 import { ExtensionCell } from "./extension-cell";
+import { extensionSavedText } from "./past-input";
 import { PanelMessage, type PanelMessageValue } from "./panel-message";
 import type { CourseHeader } from "./students-panel";
 import { BTN, BTN_PRIMARY, CARD, SELECT, TD, TH } from "./ui";
@@ -60,7 +61,7 @@ export function EntriesPanel({ course, template, entries, photoCount }: Props) {
     const res = until === null ? await deleteRequest(url) : await putJson(url, { until });
     setBusy(null);
     if (!res.ok) return setMessage({ kind: "error", text: res.message ?? "연장을 바꾸지 못했습니다. 다시 시도해 주세요." });
-    setMessage({ kind: "ok", text: until === null ? `${e.number}번 연장을 취소했습니다.` : `${e.number}번 마감을 연장했습니다.` });
+    setMessage({ kind: "ok", text: extensionSavedText(e.number, until) });
     router.refresh();
   };
 

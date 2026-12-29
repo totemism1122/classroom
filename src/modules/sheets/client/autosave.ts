@@ -7,7 +7,7 @@
 //   두며 보관분은 지우지 않는다. 409 template_stale(첫 저장 중 템플릿이 바뀜): 템플릿을 다시 읽고 재시도(최대 2번).
 // - 423 deadline_passed(ADR 0027 6절): closed에 마감 문구, 보관분에 표시를 남기고 다시 보내지 않는다. 서버가 마감 전(duePassed: false)이라고 할 때만 본다:
 //   서버 버전이 baseVersion과 같으면 자동으로 보내고, 다르면(자동 전송의 409 포함) 학생이 올리기·버리기를 고른다(choice).
-//   묻지 못하면 offline(15초마다 다시 묻기), 과제가 목록에 없으면(탭 닫힘·게시 취소·보관) 마감 문구로 두고 다시 열리거나 화면으로 돌아올 때만 묻고,
+//   묻지 못하면 offline(15초마다 다시 묻기), 로그인이 끝났으면 offline(되풀이해 묻지 않음), 과제가 목록에 없으면(탭 닫힘·게시 취소·보관) 마감 문구로 두고 다시 열리거나 화면으로 돌아올 때만 묻고,
 //   세션의 학생이 바뀌었으면 멈춘다. 선택 화면에서는 묻지 못해도·목록에 없어도 선택 설명을 그대로 둔다.
 // - 네트워크 실패·5xx·401은 offline(보관 유지, 15초마다·온라인 복귀 때 재시도). 423·게시 취소·읽기 전용 409·그 밖의 403은 closed(보관 유지, 멈춤, 다시 열리면 보낸다. 사용자 결정 O).
 //   엔트리가 이미 제출·채점된 경우(403 entry_locked·current의 상태)에만 locked로 두고 보관분을 버리며 몇 개를 버렸는지 알린다.
@@ -70,8 +70,8 @@ export type SaveSnapshot = {
   choice: boolean;
 };
 
-/** 마감 전인지 서버에 물은 결과. missing은 과제가 목록에 없음, unreachable은 묻지 못함. */
-export type DeadlineCheck = { kind: "found"; entry: Confirmed; duePassed: boolean } | { kind: "missing" } | { kind: "session_changed" } | { kind: "unreachable" };
+/** 마감 전인지 서버에 물은 결과. missing은 과제가 목록에 없음, unauthorized는 로그인이 끝남, unreachable은 묻지 못함. */
+export type DeadlineCheck = { kind: "found"; entry: Confirmed; duePassed: boolean } | { kind: "missing" } | { kind: "session_changed" } | { kind: "unauthorized" } | { kind: "unreachable" };
 
 export type AutosaveOptions = {
   studentId: string;
@@ -113,6 +113,7 @@ export const MESSAGES = {
   invalid: "표가 바뀌어 저장하지 못했습니다. 새로 고친 뒤 다시 시도하세요.",
   deadline: "마감이 지나 서버에 저장되지 않았습니다. 이 기기에만 남아 있습니다.",
   unchecked: "서버에 확인하지 못해 이 기기에 보관해 두었습니다. 잠시 뒤 자동으로 다시 확인합니다.",
+  loggedOut: "로그인이 끝났습니다. 내용은 이 기기에 보관했고, 다시 로그인하면 저장합니다.",
   choice: "이 기기에 올리지 못한 내용이 있는데 그 뒤 서버의 내용이 달라졌습니다. 올리거나 버려 주세요.",
 } as const;
 
@@ -374,6 +375,7 @@ export class Autosaver {
     if (found.kind !== "found") {
       if (this.choice) return false;
       if (found.kind === "unreachable") this.goOffline(MESSAGES.unchecked);
+      else if (found.kind === "unauthorized") this.set("offline", MESSAGES.loggedOut);
       else this.set("closed", MESSAGES.deadline);
       return false;
     }

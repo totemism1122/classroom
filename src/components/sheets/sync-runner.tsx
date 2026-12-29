@@ -12,10 +12,12 @@ import { getPendingSync } from "@/modules/sheets/client/sync-singleton";
 // 보관분은 학생 id로만 찾으므로 다른 학생의 것은 건드리지 않는다.
 
 const LOGOUT_FLUSH_MS = 5000;
+// 마감에 거부된 내용은 다시 로그인해도 마감 뒤에는 보내지 않는다(ADR 0027 6절).
+const DEADLINE_NOTE = "마감이 지난 과제는 선생님이 연장해야 올릴 수 있습니다.";
 
-function warningFor(outcome: FlushOutcome | "timeout"): string | null {
-  if (outcome === "timeout" || outcome.unknown) return "남은 변경을 확인하지 못했습니다. 이 기기에 보관된 내용이 있을 수 있고, 같은 번호로 다시 로그인할 때 보냅니다. 로그아웃할까요?";
-  if (outcome.remaining > 0) return "아직 서버에 보내지 못한 내용이 이 기기에 보관되어 있습니다. 이대로 로그아웃하면 같은 번호로 다시 로그인할 때 보냅니다. 로그아웃할까요?";
+export function warningFor(outcome: FlushOutcome | "timeout"): string | null {
+  if (outcome === "timeout" || outcome.unknown) return `남은 변경을 확인하지 못했습니다. 이 기기에 보관된 내용이 있을 수 있고, 같은 번호로 다시 로그인할 때 보냅니다. ${DEADLINE_NOTE} 로그아웃할까요?`;
+  if (outcome.remaining > 0) return `아직 서버에 보내지 못한 내용이 이 기기에 보관되어 있습니다. 이대로 로그아웃하면 같은 번호로 다시 로그인할 때 보냅니다. ${DEADLINE_NOTE} 로그아웃할까요?`;
   return null;
 }
 

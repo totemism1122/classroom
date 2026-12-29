@@ -51,6 +51,7 @@ describe("연장 표시", () => {
     expect(html(later, later)).toContain(">연장</span>");
     const earlier = html(DUE, iso("09:30").toISOString());
     expect(earlier).not.toContain(">연장</span>");
+    expect(earlier).toContain("저장된 연장 2027-04-12 09:30(효과 없음)");
     expect(earlier).toContain("연장 취소");
   });
 });

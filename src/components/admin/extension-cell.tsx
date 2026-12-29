@@ -3,7 +3,7 @@
 import { useState } from "react";
 import { formatSeoulDateTime } from "@/lib/format";
 import { formatSeoulMinute, seoulMinuteToIso } from "@/lib/time";
-import { extensionWarning } from "./past-input";
+import { cancelWarning, extensionWarning } from "./past-input";
 import { BTN, INPUT } from "./ui";
 
 // 학생 한 명의 과제 마감 연장(ADR 0027 2절): 현재 실제 마감, 연장 지정·취소.
@@ -33,13 +33,21 @@ export function ExtensionCell({ who, templateDueAt, dueAt, extendedUntil, disabl
     setEditing(false);
     onChange(seoulMinuteToIso(value));
   };
+  const cancel = () => {
+    const warning = cancelWarning({ dueAt: templateDueAt, extendedUntil });
+    if (warning && !window.confirm(warning)) return;
+    onChange(null);
+  };
   return (
     <div className="flex flex-col gap-2">
       <span data-testid="entry-due">
         {formatSeoulDateTime(dueAt)}
-        {/* 원래 마감 이전으로 저장한 연장은 효과가 없으므로 표시하지 않는다. */}
         {extendedUntil && dueAt !== templateDueAt && <span className="ml-2 rounded border border-line px-2 text-head font-normal text-fg-muted">연장</span>}
       </span>
+      {/* 원래 마감 이하의 연장은 지금은 효과가 없지만, 원래 마감을 앞당기면 효력이 생기므로 시각을 남겨 보인다. */}
+      {extendedUntil && dueAt === templateDueAt && (
+        <span className="text-head font-normal text-fg-muted">저장된 연장 {formatSeoulDateTime(extendedUntil)}(효과 없음)</span>
+      )}
       {editing ? (
         <div className="flex flex-wrap gap-2">
           <input type="datetime-local" aria-label={`${who} 연장 시각`} value={value} onChange={(e) => setValue(e.target.value)} className={INPUT} />
@@ -56,7 +64,7 @@ export function ExtensionCell({ who, templateDueAt, dueAt, extendedUntil, disabl
             연장
           </button>
           {extendedUntil && (
-            <button type="button" disabled={disabled} onClick={() => onChange(null)} aria-label={`${who} 연장 취소`} className={BTN}>
+            <button type="button" disabled={disabled} onClick={cancel} aria-label={`${who} 연장 취소`} className={BTN}>
               연장 취소
             </button>
           )}

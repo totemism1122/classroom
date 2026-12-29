@@ -3,7 +3,7 @@
 import { useState } from "react";
 import { formatSeoulDateTime } from "@/lib/format";
 import { formatSeoulMinute, seoulMinuteToIso } from "@/lib/time";
-import { isPastInput } from "./past-input";
+import { isPastInput, PAST_DUE_CONFIRM } from "./past-input";
 import { BTN, BTN_PRIMARY, CARD, INPUT, LABEL } from "./ui";
 
 // 템플릿 편집기의 과제 마감(ADR 0027 6절). 한국 날짜·시각을 분 단위로 넣는다. 저장·삭제는 서버가 판정하고 여기는 입력만 한다.
@@ -13,7 +13,7 @@ type Props = { dueAt: string | null; disabled: boolean; onSave: (dueAt: string |
 export function DeadlineCard({ dueAt, disabled, onSave }: Props) {
   const [value, setValue] = useState(dueAt ? formatSeoulMinute(new Date(dueAt)) : "");
   const save = () => {
-    if (isPastInput(value) && !window.confirm("이미 지난 시각입니다. 지금 바로 닫힙니다. 저장할까요?")) return;
+    if (isPastInput(value) && !window.confirm(PAST_DUE_CONFIRM)) return;
     onSave(seoulMinuteToIso(value), "마감을 저장했습니다.");
   };
   const clear = () => {

@@ -206,6 +206,18 @@ describe("연장 확인의 결과 세 가지", () => {
     expect(saver.getSnapshot()).toMatchObject({ state: "saved", unsaved: false });
   });
 
+  it("로그인이 끝났으면 저장 때의 문구를 보이고 되풀이해 묻지 않는다", async () => {
+    const t = setup();
+    const saver = await rejectedSaver(t);
+    t.server.value = { kind: "unauthorized" };
+    await saver.retry();
+    await vi.advanceTimersByTimeAsync(120_000);
+    await saver.settled();
+    expect(t.server.asked).toBe(1);
+    expect(saver.getSnapshot()).toMatchObject({ state: "offline", message: MESSAGES.loggedOut, unsaved: true });
+    expect(MESSAGES.loggedOut).toBe("로그인이 끝났습니다. 내용은 이 기기에 보관했고, 다시 로그인하면 저장합니다.");
+  });
+
   it("과제가 목록에 없으면(탭 닫힘·게시 취소·보관) 마감 문구를 유지하고 되풀이해 묻지 않는다. 다시 확인하면 그때 보낸다", async () => {
     const t = setup();
     const saver = await rejectedSaver(t);
@@ -265,15 +277,17 @@ describe("연장 확인의 결과 세 가지", () => {
     t.server.value = found(entry({ version: 3, status: "submitted" }));
     await saver.retry();
     await saver.settled();
-    expect(saver.getSnapshot()).toMatchObject({ state: "locked", choice: false, message: MESSAGES.submitted });
+    expect(saver.getSnapshot()).toMatchObject({ state: "locked", choice: false, message: MESSAGES.submitted, unsaved: false });
+    expect(saver.getSnapshot().notice).toContain("보내지 못한 변경 1개를 버렸습니다");
   });
 
-  it("조회 결과를 네 갈래로 나눈다", () => {
+  it("조회 결과를 갈래로 나눈다", () => {
     const mine = { template: { id: T }, duePassed: false, entry: { id: "e1", templateId: T, version: 1, status: "draft", data: { rows: [] }, teacher: {}, notes: [] } } as unknown as MyEntry;
     expect(toDeadlineCheck({ kind: "ok", entries: [mine] }, T)).toMatchObject({ kind: "found", duePassed: false, entry: { id: "e1", version: 1 } });
     expect(toDeadlineCheck({ kind: "ok", entries: [] }, T)).toEqual({ kind: "missing" });
     expect(toDeadlineCheck({ kind: "session_changed" }, T)).toEqual({ kind: "session_changed" });
     expect(toDeadlineCheck({ kind: "error" }, T)).toEqual({ kind: "unreachable" });
+    expect(toDeadlineCheck({ kind: "unauthorized" }, T)).toEqual({ kind: "unauthorized" });
   });
 });
 

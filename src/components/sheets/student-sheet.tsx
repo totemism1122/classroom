@@ -2,7 +2,7 @@
 
 import { Send } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { TabAccessBanner } from "@/components/access/tab-access-banner";
+import { closingAdvice, TabAccessBanner } from "@/components/access/tab-access-banner";
 import { useTabAccess } from "@/components/access/use-tab-access";
 import { DeadlineText } from "./deadline-text";
 import { combinePhase, createTimeGate, type TimeGate } from "./time-gate";
@@ -308,6 +308,7 @@ export function StudentSheet({ courseId, studentId, student, template: initialTe
   const noteColumn = openNote ? template.columns.find((c) => c.key === openNote.key) : undefined;
   const noteOf = openNote ? notes.find((n) => n.rowId === openNote.rowId && n.key === openNote.key) : undefined;
   const submittable = template.mode === "assessment";
+  const advice = closingAdvice(snapshot);
   // 템플릿이 바뀌어 버린 값이 있던 칸도 잠깐 강조한다(남아 있는 칸만 보인다).
   const droppedPhotos = useMemo(() => snapshot.dropped.filter((d) => d.kind === "photo"), [snapshot.dropped]);
   const droppedProblems = useMemo(() => snapshot.dropped.filter((d) => d.kind === "problem"), [snapshot.dropped]);
@@ -333,9 +334,9 @@ export function StudentSheet({ courseId, studentId, student, template: initialTe
       </header>
 
       <DeadlineText templateId={templateId} initialDueAt={dueAt} initialPassed={duePassed} data={access.poll.data} receivedAtMs={access.poll.receivedAtMs} />
-      {access.deadline?.phase === "closing" && (
+      {access.deadline?.phase === "closing" && advice && (
         <p role="alert" data-testid="deadline-warning" className="rounded border border-warning p-3 text-warning">
-          곧 마감입니다. 쓰고 있는 내용은 자동으로 저장합니다.
+          곧 마감입니다. {advice}
         </p>
       )}
       {access.deadline?.phase === "closed" && (
@@ -343,7 +344,7 @@ export function StudentSheet({ courseId, studentId, student, template: initialTe
           마감이 지나 더 쓸 수 없습니다. 서버에 저장된 내용은 그대로 남아 있습니다.
         </p>
       )}
-      <TabAccessBanner label={MODE_LABEL[template.mode]} access={access} />
+      <TabAccessBanner label={MODE_LABEL[template.mode]} advice={advice} access={access} />
       {snapshot.choice && (
         <div role="alert" data-testid="pending-choice" className="rounded border border-warning p-3 text-warning">
           <p>{snapshot.message}</p>

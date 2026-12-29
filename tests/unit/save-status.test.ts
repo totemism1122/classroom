@@ -28,3 +28,13 @@ describe("SaveStatus의 마감 상태(ADR 0027 6절)", () => {
     expect(html).toContain("다시 시도");
   });
 });
+
+describe("SaveStatus의 오프라인 라벨", () => {
+  it.each([
+    [MESSAGES.offline, "오프라인 · 이 기기에 보관 중"],
+    [MESSAGES.unchecked, "서버에 확인하지 못함 · 이 기기에 보관 중"],
+    [MESSAGES.loggedOut, "로그인 끝남 · 이 기기에 보관 중"],
+  ])("%s", (message, label) => {
+    expect(render({ state: "offline", message })).toContain(`</svg>${label}</p>`);
+  });
+});

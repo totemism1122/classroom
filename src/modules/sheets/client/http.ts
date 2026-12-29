@@ -24,7 +24,7 @@ export function toSendResult(result: ApiResult<{ entry: EntryView }>): SendResul
   if (result.ok) return { kind: "ok", entry: confirmedOf(result.data.entry) };
   const message = result.message ?? "저장하지 못했습니다.";
   if (result.status === 0 || result.status >= 500) return { kind: "offline", message: MESSAGES.offline };
-  if (result.status === 401) return { kind: "offline", message: "로그인이 끝났습니다. 내용은 이 기기에 보관했고, 다시 로그인하면 저장합니다." };
+  if (result.status === 401) return { kind: "offline", message: MESSAGES.loggedOut };
   if (result.status === 409) {
     if (result.code === "session_changed") return { kind: "session_changed", message: MESSAGES.sessionChanged };
     if (result.code === "version_conflict") {
@@ -94,18 +94,19 @@ export async function submitEntry(courseId: string, studentId: string, entryId: 
   return { kind: "error", message: result.message ?? "제출하지 못했습니다." };
 }
 
-export type MyEntriesResult = { kind: "ok"; entries: MyEntry[] } | { kind: "session_changed" } | { kind: "error" };
+export type MyEntriesResult = { kind: "ok"; entries: MyEntry[] } | { kind: "session_changed" } | { kind: "unauthorized" } | { kind: "error" };
 
 /** 내 강좌의 템플릿별 엔트리(마운트 때 최신 읽기·템플릿 다시 읽기·재방문 전송용). */
 export async function fetchMyEntries(courseId: string, studentId: string, signal?: AbortSignal): Promise<MyEntriesResult> {
   const result = await getJson<{ entries: MyEntry[] }>(`/api/courses/${courseId}/entries/mine`, { headers: studentHeader(studentId), signal });
   if (result.ok) return { kind: "ok", entries: result.data.entries };
-  return result.code === "session_changed" ? { kind: "session_changed" } : { kind: "error" };
+  if (result.code === "session_changed") return { kind: "session_changed" };
+  return result.status === 401 ? { kind: "unauthorized" } : { kind: "error" };
 }
 
 /** 마감 전인지 묻는 말(checkDeadline)의 결과로 바꾼다. */
 export function toDeadlineCheck(result: MyEntriesResult, templateId: string): DeadlineCheck {
-  if (result.kind === "session_changed") return { kind: "session_changed" };
+  if (result.kind === "session_changed" || result.kind === "unauthorized") return { kind: result.kind };
   if (result.kind !== "ok") return { kind: "unreachable" };
   const mine = result.entries.find((e) => e.template.id === templateId);
   return mine ? { kind: "found", entry: confirmedOf(mine.entry), duePassed: mine.duePassed } : { kind: "missing" };
