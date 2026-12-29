@@ -141,6 +141,20 @@ describe("학년도 (owner만 쓰기, 모든 교사가 읽기)", () => {
     expect(actions).toContain("school_year.create");
   });
 
+  it("강좌를 만드는 사이에 학년도가 지워지면 500이 아니라 400 '학년도를 찾을 수 없습니다'", async () => {
+    const doomed = await makeSchoolYear({ year: EXTRA_YEAR - 1 });
+    let pending!: Promise<Response>;
+    // 지우기를 커밋하기 전에 강좌를 만든다: 읽기는 학년도를 보고, INSERT의 외래키 검사는 커밋을 기다린 뒤 실패한다.
+    await db.$transaction(async (tx) => {
+      await tx.schoolYear.delete({ where: { id: doomed.id } });
+      pending = call(coursesCreate, "POST", "/api/admin/courses", { as: sA, body: { schoolYearId: doomed.id, subject: "국어", grade: 1, classNo: 1 } });
+      await new Promise((resolve) => setTimeout(resolve, 500));
+    });
+    const res = await pending;
+    expect(res.status).toBe(400);
+    expect(await res.text()).toContain("학년도를 찾을 수 없습니다");
+  });
+
   it("잘못된 연도·날짜·순서는 400", async () => {
     const post = (body: unknown) => call(yearsCreate, "POST", "/api/admin/school-years", { as: sA, body });
     expect((await post({ year: 1999, startsOn: "1999-03-02", endsOn: "2000-02-28" })).status).toBe(400);
