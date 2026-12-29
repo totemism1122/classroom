@@ -14,6 +14,7 @@ import {
   PanelLeftOpen,
   PencilLine,
   ScrollText,
+  UserRound,
   Users,
   X,
   type LucideIcon,
@@ -44,6 +45,7 @@ const ICONS = {
   audit: ScrollText,
   library: Library,
   ai: Bot,
+  account: UserRound,
 } satisfies Record<string, LucideIcon>;
 
 export type NavIcon = keyof typeof ICONS;
