@@ -116,7 +116,8 @@ esac`,
     shim(
       "psql",
       `case "$*" in
-  *to_regclass*) echo t ;;
+  *to_regclass*) echo "\${FAKE_HAS_MIGRATIONS-t}" ;;
+  *pg_tables*) echo "\${FAKE_DB_TABLES-0}" ;;
   *) for m in \${FAKE_DB_MIGRATIONS-m1}; do echo "$m"; done ;;
 esac`,
     );
@@ -506,6 +507,30 @@ esac`,
       const result = restore(["--yes", "--clean", "--identity", identity, dump], { FAKE_DUMP_NO_HEADER: "1" });
       expect(result.status).not.toBe(0);
       expect(logged()).not.toContain("--clean --if-exists");
+    });
+
+    // 이슈 204: 마이그레이션 표가 없는 DB는 비교할 수 없다. 다른 표가 있으면 --clean 뒤에 섞이므로 거부하고, 비어 있으면 그대로 복원한다.
+    it("--clean에서 마이그레이션 표 없이 다른 표가 있는 DB는 거부한다", () => {
+      const result = restore(["--yes", "--clean", "--identity", identity, dump], { FAKE_HAS_MIGRATIONS: "f", FAKE_DB_TABLES: "1" });
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain("_prisma_migrations");
+      expect(result.stderr).toContain("dropdb --force");
+      expect(logged()).not.toContain("--clean --if-exists");
+      expect(existsSync(out)).toBe(false);
+    });
+
+    it("--clean에서 표가 하나도 없는 DB에는 복원한다", () => {
+      const result = restore(["--yes", "--clean", "--identity", identity, dump], { FAKE_HAS_MIGRATIONS: "f", FAKE_DB_TABLES: "0" });
+      expect(result.status, result.stderr).toBe(0);
+      expect(logged()).toContain("--clean --if-exists");
+    });
+
+    it("거부 안내는 app·worker 중지, 백업, 두 파일과 완료 확인, DB 삭제 순서다", () => {
+      const { stderr } = restore(["--yes", "--clean", "--identity", identity, dump], { FAKE_DB_MIGRATIONS: "m1 m2_new" });
+      const at = ["docker compose stop app worker", "./scripts/backup.sh", "'완료'", "dropdb --force"].map((text) => stderr.indexOf(text));
+      expect(at.every((index) => index >= 0), stderr).toBe(true);
+      expect(at).toEqual([...at].sort((a, b) => a - b));
+      expect(stderr).toMatch(/db-\*.*files-\*/);
     });
 
     it("DB는 복원됐는데 파일 복원이 실패하면 DB가 이미 바뀌었음을 알린다", () => {
