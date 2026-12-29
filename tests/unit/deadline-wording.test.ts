@@ -37,9 +37,10 @@ describe("과제의 마감 표시", () => {
     expect(html(null)).toContain("마감 4월 12일 10:00");
   });
 
-  it("응답이 왔는데 탭이 닫혔거나 마감이 없으면 옛 마감을 보이지 않는다", () => {
-    expect(html(data(false, {}))).toBe("");
-    expect(html(data(true, {}))).toBe("");
+  it("응답이 왔는데 탭이 닫혔거나 마감이 없으면 옛 마감 대신 빈 줄만 남긴다(표가 움직이지 않게, 이슈 266)", () => {
+    const blank = '<span aria-hidden="true" class="text-head font-normal">\u00a0</span>';
+    expect(html(data(false, {}))).toBe(blank);
+    expect(html(data(true, {}))).toBe(blank);
   });
 });
 

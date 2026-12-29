@@ -64,7 +64,8 @@ export function viewAt(sample: TabSample, monoNowMs: number): TabView {
  * (그 뒤는 종료 1분 전 경고가 맡는다). 어느 하나라도 닫혔으면 null.
  */
 export function endingSoonMs(samples: readonly (TabSample | null)[], monoNowMs: number): number | null {
-  const views = samples.flatMap((sample) => (sample ? [viewAt(sample, monoNowMs)] : []));
+  // 초 표시 사이에 온 새 표본은 받기 전 시각으로 계산하지 않는다(남은 시간이 잠깐 늘어 안내가 사라졌다 다시 읽힌다).
+  const views = samples.flatMap((sample) => (sample ? [viewAt(sample, Math.max(monoNowMs, sample.receivedAtMs))] : []));
   if (views.some((view) => view.phase === "closed")) return null;
   const remaining = Math.min(...views.flatMap((view) => (view.remainingMs === null ? [] : [view.remainingMs])));
   return remaining <= NOTICE_BEFORE_MS && remaining > WARN_BEFORE_MS ? remaining : null;
