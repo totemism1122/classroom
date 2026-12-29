@@ -57,7 +57,9 @@ export const reserveAiCall: AiLimitCheck = ({ studentId, now, estimatedCostUsd }
     if ((await studentUsed(studentId, now)) >= limit) throw new HttpError(429, `오늘 AI에게 질문할 수 있는 횟수(${limit}회)를 모두 썼습니다. 내일 다시 질문해 주세요.`, "ai_student_limit");
 
     // 오늘 쓴 금액 + 진행 중인 호출의 최악 비용 + 이 호출의 최악 비용이 오늘 상한을 넘으면 거부한다.
-    const blocked = blockedBy(await getBudgetSnapshot(now), estimatedCostUsd);
+    // 예약(과 횟수의 예약분)은 DB를 읽기 전에 읽는다: 조회 중에 기록되고 풀린 호출이 양쪽에서 빠지지 않게(겹쳐 세는 쪽은 괜찮다).
+    const reserved = reservedCost();
+    const blocked = blockedBy(await getBudgetSnapshot(now), reserved, estimatedCostUsd);
     if (blocked) throw new HttpError(429, AI_BLOCKED_TEXT[blocked], "ai_daily_cap");
 
     const id = randomUUID();
@@ -68,21 +70,22 @@ export const reserveAiCall: AiLimitCheck = ({ studentId, now, estimatedCostUsd }
 /** 학생 화면에 보이는 값(이슈 270). 금액은 싣지 않는다. */
 export type AiQuota = { remaining: number; blocked: AiBlocked | null; resetInMs: number };
 
-function blockedBy(snapshot: BudgetSnapshot, smallestCostUsd: number): AiBlocked | null {
+function blockedBy(snapshot: BudgetSnapshot, reservedUsd: number, costUsd: number): AiBlocked | null {
   if (snapshot.budgetStoppedMonth === snapshot.month) return "monthly_budget";
   if (snapshot.remainingSchoolDays === 0) return "no_school_days";
   if (snapshot.todayCapUsd <= 0) return "monthly_budget";
-  return snapshot.todaySpentUsd + reservedCost() + smallestCostUsd > snapshot.todayCapUsd ? "daily_cap" : null;
+  return snapshot.todaySpentUsd + reservedUsd + costUsd > snapshot.todayCapUsd ? "daily_cap" : null;
 }
 
 /** 다음 질문이 판정받는 것과 같은 값으로 남은 횟수와 막힌 까닭을 알린다. 하루 상한은 이 강좌에서 가장 작은 질문(지침 + 빈 질문)으로 본다. */
 export async function getAiQuota(student: { studentId: string; courseId: string }, now: Date): Promise<AiQuota> {
   const settings = await db.aiSettings.findUnique({ where: { courseId: student.courseId }, select: { extraPrompt: true } });
   const smallest = { system: buildSystem(settings?.extraPrompt ?? ""), messages: buildMessages([], { problemMd: null, work: null, question: "" }) };
+  const reserved = reservedCost(); // 조회 전에 읽는다(reserveAiCall과 같은 까닭)
   const [used, snapshot] = await Promise.all([studentUsed(student.studentId, now), getBudgetSnapshot(now)]);
   return {
     remaining: Math.max(0, studentDailyLimit() - used),
-    blocked: blockedBy(snapshot, estimateRequestCostUsd(smallest)),
+    blocked: blockedBy(snapshot, reserved, estimateRequestCostUsd(smallest)),
     resetInMs: seoulInstant(today(now), 86_400).getTime() - now.getTime(),
   };
 }
