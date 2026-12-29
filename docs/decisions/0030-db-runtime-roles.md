@@ -1,5 +1,6 @@
 # 0030 app·worker의 DB 계정에서 superuser 권한 빼기 (2026-12-29)
 상태: 채택 (이슈 198, 2026-12-29 사용자 승인)
+이력: 2026-12-29 파일 볼륨 위험을 ADR 0032 구현 상태에 맞춰 고쳤다(이슈 221).
 
 ## 문제
 `postgres` 이미지의 `POSTGRES_USER`는 superuser이고 app과 worker가 이 계정(`DATABASE_URL`)으로 접속한다. worker는 올라온 문서를 LibreOffice로 여는 곳이라, 뚫리면 `COPY ... FROM PROGRAM`으로 db 컨테이너에서 명령을 실행하고 모든 표를 읽을 수 있다. app 컨테이너도 `env_file: .env`로 superuser 비밀번호를 받는다.
@@ -97,7 +98,7 @@
 - **보존 정리도 `SECURITY DEFINER` 함수로**: 뚫린 worker가 감사 기록·AI 기록을 기간과 상관없이 지우는 것까지 막는다. 지금은 보존 조건이 TS 한 곳에 있는 쪽을 택했다(아래 남는 위험). 리뷰에서 원하면 함수 하나를 더한다.
 
 ## 남는 위험 (이 결정으로 막지 못함)
-- **파일 볼륨**: worker는 `/data/files` 전체(학생 사진 `entry/` 포함)를 읽고 지울 수 있고, soffice는 worker와 같은 uid라 그 파일과 worker 프로세스의 환경(`classroom_worker` 비밀번호)을 읽을 수 있다. 별도 이슈(변환기를 다른 uid로)로 **개통 전에** 한다.
+- **파일 볼륨**: worker는 `/data/files` 전체(학생 사진 `entry/` 포함)를 읽고 지울 수 있다. soffice가 그 파일과 worker 프로세스의 환경(`classroom_worker` 비밀번호)을 읽던 위험은 ADR 0032(별도 converter 컨테이너)로 해결했다.
 - 두 계정은 같은 서버의 `postgres` DB에도 접속할 수 있다(`PUBLIC`의 기본 CONNECT, 그 DB에 학생 자료는 없다).
 - 뚫린 worker는 문항·자료의 `*_html`을 바꿀 수 있고(학생 화면에 나온다, 스크립트는 CSP가 막는다), `audit_log`·AI 기록·알림의 행을 지울 수 있으며(내용은 읽지 못한다), **`audit_log`에 가짜 기록을 넣을 수 있다.**
 - worker는 큐의 작업·예약·버전 행을 바꿔 변환을 멈출 수 있다(서비스 방해).

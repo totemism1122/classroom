@@ -1,5 +1,5 @@
 // 업로드 형식 판정(ADR 0018 3절): 확장자와 매직바이트를 둘 다 본다. mime·kind는 서버가 판정한 값이고 업로드 헤더의 Content-Type은 믿지 않는다.
-// docx·xlsx·hwpx는 ZIP 중앙 디렉터리의 항목 이름만 본다(압축을 풀지 않는다. 변환은 worker의 LibreOffice가 한다).
+// docx·xlsx·hwpx는 ZIP 중앙 디렉터리의 항목 이름만 본다(압축을 풀지 않는다. 변환은 converter의 LibreOffice가 한다).
 // hwp는 OLE 안의 FileHeader 스트림 시그니처까지 본다(ole.ts). OLE 매직바이트만으로는 .doc·.xls가 .hwp로 통과한다.
 // hwpx는 Contents/content.hpf(한글 문서 본체 목록)를 필수로 한다. mimetype 항목은 EPUB·ODT에도 있어 판별에 쓰지 않는다.
 
