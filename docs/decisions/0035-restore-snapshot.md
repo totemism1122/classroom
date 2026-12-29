@@ -18,6 +18,7 @@
 - `restore`는 엔트리별 **최근 10개**만 따로 남긴다. `periodic`의 50개 정리와 서로 섞이지 않으므로 되돌리기를 되풀이해도 `periodic`·`submit` 저장본이 밀려나지 않는다.
 - 내용이 같은지는 견주지 않는다. 지금 version의 저장본이 이미 있으면(유일 제약 `(entry_id, version)`) 그것이 직전 상태이므로 새로 남기지 않는다.
 - 되돌리는 대상이 정리되는 저장본이어도 내용은 이미 읽었다.
+- `maybePeriodicSnapshot`의 10분 기준에서 `restore`는 뺀다(되돌리기를 되풀이해도 `periodic`이 밀리지 않고 남는다).
 
 ### 3. 무엇을 되돌리는가
 지금 양식에서 **학생이 고칠 수 있는 칸**(숨기지 않았고 teacherOnly가 아니며 교사가 문항을 지정하지 않은 칸)에서 사진(image) 칸을 뺀 것이다.
@@ -28,11 +29,11 @@
 |---|---|
 | 저장본과 지금 값이 다른 칸 | 저장본 값을 넣는다. 저장본에 없는 칸은 `null`로 지운다. 문항 칸은 `id`로만 비교한다 |
 | 사진 칸 | **되돌리지 않는다** |
-| 저장본에 없고 지금 있는 행(가변 행) | 지운다. 단 **다시 넣을 수 없는 칸, 숨긴·삭제한 열의 값, `entry_attachments` 행 중 하나라도 있는 행은 지우지 않는다** |
+| 저장본에 없고 지금 있는 행(가변 행) | 지운다(남기는 행은 칸도 그대로). 단 **다시 넣을 수 없는 칸, 숨긴·삭제한 열의 값, `entry_attachments` 행 중 하나라도 있는 행은 지우지 않는다** |
 | 저장본에 있고 지금 없는 행 | 같은 행 id로 다시 만든다(사진 제외) |
 | 고정 행 | 행 연산 없이 칸만 바꾸거나 지운다 |
 | 행 순서 | 저장본의 순서가 먼저, 남긴 행은 뒤 |
-| 결과가 500행을 넘음 | 미리 보기에서 말한다. 되돌리기는 저장과 같이 400 `too_many_rows` |
+| 결과가 500행 또는 1MiB를 넘음 | 미리 보기에서 말한다. 되돌리기는 저장과 같이 400 `too_many_rows`·413 `entry_too_large` |
 
 사진을 빼는 이유: 셀에서 빠진 사진 파일은 저장할 때 바로 지워지고 제출본이 가리키는 것만 남는다(결정 Q). 저장본의 사진은 대개 이미 없고, 되돌리기가 지금 사진을 떼면 직전 상태로 돌아올 수 없다. 첨부가 있는 행(숨긴 사진 열, 칸에 붙기 전 업로드 포함)은 지우지 않으므로 되돌리기로 지워지는 파일이 없고 보존 규칙도 바꾸지 않는다.
 
@@ -41,8 +42,8 @@
 ### 4. 목록·미리 보기 API
 | 경로(`/api/courses/:courseId/entries/:entryId` 아래) | 응답 | 시간 검사 |
 |---|---|---|
-| `GET versions` | `[{ id, savedAt, submitted }]`. `periodic`·`submit`·`restore` 저장본, 새것부터 | `closedSheetTabs`(수행평가만 423, 포트폴리오는 시간 밖에도 읽는다) |
-| `GET versions/:versionId` | `{ version, savedAt, rows, skipped, rowNotes, tooManyRows }` | 위와 같다 |
+| `GET versions` | `{ versions: [{ id, savedAt, submitted, beforeRestore }] }`. `periodic`·`submit`·`restore` 저장본, 새것부터. `beforeRestore`(`restore` 저장본)는 화면에 "되돌리기 직전"이라고 보인다 | `closedSheetTabs`(수행평가만 423, 포트폴리오는 시간 밖에도 읽는다) |
+| `GET versions/:versionId` | `{ version, savedAt, rows, skipped, rowNotes, tooManyRows, tooLarge }` | 위와 같다 |
 | `POST versions/:versionId/restore` | `{ entry }`와 `ETag`(PATCH와 같다) | `isOpen`(423) |
 
 - `rows`는 **되돌린 결과**(학생 열만), `version`은 지금 엔트리의 것이다. `skipped`는 `{ rowNumber, label, reason }`이고 **보이는 열만** 넣는다. `rowNotes`는 행별 `kept`·`recreated` 표시이며, 숨긴 열 때문에 남긴 행은 이유를 드러내지 않고 "이 행은 남습니다"만 보인다.

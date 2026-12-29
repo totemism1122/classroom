@@ -13,7 +13,7 @@ import { applyEntryChanges, checkEntryChanges, type EntryChanges } from "./entry
 import { applyPresets, fillProblemRefs, presentProblemCells, problemRefIds, loadProblemStates, type ProblemStates } from "./problem-cells";
 import { jsonbTextBytes } from "./schema";
 import { toStudentTemplate, type StudentTemplate } from "./templates";
-import type { EntryData, SheetMode, TemplateSchema } from "./types";
+import { LIMITS, type EntryData, type SheetMode, type TemplateSchema } from "./types";
 import { now } from "@/lib/time";
 
 // 학생 엔트리 서비스(이슈 107, ADR 0022 2·3절)와 교사의 재작성 허용.
@@ -42,7 +42,6 @@ export function ownedPathId(value: string): string {
 export const PERIODIC_SNAPSHOT_MS = 10 * 60 * 1000;
 /** periodic 스냅숏은 엔트리별 최근 이만큼만 남긴다. */
 export const PERIODIC_SNAPSHOT_KEEP = 50;
-const DATA_MAX_BYTES = 1024 * 1024;
 
 type Client = Pick<Prisma.TransactionClient, "sheetEntry" | "sheetTemplate" | "cellNote" | "course" | "student" | "sheetEntryVersion" | "auditLog" | "entryAttachment" | "problem">;
 
@@ -137,7 +136,7 @@ function visibleNotes(row: ViewRow, notes: RawNote[]): NoteView[] {
 }
 
 /** 학생에게 보이는 셀만(숨긴 열·teacherOnly 열의 값은 data_json에 남아 있어도 주지 않는다). problem_ref 셀은 현재 문항 상태를 곁들여 풀어 쓰고(이슈 110), 교사가 지정한 문항을 얹는다(사용자 결정 T). */
-function visibleRows(schema: TemplateSchema, data: EntryData, states: ProblemStates): EntryRowView[] {
+export function visibleRows(schema: TemplateSchema, data: EntryData, states: ProblemStates): EntryRowView[] {
   const keys = new Set(studentColumns(schema).map((c) => c.key));
   return (applyPresets(schema, data).rows ?? []).map((r) => ({ id: r.id, cells: presentProblemCells(schema, Object.fromEntries(Object.entries(r.cells).filter(([k]) => keys.has(k))), states) }));
 }
@@ -291,7 +290,7 @@ export async function lockOwnEntry(tx: Prisma.TransactionClient, { studentId, co
 }
 
 function assertDataSize(data: unknown): void {
-  if (jsonbTextBytes(data) > DATA_MAX_BYTES) throw new HttpError(413, "한 표에 쓸 수 있는 크기를 넘었습니다.", "entry_too_large");
+  if (jsonbTextBytes(data) > LIMITS.entryDataBytes) throw new HttpError(413, "한 표에 쓸 수 있는 크기를 넘었습니다.", "entry_too_large");
 }
 
 /** 학생 입력(data_json)을 바꾸는 쓰기의 공통 끝: version을 올려 저장하고(version이 그대로일 때만) periodic 스냅숏 규칙을 따른다. 같은 트랜잭션에서 부른다. */
