@@ -4,6 +4,8 @@
 
 /** 종료 경고를 띄우는 남은 시간 */
 export const WARN_BEFORE_MS = 60_000;
+/** 종료 전의 조용한 남은 시간 안내를 띄우는 남은 시간(이슈 256) */
+export const NOTICE_BEFORE_MS = 5 * 60_000;
 /** 경계 직후 서버에 다시 묻기까지의 여유(서버 시각이 경계를 확실히 지난 뒤) */
 const CHECK_SLACK_MS = 300;
 const MIN_CHECK_MS = 1_000;
@@ -55,6 +57,17 @@ export function viewAt(sample: TabSample, monoNowMs: number): TabView {
   }
   if (sample.opensAtMs !== null && now >= sample.opensAtMs) return { phase: "open", remainingMs: null, opensAtMs: null };
   return { phase: "closed", remainingMs: null, opensAtMs: sample.opensAtMs };
+}
+
+/**
+ * 조용한 안내에 보일 남은 시간. 표본(탭·과제 마감) 가운데 먼저 끝나는 쪽이 NOTICE_BEFORE_MS 이하이고 WARN_BEFORE_MS보다 많이 남았을 때만 준다
+ * (그 뒤는 종료 1분 전 경고가 맡는다). 어느 하나라도 닫혔으면 null.
+ */
+export function endingSoonMs(samples: readonly (TabSample | null)[], monoNowMs: number): number | null {
+  const views = samples.flatMap((sample) => (sample ? [viewAt(sample, monoNowMs)] : []));
+  if (views.some((view) => view.phase === "closed")) return null;
+  const remaining = Math.min(...views.flatMap((view) => (view.remainingMs === null ? [] : [view.remainingMs])));
+  return remaining <= NOTICE_BEFORE_MS && remaining > WARN_BEFORE_MS ? remaining : null;
 }
 
 /** 화면 상태(phase)가 바뀌는 순간까지의 시간(상한이 있어 먼 경계는 다시 불러 계산한다). 더 바뀔 일이 없으면 null(다음 변화는 서버에 다시 물어야 안다). */

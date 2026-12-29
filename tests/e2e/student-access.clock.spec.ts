@@ -144,3 +144,39 @@ test("긴 글 창을 연 채로 종료되면 더 써지지 않고, 다시 열려
   await expect.poll(async () => JSON.stringify((await readEntry(seed.assessmentId, student.id))?.dataJson ?? ""), { timeout: 20_000 }).toContain("종료 전 글");
   expect(JSON.stringify((await readEntry(seed.assessmentId, student.id))?.dataJson)).not.toContain("종료 뒤");
 });
+
+// 이슈 256: 종료 5분 전의 조용한 안내. 나타나도 표와 「제출」은 움직이지 않고, 화면 읽기에는 한 번만 알린다.
+for (const width of [null, 375]) {
+  test(`종료 5분 전부터 남은 시간이 조용히 보이고 표와 제출은 움직이지 않으며, 지금 열기로 늘리면 사라진다${width ? `(폭 ${width})` : ""}`, async ({ page }, info) => {
+    if (width) await page.setViewportSize({ width, height: 700 });
+    const at = () => serverClockNow(info);
+    const seed = await seedSheetCourse(1, YEAR);
+    await giveClosedTimetable(seed.courseId, "assessment", at());
+    await openTabForSeconds(seed.courseId, "assessment", 900, at());
+    await loginStudent(page, seed.students[0].code, seed.courseId);
+    await openTabForSeconds(seed.courseId, "assessment", 320, at()); // 열고 약 20초 뒤에 5분 전이 된다
+    await openGrid(page, seed.courseId, "assessment", seed.assessmentId);
+    const where = async () => ({ submit: await page.getByRole("button", { name: "제출" }).boundingBox(), cell: await page.getByLabel(NAME_CELL, { exact: true }).boundingBox() });
+    const notice = page.getByTestId("ending-soon");
+    const spoken = page.getByTestId("ending-soon-status");
+    await expect(page.getByLabel(NAME_CELL, { exact: true })).toBeEnabled();
+    await expect(notice).toHaveCount(0);
+    await expect(spoken).toHaveText("");
+    const before = await where();
+
+    await expect(notice).toContainText("남음", { timeout: 60_000 });
+    await expect(spoken).toContainText("5분 이내");
+    expect(await where()).toEqual(before);
+    const [shown, heard] = [await notice.textContent(), await spoken.textContent()];
+    await expect(notice).not.toHaveText(shown!); // 보이는 숫자는 줄어들고
+    await expect(spoken).toHaveText(heard!); // 읽어 주는 문장은 그대로다
+    await expect(page.getByTestId("closing-warning")).toHaveCount(0);
+
+    await openTabForSeconds(seed.courseId, "assessment", 900, at()); // 교사가 지금 열기로 끝나는 시각을 늦춘다
+    await expect(notice).toHaveCount(0, { timeout: 45_000 });
+    await expect(spoken).toHaveText("");
+    await openTabForSeconds(seed.courseId, "assessment", 50, at()); // 1분 안은 기존 경고가 맡는다
+    await expect(page.getByTestId("closing-warning")).toBeVisible({ timeout: 45_000 });
+    await expect(notice).toHaveCount(0);
+  });
+}
