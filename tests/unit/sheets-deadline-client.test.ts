@@ -213,6 +213,49 @@ describe("보관 기간", () => {
   });
 });
 
+// 두 탭이 같은 보관분을 다루면 서버에 이미 같은 글이 있을 수 있다(이슈 224).
+describe("보관분이 서버 내용과 같으면 묻지 않는다", () => {
+  const same = () => entry({ version: 2, rows: row("A") });
+
+  it("확인에서 버전이 달라도 보관분을 지우고 saved로 둔다(보내지 않는다)", async () => {
+    const t = setup();
+    const saver = await rejectedSaver(t);
+    t.server.value = found(same());
+    await saver.retry();
+    await saver.settled();
+    expect(t.calls).toHaveLength(1);
+    expect(saver.getSnapshot()).toMatchObject({ state: "saved", choice: false, unsaved: false, readOnly: false, message: null, entry: { version: 2 } });
+    expect(await t.store.get(S, T)).toBeNull();
+    saver.edit((p) => setCell(p, "r1", "a", "B"));
+    await saver.flush();
+    expect(t.calls.at(-1)).toMatchObject({ version: 2 });
+  });
+
+  it("확인 뒤 보낸 것이 409여도 current가 같으면 묻지 않는다", async () => {
+    const t = setup();
+    const saver = await rejectedSaver(t);
+    t.server.value = found(entry());
+    t.results.push({ kind: "conflict", current: same() });
+    await saver.retry();
+    await saver.settled();
+    expect(t.calls).toHaveLength(2);
+    expect(saver.getSnapshot()).toMatchObject({ state: "saved", choice: false, unsaved: false });
+    expect(await t.store.get(S, T)).toBeNull();
+  });
+
+  it("선택 화면에서 서버가 같은 내용이 된 것을 알면 선택을 거둔다", async () => {
+    const t = setup();
+    const saver = await rejectedSaver(t);
+    t.server.value = found(entry({ version: 2, rows: row("B") }));
+    await saver.retry();
+    t.server.value = found(entry({ version: 3, rows: row("A") }));
+    await saver.retry();
+    await saver.settled();
+    expect(saver.getSnapshot()).toMatchObject({ state: "saved", choice: false, unsaved: false });
+    expect(await t.store.get(S, T)).toBeNull();
+  });
+});
+
 describe("연장 확인의 결과 세 가지", () => {
   const unreachable: DeadlineCheck = { kind: "unreachable" };
 

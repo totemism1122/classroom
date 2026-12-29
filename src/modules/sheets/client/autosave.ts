@@ -7,6 +7,7 @@
 //   두며 보관분은 지우지 않는다. 409 template_stale(첫 저장 중 템플릿이 바뀜): 템플릿을 다시 읽고 재시도(최대 2번).
 // - 423 deadline_passed(ADR 0027 6절): closed에 마감 문구, 보관분에 표시를 남기고 다시 보내지 않는다. 서버가 마감 전(duePassed: false)이라고 할 때만 본다:
 //   서버 버전이 baseVersion과 같으면 자동으로 보내고, 다르면(자동 전송의 409 포함) 학생이 올리기·버리기를 고른다(choice).
+//   다르더라도 보관분을 얹은 결과가 서버 내용과 같으면 묻지 않고 보관분을 지운다(이슈 224).
 //   묻지 못하면 offline(15초마다 다시 묻기), 로그인이 끝났으면 offline(되풀이해 묻지 않음), 과제가 목록에 없으면(탭 닫힘·게시 취소·보관) 마감 문구로 두고 다시 열리거나 화면으로 돌아올 때만 묻고,
 //   세션의 학생이 바뀌었으면 멈춘다. 선택 화면에서는 묻지 못해도·목록에 없어도 선택 설명을 그대로 둔다.
 // - 네트워크 실패·5xx·401은 offline(보관 유지, 15초마다·온라인 복귀 때 재시도). 423·게시 취소·읽기 전용 409·그 밖의 403은 closed(보관 유지, 멈춤, 다시 열리면 보낸다. 사용자 결정 O).
@@ -16,7 +17,7 @@
 //   409 session_changed(다른 탭에서 학생이 바뀜)는 저장기를 멈추고 보관분은 지우지 않는다(ADR 0022 M1). 그 밖의 400·413은 rejected(보관 유지, 다음 변경 때 다시 시도).
 // - 시스템은 제출하지 않는다. 제출은 UI가 따로 부른다.
 
-import { applyChanges, countChanges, emptyChanges, isEmptyChanges, mergeChanges, removeAttachmentIds, removeProblemRefs, toBody, type ChangeBody, type PendingChanges, type RowData } from "./changes";
+import { applyChanges, changesNothing, countChanges, emptyChanges, isEmptyChanges, mergeChanges, removeAttachmentIds, removeProblemRefs, toBody, type ChangeBody, type PendingChanges, type RowData } from "./changes";
 import type { PendingStore } from "./offline-store";
 
 export type EntryStatus = "empty" | "draft" | "submitted" | "graded";
@@ -391,7 +392,8 @@ export class Autosaver {
       return false;
     }
     if (found.entry.version !== this.baseVersion) {
-      this.holdForChoice();
+      if (changesNothing(this.confirmed.rows, this.pending)) this.dropPending();
+      else this.holdForChoice();
       return false;
     }
     return true;
@@ -408,6 +410,16 @@ export class Autosaver {
     this.clearRetry();
     this.set("offline", this.offlineText(message));
     if (!this.disposed) this.retryTimer = setTimeout(() => void this.flush(), this.o.offlineRetryMs);
+  }
+
+  /** 보관분을 지우고 서버 내용을 보인다: 학생이 버렸거나, 서버에 이미 있는 내용이라 묻지 않을 때(다른 탭이 먼저 보냄, 이슈 224). */
+  private dropPending(): void {
+    this.choice = false;
+    this.pending = emptyChanges();
+    this.deadlineRejected = false; // 보관소가 없으면 persist가 초기화하지 않는다
+    this.baseVersion = null;
+    this.persist();
+    this.set("saved");
   }
 
   private holdForChoice(): void {
@@ -429,12 +441,7 @@ export class Autosaver {
   /** 버리기: 보관분을 지우고 서버 내용을 보인다. */
   async discardMine(): Promise<void> {
     if (!this.choice) return;
-    this.choice = false;
-    this.pending = emptyChanges();
-    this.deadlineRejected = false; // 보관소가 없으면 persist가 초기화하지 않는다
-    this.baseVersion = null;
-    this.persist();
-    this.set("saved");
+    this.dropPending();
     await this.chain;
   }
 
@@ -511,6 +518,7 @@ export class Autosaver {
           return this.set("locked", MESSAGES.submitted);
         }
         if (this.deadlineRejected) {
+          if (changesNothing(this.confirmed.rows, this.pending)) return this.dropPending();
           this.persist(); // 마감에 거부됐던 내용은 다시 얹지 않는다
           return this.holdForChoice();
         }
