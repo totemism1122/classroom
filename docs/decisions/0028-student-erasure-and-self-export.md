@@ -47,7 +47,7 @@ ADR 0009·0018(15행)·0022·0024의 "학생을 빼는 방법은 inactive뿐"은
 - **알림**: 본문에 학생의 번호·이름이 들어 있다(`duplicate-session.ts`, `remember.ts`의 `studentLabel`). 조건은 강좌 소유가 아니라 `{ studentId, teacherId(받는 교사 = 세션 교사) }`다. 지운 강좌의 알림은 `course_id`가 NULL이라 `course: { teacherId }`에 걸리지 않고, 학생 삭제로 `student_id`까지 NULL이 되면 "개인 알림" 범위에 다시 들어와 이름이 든 본문이 보인다(`scopeOf`, 이슈 146 메모). 이동은 같은 교사 안이라 받는 사람은 늘 그 교사다.
 - `login_attempts`: 학생 id로 만든 키는 `student:trust-issue`, `student:attachment-upload`와 7절의 내려받기 한도다. 학생 키를 만드는 함수 하나를 두고 각 한도와 삭제가 함께 쓴다. IP·기기 키는 학생과 연결할 수 없어 둔다.
 - 대상이 아닌 것: 업로드 `.tmp`는 무작위 이름이라 학생과 연결되지 않고 worker가 24시간 뒤 지운다. pg-boss 작업에는 `blobId`(교사 자료)만 있다(`convert-queue.ts`).
-- **컨테이너 로그**: Caddy 접근 로그는 켜 두지 않았다(`Caddyfile`). app·worker의 `console.error`에는 저장 키와, 500 오류라면 쿼리 값(학생 id나 입력)이 섞일 수 있다(`src/lib/errors.ts`). 이 절차는 로그를 지우지 못한다. 지금 `docker-compose.yml`에는 로그 크기 제한이 없으므로 서비스마다 `max-size 10m`·`max-file 5`를 둔다.
+- **컨테이너 로그**: Caddy 접근 로그는 켜 두지 않았다(`Caddyfile`). app·worker의 `console.error`에는 저장 키와, 500 오류라면 쿼리 값(학생 id나 입력)이 섞일 수 있다(`src/lib/errors.ts`). 이 절차는 로그를 지우지 못한다. 지금 `docker-compose.yml`에는 로그 크기 제한이 없으므로 서비스마다 `max-size 10m`·`max-file 5`를 둔다. (구현 시점에는 이슈 204가 먼저 `20m`·`10`으로 두었고 그 값을 따른다.)
 - `ai_usage_daily`: 학생 열이 없다. 그대로 둔다. 삭제가 예산을 되살리지 않는다(절대 규칙 6, ADR 0024 1절).
 - 새 학생 데이터 표가 생기면 빠뜨리지 않게, 시험이 스키마에서 `students`를 가리키는 외래키와 `student_id` 열을 읽어 삭제 목록과 대조한다.
 - **학생 행**: 지운다. 번호 자리는 비고 교사가 다시 만들 수 있다(새 id·새 코드). 학생이 0명이 되면 강좌 삭제 조건(`deleteCourse`)에 영향을 준다. 명단 파일을 다시 올리면 그 번호·이름이 다시 생기므로 화면에서 알린다.
