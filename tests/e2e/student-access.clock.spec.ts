@@ -287,6 +287,23 @@ test("시간 안내가 나타나고 사라져도 표가 움직이지 않고, 쓰
     await tapNoticeOver(check);
     await expect(check).not.toBeChecked();
 
+    // 날짜 칸은 iPad에서 눌러도 :focus-visible이 아니다. 아래가 안내에 가린 채 누르면 올라온다
+    const day = page.getByLabel("1번째 행 날짜", { exact: true });
+    await day.evaluate((el) => el.scrollIntoView({ inline: "center", block: "nearest" })); // 표의 가로 스크롤
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await day.evaluate((el, top) => {
+      const by = el.getBoundingClientRect().bottom - (top + 20);
+      const main = document.querySelector("main")!;
+      if (by < 0) main.style.paddingTop = `${parseFloat(getComputedStyle(main).paddingTop) - by}px`;
+      else window.scrollBy(0, by);
+    }, await noticesTop());
+    const covered = (await day.boundingBox())!;
+    expect(covered.y + covered.height - (await noticesTop())).toBeGreaterThan(10);
+    await page.mouse.click(covered.x + 10, covered.y + 4);
+    await expect(day).toBeFocused();
+    await above(day);
+    await day.evaluate((el) => (el as HTMLElement).blur());
+
     // 폭 375에서 긴 안내 둘이 함께 떠도 끝까지 내리면 마지막 행이 보인다
     await page.setViewportSize({ width: 375, height: 560 });
     await dueIn(55);
