@@ -9,6 +9,7 @@ import { toDateColumn, today } from "@/lib/time";
 import { AI_MAX_OUTPUT_TOKENS, AI_MODEL } from "@/modules/ai/constants";
 import { AiNotBilledError, connectGuardedFetch, createAnthropicClient, type AiClient, type AiRequest, type AiStreamEvent } from "@/modules/ai/client";
 import { costUsd, estimateMaxCostUsd } from "@/modules/ai/pricing";
+import { parseAskInput, prepareAsk } from "@/modules/ai/service";
 import { createSession } from "@/modules/auth/session";
 import { errorCode, routeCaller } from "./support/auth-http";
 import { makeWorld, type World } from "./support/builders";
@@ -444,6 +445,71 @@ describe("GET threads/mine", () => {
     const body = (await (await mine()).json()) as { available: boolean; threads: unknown[] };
     expect(body.available).toBe(false);
     expect(body.threads).toHaveLength(1);
+  });
+});
+
+describe("남은 횟수(이슈 270)", () => {
+  type Quota = { remaining: number; blocked: string | null; resetInMs: number } | null;
+  const quotaOf = async (as = tokenA1) => ((await (await mine({ as })).json()) as { available: boolean; quota: Quota });
+  const asked = (studentId: string, at: Date) =>
+    db.aiThread.create({ data: { courseId: courseA, studentId } }).then((t) => db.aiMessage.create({ data: { threadId: t.id, courseId: courseA, studentId, role: "user", content: "q", createdAt: at } }));
+
+  it("서버가 센 값이다: 내 오늘(서울) 질문만 빼고, 자정까지 남은 시간을 준다. 금액은 싣지 않는다", async () => {
+    await asked(world.studentA1.id, NOW);
+    await asked(world.studentA1.id, new Date("2094-12-01T14:59:59Z")); // 서울 12-01 23:59:59
+    await asked(world.studentA2.id, NOW);
+    const body = await quotaOf();
+    expect(body.quota).toEqual({ remaining: 29, blocked: null, resetInMs: 12 * 3600_000 });
+    vi.setSystemTime(new Date("2094-12-02T15:00:00Z")); // 서울 다음 날 0시
+    cookie.token = undefined;
+    expect((await quotaOf((await createSession({ studentId: world.studentA1.id })).token)).quota?.remaining).toBe(30);
+  });
+
+  it("진행 중인 질문도 세고, 답 못 받은 질문은 세며, 0으로 세는 실패는 세지 않는다", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    seam.client = {
+      async *stream() {
+        await gate;
+        throw new Error("끊김");
+      },
+    } satisfies AiClient;
+    const first = await ask(q());
+    expect((await quotaOf()).quota?.remaining).toBe(29);
+    release();
+    await finished(first);
+    expect((await quotaOf()).quota?.remaining).toBe(29);
+    seam.client = fakeClient({ events: [], failAfter: new AiNotBilledError("거절") });
+    await finished(await ask(q()));
+    expect((await quotaOf()).quota?.remaining).toBe(29);
+  });
+
+  it.each(["done", "error"] as const)("%s를 알리기 전에 예약을 푼다(알림을 받고 바로 조회해도 두 번 세지 않는다)", async (type) => {
+    const order: string[] = [];
+    const prepared = await prepareAsk({ studentId: world.studentA1.id, courseId: courseA }, parseAskInput(q()), {
+      getClient: () => fakeClient(type === "done" ? OK_SCRIPT : { events: [], failAfter: new Error("끊김") }),
+      reserve: async () => ({ release: () => void order.push("release") }),
+      now: () => new Date(),
+    });
+    await prepared.run((event) => order.push(event.type));
+    expect(order.indexOf("release")).toBeGreaterThanOrEqual(0);
+    expect(order.indexOf("release")).toBeLessThan(order.indexOf(type));
+  });
+
+  it("월 예산 소진은 창을 보인 채 monthly_budget, owner 스위치·강좌 끔은 창이 없고 quota가 null이다", async () => {
+    await db.aiGlobal.create({ data: { id: 1, budgetStoppedMonth: toDateColumn("2094-12-01") } });
+    expect(await quotaOf()).toMatchObject({ available: true, quota: { blocked: "monthly_budget" } });
+    await db.aiGlobal.update({ where: { id: 1 }, data: { enabled: false } });
+    expect(await quotaOf()).toMatchObject({ available: false, quota: null });
+  });
+
+  it("하루 전체 상한이 찼으면 daily_cap, 이번 달 수업일이 없으면 no_school_days다", async () => {
+    await db.aiUsageDaily.create({ data: { onDate: toDateColumn("2094-12-02"), costUsd: "50", requestCount: 1 } });
+    const body = await quotaOf();
+    expect(body.quota).toMatchObject({ remaining: 30, blocked: "daily_cap" });
+    expect(JSON.stringify(body.quota)).not.toMatch(/usd|cost|budgetUsd/i);
+    await db.schoolClosure.create({ data: { schoolYearId: world.year.id, startsOn: toDateColumn("2094-12-01"), endsOn: toDateColumn("2094-12-31"), title: "방학" } });
+    expect((await quotaOf()).quota?.blocked).toBe("no_school_days");
   });
 });
 

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createSseParser, savedNotice, threadIdOf } from "@/components/ai/sse";
+import { createSseParser, quotaText, savedNotice, threadIdOf } from "@/components/ai/sse";
 import { isUnanswered } from "@/modules/ai/constants";
 
 describe("AI 응답 SSE 해석", () => {
@@ -39,6 +39,14 @@ describe("AI 응답 SSE 해석", () => {
   it("바로 뒤에 답이 없는 질문만 답 없는 질문이다(이슈 264)", () => {
     const messages = [{ role: "user" }, { role: "user" }, { role: "assistant" }, { role: "user" }] as const;
     expect(messages.map((_, i) => isUnanswered(messages, i))).toEqual([true, false, false, true]);
+  });
+
+  it("남은 횟수 줄: 막힌 까닭이 횟수보다 먼저다(이슈 270)", () => {
+    expect(quotaText({ remaining: 27, blocked: null })).toBe("오늘 27번 남음");
+    expect(quotaText({ remaining: 0, blocked: null })).toContain("횟수를 모두");
+    expect(quotaText({ remaining: 27, blocked: "daily_cap" })).toContain("오늘 학교 전체");
+    expect(quotaText({ remaining: 27, blocked: "monthly_budget" })).toContain("다음 달");
+    expect(quotaText({ remaining: 27, blocked: "no_school_days" })).toContain("수업일");
   });
 
   it("질문이 겹쳐 저장돼도 답의 수만큼 뒤의 질문부터 답이 있다고 본다(같은 대화 안에서만)", () => {

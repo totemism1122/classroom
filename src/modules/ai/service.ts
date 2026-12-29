@@ -7,7 +7,7 @@ import { settleUsage } from "./budget";
 import { AiNotBilledError, getAiClient, type AiClient } from "./client";
 import { AI_HISTORY_TURNS, AI_MAX_OUTPUT_TOKENS, AI_QUESTION_MAX_CHARS, AI_WORK_MAX_CHARS } from "./constants";
 import { reserveAiCall, type AiLimitCheck } from "./limits";
-import { costUsd, EMPTY_USAGE, estimateMaxCostUsd, totalInputTokens, type AiUsage } from "./pricing";
+import { costUsd, EMPTY_USAGE, estimateRequestCostUsd, totalInputTokens, type AiUsage } from "./pricing";
 import { buildMessages, buildSystem, type AiChatMessage } from "./prompt";
 import { isAiEnabled } from "./state";
 
@@ -110,7 +110,7 @@ export async function prepareAsk(student: { studentId: string; courseId: string 
     maxTokens: AI_MAX_OUTPUT_TOKENS,
   };
   const client = deps.getClient();
-  const estimatedCostUsd = estimateMaxCostUsd(JSON.stringify(request.system).length + JSON.stringify(request.messages).length);
+  const estimatedCostUsd = estimateRequestCostUsd(request);
   const reservation = await deps.reserve({ studentId, courseId, now, estimatedCostUsd });
 
   const execute = async (send: (event: AskEvent) => void): Promise<void> => {
@@ -149,9 +149,12 @@ export async function prepareAsk(student: { studentId: string; courseId: string 
       // 메시지 기록이 실패해도 청구된 비용은 예산에서 빠지면 안 된다: 사용량만 따로 더한다.
       // 커밋한 직후 연결이 끊긴 것이면 두 번 더해진다(많이 세는 쪽이라 둔다, ADR 0024 3절).
       await db.$transaction((tx) => settleUsage(tx, recording.at, cost)).catch((e) => console.error("AI 사용량 기록 실패:", e instanceof Error ? e.message : e));
+      reservation.release();
       send({ type: "error", code: "record_failed", message: "답을 저장하지 못했습니다. 다시 질문해 주세요." });
       return;
     }
+    // 화면은 done·error를 받자마자 남은 횟수를 다시 읽는다: 그 전에 풀어야 같은 질문을 두 번 세지 않는다.
+    reservation.release();
     if (failure !== null) {
       send({
         type: "error",
@@ -162,7 +165,7 @@ export async function prepareAsk(student: { studentId: string; courseId: string 
     } else send({ type: "done", threadId });
   };
 
-  // 예약은 성공·실패·중단 어느 쪽이든 기록이 끝나면(또는 기록이 실패해도) 푼다. 비용은 기록이 실제 값으로 이미 더했다.
+  // 예약은 성공·실패·중단 어느 쪽이든 기록이 끝나면(또는 기록이 실패해도) 푼다(위에서 못 풀고 나온 경우까지). 비용은 기록이 실제 값으로 이미 더했다.
   const run = async (send: (event: AskEvent) => void): Promise<void> => {
     try {
       await execute(send);
