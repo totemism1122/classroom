@@ -36,7 +36,7 @@ describe("보관분 전송(재방문·로그아웃)", () => {
     const { store, sync, calls } = setup([myEntry("t1", { version: 4 })]);
     await put(store, "s1", "t1", "내 것");
     await put(store, "s2", "t1", "남의 것");
-    expect(await sync.flushAll("s1", C)).toEqual({ remaining: 0, unknown: false, discarded: 0, sessionChanged: false });
+    expect(await sync.flushAll("s1", C)).toEqual({ remaining: 0, lost: 0, lostUnsaved: false, unknown: false, discarded: 0, sessionChanged: false });
     expect(calls).toEqual([{ entryId: "e-t1", version: 4, body: { cells: [{ rowId: "r1", key: "a", value: "내 것" }] } }]);
     expect(await store.get("s1", "t1")).toBeNull();
     expect((await store.get("s2", "t1"))!.changes.cells.r1.a).toBe("남의 것");
@@ -60,7 +60,7 @@ describe("보관분 전송(재방문·로그아웃)", () => {
     const { store, sync, calls } = setup([myEntry("t2", { status: "submitted" }), myEntry("t3", { status: "graded" })]);
     await put(store, "s1", "t2", "제출됨");
     await store.put({ studentId: "s1", courseId: C, templateId: "t3", changes: setCell(setCell(emptyChanges(), "r1", "a", "x"), "r2", "a", "y"), updatedAt: 10 * PENDING_TTL_MS });
-    expect(await sync.flushAll("s1", C)).toEqual({ remaining: 0, unknown: false, discarded: 3, sessionChanged: false });
+    expect(await sync.flushAll("s1", C)).toEqual({ remaining: 0, lost: 0, lostUnsaved: false, unknown: false, discarded: 3, sessionChanged: false });
     expect(calls).toEqual([]);
     expect(await store.listForStudent("s1")).toEqual([]);
   });

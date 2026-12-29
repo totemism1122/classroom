@@ -1,10 +1,11 @@
 // 오프라인 보관(ADR 0022 사용자 결정 J): 아직 서버가 확인하지 않은 변경을 이 기기의 IndexedDB에 학생·템플릿별로 둔다.
 // - 키는 `<학생 id>/<템플릿 id>/<저장기 id>`다. 저장기(탭)마다 자기 행만 쓰고 지운다(ADR 0022, 이슈 237). 저장기 id가 없는 옛 행은 주인이 끝난 행이다.
-//   개별코드·이름 같은 다른 식별 정보는 키에도 값에도 넣지 않는다. 값은 학생이 쓴 셀 변경뿐이다.
+//   개별코드·이름 같은 다른 식별 정보는 키에도 값에도 넣지 않는다. 값은 학생이 쓴 셀 변경과, 양식이 바뀌어 떼어 낸 값뿐이다.
 // - 조회는 항상 학생 id로 한다: 다른 학생이 같은 기기로 로그인해도 그 학생의 것만 보인다(섞이지 않는다).
 // - 마지막으로 바뀐 지 7일이 지난 보관분은 지운다.
 // 저장소 계층을 인터페이스(PendingStore)로 나눠 자동 저장 시험은 메모리 구현을 쓴다. IndexedDB 구현은 fake-indexeddb로 따로 시험한다.
 
+import type { DroppedValue } from "./autosave";
 import type { PendingChanges, SentValues } from "./changes";
 
 export type PendingRecord = {
@@ -15,6 +16,8 @@ export type PendingRecord = {
   /** 이 행을 쓴 저장기(옛 행은 없다) */
   writer?: string;
   changes: PendingChanges;
+  /** 양식이 바뀌어 떼어 낸 값 하나(이슈 207). 값마다 따로 한 행이고 다시 쓰지 않는다: updatedAt은 떼어 낸 때다. 서버로 보내지 않고 「닫기」와 7일 정리로만 지운다. */
+  lost?: DroppedValue;
   /** 칸마다 고치기 시작할 때 서버에 있던 값(rowId → key, 없었으면 null) */
   base?: PendingChanges["cells"];
   /** 이 행의 값 중 보냈지만 답을 받지 못한 것. 행과 함께 옮겨 가고 지워진다. */

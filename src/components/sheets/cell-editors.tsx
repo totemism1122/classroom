@@ -68,7 +68,7 @@ function useDraft(value: unknown, show: (v: unknown) => string, problemOf: (draf
 }
 
 /** 지금 규칙에는 맞지만 셀 값이 아닌 초안(보내지 않았거나 서버 값으로 바뀐 것)에 붙는 안내. */
-const NOT_SAVED = "저장되지 않았습니다. 다시 입력해 주세요.";
+const NOT_SAVED = "저장되지 않았습니다.";
 
 /** 초안이 셀 값으로 남아 있지 않은 이유(없으면 null). 빈 칸은 지움이라 보이지 않는다. */
 function draftProblem(column: SheetColumn, typed: unknown, value: unknown): string | null {

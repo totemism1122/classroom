@@ -502,14 +502,60 @@ test("템플릿이 바뀌어 맞지 않게 된 값은 떼어 내 보여 주고, 
   await cell(page, 1, "이름").fill("처음에서 고침");
   await cell(page, 1, "점수").focus();
 
-  await expect(page.getByTestId("dropped-values")).toContainText("템플릿이 바뀌어 저장하지 못한 값");
-  await expect(page.getByTestId("dropped-values")).toContainText("없어진 열에 쓴 글");
+  const dropped = page.getByTestId("dropped-values");
+  await expect(dropped).toContainText("템플릿이 바뀌어 표에서 빠진 값");
+  await expect(dropped.getByRole("textbox")).toHaveValue("없어진 열에 쓴 글");
   await expectSaved(page);
   await expect.poll(async () => JSON.stringify((await readEntry(seed.assessmentId, student.id))!.dataJson)).toContain("처음에서 고침");
   expect(JSON.stringify((await readEntry(seed.assessmentId, student.id))!.dataJson)).not.toContain("없어진 열에 쓴 글");
   await cell(page, 2, "이름").fill("계속 저장됨"); // 한 칸 때문에 저장이 멈추지 않는다
   await expectSaved(page);
   await expect(page.getByRole("button", { name: /1번째 행 소감/ })).toHaveCount(0); // 새 템플릿으로 바뀌었다
+});
+
+/** 이 기기에 남은 보관분 수(페이지 안에서 돈다). */
+const storedPendingCount = () =>
+  new Promise<number>((resolve, reject) => {
+    const open = indexedDB.open("classroom-sheets", 1);
+    open.onerror = () => reject(open.error);
+    open.onsuccess = () => {
+      const count = open.result.transaction("pending").objectStore("pending").count();
+      count.onsuccess = () => {
+        open.result.close();
+        resolve(count.result);
+      };
+    };
+  });
+
+test("긴 글 창을 연 채 그 열이 없어지면 창이 닫히고, 글 전문은 새로 고쳐도 닫을 때까지 남는다 (이슈 207)", async ({ page }) => {
+  const seed = await seedSheetCourse();
+  const [student] = seed.students;
+  await loginStudent(page, student.code, seed.courseId);
+  await openGrid(page, seed.courseId, "assessment", seed.assessmentId);
+  await cell(page, 1, "이름").fill("처음");
+  await expectSaved(page);
+
+  await setTemplate(seed.assessmentId, { dropColumn: "memo" });
+  const long = "없어진 열에 쓴 긴 글입니다. ".repeat(10).trim();
+  await page.getByRole("button", { name: /1번째 행 소감/ }).click();
+  await page.getByRole("dialog").getByRole("textbox").fill(long); // 창을 닫지 않는다
+
+  await expect(page.getByRole("dialog")).toHaveCount(0, { timeout: 20_000 });
+  const dropped = page.getByTestId("dropped-values");
+  await expect(dropped.getByRole("textbox")).toHaveValue(long);
+  await expect(dropped).toContainText("서버에 저장되지 않았습니다. 이 기기에만 7일");
+  await expect(dropped).toBeFocused();
+  await expectSaved(page);
+  await page.reload();
+  await expect(dropped.getByRole("textbox")).toHaveValue(long, { timeout: 20_000 });
+  page.once("dialog", (dialog) => void dialog.accept());
+  await dropped.getByRole("button", { name: "닫기" }).click();
+  await expect(dropped).toHaveCount(0);
+  // 기기에서 지우는 것은 화면보다 조금 늦다
+  await expect.poll(() => page.evaluate(storedPendingCount)).toBe(0);
+  await page.reload();
+  await expect(page.getByTestId("save-status")).toBeVisible();
+  await expect(dropped).toHaveCount(0);
 });
 
 /** 요청 하나를 붙잡는다: `arrived`는 요청이 온 때, `release()`를 부르면 서버로 보낸다. */
@@ -561,7 +607,7 @@ test("템플릿을 다시 읽어 표를 다시 그려도 쓰던 칸은 그대로
   reload.release();
   await typing;
   await expect(page.getByRole("button", { name: /1번째 행 소감/ })).toHaveCount(0); // 새 템플릿으로 다시 그렸다
-  await expect(page.getByTestId("dropped-values")).toContainText("없어진 열에 쓴 글"); // 10초 뒤 사라지므로 바로 확인한다
+  await expect(page.getByTestId("dropped-values").getByRole("textbox")).toHaveValue("없어진 열에 쓴 글");
   await page.keyboard.type("-직후");
 
   const typed = "처음-응답대기-받는중-다시그리는중-직후";
@@ -605,7 +651,7 @@ test("쓰는 중에 점수 범위가 좁아져 떼어 낸 값은, 칸에 남아 
 
   await setTemplate(seed.assessmentId, { columnRules: { key: "score", max: 5 } });
   await score.fill("9"); // 화면은 아직 옛 범위(0~100)다. 초점은 칸에 남는다
-  await expect(page.getByTestId("dropped-values")).toContainText("9");
+  await expect(page.getByTestId("dropped-values").getByRole("textbox")).toHaveValue("9");
   await expect(page.getByRole("alert").filter({ hasText: "5 이하여야 합니다." })).toBeVisible();
   await expect(score).toHaveAttribute("aria-invalid", "true");
   await expect(score).toBeFocused();
@@ -726,3 +772,33 @@ test("다른 탭에 저장하지 않은 글이 있으면 제출 창에서 알리
   await expect(second.getByTestId("submit-message")).toContainText("제출했습니다");
   expect((await readEntry(seed.assessmentId, student.id))!.status).toBe("submitted");
 });
+
+// 이슈 207: 낡은 양식을 가진 탭이 다른 탭의 글을 이어받아도, 새 양식에서 멀쩡한 글은 떼지 않고 보낸다.
+for (const { name, before, after, label, text, saved } of [
+  { name: "더해진 열", before: {}, after: { addColumn: { key: "extra", label: "더한 열", type: "text" as const } }, label: "더한 열", text: "새 열에 쓴 글", saved: '"extra":"새 열에 쓴 글"' },
+  { name: "넓어진 점수 범위", before: { columnRules: { key: "score", max: 5 } }, after: { columnRules: { key: "score", max: 100 } }, label: "점수", text: "50", saved: '"score":50' },
+])
+  test(`낡은 양식을 가진 탭이 이어받아도 ${name}의 글은 서버로 간다`, async ({ page, context }) => {
+    const seed = await seedSheetCourse();
+    const [student] = seed.students;
+    await setTemplate(seed.assessmentId, before);
+    await loginStudent(page, student.code, seed.courseId);
+    await openGrid(page, seed.courseId, "assessment", seed.assessmentId);
+    await setTemplate(seed.assessmentId, after);
+
+    const second = await context.newPage();
+    await second.route(/\/api\/courses\/[^/]+\/(entries\/[^/]+|templates\/[^/]+\/entry)$/, (route) => route.abort("internetdisconnected"));
+    await openGrid(second, seed.courseId, "assessment", seed.assessmentId);
+    await cell(second, 1, label).fill(text);
+    await cell(second, 2, "이름").focus();
+    await expect(saveState(second)).toHaveAttribute("data-state", "offline", { timeout: 20_000 });
+    await expect.poll(() => pendingDump(second)).toContain(text);
+    await second.close();
+
+    await cell(page, 2, "이름").fill("첫 탭의 글");
+    await cell(page, 1, "이름").focus();
+    await expect.poll(async () => JSON.stringify((await readEntry(seed.assessmentId, student.id))?.dataJson), { timeout: 30_000 }).toContain(saved);
+    await expectSaved(page);
+    await expect(page.getByTestId("dropped-values")).toHaveCount(0);
+    expect(await pendingKeys(page)).toEqual([]);
+  });

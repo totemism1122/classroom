@@ -25,6 +25,10 @@ export type Owner = Pick<AutosaveOptions, "writer" | "ready" | "alive" | "unlock
 export type FlushOutcome = {
   /** 보내지 못해 기기에 남은 보관분 수(알 수 없으면 0이고 unknown이 true) */
   remaining: number;
+  /** 양식이 바뀌어 떼어 낸 글 중 이 기기에만 남은 수 */
+  lost: number;
+  /** 떼어 낸 글 중 이 기기에도 두지 못한 것이 있다 */
+  lostUnsaved: boolean;
   /** 보관소를 읽지 못해 남은 것을 확인하지 못했다 */
   unknown: boolean;
   /** 이미 제출·채점된 엔트리라 버린 변경 수(사용자 결정 O) */
@@ -101,7 +105,7 @@ export class PendingSync {
 
   private async run(studentId: string, courseId: string, signal?: AbortSignal): Promise<FlushOutcome> {
     const { store } = this.deps;
-    const out: FlushOutcome = { remaining: 0, unknown: false, discarded: 0, sessionChanged: false };
+    const out: FlushOutcome = { remaining: 0, lost: 0, lostUnsaved: false, unknown: false, discarded: 0, sessionChanged: false };
     const live = [...this.savers.values()].filter((e) => e.studentId === studentId).map((e) => e.saver);
     await Promise.all(
       live.map(async (saver) => {
@@ -110,11 +114,13 @@ export class PendingSync {
       }),
     );
     if (live.some((saver) => saver.getSnapshot().state === "session_changed")) out.sessionChanged = true;
+    out.lostUnsaved = live.some((saver) => saver.getSnapshot().lostUnsaved);
     const liveUnsaved = live.filter((saver) => saver.getSnapshot().unsaved).length;
     if (!store) return { ...out, remaining: liveUnsaved };
 
     try {
-      const mine = async () => [...new Set((await store.listForStudent(studentId)).filter((r) => r.courseId === courseId).map((r) => r.templateId))];
+      const rows = async () => (await store.listForStudent(studentId)).filter((r) => r.courseId === courseId);
+      const mine = async () => [...new Set((await rows()).filter((r) => !r.lost).map((r) => r.templateId))];
       const templates = (await mine()).filter((templateId) => !this.savers.has(pendingKey(studentId, templateId)));
       if (templates.length > 0 && !out.sessionChanged) {
         const fetched = await this.deps.fetchEntries(courseId, studentId, signal);
@@ -143,11 +149,12 @@ export class PendingSync {
           await held.saver.retry(signal);
           await held.saver.settled();
           out.discarded += held.saver.discarded;
+          out.lostUnsaved ||= held.saver.getSnapshot().lostUnsaved;
           if (held.saver.getSnapshot().state === "session_changed") out.sessionChanged = true;
           held.release();
         }
       }
-      return { ...out, remaining: (await mine()).length };
+      return { ...out, remaining: (await mine()).length, lost: (await rows()).filter((r) => r.lost).length };
     } catch {
       return { ...out, unknown: true }; // 보관소를 읽지 못하면 남은 것을 알 수 없다
     }
