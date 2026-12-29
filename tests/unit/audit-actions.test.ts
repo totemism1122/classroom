@@ -31,9 +31,14 @@ describe("작업 기록 행위 이름과 거르기 목록(이슈 233)", () => {
   });
 
   it("앞부분 일치로 다른 행위가 함께 걸리는 항목은 이름에 적는다", () => {
-    expect(labelOf("courses", false, "sheet.export")).toBe("엑셀 내려받기 (사진 내려받기 포함)");
+    expect(labelOf("courses", false, "sheet.export")).toBe("엑셀 내려받기 (사진 포함)");
     expect(labelOf("account", false, "teacher.login")).toBe("교사 로그인");
-    expect(labelOf("system", true, "teacher.login")).toBe("교사 로그인 (「이 기기 기억」 새 등록 한도 도달·교사 로그인 잠김 포함)");
+    expect(labelOf("system", true, "teacher.login")).toBe("교사 로그인 (잠김 등 포함)");
+  });
+
+  it("다른 행위의 앞부분이 되는 행위에는 함께 걸리는 것을 짧게 적어 둔다(그 밖에는 적지 않는다)", () => {
+    const codes = Object.keys(AUDIT_ACTIONS);
+    for (const code of codes) expect(Boolean(AUDIT_ACTIONS[code].also), code).toBe(codes.some((other) => other !== code && other.startsWith(code)));
   });
 
   it("묶음 값은 API가 받는 형식이고 모든 행위는 어느 묶음에 든다", () => {
