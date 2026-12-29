@@ -1,6 +1,8 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
+import { stripMetadata } from "../../src/modules/files/strip-metadata";
+import { exifTags, leaked, photoJpeg, photoPng, photoWebp } from "../support/photo";
 import { expectSaved, loginStudent, openGrid, readAttachments, readEntry, saveState, seedSheetCourse } from "./support/sheets";
 
 // 이슈 109: 이미지 셀(사진 올리기·미리보기·삭제·형식 거부). iPad(1024×768)·크롬북(1366×768) 둘 다에서 돈다.
@@ -24,6 +26,41 @@ async function openPhotos(page: Page, row = 1) {
   await photoButton(page, row).click();
   await expect(dialog(page)).toBeVisible();
 }
+
+/** 브라우저가 EXIF 방향을 적용해 펼친 그림의 [너비, 높이]. */
+const orientedSize = (page: Page, bytes: Buffer, type: string) =>
+  page.evaluate(
+    async ({ data, type }) => {
+      const bitmap = await createImageBitmap(new Blob([new Uint8Array(data)], { type }), { imageOrientation: "from-image" });
+      return [bitmap.width, bitmap.height];
+    },
+    { data: [...bytes], type },
+  );
+
+test("올린 사진에서 촬영 정보는 지워지고, 돌려 찍은 사진은 그대로 똑바로 보인다(ADR 0031)", async ({ page }) => {
+  const seed = await seedSheetCourse();
+  const [student] = seed.students;
+  await loginStudent(page, student.code, seed.courseId);
+  await openGrid(page, seed.courseId, "assessment", seed.assessmentId);
+
+  await openPhotos(page);
+  await page.getByTestId("photo-pick-input").setInputFiles({ name: "세로.jpg", mimeType: "image/jpeg", buffer: photoJpeg(6) });
+  const image = page.getByRole("img", { name: "사진 1" });
+  // 16×8로 저장된 그림이 방향 6이라 8×16으로 보인다
+  await expect.poll(() => image.evaluate((el: HTMLImageElement) => [el.naturalWidth, el.naturalHeight])).toEqual([8, 16]);
+
+  const served = await (await page.request.get((await image.getAttribute("src"))!)).body();
+  expect(leaked(served)).toEqual([]);
+  expect(exifTags(served)).toEqual([[0x0112, 6]]);
+
+  // 세 형식 모두, 지우기 전과 후를 이 브라우저가 같은 방향으로 펼친다
+  for (const [type, photo] of [["image/jpeg", photoJpeg], ["image/png", photoPng], ["image/webp", photoWebp]] as const) {
+    for (let orientation = 1; orientation <= 8; orientation++) {
+      const original = photo(orientation);
+      expect(await orientedSize(page, stripMetadata(type, original)!, type), `${type} 방향 ${orientation}`).toEqual(await orientedSize(page, original, type));
+    }
+  }
+});
 
 test("사진 올리기 → 미리보기 → 새로고침 후 유지 → 삭제 (엔트리가 없던 학생도 올릴 수 있다)", async ({ page }) => {
   const seed = await seedSheetCourse();

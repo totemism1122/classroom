@@ -21,10 +21,11 @@ import { isEntryStorageKey, newEntryStorageKey, pathForKey } from "@/modules/fil
 import type { TemplateSchema } from "@/modules/sheets/types";
 import { ORPHAN_AGE_MS, deleteOrphanAttachments, removeStaleEntryFiles, removeStaleFiles, runMaintenance } from "../../worker/src/maintenance";
 import { TEST_SESSION_SECRET } from "../support/test-secrets";
-import { errorCode, json, routeCaller } from "./support/auth-http";
+import { SITE, authHeaders, errorCode, json, routeCaller } from "./support/auth-http";
 import { makeCourse, makeSchoolYear, makeStudent, makeWorld, type World } from "./support/builders";
 import { dbSnapshot, expectOtherTeacherForbidden } from "./support/isolation";
 import { resetDb, resetRuntime } from "./support/reset";
+import { exifTags, leaked, photoJpeg, photoPng, photoWebp } from "../support/photo";
 
 // 학생 첨부(이슈 109, ADR 0022 2·4절): 업로드·조회·삭제 권한, 형식·용량, 셀 값 검증, 삭제·정리. 라우트 핸들러를 실제 DB·실제 디스크(임시 폴더)로 부른다.
 const cookie = vi.hoisted(() => ({ token: undefined as string | undefined }));
@@ -167,6 +168,11 @@ async function seedAttachmentRow(entryId: string, studentId: string, over: { col
     data: { entryId, studentId, columnKey: over.column ?? "photo", rowId: over.row ?? "r1", storageKey, originalName: "a.png", mime: "image/png", size: over.size ?? 4, sha256: "b".repeat(64), createdAt: over.createdAt ?? new Date() },
   });
 }
+/** 정확히 size바이트인 올바른 JPEG: 압축 데이터 자리를 채운다. */
+const pad = (size: number) => {
+  const jpg = fixture("sample.jpg");
+  return Buffer.concat([jpg.subarray(0, -2), Buffer.alloc(size - jpg.length, 1), jpg.subarray(-2)]);
+};
 const uploadOk = async (as: string, entryId: string, name = "sample.png", slot: { column?: string; row?: string } = {}, bytes: Buffer = fixture(name.replace(/\.jpeg$/, ".jpg"))) => {
   const res = await upload(as, entryId, bytes, name, slot);
   expect(res.status, `${name} ${JSON.stringify(slot)}`).toBe(201);
@@ -247,6 +253,101 @@ describe("업로드: 저장·응답", () => {
     expect(ok.headers.get("content-security-policy")).toBe(API_CSP);
     const bad = await upload(st1, e.id, Buffer.from("hello"), "a.png");
     expect(bad.headers.get("content-security-policy")).toBe(API_CSP);
+  });
+});
+
+describe("촬영 정보 지우기 (ADR 0031)", () => {
+  const PHOTOS = [
+    ["a.jpg", photoJpeg(6), { column: "photo", row: "r1" }],
+    ["a.png", photoPng(3), { column: "photo", row: "r2" }],
+    ["a.webp", photoWebp(8), { column: "single", row: "r1" }],
+  ] as const;
+
+  it("저장한 파일에는 위치·시각·기기 정보가 없고 방향만 남으며, 크기·sha256은 저장한 결과의 것이다(두 업로드 경로)", async () => {
+    const t = await seedTemplate(cid(), FIXED);
+    const first = await uploadFirst(st1, t.id, PHOTOS[0][1], PHOTOS[0][0], PHOTOS[0][2]);
+    expect(first.status).toBe(201);
+    const entryId = (await json<{ entry: EntryView }>(first)).entry.id!;
+    for (const [name, bytes, slot] of PHOTOS.slice(1)) await uploadOk(st1, entryId, name, slot, bytes);
+
+    const rows = await attachmentRows(entryId);
+    expect(rows).toHaveLength(3);
+    expect(storedFiles()).toHaveLength(3);
+    for (const row of rows) {
+      const saved = readFileSync(pathForKey(row.storageKey));
+      expect(leaked(saved), row.originalName).toEqual([]);
+      expect(exifTags(saved), row.originalName).toEqual([[0x0112, { "a.jpg": 6, "a.png": 3, "a.webp": 8 }[row.originalName]]]);
+      expect(row.size).toBe(saved.length);
+      expect(row.sha256).toBe(createHash("sha256").update(saved).digest("hex"));
+      expect(Buffer.from(await (await read(st1, entryId, row.id)).arrayBuffer()).equals(saved)).toBe(true);
+    }
+  });
+
+  it("지우지 못하는 깨진 사진은 415로 이유를 알리고 아무것도 남기지 않는다", async () => {
+    const t = await seedTemplate(cid(), FIXED);
+    const e = await seedEntry(t.id, world.studentA1.id);
+    for (const [name, bytes] of [["a.jpg", photoJpeg(6).subarray(0, 300)], ["a.png", photoPng(6).subarray(0, 100)], ["a.webp", photoWebp(6).subarray(0, 60)]] as const) {
+      const res = await upload(st1, e.id, bytes, name);
+      expect(res.status, name).toBe(415);
+      expect((await json<{ error: { message: string } }>(res)).error.message, name).toContain("촬영 정보를 지울 수 없어 저장하지 않았습니다");
+    }
+    expect(storedFiles()).toEqual([]);
+    expect(await db.entryAttachment.count()).toBe(0);
+  });
+
+  /** 앞부분만 보내고 멈춘 업로드. finish()로 나머지를 보낸다. */
+  function stalled(token: string, entryId: string, slot: { column: string; row: string }) {
+    const bytes = photoJpeg(6);
+    let controller!: ReadableStreamDefaultController<Uint8Array>;
+    let pulls = 0;
+    let started!: () => void;
+    const reading = new Promise<void>((resolve) => (started = resolve));
+    const body = new ReadableStream<Uint8Array>(
+      {
+        start(c) {
+          controller = c;
+          c.enqueue(bytes.subarray(0, bytes.length - 10));
+        },
+        pull() {
+          if (++pulls === 1) started(); // 첫 조각을 서버가 가져갔다
+        },
+      },
+      { highWaterMark: 1 },
+    );
+    cookie.token = token;
+    const query = new URLSearchParams({ ...slot, name: "a.jpg" });
+    const path = `/api/courses/${cid()}/entries/${entryId}/attachments`;
+    const req = new Request(`${SITE}${path}?${query}`, {
+      method: "POST",
+      headers: authHeaders({ session: token, contentType: "application/octet-stream", headers: { "x-student-id": studentOf.get(token)! } }),
+      body,
+      duplex: "half",
+    } as RequestInit);
+    const response = attachmentPost(req, { params: Promise.resolve({ courseId: cid(), entryId }) } as never);
+    return { reading, response, finish: () => { controller.enqueue(bytes.subarray(bytes.length - 10)); controller.close(); } };
+  }
+
+  it("받는 동안 원본은 디스크에 없고, 한 학생이 동시에 받는 사진은 4장까지다(다른 학생은 상관없다)", async () => {
+    const t = await seedTemplate(cid(), FIXED);
+    const e = await seedEntry(t.id, world.studentA1.id);
+    const other = await seedEntry(t.id, world.studentA2.id);
+    const open = [];
+    for (const row of ["r1", "r1", "r2", "r2"]) {
+      const one = stalled(st1, e.id, { column: "photo", row });
+      await one.reading;
+      open.push(one);
+    }
+    expect(storedFiles()).toEqual([]);
+
+    const fifth = await upload(st1, e.id, photoJpeg(1), "a.jpg", { column: "single" });
+    expect(fifth.status).toBe(429);
+    expect(fifth.headers.get("retry-after")).not.toBeNull();
+    expect((await upload(st2, other.id, photoJpeg(1), "a.jpg")).status).toBe(201);
+
+    for (const one of open) one.finish();
+    expect((await Promise.all(open.map((one) => one.response))).map((r) => r.status)).toEqual([201, 201, 201, 201]);
+    await uploadOk(st1, e.id, "a.jpg", { column: "single" }, photoJpeg(1)); // 끝난 뒤에는 다시 받는다
+    for (const file of storedFiles()) expect(leaked(readFileSync(file))).toEqual([]);
   });
 });
 
@@ -372,7 +473,6 @@ describe("형식·용량·이름", () => {
 
   it("5MiB는 받고 5MiB를 넘으면 413이다(본문 크기로 판정, Content-Length 헤더가 있어도 같다). 빈 파일·이름 없음은 400", async () => {
     const e = await setup();
-    const pad = (size: number) => Buffer.concat([fixture("sample.jpg").subarray(0, 3), Buffer.alloc(size - 3, 1)]);
     await rejected(e, "big.jpg", pad(5 * MiB + 1), 413, "payload_too_large");
     const fits = await upload(st1, e.id, pad(5 * MiB), "fits.jpg");
     expect(fits.status).toBe(201);
@@ -736,12 +836,11 @@ describe("엔트리가 없을 때의 업로드 (POST templates/:templateId/entry
 
   it("업로드가 실패하면(415·413·400·한도) 빈 엔트리가 남지 않는다", async () => {
     const t = await seedTemplate(cid(), FIXED);
-    const pad = Buffer.concat([fixture("sample.jpg").subarray(0, 3), Buffer.alloc(5 * MiB, 1)]);
     for (const [bytes, name, status] of [
       [fixture("text-as.png"), "fake.png", 415],
       [fixture("sample.pdf"), "a.pdf", 415],
       [Buffer.from("x"), "heic.heic", 415],
-      [pad, "big.jpg", 413],
+      [pad(5 * MiB + 3), "big.jpg", 413],
       [Buffer.alloc(0), "empty.png", 400],
     ] as const) {
       expect((await uploadFirst(st1, t.id, bytes, name)).status, name).toBe(status);

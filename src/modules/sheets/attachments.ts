@@ -5,7 +5,7 @@ import { bump, checkLocked, limitTarget, type LimitRule } from "@/modules/auth/r
 import { invalid } from "@/modules/courses/input";
 import type { ServedFile } from "@/modules/files/serve";
 import { commitTemp, newEntryStorageKey, pathForKey, removePath, removeStored } from "@/modules/files/storage";
-import { receiveUpload, type ReceivedUpload, type UploadRestriction } from "@/modules/files/upload";
+import { receivePhoto, type ReceivedUpload, type UploadRestriction } from "@/modules/files/upload";
 import { idsOf, preservedAttachmentIds, referencedAttachmentIds } from "./attachment-cells";
 import { isValidRowId, resolveWritableColumn } from "./cells";
 import { applyEntryChanges } from "./entry-changes";
@@ -41,6 +41,9 @@ export const STUDENT_QUOTA_BYTES = 100 * 1024 * 1024;
 /** 학생당 분당 업로드(사용자 결정 R). */
 export const UPLOADS_PER_MINUTE = 20;
 const UPLOAD_RULE: LimitRule = { max: UPLOADS_PER_MINUTE, windowMs: 60_000, lockMs: 60_000 };
+/** 학생당 동시에 받는 사진 수(ADR 0031). 사진은 메모리에 받으므로 느린 요청이 쌓이지 않게 묶는다. 화면은 한 장씩 올린다. */
+export const UPLOADS_IN_FLIGHT = 4;
+const inFlight = new Map<string, number>(); // app 프로세스 1개 전제(ADR 0024)
 /** 엔트리당 '셀에 안 붙고 제출본도 가리키지 않는' 첨부 상한. 넘으면 10분 지난 것을 지워 자리를 비운다. */
 export const PENDING_MAX = 20;
 export const PENDING_STALE_MS = 10 * 60_000;
@@ -169,9 +172,22 @@ async function placeAttachment(tx: Prisma.TransactionClient, scope: Scope, entry
   return { attachment, removedKeys };
 }
 
+async function receiveInSlot(studentId: string, req: Request, slot: AttachmentSlot): Promise<ReceivedUpload> {
+  const busy = inFlight.get(studentId) ?? 0;
+  if (busy >= UPLOADS_IN_FLIGHT) throw new HttpError(429, "잠시 뒤에 다시 올려 주세요.", "too_many_uploads", { "Retry-After": "5" });
+  inFlight.set(studentId, busy + 1);
+  try {
+    return await receivePhoto(req, slot.name, PHOTO_RESTRICTION);
+  } finally {
+    const left = inFlight.get(studentId)! - 1;
+    if (left > 0) inFlight.set(studentId, left);
+    else inFlight.delete(studentId);
+  }
+}
+
 /** 본문을 받아 서버가 만든 키로 확정하고 `place`가 행을 만든다. 어느 단계에서 실패해도 임시·확정 파일을 남기지 않고, 성공하면 지워진 첨부의 파일을 커밋 뒤에 지운다. */
-async function receiveAndPlace<T>(req: Request, slot: AttachmentSlot, place: (received: ReceivedUpload, storageKey: string) => Promise<{ placed: Placed; result: T }>): Promise<T> {
-  const received = await receiveUpload(req, slot.name, PHOTO_RESTRICTION);
+async function receiveAndPlace<T>(studentId: string, req: Request, slot: AttachmentSlot, place: (received: ReceivedUpload, storageKey: string) => Promise<{ placed: Placed; result: T }>): Promise<T> {
+  const received = await receiveInSlot(studentId, req, slot);
   try {
     const storageKey = newEntryStorageKey();
     try {
@@ -200,7 +216,7 @@ export async function addAttachment(scope: Scope, entry: EntryRow, slot: Attachm
   const max = column.maxCount ?? LIMITS.imageDefaultMaxCount;
   if (cellCount(dataOf(entry), slot) >= max) throw limitReached(max);
   await admitUpload(scope.studentId, req);
-  return receiveAndPlace(req, slot, async (received, storageKey) => {
+  return receiveAndPlace(scope.studentId, req, slot, async (received, storageKey) => {
     const placed = await db.$transaction((tx) => placeAttachment(tx, scope, entry.id, slot, received, storageKey, now()));
     return { placed, result: toAttachmentView(placed.attachment) };
   });
@@ -221,7 +237,7 @@ export async function addFirstAttachment(scope: Scope, template: FirstTemplate, 
   assertEntryWritable({ template: { course } });
   await admitUpload(scope.studentId, req);
 
-  return receiveAndPlace(req, slot, async (received, storageKey) => {
+  return receiveAndPlace(scope.studentId, req, slot, async (received, storageKey) => {
     for (let attempt = 0; ; attempt++) {
       try {
         const at = now();

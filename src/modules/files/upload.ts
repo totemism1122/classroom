@@ -1,13 +1,14 @@
 import { createHash } from "node:crypto";
 import { createWriteStream } from "node:fs";
-import { open } from "node:fs/promises";
-import { Readable, Transform } from "node:stream";
+import { open, writeFile } from "node:fs/promises";
+import { Readable, Transform, Writable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { db } from "@/lib/db";
 import { HttpError } from "@/lib/errors";
 import { enqueueConvert } from "./convert-queue";
 import { sanitizeFileName } from "./serve";
-import { formatForExtension, sniffUpload, type ByteSource, type UploadFormat, type UploadKind } from "./sniff";
+import { bufferSource, formatForExtension, sniffUpload, type ByteSource, type UploadFormat, type UploadKind } from "./sniff";
+import { stripMetadata } from "./strip-metadata";
 import { commitTemp, newStorageKey, newTempPath, pathForKey, removePath } from "./storage";
 
 // 교수 자료 업로드(ADR 0018 3절). 본문은 원본 바이트 그대로이고 파일 이름은 쿼리(name)로 받는다.
@@ -82,11 +83,8 @@ export type UploadRestriction = { kinds: readonly UploadKind[]; message: string;
 
 export type ReceivedUpload = { name: string; format: UploadFormat; size: number; sha256: string; tempPath: string };
 
-/**
- * 요청 본문을 임시 파일로 받아 크기·sha256을 세고 확장자+매직바이트를 판정한다(ADR 0018 3절). 성공하면 임시 파일을 호출자에게 넘기고 호출자가 지운다.
- * 실패하면 임시 파일은 이미 지워져 있다.
- */
-export async function receiveUpload(req: Request, rawName: string | null, restriction?: UploadRestriction): Promise<ReceivedUpload> {
+/** 본문을 읽기 전의 검사: 이름, 형식(경로의 제한 포함), 선언 길이. */
+function admitBody(req: Request, rawName: string | null, restriction?: UploadRestriction) {
   if (!rawName || rawName.trim() === "") throw new HttpError(400, "파일 이름(name)이 필요합니다.");
   const name = sanitizeFileName(rawName);
   const format = formatForExtension(name);
@@ -94,23 +92,65 @@ export async function receiveUpload(req: Request, rawName: string | null, restri
   if (restriction && !restriction.kinds.includes(format.kind)) throw unsupported(restriction.message);
   if (Number(req.headers.get("content-length")) > format.maxBytes) throw tooLarge();
   if (!req.body) throw new HttpError(400, "빈 파일은 올릴 수 없습니다.");
+  return { name, format, body: Readable.fromWeb(req.body as never) };
+}
 
+/** 확장자+매직바이트 판정. 빈 파일 400, 어긋남 415. */
+async function sniffedFormat(name: string, source: ByteSource, restriction?: UploadRestriction): Promise<UploadFormat> {
+  const sniffed = await sniffUpload(name, source);
+  if (sniffed.ok) return sniffed.format;
+  if (sniffed.reason === "empty") throw new HttpError(400, "빈 파일은 올릴 수 없습니다.");
+  throw unsupported(restriction?.contentMessage ?? "파일 내용이 확장자와 맞지 않습니다.");
+}
+
+/**
+ * 요청 본문을 임시 파일로 받아 크기·sha256을 세고 확장자+매직바이트를 판정한다(ADR 0018 3절). 성공하면 임시 파일을 호출자에게 넘기고 호출자가 지운다.
+ * 실패하면 임시 파일은 이미 지워져 있다.
+ */
+export async function receiveUpload(req: Request, rawName: string | null, restriction?: UploadRestriction): Promise<ReceivedUpload> {
+  const { name, format, body } = admitBody(req, rawName, restriction);
   const tempPath = await newTempPath();
   try {
     const counter = meter(format.maxBytes);
-    await pipeline(Readable.fromWeb(req.body as never), counter.stream, createWriteStream(tempPath));
+    await pipeline(body, counter.stream, createWriteStream(tempPath));
     const { size, sha256 } = counter.result();
 
-    const sniffed = await withFileSource(tempPath, size, (source) => sniffUpload(name, source));
-    if (!sniffed.ok) {
-      if (sniffed.reason === "empty") throw new HttpError(400, "빈 파일은 올릴 수 없습니다.");
-      throw unsupported(restriction?.contentMessage ?? "파일 내용이 확장자와 맞지 않습니다.");
-    }
-    return { name, format: sniffed.format, size, sha256, tempPath };
+    const sniffed = await withFileSource(tempPath, size, (source) => sniffedFormat(name, source, restriction));
+    return { name, format: sniffed, size, sha256, tempPath };
   } catch (error) {
     await removePath(tempPath);
     throw error;
   }
+}
+
+/**
+ * 사진 전용(ADR 0031): 본문을 메모리로만 받아 촬영 정보를 지운 결과만 임시 파일에 쓴다. 원본은 디스크에 닿지 않는다.
+ * size·sha256은 저장할 결과의 것이다. 지우지 못하면 415.
+ */
+export async function receivePhoto(req: Request, rawName: string | null, restriction: UploadRestriction): Promise<ReceivedUpload> {
+  const { name, format, body } = admitBody(req, rawName, restriction);
+  const chunks: Buffer[] = [];
+  const collect = new Writable({
+    write(chunk: Buffer, _encoding, callback) {
+      chunks.push(chunk);
+      callback();
+    },
+  });
+  await pipeline(body, meter(format.maxBytes).stream, collect);
+  const original = Buffer.concat(chunks);
+  chunks.length = 0;
+  await sniffedFormat(name, bufferSource(original), restriction);
+  const clean = stripMetadata(format.mime, original);
+  if (!clean) throw unsupported("사진 속 촬영 정보를 지울 수 없어 저장하지 않았습니다. 파일이 손상되었을 수 있습니다. 다시 찍거나 다른 사진을 골라 주세요.");
+
+  const tempPath = await newTempPath();
+  try {
+    await writeFile(tempPath, clean);
+  } catch (error) {
+    await removePath(tempPath);
+    throw error;
+  }
+  return { name, format, size: clean.length, sha256: createHash("sha256").update(clean).digest("hex"), tempPath };
 }
 
 export async function storeUpload(teacherId: string, req: Request, rawName: string | null, restriction?: UploadRestriction): Promise<UploadedBlob> {
