@@ -2,6 +2,8 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { DELETE as yearDelete, PATCH as yearPatch } from "@/app/api/admin/school-years/[id]/route";
 import { POST as yearCreate } from "@/app/api/admin/school-years/route";
 import { db } from "@/lib/db";
+import { toDateColumn } from "@/lib/time";
+import { getBudgetSnapshot } from "@/modules/ai/budget";
 import { createSession } from "@/modules/auth/session";
 import { errorCode, json, routeCaller } from "./support/auth-http";
 import { makeCourse, makeSchoolYear, makeStudent, makeTeacher } from "./support/builders";
@@ -108,6 +110,24 @@ describe("날짜 고치기", () => {
     expect(await errorCode(overlap)).toBe("overlap");
     expect((await patch(year.id, { startsOn: "2091-03-01", endsOn: "2095-02-28" }, "preview")).status).toBe(200);
     expect(await dates(year.id)).toEqual(["2094-03-02", "2095-02-28"]);
+  });
+
+  it("새 종료일이 다음 학년도 시작일과 같은 날이면 겹침, 전날까지는 된다", async () => {
+    await makeSchoolYear({ year: 2095 }); // 2095-03-02 ~
+    const same = await patch(year.id, { startsOn: "2094-03-02", endsOn: "2095-03-02" }, "preview");
+    expect(await errorCode(same)).toBe("overlap");
+    expect((await patch(year.id, { startsOn: "2094-03-02", endsOn: "2095-03-01" }, "preview")).status).toBe(200);
+  });
+
+  it("사용액이 있을 때 미리 본 값과 저장한 뒤의 값이 같다", async () => {
+    await db.aiUsageDaily.create({ data: { onDate: toDateColumn("2094-12-01"), costUsd: "10", requestCount: 5 } });
+    await db.aiUsageDaily.create({ data: { onDate: toDateColumn("2094-12-02"), costUsd: "1.5", requestCount: 3 } });
+    const { preview } = await json<{ preview: { after: { remainingSchoolDays: number; todayCapUsd: number } } }>(await patch(year.id, NEXT, "preview"));
+    expect(preview.after).toEqual({ remainingSchoolDays: 7, todayCapUsd: 80 / 7 });
+    expect((await patch(year.id, NEXT, "apply")).status).toBe(200);
+    const { remainingSchoolDays, todayCapUsd } = await getBudgetSnapshot(NOW);
+    expect({ remainingSchoolDays, todayCapUsd }).toEqual(preview.after);
+    await db.aiUsageDaily.deleteMany();
   });
 
   it("mode 없이 날짜를 보내면 400, 없는 학년도는 404, 읽기 전용은 409", async () => {

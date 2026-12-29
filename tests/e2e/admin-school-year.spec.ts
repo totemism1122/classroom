@@ -1,17 +1,18 @@
 import { expect, test } from "@playwright/test";
 import { loginAsTeacher } from "./support/admin";
-import { createCourseFor, createTeacherAccount, ensureSchoolYear } from "./support/fixtures";
+import { createCourseFor, createTeacherAccount, ensureSchoolYear, removeSchoolYear } from "./support/fixtures";
 
 // 학년도 날짜 고치기와 빈 학년도 지우기(이슈 #226, ADR 0034). iPad·크롬북 모두에서 돈다.
-// 날짜는 다른 시험의 학년도(2040~2094)와 겹치지 않는 1900년대를 쓰고, 두 프로젝트가 병렬이라 연도 대역을 나눈다.
+// 연도는 다른 spec이 쓰지 않는 2080(iPad)·2098(크롬북)이고, 날짜는 다른 학년도와 겹치지 않는 1900년대다.
 
 test("owner는 영향을 확인한 뒤 학년도 날짜를 고치고, 빈 학년도만 지운다", async ({ page }, testInfo) => {
   const owner = await createTeacherAccount("active", "owner");
-  const year = (testInfo.project.name === "ipad" ? 2001 : 2021) + Math.floor(Math.random() * 18);
+  const year = testInfo.project.name === "ipad" ? 2080 : 2098;
+  await removeSchoolYear(year); // 앞선 실패가 남긴 것
   await loginAsTeacher(page, owner);
   await page.goto("/admin/courses");
 
-  const past = year - 100; // 시작·종료일만 1900년대
+  const past = year - 150; // 시작·종료일만 1900년대
   const create = page.getByRole("region", { name: "학년도 만들기 (관리 교사)" });
   await create.getByLabel("학년도").fill(String(year));
   await create.getByLabel("시작일").fill(`${past}-03-02`);
@@ -25,8 +26,22 @@ test("owner는 영향을 확인한 뒤 학년도 날짜를 고치고, 빈 학년
   const save = form.getByRole("button", { name: "날짜 저장" });
   await expect(save).toBeDisabled();
   await form.getByLabel("종료일").fill(`${past}-12-10`);
+  // 응답을 기다리는 동안에는 날짜를 바꾸거나 폼을 닫지 못한다: 미리 보지 않은 날짜가 저장되면 안 된다.
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => (release = resolve));
+  await page.route("**/api/admin/school-years/*?mode=preview", async (route) => {
+    await held;
+    await route.continue();
+  });
   await form.getByRole("button", { name: "영향 보기" }).click();
-  await expect(form.getByTestId("dates-preview")).toContainText("저장하면: 남은 수업일 0일, 하루 상한 $0.0000");
+  await expect(form.getByLabel("시작일")).toBeDisabled();
+  await expect(form.getByLabel("종료일")).toBeDisabled();
+  await expect(section.getByRole("button", { name: `${year}학년도 날짜 고치기` })).toBeDisabled();
+  release();
+  const effect = form.getByTestId("dates-preview");
+  await expect(effect).toContainText("저장하면: 이번 달 남은 수업일 0일, 오늘 전체 상한 $0.0000");
+  await expect(effect).toContainText("저장하면 오늘 AI 질문이 막힙니다.");
+  await page.unroute("**/api/admin/school-years/*?mode=preview");
   await expect(save).toBeEnabled();
   await form.getByLabel("종료일").fill(`${past}-12-11`); // 다시 바꾸면 미리보기부터
   await expect(save).toBeDisabled();
