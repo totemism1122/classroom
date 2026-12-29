@@ -5,7 +5,7 @@
 실제 Docker로 하는 연습의 순서표는 `docs/deploy-rehearsal.md`에 있다.
 
 ## 0. 첫 배포 (빈 서버에서 교사 로그인까지)
-1~6단계는 2026-12-28 로컬 연습(Docker Desktop, arm64, `SITE_DOMAIN=classroom.localhost`, 빈 볼륨)에서 교사 로그인까지 확인했으나, 그 뒤에 바뀐 DB 계정 분리(ADR 0030)의 `migrate` 서비스 명령(3·5단계)과 8절의 순서는 **Docker에서 아직 돌려 보지 않았다(미확인)**. **실제 서버(amd64, 공인 도메인·인증서, 방화벽)에서는 아직 실행해 보지 않았다.** 모두 저장소 폴더에서 실행한다.
+1~6단계는 2026-12-28 로컬 연습(Docker Desktop, arm64, `SITE_DOMAIN=classroom.localhost`, 빈 볼륨)에서 교사 로그인까지 확인했다. DB 계정 분리(ADR 0030)의 `migrate` 서비스 명령(3·5단계)과 8절의 업데이트·"복원" 되돌리기는 2026-12-30 연습에서 확인했다(로그인·입력은 API로 했고 브라우저 화면 조작은 **미확인**). **실제 서버(amd64, 공인 도메인·인증서, 방화벽)에서는 아직 실행해 보지 않았다.** 모두 저장소 폴더에서 실행한다.
 
 미리 준비할 것(서버에서만 가능, 미확인):
 - **저장소를 비공개로 되돌린다(10절).** 배포 전에 끝낸다.
@@ -223,9 +223,9 @@ docx·xlsx는 converter 컨테이너의 LibreOffice가 pdf 변환본을 만들�
 3. `docker compose build`. 옛 앱이 떠 있는 채로 만든다(12절의 메모리).
 4. `docker compose stop app worker`. db·caddy는 둔다(이 동안 caddy는 502를 낸다). **옛 앱이 떠 있는 동안 마이그레이션을 적용하지 않는다.** 이때 변환 중이던 문서는 다시 올린 뒤 몇 분(연습에서 약 7분) 동안 queued로 있다가 다시 변환된다.
 5. **앱을 멈춘 뒤에** 백업을 따로 받는다: `BACKUP_DIR="$PWD/backups/before-update-<이전 커밋>" ./scripts/backup.sh`. `완료`와 `db-*`·`files-*` 두 파일을 확인한다. 되돌릴 때 이 백업을 쓴다(앱이 떠 있을 때 받은 백업을 쓰면 그 뒤에 학생이 쓴 글이 사라진다). **백업이 실패하면 여기서 멈추고** `docker compose start app worker`로 멈춰 둔 옛 컨테이너를 다시 연다. `up -d`는 3번의 새 이미지로 띄우므로 쓰지 않는다. 이어서 아래 표의 2번째 줄로 작업 폴더와 이미지를 이전 커밋으로 돌린다.
-6. `docker compose run --rm --build migrate`. app 이미지에는 Prisma CLI가 없어 `migrate` 서비스로 돌린다. `--build`를 빼지 않는다. 마지막 줄은 `DB 권한을 맞췄습니다`다. DB 권한이 바뀐 배포에서 이 단계를 빠뜨리면 worker가 `DB 권한이 없습니다`로 시작하지 않는다. **그 밖의 배포에서는 다섯 서비스가 `Up`이고 `/api/health`도 정상이라 알아차리기 어렵다**(연습에서 `migrate` 없이 올리니 학생의 자동 저장과 저장본 목록이 500이었다). **실패하면 `up -d`를 하지 않고** 아래 표를 본다. **7번을 6번보다 먼저 하지 않는다**(`git pull` 뒤 `up -d --build` 한 번으로 올리지 않는다). 새 앱이 옛 DB에 붙으면, 새 표·열·값(예: 저장본 종류)을 쓰는 버전에서는 학생의 자동 저장까지 실패할 수 있다.
+6. `docker compose run --rm --build migrate`. app 이미지에는 Prisma CLI가 없어 `migrate` 서비스로 돌린다. `--build`를 빼지 않는다. 마지막 줄은 `DB 권한을 맞췄습니다`다. worker가 쓰는 권한이 바뀐 배포에서 이 단계를 빠뜨리면 worker가 `DB 권한이 없습니다`로 시작하지 않는다. **그 밖의 배포에서는 다섯 서비스가 `Up`이고 `/api/health`도 정상이라 알아차리기 어렵다**(연습에서 `migrate` 없이 올리니 학생의 자동 저장과 저장본 목록이 500이었다). **실패하면 `up -d`를 하지 않고** 아래 표를 본다. **7번을 6번보다 먼저 하지 않는다**(`git pull` 뒤 `up -d --build` 한 번으로 올리지 않는다). 새 앱이 옛 DB에 붙으면, 새 표·열·값(예: 저장본 종류)을 쓰는 버전에서는 학생의 자동 저장까지 실패할 수 있다.
 7. `docker compose up -d`. **`Caddyfile`이 바뀐 배포는 이어서 `docker compose up -d --force-recreate caddy`를 실행한다.** 파일만 바뀌면 `up -d`는 caddy를 다시 띄우지 않아 옛 설정이 계속 적용된다(2026-12-28 로컬 연습에서 확인).
-8. `docker compose ps`(다섯 서비스 `Up`), `docker compose logs worker`의 `worker ready`, `/api/health`, 교사·학생 로그인을 확인한다. 가상 학생이 있으면 시트 한 칸을 고쳐 저장되는지도 본다(`/api/health`는 스키마가 맞는지 보지 않는다).
+8. `docker compose ps`(다섯 서비스 `Up`), `docker compose logs worker`의 `worker ready`, `/api/health`, 교사·학생 로그인을 확인한다. `/api/health`는 스키마가 맞는지 보지 않는다. 학생 자료를 건드리지 않는 확인은 `docker compose run --rm --build migrate pnpm exec prisma migrate status`이고 `Database schema is up to date!`가 나와야 한다. 가상 학생이 있으면 시트 한 칸을 **두 번** 저장해 본다(두 번째는 값을 바꾼다. 시트를 처음 만드는 저장은 `migrate`가 빠져도 성공한다). 시간표나 마감으로 닫혀 있으면 저장이 거절된다.
 
 `20261107090000_remove_teacher_totp`가 아직 적용되지 않은 DB는 4번을 반드시 지킨다. 옛 앱이 DELETE 뒤에 넣은 비밀번호만 통과한 세션 행이 정식 세션과 구별되지 않게 된다. 이 마이그레이션은 저장된 TOTP 비밀을 지운다. 적용 뒤 `teachers` 표에 `totp_` 열이 없어야 한다.
 
