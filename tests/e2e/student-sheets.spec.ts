@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { ASSESSMENT_TITLE, PORTFOLIO_TITLE, closeTabToday, expectSaved, loginStudent, openGrid, pendingDump, pendingKeys, readEntry, saveState, seedSheetCourse, setTemplate } from "./support/sheets";
+import { traceInputs } from "./support/input-trace";
 
 // 이슈 108: 학생 그리드 화면(유형별 입력기·자동 저장·오프라인 보관·409 병합·제출). iPad(1024×768)·크롬북(1366×768) 둘 다에서 돈다.
 // 로그인(Argon2id)이 시험마다 있어 부하가 큰 PC에서는 기본 30초가 빠듯하다.
@@ -54,6 +55,7 @@ test("진입점: 강좌 홈과 사이드바에서 목록·그리드로 가고, �
 });
 
 test("유형별 입력기·터치 크기·교사 열 없음, 입력 → 자동 저장 → 새로고침 후 유지", async ({ page }, testInfo) => {
+  await traceInputs(page, "[role=dialog] textarea"); // 이슈 241 진단(긴 글 창)
   const seed = await seedSheetCourse();
   const [student] = seed.students;
   await loginStudent(page, student.code, seed.courseId);
