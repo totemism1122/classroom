@@ -51,7 +51,7 @@ export function limitTarget(kind: string, value: string, rule: LimitRule, scope:
 export const studentIpTarget = (ip: string): LimitTarget => limitTarget("student:ip", ip, IP_RULE, "ip");
 
 // 학생 id로 만드는 키의 종류. 각 한도는 studentLimitTarget으로만 만들고, 학생 삭제(ADR 0028 3절)는 studentLimitKeys로 같은 키를 지운다.
-const STUDENT_LIMIT_KINDS = ["student:trust-issue", "student:attachment-upload", "student:self-export"] as const;
+export const STUDENT_LIMIT_KINDS = ["student:trust-issue", "student:attachment-upload", "student:self-export"] as const;
 
 export const studentLimitTarget = (kind: (typeof STUDENT_LIMIT_KINDS)[number], studentId: string, rule: LimitRule, scope: string): LimitTarget =>
   limitTarget(kind, studentId, rule, scope);
