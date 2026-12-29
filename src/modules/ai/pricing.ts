@@ -40,3 +40,6 @@ export function estimateMaxCostUsd(inputChars: number, prices: AiPrices = AI_PRI
   const micro = Math.ceil(inputChars * TOKENS_PER_CHAR_UPPER) * worstInputPerMTok + AI_MAX_OUTPUT_TOKENS * prices.outputPerMTok;
   return Math.round(micro) / 1_000_000;
 }
+
+/** 보낼 본문(시스템 프롬프트·대화)의 최악 비용 */
+export const estimateRequestCostUsd = (request: { system: unknown; messages: unknown }) => estimateMaxCostUsd(JSON.stringify(request.system).length + JSON.stringify(request.messages).length);

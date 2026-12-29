@@ -222,6 +222,37 @@ test("저장된 답 없는 질문에는 답을 받지 못했다는 표시가 붙
   await expect(panel.getByRole("button", { name: "다시 보내기" })).toHaveCount(0);
 });
 
+// 이슈 #270: 남은 횟수는 서버가 센 값이고, 답이 끝날 때와 화면으로 돌아올 때 다시 맞춘다.
+test("남은 횟수와 안내를 보이고, 답 뒤와 다른 곳에서 물은 뒤에 맞춘다. 좁은 화면에서도 질문 칸이 바로 보인다", async ({ page }) => {
+  const s = await seed(true);
+  await openProblems(page, s);
+  const panel = page.getByTestId("ai-panel");
+  const quota = panel.getByTestId("ai-quota");
+  await expect(panel).toContainText("답이 틀릴 수 있어요. 대화는 선생님이 볼 수 있어요.");
+  await expect(panel).toContainText("이름·번호는 AI에게 보내지 않습니다.");
+  await expect(quota).toHaveText("오늘 30번 남음");
+  // 좁은 화면(대화가 없을 때): 제목 아래 안내가 질문 칸을 밀어내지 않는다.
+  const size = page.viewportSize()!;
+  await page.setViewportSize({ width: 375, height: 667 });
+  const heading = (await panel.getByRole("heading").boundingBox())!;
+  const box = (await panel.getByLabel("질문", { exact: true }).boundingBox())!;
+  expect(box.y - heading.y).toBeLessThan(200);
+  await page.setViewportSize(size);
+  await panel.getByLabel("질문", { exact: true }).fill("어디서 시작해요?");
+  await panel.getByRole("button", { name: "질문하기" }).click();
+  await expect(quota).toHaveText("오늘 29번 남음", { timeout: 30_000 });
+
+  const db = createTestDb();
+  try {
+    const thread = await db.aiThread.findFirstOrThrow({ where: { courseId: s.courseId } });
+    await db.aiMessage.create({ data: { threadId: thread.id, courseId: s.courseId, studentId: thread.studentId, role: "user", content: "다른 탭", createdAt: new Date(WEEKDAY.at) } });
+  } finally {
+    await db.$disconnect();
+  }
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await expect(quota).toHaveText("오늘 28번 남음");
+});
+
 // 이슈 #193: 수행평가가 진행 중이면 AI에게 물을 수 없다. 화면을 열어 둔 채 평가가 시작되고 끝나도 서버 시계를 따라 바뀐다.
 test("수행평가가 시작되면 질문이 잠기고 이유가 보이며, 끝나면 다시 질문할 수 있다", async ({ page }, info) => {
   const s = await seed(true);

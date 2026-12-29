@@ -1,13 +1,14 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useTabAccess } from "@/components/access/use-tab-access";
 import { getJson, type ApiResult } from "@/lib/api-client";
+import type { AiQuota } from "@/modules/ai/limits";
 import { AI_ASSESSMENT_BLOCK_MESSAGE, isUnanswered, UNANSWERED_LABEL } from "@/modules/ai/constants";
-import { createSseParser, savedNotice, threadIdOf } from "./sse";
+import { createSseParser, quotaText, savedNotice, threadIdOf } from "./sse";
 
 // 문항 옆 AI 질문 창(이슈 149). 문항을 바꾸면 key로 새로 만든다(문항마다 따로 이어 가는 질답).
-// 학교·강좌의 AI가 꺼져 있으면(GET threads/mine의 available=false) 아무것도 그리지 않는다. 시간 밖·한도 초과는 질문을 보낼 때 서버 메시지로 알린다.
+// 학교·강좌의 AI가 꺼져 있으면(GET threads/mine의 available=false) 아무것도 그리지 않는다. 남은 횟수와 예산·하루 상한의 까닭은 quota로 보이고(이슈 270), 시간 밖은 질문을 보낼 때 서버 메시지로 알린다.
 // 수행평가가 진행 중이면(이슈 193) 서버 시계 기준 상태(access의 assessmentSession)를 따라가 보내기를 잠그고 이유를 보인다. 막는 것은 서버의 423이다.
 // 답은 SSE로 한 조각씩 받아 화면에 붙인다. 화면을 닫아도 서버는 끝까지 받아 기록한다.
 // 연결이 끊기면 서버가 기록했을 수 있으므로(이슈 150) "다시 보내기"를 내기 전에 내 기록(threads/mine)을 다시 읽어 확인한다. 저장됐으면 그대로 보여 주고 다시 보내기는 없다.
@@ -15,7 +16,7 @@ import { createSseParser, savedNotice, threadIdOf } from "./sse";
 // 첫 글자 전이면 "다시 보내기"를 내고(서버가 아직 받는 중일 수 있어 보냈는지는 모른다), 글자를 받은 뒤면 중복 질문·비용을 피하려고 다시 보내기 없이 "기록에서 확인"만 안내한다.
 
 type Message = { id: string; role: "user" | "assistant"; content: string; failed?: boolean };
-type Mine = { available: boolean; threads: { id: string; messages: Message[] }[] };
+type Mine = { available: boolean; quota: AiQuota | null; threads: { id: string; messages: Message[] }[] };
 
 /** 답이 끊긴 뒤 기록을 다시 읽는 간격과 횟수(서버는 끊긴 뒤에도 끝까지 받아 기록한다) */
 const RECHECK_MS = 3000;
@@ -34,6 +35,8 @@ export function AiAskPanel({ courseId, problemId }: { courseId: string; problemI
   const [work, setWork] = useState("");
   const [sending, setSending] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
+  const [quota, setQuota] = useState<AiQuota | null>(null);
+  const quotaSerial = useRef(0); // 늦게 온 옛 응답이 새 값을 덮지 않게
   const serial = useRef(0);
   const savedUsers = useRef(0); // 서버에 저장된 내 질문 수(연결이 끊겼을 때 저장 여부 비교 기준)
   const alive = useRef(true);
@@ -59,6 +62,7 @@ export function AiAskPanel({ courseId, problemId }: { courseId: string; problemI
     void getJson<Mine>(`/api/courses/${courseId}/ai/threads/mine?problemId=${problemId}`).then((result) => {
       if (cancelled || !result.ok) return;
       setAvailable(result.data.available);
+      setQuota(result.data.quota);
       const latest = result.data.threads[0];
       if (latest) {
         setThreadId(latest.id);
@@ -71,7 +75,38 @@ export function AiAskPanel({ courseId, problemId }: { courseId: string; problemI
     };
   }, [courseId, problemId]);
 
+  // 남은 횟수는 서버가 센 값만 쓴다: 창을 열 때, 질문이 끝날 때, 화면으로 돌아올 때(다른 탭), 서울 자정이 지날 때 다시 읽는다.
+  const refreshQuota = useCallback(async () => {
+    const mark = ++quotaSerial.current;
+    const result = await getJson<Mine>(`/api/courses/${courseId}/ai/threads/mine?problemId=${problemId}`);
+    if (result.ok && mark === quotaSerial.current) setQuota(result.data.quota);
+  }, [courseId, problemId]);
+
+  useEffect(() => {
+    if (!available) return;
+    const back = () => {
+      if (document.visibilityState === "visible") void refreshQuota();
+    };
+    window.addEventListener("focus", back);
+    document.addEventListener("visibilitychange", back);
+    return () => {
+      window.removeEventListener("focus", back);
+      document.removeEventListener("visibilitychange", back);
+    };
+  }, [available, refreshQuota]);
+
+  useEffect(() => {
+    if (!quota) return;
+    const timer = setTimeout(() => void refreshQuota(), quota.resetInMs + 1000);
+    return () => clearTimeout(timer);
+  }, [quota, refreshQuota]);
+
   if (!available) return null;
+
+  const ask = async (given?: string) => {
+    await send(given);
+    await refreshQuota();
+  };
 
   const send = async (given?: string) => {
     const text = (given ?? question).trim();
@@ -178,7 +213,7 @@ export function AiAskPanel({ courseId, problemId }: { courseId: string; problemI
   return (
     <section aria-label="AI에게 질문" className="mt-6 rounded border border-line p-4 print:hidden" data-testid="ai-panel">
       <h2 className="font-semibold">AI에게 질문</h2>
-      <p className="mt-1 text-cell text-fg-muted">AI는 정답을 알려 주지 않고 다음 한 걸음만 안내합니다. 이름·번호는 AI에게 보내지 않습니다.</p>
+      <p className="mt-1 text-cell text-fg-muted">AI는 정답을 알려 주지 않고 다음 한 걸음만 안내합니다. 이름·번호는 AI에게 보내지 않습니다. 답이 틀릴 수 있어요. 대화는 선생님이 볼 수 있어요.</p>
 
       {messages.length > 0 && (
         <ol className="mt-3 flex flex-col gap-2" aria-live="polite" data-testid="ai-messages">
@@ -190,7 +225,7 @@ export function AiAskPanel({ courseId, problemId }: { courseId: string; problemI
               {m.failed && (
                 <div className="mt-1 flex flex-wrap items-center gap-2">
                   <span className="text-cell text-danger">답을 받지 못했습니다.</span>
-                  <button type="button" className={BTN_RETRY} disabled={sending || blocked} onClick={() => void send(m.content)}>
+                  <button type="button" className={BTN_RETRY} disabled={sending || blocked} onClick={() => void ask(m.content)}>
                     다시 보내기
                   </button>
                 </div>
@@ -217,7 +252,7 @@ export function AiAskPanel({ courseId, problemId }: { courseId: string; problemI
         className="mt-3 flex flex-col gap-2"
         onSubmit={(event) => {
           event.preventDefault();
-          void send();
+          void ask();
         }}
       >
         <label htmlFor="ai-question" className="text-head font-normal text-fg-muted">
@@ -228,10 +263,15 @@ export function AiAskPanel({ courseId, problemId }: { courseId: string; problemI
           <summary className="inline-flex min-h-touch cursor-pointer items-center text-cell text-fg-muted">내 풀이 함께 보내기(선택)</summary>
           <textarea aria-label="내 풀이" className={FIELD} rows={3} maxLength={2000} value={work} onChange={(e) => setWork(e.target.value)} />
         </details>
-        <div>
+        <div className="flex flex-wrap items-center gap-3">
           <button type="submit" className={BTN_PRIMARY} disabled={sending || blocked || question.trim() === ""}>
             {sending ? "답하는 중…" : "질문하기"}
           </button>
+          {quota && (
+            <p role="status" data-testid="ai-quota" className="text-cell text-fg-muted">
+              {quotaText(quota)}
+            </p>
+          )}
         </div>
       </form>
     </section>

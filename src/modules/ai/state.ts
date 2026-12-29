@@ -9,11 +9,24 @@ export function monthStartOf(at: Date): string {
   return `${today(at).slice(0, 7)}-01`;
 }
 
-export async function isAiEnabled(courseId: string, at: Date): Promise<boolean> {
+async function readSwitches(courseId: string) {
   const [global, settings] = await Promise.all([
     db.aiGlobal.findUnique({ where: { id: 1 }, select: { enabled: true, budgetStoppedMonth: true } }),
     db.aiSettings.findUnique({ where: { courseId }, select: { enabled: true } }),
   ]);
-  if (global && (!global.enabled || (global.budgetStoppedMonth !== null && fromDateColumn(global.budgetStoppedMonth) === monthStartOf(at)))) return false;
-  return settings?.enabled === true;
+  return {
+    switchedOn: global?.enabled !== false && settings?.enabled === true,
+    budgetStoppedMonth: global?.budgetStoppedMonth ? fromDateColumn(global.budgetStoppedMonth) : null,
+  };
+}
+
+/** owner 스위치와 강좌 설정이 켜져 있는가(학생 질문 창을 보일지). 예산 차단은 창을 숨기지 않고 까닭을 보인다(이슈 270). */
+export async function isAiSwitchedOn(courseId: string): Promise<boolean> {
+  return (await readSwitches(courseId)).switchedOn;
+}
+
+/** 지금 질문을 받는가: 켜져 있고 이번 달이 예산으로 멈추지 않았다. */
+export async function isAiEnabled(courseId: string, at: Date): Promise<boolean> {
+  const { switchedOn, budgetStoppedMonth } = await readSwitches(courseId);
+  return switchedOn && budgetStoppedMonth !== monthStartOf(at);
 }

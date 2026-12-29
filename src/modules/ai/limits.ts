@@ -2,7 +2,9 @@ import { randomUUID } from "node:crypto";
 import { db } from "@/lib/db";
 import { HttpError } from "@/lib/errors";
 import { seoulInstant, today } from "@/lib/time";
-import { getBudgetSnapshot, studentDailyLimit } from "./budget";
+import { getBudgetSnapshot, studentDailyLimit, type BudgetSnapshot } from "./budget";
+import { estimateRequestCostUsd } from "./pricing";
+import { buildMessages, buildSystem } from "./prompt";
 
 // 호출 전 한도 검사와 예약(ADR 0024 3절, 절대 규칙 6): 학생 일일 30회 → 일일 전체 상한.
 // 검사만 하고 기록은 스트림이 끝난 뒤라 동시 요청이 한도를 넘을 수 있으므로, 통과한 호출은 "예약"을 잡고 응답 뒤(성공이든 실패든) 풀어 실제 비용으로 정산한다(정산은 service.ts의 기록).
@@ -30,25 +32,60 @@ function serialized<T>(task: () => Promise<T>): Promise<T> {
   return run;
 }
 
+/** 예약 만료는 프로세스 안 경과 시간으로 잰다(서버 now()와 비교하지 않는다). */
+const clock = () => Date.now();
+
+/** 만료된 것을 버리고 진행 중인 예약을 돌려준다. */
+function heldNow(): Held[] {
+  const at = clock();
+  for (const [id, held] of state.held) if (held.expiresAt <= at) state.held.delete(id);
+  return [...state.held.values()];
+}
+
+/** 학생 한도에 드는 질문 수: 기록된 오늘 질문(KST 0시 이후, role=user) + 진행 중인 예약. 메시지가 없는 실패 호출은 세지 않는다. */
+async function studentUsed(studentId: string, now: Date): Promise<number> {
+  const held = heldNow().filter((h) => h.studentId === studentId).length;
+  return held + (await db.aiMessage.count({ where: { studentId, role: "user", createdAt: { gte: seoulInstant(today(now), 0) } } }));
+}
+
+const reservedCost = () => heldNow().reduce((sum, held) => sum + held.costUsd, 0);
+
 export const reserveAiCall: AiLimitCheck = ({ studentId, now, estimatedCostUsd }) =>
   serialized(async () => {
-    const clock = Date.now();
-    for (const [id, held] of state.held) if (held.expiresAt <= clock) state.held.delete(id);
-    const mine = [...state.held.values()].filter((held) => held.studentId === studentId).length;
-    const reservedCost = [...state.held.values()].reduce((sum, held) => sum + held.costUsd, 0);
-
-    // 기록된 오늘 질문(KST 0시 이후, role=user)에 진행 중인 예약을 더한다. 메시지가 없는 실패 호출은 세지 않는다.
     const limit = studentDailyLimit();
-    const asked = await db.aiMessage.count({ where: { studentId, role: "user", createdAt: { gte: seoulInstant(today(now), 0) } } });
-    if (asked + mine >= limit) throw new HttpError(429, `오늘 AI에게 질문할 수 있는 횟수(${limit}회)를 모두 썼습니다. 내일 다시 질문해 주세요.`, "ai_student_limit");
+    if ((await studentUsed(studentId, now)) >= limit) throw new HttpError(429, `오늘 AI에게 질문할 수 있는 횟수(${limit}회)를 모두 썼습니다. 내일 다시 질문해 주세요.`, "ai_student_limit");
 
     // 오늘 쓴 금액 + 진행 중인 호출의 최악 비용 + 이 호출의 최악 비용이 오늘 상한을 넘으면 거부한다.
+    const reserved = reservedCost();
     const snapshot = await getBudgetSnapshot(now);
-    if (snapshot.todaySpentUsd + reservedCost + estimatedCostUsd > snapshot.todayCapUsd) {
+    if (snapshot.todaySpentUsd + reserved + estimatedCostUsd > snapshot.todayCapUsd) {
       throw new HttpError(429, "오늘 학교 전체 AI 사용량을 모두 썼습니다. 내일 다시 질문해 주세요.", "ai_daily_cap");
     }
 
     const id = randomUUID();
-    state.held.set(id, { studentId, costUsd: estimatedCostUsd, expiresAt: clock + RESERVATION_TTL_MS });
+    state.held.set(id, { studentId, costUsd: estimatedCostUsd, expiresAt: clock() + RESERVATION_TTL_MS });
     return { release: () => void state.held.delete(id) };
   });
+
+export type AiBlocked = "monthly_budget" | "daily_cap" | "no_school_days";
+/** 학생 화면에 보이는 값(이슈 270). 금액은 싣지 않는다. */
+export type AiQuota = { remaining: number; blocked: AiBlocked | null; resetInMs: number };
+
+function blockedBy(snapshot: BudgetSnapshot, smallestCostUsd: number): AiBlocked | null {
+  if (snapshot.budgetStoppedMonth === snapshot.month) return "monthly_budget";
+  if (snapshot.remainingSchoolDays === 0) return "no_school_days";
+  if (snapshot.todayCapUsd <= 0) return "monthly_budget";
+  return snapshot.todaySpentUsd + reservedCost() + smallestCostUsd > snapshot.todayCapUsd ? "daily_cap" : null;
+}
+
+/** 다음 질문이 판정받는 것과 같은 값으로 남은 횟수와 막힌 까닭을 알린다. 하루 상한은 이 강좌에서 가장 작은 질문(지침 + 빈 질문)으로 본다. */
+export async function getAiQuota(student: { studentId: string; courseId: string }, now: Date): Promise<AiQuota> {
+  const settings = await db.aiSettings.findUnique({ where: { courseId: student.courseId }, select: { extraPrompt: true } });
+  const smallest = { system: buildSystem(settings?.extraPrompt ?? ""), messages: buildMessages([], { problemMd: null, work: null, question: "" }) };
+  const [used, snapshot] = await Promise.all([studentUsed(student.studentId, now), getBudgetSnapshot(now)]);
+  return {
+    remaining: Math.max(0, studentDailyLimit() - used),
+    blocked: blockedBy(snapshot, estimateRequestCostUsd(smallest)),
+    resetInMs: seoulInstant(today(now), 86_400).getTime() - now.getTime(),
+  };
+}
