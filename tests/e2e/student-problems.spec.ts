@@ -181,7 +181,7 @@ test("문항 화면: DOM에는 현재 문항 하나, 그림은 canvas(img 없음
   await expect(page.getByTestId("problem-counter")).toHaveText("2 / 2");
   await expect(page.getByRole("button", { name: "다음" })).toBeDisabled();
   await expect(page.getByTestId("problem-answer")).toHaveCount(0);
-  await page.getByRole("button", { name: "이전" }).click();
+  await page.getByRole("button", { name: "이전", exact: true }).click();
   await expect(body).toContainText("첫 번째 문항");
   await expect(page.getByTestId("problem-answer")).toBeVisible(); // 이미 확인한 문항의 정답은 그대로
 
