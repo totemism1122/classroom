@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { cpSync, existsSync, mkdirSync, realpathSync } from "node:fs";
 import { join } from "node:path";
-import { testDbUrl } from "../../support/test-db-url";
+import { appDbUrl, testDbUrl } from "../../support/test-db-url";
 import { TEST_CODE_PEPPER, TEST_SESSION_SECRET } from "../../support/test-secrets";
 import { Harness, httpProbe, type Tracked } from "./harness";
 import { assertNoClockInClientBundle } from "./client-bundle-check";
@@ -133,7 +133,7 @@ export async function runE2e(playwrightArgs: string[]): Promise<number> {
       AI_MODEL: "claude-haiku-5-5",
       PORT: String(port),
       HOSTNAME: "127.0.0.1",
-      DATABASE_URL: databaseUrl,
+      DATABASE_URL: appDbUrl(dbPort),
       SESSION_SECRET: TEST_SESSION_SECRET,
       CODE_PEPPER: TEST_CODE_PEPPER,
       FILES_DIR: join(harness.runDir, "files"), // 업로드 저장소(실행이 끝나면 실행 폴더째 지워진다)

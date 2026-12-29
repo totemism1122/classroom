@@ -21,12 +21,13 @@ export type ConvertJobData = { blobId: string };
 const globalForBoss = globalThis as unknown as { convertBoss?: Promise<PgBoss> };
 
 // app은 보내기만 한다: 감시·예약·등록부 기록은 worker의 몫이다. 연결은 2개면 충분하다.
+// migrate: false(ADR 0030): 스키마는 배포 때 소유자가 만든다. 기본값이면 pg-boss가 `pgboss.bam`에 담긴 SQL을 이 접속 권한으로 실행한다.
 function bossForSending(): Promise<PgBoss> {
   globalForBoss.convertBoss ??= (async () => {
     const connectionString = process.env.DATABASE_URL;
     if (!connectionString) throw new Error("DATABASE_URL이 설정되지 않았습니다.");
     const { PgBoss } = await import("pg-boss");
-    const boss = new PgBoss({ connectionString, max: 2, supervise: false, schedule: false, registerInstance: false });
+    const boss = new PgBoss({ connectionString, max: 2, supervise: false, schedule: false, registerInstance: false, migrate: false });
     boss.on("error", (error) => console.error("[files] pg-boss 오류:", error));
     await boss.start();
     await boss.createQueue(CONVERT_QUEUE, CONVERT_QUEUE_OPTIONS);

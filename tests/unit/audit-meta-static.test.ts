@@ -7,6 +7,8 @@ import { IDENTIFYING_META_KEYS } from "@/modules/courses/erasure";
 // 감사 meta의 키는 학생 식별값인지 아닌지 먼저 정한다(ADR 0028 5절). 새 키가 생기면 여기서 실패한다:
 // 식별값이면 erasure.ts의 IDENTIFYING_META_KEYS에, 아니면 아래 KEPT에 넣는다.
 // student.erase(표별 건수)·audit.prune(대상별 건수)·가져오기 건수처럼 리터럴이 아닌 것은 DYNAMIC에 적는다.
+// 값으로 중첩한 객체 리터럴의 키는 `status.studentName`처럼 잡는다. 삭제 SQL(meta - 키)은 최상위 키만 지우므로 중첩 키에는 식별값을 넣지 않는다.
+// 한계(이 시험이 못 잡는다): meta 객체를 만든 뒤에 속성을 더하는 것, action이 펼침(...) 안에 있어 사건 리터럴로 보이지 않는 것.
 const KEPT = [
   "added", "classNo", "created", "date", "enabled", "endsOn", "ended", "extraPromptLength", "fields", "files", "fromCourseId",
   "grade", "hidden", "kind", "layout", "minutes", "missing", "mode", "month", "pinned", "problems", "public", "published",
@@ -28,8 +30,8 @@ const sources = ["src", "worker/src", "scripts"].flatMap((dir) =>
     .filter((file) => /\.tsx?$/.test(file) && !file.startsWith("src/generated/") && !file.startsWith("scripts/seed")),
 );
 
-function collect(path: string, keys: Set<string>, dynamic: Set<string>): void {
-  const source = ts.createSourceFile(path, readFileSync(join(ROOT, path), "utf8"), ts.ScriptTarget.Latest, true);
+function collect(path: string, keys: Set<string>, dynamic: Set<string>, text = readFileSync(join(ROOT, path), "utf8")): void {
+  const source = ts.createSourceFile(path, text, ts.ScriptTarget.Latest, true);
   const nodes: ts.Node[] = [];
   const walk = (node: ts.Node) => {
     nodes.push(node);
@@ -54,8 +56,10 @@ function collect(path: string, keys: Set<string>, dynamic: Set<string>): void {
     if (ts.isObjectLiteralExpression(value)) {
       for (const property of value.properties) {
         if (ts.isSpreadAssignment(property)) read(property.expression, "...");
-        else if (property.name && !ts.isComputedPropertyName(property.name)) keys.add(property.name.getText());
-        else dynamic.add(`${path}: ${property.getText()}`);
+        else if (property.name && !ts.isComputedPropertyName(property.name)) {
+          keys.add(property.name.getText());
+          if (ts.isPropertyAssignment(property)) nested(property.initializer, property.name.getText());
+        } else dynamic.add(`${path}: ${property.getText()}`);
       }
       return;
     }
@@ -69,6 +73,18 @@ function collect(path: string, keys: Set<string>, dynamic: Set<string>): void {
     }
     dynamic.add(`${path}: ${prefix}${value.getText()}`);
   };
+  // meta 값 안의 객체 리터럴(조건식·배열 안 포함). 값이 변수나 호출이면 따라가지 않는다.
+  function nested(node: ts.Node, parent: string): void {
+    if (!ts.isObjectLiteralExpression(node)) return ts.forEachChild(node, (child) => nested(child, parent));
+    for (const property of node.properties) {
+      if (ts.isSpreadAssignment(property)) nested(property.expression, parent);
+      else {
+        const key = `${parent}.${property.name.getText()}`;
+        keys.add(key);
+        if (ts.isPropertyAssignment(property)) nested(property.initializer, key);
+      }
+    }
+  }
   // 감사 사건은 action을 함께 가진 객체 리터럴이다(record 호출의 인자, access 설정의 반환값).
   for (const node of nodes) {
     if (!ts.isObjectLiteralExpression(node)) continue;
@@ -81,6 +97,13 @@ function collect(path: string, keys: Set<string>, dynamic: Set<string>): void {
 }
 
 describe("감사 meta 키 분류", () => {
+  it("값으로 중첩한 객체의 키도 잡는다", () => {
+    const keys = new Set<string>();
+    const code = `record({ action: "x", meta: { status: ok ? { studentName } : "a", list: [{ deep: { n: 1 } }] } });`;
+    collect("sample.ts", keys, new Set(), code);
+    expect([...keys].sort()).toEqual(["list", "list.deep", "list.deep.n", "status", "status.studentName"]);
+  });
+
   it("코드가 쓰는 모든 meta 키가 식별값·아님으로 분류돼 있다", () => {
     const keys = new Set<string>();
     const dynamic = new Set<string>();

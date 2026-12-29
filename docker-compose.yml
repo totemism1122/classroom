@@ -17,9 +17,20 @@ services:
     logging: *logging
     # 앱 프로세스 1개 고정. 늘리면 AI 예약이 프로세스별로 갈라지므로 예약 표 ADR 먼저(ADR 0024 이력 이슈 150).
     build: .
-    env_file: .env
+    # .env 전체를 주지 않는다: 소유자(superuser) DB 비밀번호가 함께 들어온다(ADR 0030). 새 환경변수는 여기에 더한다.
     # Argon2id(@node-rs/argon2)가 libuv 스레드 풀을 쓴다: 학생·교사 해시 게이트 합 8개 + 여유 (ADR 0012)
-    environment: { TZ: Asia/Seoul, UV_THREADPOOL_SIZE: "12" }
+    environment:
+      TZ: Asia/Seoul
+      UV_THREADPOOL_SIZE: "12"
+      DATABASE_URL: postgresql://classroom_app:${APP_DB_PASSWORD:?APP_DB_PASSWORD가 필요합니다}@db:5432/${POSTGRES_DB:?POSTGRES_DB가 필요합니다}
+      SITE_DOMAIN: ${SITE_DOMAIN:?SITE_DOMAIN이 필요합니다}
+      SESSION_SECRET: ${SESSION_SECRET:-}
+      CODE_PEPPER: ${CODE_PEPPER:-}
+      FILES_DIR: ${FILES_DIR:-/data/files}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      AI_MODEL: ${AI_MODEL:-}
+      AI_MONTHLY_BUDGET_USD: ${AI_MONTHLY_BUDGET_USD:-}
+      AI_DAILY_LIMIT_PER_STUDENT: ${AI_DAILY_LIMIT_PER_STUDENT:-}
     volumes: ["files:/data/files"]
     depends_on: [db]
     restart: unless-stopped
@@ -28,7 +39,8 @@ services:
     build: { context: ., dockerfile: worker/Dockerfile }
     # .env 전체를 주지 않는다: soffice가 문서 안 링크로 /proc/<pid>/environ을 읽어도 비밀(SESSION_SECRET·API 키 등)이 없도록 필요한 값만 넘긴다(ADR 0018 3절).
     environment:
-      DATABASE_URL: ${DATABASE_URL:?DATABASE_URL이 필요합니다}
+      # 학생이 쓴 내용은 읽지 못하는 계정(ADR 0030).
+      DATABASE_URL: postgresql://classroom_worker:${WORKER_DB_PASSWORD:?WORKER_DB_PASSWORD가 필요합니다}@db:5432/${POSTGRES_DB:?POSTGRES_DB가 필요합니다}
       FILES_DIR: ${FILES_DIR:-/data/files}
       TZ: Asia/Seoul
     volumes: ["files:/data/files"]
@@ -38,15 +50,33 @@ services:
     # 외부로 나가는 길이 없는 internal 네트워크에만 붙인다(문서 안 외부 링크·이미지 요청 차단). DB는 두 네트워크에 붙어 worker가 닿는다.
     networks: [worker_net]
     restart: unless-stopped
+  # 일회성 운영 명령(ADR 0030): `docker compose run --rm --build migrate [명령]`. 기본 명령은 마이그레이션과 DB 권한 맞추기다.
+  # 소유자 비밀번호를 받으므로 상시 띄우지 않는다. `up`·`build`는 이 프로필을 건너뛰므로 항상 --build를 붙인다.
+  migrate:
+    logging: *logging
+    profiles: ["tools"]
+    build: { context: ., target: build }
+    env_file: .env
+    environment: { TZ: Asia/Seoul }
+    volumes: ["files:/data/files"]
+    depends_on:
+      db: { condition: service_healthy }
+    command: ["pnpm", "db:deploy"]
   db:
     logging: *logging
     image: postgres:16
-    # .env 전체를 주지 않는다: worker의 DB 계정은 superuser라 COPY ... FROM PROGRAM으로 이 컨테이너의 환경을 읽을 수 있다(ADR 0018 3절).
+    # .env 전체를 주지 않는다: DB에서 명령을 실행할 수 있게 된 경우에 비밀까지 함께 읽히지 않게 한다(ADR 0018 3절).
     environment:
       POSTGRES_USER: ${POSTGRES_USER:?POSTGRES_USER가 필요합니다}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD가 필요합니다}
       POSTGRES_DB: ${POSTGRES_DB:?POSTGRES_DB가 필요합니다}
     volumes: ["pgdata:/var/lib/postgresql/data"]
+    # TCP로 확인한다: 첫 초기화 중의 임시 서버는 소켓만 열어 그때 migrate가 붙지 않게 한다.
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -q -h 127.0.0.1 -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 2s
+      timeout: 5s
+      retries: 60
     networks: [default, worker_net]
     restart: unless-stopped
 networks:

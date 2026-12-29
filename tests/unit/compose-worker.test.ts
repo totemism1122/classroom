@@ -45,8 +45,8 @@ describe("docker-compose.yml worker 격리", () => {
   });
 });
 
-// worker의 DB 계정은 superuser라 `COPY ... FROM PROGRAM`으로 db 컨테이너의 환경을 읽을 수 있다. db에 .env 전체를 주면
-// SESSION_SECRET·CODE_PEPPER·API 키가 그 길로 읽혀 위의 worker 격리가 우회된다(ADR 0018 3절).
+// worker의 DB 계정은 superuser가 아니지만(ADR 0030) db 컨테이너에도 필요한 값만 둔다: .env 전체를 주면 DB에서 명령을 실행할 수 있게 된 경우에
+// SESSION_SECRET·CODE_PEPPER·API 키까지 함께 읽힌다(ADR 0018 3절).
 describe("docker-compose.yml db 환경", () => {
   it("db에는 .env 전체가 아니라 POSTGRES_USER·POSTGRES_PASSWORD·POSTGRES_DB만 주고, 값이 없으면 거부한다", () => {
     const { env_file, environment } = compose.services.db;
