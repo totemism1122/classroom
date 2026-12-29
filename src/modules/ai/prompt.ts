@@ -26,11 +26,11 @@ export function buildQuestion({ problemMd, work, question }: AskContext): string
 }
 
 /**
- * 최근 대화(오래된 것부터)와 이번 질문으로 messages를 만든다. 최근 4턴(= 최대 8개 메시지)만 쓰고, 첫 메시지는 user여야 하므로 앞의 assistant는 버린다.
+ * 최근 대화(오래된 것부터)와 이번 질문으로 messages를 만든다. 이전 질문은 최근 4개(AI_HISTORY_TURNS)와 그 답까지만 쓴다(답 없는 질문이 쌓여도 같다). 첫 메시지는 user다.
  * 문항은 이번 턴 메시지에만 붙는다(과거 턴에는 질문 원문만 있다).
  */
 export function buildMessages(history: AiChatMessage[], context: AskContext): AiChatMessage[] {
-  const recent = history.slice(-AI_HISTORY_TURNS * 2);
-  while (recent.length > 0 && recent[0].role !== "user") recent.shift();
+  const asked = history.flatMap((message, index) => (message.role === "user" ? [index] : []));
+  const recent = history.slice(asked.at(-AI_HISTORY_TURNS) ?? asked[0] ?? history.length);
   return [...recent, { role: "user", content: buildQuestion(context) }];
 }

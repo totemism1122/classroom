@@ -118,6 +118,19 @@ describe("대화 구성", () => {
     expect(messages[8].content).toBe(buildQuestion(ctx));
   });
 
+  it("답 없는 질문이 쌓여도 이전 질문은 4개까지만 보낸다(개인정보 안내와 같다)", () => {
+    const history = Array.from({ length: 8 }, (_, i) => ({ role: "user" as const, content: `u${i}` }));
+    expect(buildMessages(history, ctx).map((m) => m.content)).toEqual(["u4", "u5", "u6", "u7", buildQuestion(ctx)]);
+    const mixed = [
+      { role: "user" as const, content: "q0" },
+      { role: "assistant" as const, content: "a0" },
+      ...history.slice(0, 3),
+      { role: "user" as const, content: "q4" },
+      { role: "assistant" as const, content: "a4" },
+    ];
+    expect(buildMessages(mixed, ctx).map((m) => m.content)).toEqual(["u0", "u1", "u2", "q4", "a4", buildQuestion(ctx)]);
+  });
+
   it("첫 메시지가 assistant이면 그 앞부분을 버려 user로 시작한다", () => {
     const messages = buildMessages([{ role: "assistant", content: "고아 답" }, { role: "user", content: "질문" }], ctx);
     expect(messages.map((m) => m.role)).toEqual(["user", "user"]);

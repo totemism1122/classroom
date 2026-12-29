@@ -123,7 +123,7 @@ test("연결이 끊겨 서버에 닿지 못했으면 몇 번 다시 확인한 �
   await expect(panel.getByRole("button", { name: "답하는 중…" })).toBeDisabled();
   await expect(panel.getByRole("button", { name: "다시 보내기" })).toHaveCount(0);
   await expect(panel.getByRole("button", { name: "다시 보내기" })).toBeVisible({ timeout: 30_000 });
-  await expect(panel.getByRole("alert")).toContainText("보내지 못");
+  await expect(panel.getByRole("alert")).toContainText("보냈는지 확인하지 못");
 });
 
 test("첫 글자 전에 끊겼어도 조금 뒤에 서버가 기록하면 다시 확인해 저장된 대화를 보인다", async ({ page }) => {
