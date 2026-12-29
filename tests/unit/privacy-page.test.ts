@@ -71,11 +71,12 @@ describe("개인정보 처리 안내 (이슈 185)", () => {
     const kept = Object.fromEntries(RETENTION_TARGETS.map((t) => [t.name, t.days]));
     expect(kept).toEqual({ audit: 365, notifications: 90, unread_notifications: 365, sessions: 30, remember_tokens: 30, login_attempts: 90, ai_messages: 365, ai_threads: 365 });
     // 세션·기억 토큰·횟수 기록은 소유자 함수가 지운다: 함수 안의 기간도 같아야 한다.
-    const migrations = readdirSync(join(root, "prisma/migrations"), { recursive: true, encoding: "utf8" }).filter((file) => file.endsWith(".sql")).map((file) => read(`prisma/migrations/${file}`)).join("\n");
+    const migrations = readdirSync(join(root, "prisma/migrations"), { recursive: true, encoding: "utf8" }).filter((file) => file.endsWith(".sql")).sort().map((file) => read(`prisma/migrations/${file}`)).join("\n");
     for (const target of RETENTION_TARGETS) {
       const fn = "ownerFunction" in target ? target.ownerFunction : "staleFunction" in target ? target.staleFunction : null;
       if (!fn) continue;
-      const body = new RegExp(`CREATE FUNCTION public\\.${fn}\\([^]*?\\$\\$([^]*?)\\$\\$`).exec(migrations)![1];
+      // 나중 마이그레이션이 함수를 다시 만들 수 있으니 마지막 정의를 대조한다.
+      const body = [...migrations.matchAll(new RegExp(`CREATE (?:OR REPLACE )?FUNCTION public\\.${fn}\\([^]*?\\$\\$([^]*?)\\$\\$`, "g"))].at(-1)![1];
       expect([...body.matchAll(/interval '(\d+) days'/g)].map((m) => Number(m[1])), fn).toEqual([target.days]);
     }
     const backup = read("scripts/backup.sh");
