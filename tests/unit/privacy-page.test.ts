@@ -121,6 +121,13 @@ describe("개인정보 처리 안내 (이슈 185)", () => {
     expect(text.match(/정해지지 않았습니다/g)).toHaveLength(1);
   });
 
+  it("사진 파일이 지워지는 때를 안내와 교사 설명서가 같게 적는다", () => {
+    const when = "보통 바로 지워집니다. 실패하면 자동으로 다시 지우며, 하루 남짓 걸릴 수 있습니다.";
+    expect(text.split(when)).toHaveLength(3); // 「사진」 항목과 「지우기와 백업」
+    expect(read("docs/manual/teacher.md")).toContain(`사진 파일은 ${when}`);
+    expect(text).not.toContain("24시간");
+  });
+
   it("밖으로 나가는 곳과 문의 방법을 적고, 연락처는 넣지 않는다", () => {
     for (const phrase of ["Anthropic", "미국", "YouTube", "Vimeo", "구글 문서", "서버를 맡을 회사는 아직 정해지지 않았습니다", "담당 선생님께 말하세요", "내 작성 자료 내려받기", "어떤 문제를 언제 얼마나 봤는지"]) {
       expect(text, phrase).toContain(phrase);
