@@ -4,7 +4,7 @@ import { db } from "@/lib/db";
 import { toDateColumn, today } from "@/lib/time";
 import { getBudgetSnapshot, settleUsage } from "@/modules/ai/budget";
 import { AiNotBilledError, type AiClient, type AiStreamEvent } from "@/modules/ai/client";
-import { reserveAiCall, RESERVATION_TTL_MS } from "@/modules/ai/limits";
+import { getAiQuota, reserveAiCall, RESERVATION_TTL_MS } from "@/modules/ai/limits";
 import { costUsd, estimateMaxCostUsd } from "@/modules/ai/pricing";
 import { createSession } from "@/modules/auth/session";
 import { errorCode, routeCaller } from "./support/auth-http";
@@ -369,5 +369,31 @@ describe("경계값", () => {
     const context = { studentId: world.studentA1.id, courseId: courseA, now: NOW };
     await expect(reserveAiCall({ ...context, estimatedCostUsd: snapshot.todayCapUsd + 0.000001 })).rejects.toMatchObject({ status: 429, code: "ai_daily_cap" });
     (await reserveAiCall({ ...context, estimatedCostUsd: snapshot.todayCapUsd })).release();
+  });
+
+  it("예산 조회 중에 기록되고 풀린 호출도 하루 상한에 잡힌다(예약은 조회 전에 읽는다)", async () => {
+    const context = { studentId: world.studentA1.id, courseId: courseA, now: NOW };
+    const cap = (await getBudgetSnapshot(NOW)).todayCapUsd;
+    // 오늘 사용액을 읽은 직후, 진행 중이던 호출이 비용을 기록하고 예약을 푼다.
+    const during = async (check: () => Promise<unknown>) => {
+      const first = await reserveAiCall({ ...context, estimatedCostUsd: cap * 0.999999 });
+      const read = db.aiUsageDaily.findUnique.bind(db.aiUsageDaily);
+      const spy = vi.spyOn(db.aiUsageDaily, "findUnique").mockImplementationOnce(((args: Parameters<typeof read>[0]) =>
+        (async () => {
+          const row = await read(args);
+          await db.$transaction((tx) => settleUsage(tx, NOW, cap * 0.999999));
+          first.release();
+          return row;
+        })()) as never);
+      try {
+        return await check();
+      } finally {
+        spy.mockRestore();
+        first.release();
+        await db.aiUsageDaily.deleteMany();
+      }
+    };
+    await expect(during(() => reserveAiCall({ ...context, estimatedCostUsd: cap / 2 }))).rejects.toMatchObject({ status: 429, code: "ai_daily_cap" });
+    expect(await during(() => getAiQuota(context, NOW))).toMatchObject({ blocked: "daily_cap" });
   });
 });
