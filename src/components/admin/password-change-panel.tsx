@@ -59,7 +59,7 @@ export function PasswordChangePanel({ email }: { email: string }) {
             ].map(([name, label, autoComplete]) => (
               <label key={name} className="flex flex-col gap-1">
                 <span className={LABEL}>{label}</span>
-                <input type="password" name={name} autoComplete={autoComplete} aria-describedby={name === "newPassword" ? "password-policy" : undefined} className={INPUT} />
+                <input type="password" name={name} readOnly={busy} autoComplete={autoComplete} aria-describedby={name === "newPassword" ? "password-policy" : undefined} className={INPUT} />
               </label>
             ))}
             <button type="submit" disabled={busy} className={BTN_PRIMARY}>

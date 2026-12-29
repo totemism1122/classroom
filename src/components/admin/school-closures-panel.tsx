@@ -48,7 +48,7 @@ export function SchoolClosuresPanel({ year }: { year: SchoolYearView }) {
     setBusy(true);
     const result = await postJson(base, form);
     if (result.ok) {
-      setForm(EMPTY);
+      setForm((current) => (current === form ? EMPTY : current)); // 더하는 사이 고친 입력은 남긴다(이슈 246)
       await load();
       setMessage({ kind: "ok", text: "휴업일을 더했습니다." });
     } else setMessage({ kind: "error", text: result.message ?? "휴업일을 더하지 못했습니다. 다시 시도해 주세요." });

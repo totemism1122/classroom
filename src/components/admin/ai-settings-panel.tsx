@@ -40,8 +40,9 @@ export function AiSettingsPanel({ course, initial }: Props) {
     const result = await putJson<CourseAiSettings>(`/api/admin/courses/${course.id}/ai/settings`, { enabled, extraPrompt });
     if (result.ok) {
       setSaved(result.data);
-      setEnabled(result.data.enabled);
-      setExtraPrompt(result.data.extraPrompt);
+      // 저장하는 사이 더 고친 것은 덮지 않는다(이슈 246).
+      setEnabled((current) => (current === enabled ? result.data.enabled : current));
+      setExtraPrompt((current) => (current === extraPrompt ? result.data.extraPrompt : current));
       setMessage({ kind: "ok", text: "AI 설정을 저장했습니다." });
     } else setMessage({ kind: "error", text: result.message ?? "AI 설정을 저장하지 못했습니다. 다시 시도해 주세요." });
     setBusy(false);

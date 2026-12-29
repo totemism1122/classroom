@@ -44,3 +44,28 @@ test("내 계정에서 비밀번호를 바꾸면 이 화면은 이어지고 다�
   await loginAsTeacher(otherPage, { ...teacher, password: NEW_PASSWORD });
   await other.close();
 });
+
+test("비밀번호를 확인하는 사이에는 입력란이 잠기고, 실패하면 초점을 둔 채 다시 풀린다", async ({ page }) => {
+  const teacher = await createTeacherAccount("active");
+  await loginAsTeacher(page, teacher);
+  await page.goto("/admin/account");
+  const fields = ["지금 비밀번호", "새 비밀번호", "새 비밀번호 확인"].map((label) => page.getByLabel(label, { exact: true }));
+  let release = () => {};
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  await page.route("**/api/admin/me/password", async (route) => {
+    await gate;
+    await route.continue();
+  });
+  // 비밀번호 값은 단언에 쓰지 않는다(실패 출력에 남는다).
+  await fields[0].fill("wrong-Password-0000");
+  await fields[1].fill(NEW_PASSWORD);
+  await fields[2].fill(NEW_PASSWORD);
+  await fields[2].press("Enter");
+  await expect(page.getByRole("button", { name: "확인하는 중" })).toBeDisabled();
+  for (const field of fields) await expect(field).not.toBeEditable();
+  await expect(fields[2]).toBeFocused();
+  release();
+  await expect(page.getByTestId("panel-message")).toHaveText("지금 비밀번호가 맞지 않습니다.");
+  for (const field of fields) await expect(field).toBeEditable();
+  await expect(fields[2]).toBeFocused();
+});
