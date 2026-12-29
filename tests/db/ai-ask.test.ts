@@ -1,11 +1,14 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { createServer, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
+import Anthropic from "@anthropic-ai/sdk";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import * as askRoute from "@/app/api/courses/[courseId]/ai/ask/route";
 import * as mineRoute from "@/app/api/courses/[courseId]/ai/threads/mine/route";
 import { db } from "@/lib/db";
 import { toDateColumn, today } from "@/lib/time";
 import { AI_MAX_OUTPUT_TOKENS, AI_MODEL } from "@/modules/ai/constants";
-import type { AiClient, AiRequest, AiStreamEvent } from "@/modules/ai/client";
-import { costUsd } from "@/modules/ai/pricing";
+import { AiNotBilledError, connectGuardedFetch, createAnthropicClient, type AiClient, type AiRequest, type AiStreamEvent } from "@/modules/ai/client";
+import { costUsd, estimateMaxCostUsd } from "@/modules/ai/pricing";
 import { createSession } from "@/modules/auth/session";
 import { errorCode, routeCaller } from "./support/auth-http";
 import { makeWorld, type World } from "./support/builders";
@@ -336,7 +339,7 @@ describe("스트림 중단", () => {
   });
 
   it("글자 없이 실패한 첫 질문 뒤 같은 문항으로 다시 질문해도 403이 아니고 기록된다(DB에 없는 스레드 id를 알리지 않는다)", async () => {
-    seam.client = fakeClient({ events: [], failAfter: new Error("connect") });
+    seam.client = fakeClient({ events: [], failAfter: new AiNotBilledError("connect") });
     const failed = await events(await ask(q()));
     expect(threadOf(failed)).toBeUndefined();
     seam.client = fakeClient(OK_SCRIPT);
@@ -359,20 +362,21 @@ describe("스트림 중단", () => {
     expect(daily.requestCount).toBe(1);
   });
 
-  it("글자가 없이 실패하면 스레드·메시지를 만들지 않고, 사용량을 받았으면 출력 상한으로 청구해 사용량만 더한다", async () => {
+  it("글자 없이 실패해도 요청이 도착했으면 질문만 남겨 횟수에 넣고, 받은 입력 사용량과 출력 상한을 청구한다", async () => {
     seam.client = fakeClient({ events: [{ type: "usage", usage: { ...USAGE, outputTokens: 0 } }], failAfter: new Error("boom") });
     const seen = await events(await ask(q()));
     expect(seen.map((e) => e.type)).toEqual(["error"]);
-    expect(threadOf(seen)).toBeUndefined(); // DB에 없는 스레드 id는 알리지 않는다
-    expect(await db.aiThread.count()).toBe(0);
-    expect(await db.aiMessage.count()).toBe(0);
+    expect(threadOf(seen)).toBe((await db.aiThread.findFirstOrThrow()).id);
+    expect(await db.aiMessage.findMany()).toMatchObject([{ role: "user", content: "어디서 시작해요?" }]);
     const [daily] = await usageRows();
     expect(Number(daily.costUsd)).toBeCloseTo(costUsd({ ...USAGE, outputTokens: AI_MAX_OUTPUT_TOKENS }), 6);
   });
 
-  it("아무것도 청구되지 않은 실패는 사용량도 남기지 않는다", async () => {
-    seam.client = fakeClient({ events: [], failAfter: new Error("connect") });
-    await (await ask(q())).text();
+  it("청구될 수 없게 실패하면(연결 실패·API 거절) 질문도 사용량도 남기지 않고 스레드 id를 알리지 않는다", async () => {
+    seam.client = fakeClient({ events: [], failAfter: new AiNotBilledError("connect") });
+    const seen = await events(await ask(q()));
+    expect(threadOf(seen)).toBeUndefined();
+    expect(await db.aiMessage.count()).toBe(0);
     expect(await usageRows()).toHaveLength(0);
   });
 
@@ -458,5 +462,72 @@ describe("모델 고정", () => {
     } finally {
       vi.unstubAllEnvs();
     }
+  });
+});
+
+// 이슈 253: 가짜 HTTP 서버와 실제 SDK로, 어떤 실패가 30회·예산에 들어가는지 확인한다.
+describe("첫 사용량을 받기 전의 실패", () => {
+  let server: Server | undefined;
+  const bodies: { system: unknown; messages: unknown }[] = [];
+  type Mode = "no-headers" | "reset" | "cut-after-200" | "refused" | 429 | 529 | 500;
+
+  async function fakeApi(mode: Mode) {
+    bodies.length = 0;
+    server = createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on("data", (chunk: Buffer) => chunks.push(chunk));
+      req.on("end", () => {
+        bodies.push(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+        if (mode === "reset") req.socket.destroy();
+        else if (mode === "cut-after-200") {
+          res.writeHead(200, { "content-type": "text/event-stream" });
+          res.flushHeaders();
+          setTimeout(() => res.destroy(), 20);
+        } else if (typeof mode === "number") {
+          res.writeHead(mode, { "content-type": "application/json" });
+          res.end(JSON.stringify({ type: "error", error: { type: "overloaded_error", message: "거절" } }));
+        }
+      });
+    });
+    await new Promise<void>((resolve) => server!.listen(0, "127.0.0.1", resolve));
+    const { port } = server.address() as AddressInfo;
+    if (mode === "refused") await new Promise((resolve) => server!.close(resolve));
+    seam.client = createAnthropicClient(new Anthropic({ apiKey: "test-key", baseURL: `http://127.0.0.1:${port}`, maxRetries: 0, timeout: 500, fetch: connectGuardedFetch() }), 1500);
+  }
+
+  beforeEach(() => vi.stubEnv("AI_DAILY_LIMIT_PER_STUDENT", "1"));
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    server?.closeAllConnections();
+    server?.close();
+  });
+
+  it.each(["no-headers", "reset", "cut-after-200"] as const)("요청이 도착했을 수 있으면(%s) 예약 추정값을 비용에, 질문을 횟수에 넣는다", async (mode) => {
+    await fakeApi(mode);
+    const seen = await events(await ask(q()));
+    expect(seen.map((e) => e.type)).toEqual(["error"]);
+    expect(seen[0].message).toContain("횟수에 들어갑니다");
+    expect(threadOf(seen)).toBe((await db.aiThread.findFirstOrThrow()).id);
+    expect(await db.aiMessage.findMany()).toMatchObject([{ role: "user" }]);
+    expect(bodies).toHaveLength(1);
+    const [daily] = await usageRows();
+    expect(Number(daily.costUsd)).toBeCloseTo(estimateMaxCostUsd(JSON.stringify(bodies[0].system).length + JSON.stringify(bodies[0].messages).length), 6);
+    expect(daily.requestCount).toBe(1);
+    expect(await errorCode(await ask(q()))).toBe("ai_student_limit");
+  });
+
+  it.each(["refused", 429, 529, 500] as const)("연결 실패·API 거절(%s)은 횟수도 비용도 남기지 않는다", async (mode) => {
+    await fakeApi(mode);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const res = await ask(q());
+      expect(res.status).toBe(200); // 한도 1회인데도 다시 물을 수 있다
+      const seen = await events(res);
+      expect(seen.map((e) => e.type)).toEqual(["error"]);
+      expect(seen[0].message).toContain("잠시 뒤 다시 질문해 주세요");
+      expect(threadOf(seen)).toBeUndefined();
+    }
+    expect(bodies).toHaveLength(mode === "refused" ? 0 : 2);
+    expect(await db.aiMessage.count()).toBe(0);
+    expect(await usageRows()).toHaveLength(0);
   });
 });

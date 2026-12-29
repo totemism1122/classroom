@@ -28,6 +28,8 @@ export interface EditorState {
   mode: SheetMode;
   rowMode: RowMode;
   rowCount: string;
+  /** 제출 확인창의 교사 문구(ADR 0036) */
+  submitMessage: string;
   columns: ColumnDraft[];
 }
 
@@ -57,6 +59,7 @@ export function toEditorState(title: string, schema: TemplateSchema): EditorStat
     mode: schema.mode,
     rowMode: schema.rowMode,
     rowCount: text(schema.rowCount),
+    submitMessage: schema.submitMessage ?? "",
     columns: schema.columns.filter((c) => !c.hidden).map(toColumnDraft),
   };
 }
@@ -124,6 +127,7 @@ export function buildSchema(state: EditorState, saved: TemplateSchema): Record<s
     ...(state.rowMode === "fixed" ? { rowCount: number(state.rowCount) ?? null } : {}),
     columns: state.columns.map((d) => toColumn(d, state)),
     ...(saved.export ? { export: saved.export } : {}),
+    ...(state.mode === "assessment" && state.submitMessage.trim() !== "" ? { submitMessage: state.submitMessage } : {}),
   };
 }
 

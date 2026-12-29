@@ -47,6 +47,10 @@ export const LIMITS = {
   imageMaxCount: { min: 1, max: 10 },
   imageDefaultMaxCount: 1,
   sheetNameLength: 31,
+  /** 제출 확인창의 교사 문구(ADR 0036). */
+  submitMessageLength: 200,
+  /** 확인창은 긴 글을 자르므로(Chromium 24줄) 고정 안내가 밀리지 않게 줄 수도 막는다. */
+  submitMessageLines: 5,
   /** xlsx 내보내기의 출력 셀(행×열) 상한(이슈 112). 넘으면 만들기 전에 413. */
   exportCells: 200_000,
   textLength: 500,
@@ -136,6 +140,8 @@ export interface TemplateSchema {
   rowCount?: number;
   columns: SheetColumn[];
   export?: SheetExport;
+  /** 제출 확인창 맨 위에 보일 교사 문구(ADR 0036). 수행평가에만, 없으면 고정 안내만 보인다. */
+  submitMessage?: string;
 }
 
 export interface SchemaIssue {

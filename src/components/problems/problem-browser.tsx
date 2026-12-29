@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { getJson, type ApiSuccess } from "@/lib/api-client";
 import { DIFFICULTIES, DIFFICULTY_LABEL } from "@/lib/difficulty";
+import { PortfolioStatus, usePortfolioAdder } from "@/components/problems/add-to-portfolio";
 import { AiAskPanel } from "@/components/ai/ai-ask-panel";
 import { RenderedHtml } from "@/components/problems/rendered-html";
 import { ProtectedSurface } from "@/components/protect/protected-surface";
@@ -22,6 +23,8 @@ import type { StudentUnitView } from "@/modules/problems/units";
 export type BrowserProps = {
   courseId: string;
   student: WatermarkStudent;
+  /** 있으면 "포트폴리오에 담기" 버튼을 보인다(연습문제 화면, ADR 0037). */
+  studentId?: string;
   /** 이 문항 하나만 보여 준다(소단원 선택·난이도 탭·이전·다음 없음). 소단원·난이도는 문항 목록을 찾는 위치다. */
   only?: { problemId: string; unitId: string; difficulty: ProblemDifficulty };
   /** 있으면 "이 문항 고르기" 버튼을 보인다(모달). */
@@ -53,7 +56,8 @@ function groupByChapter(units: StudentUnitView[]): { chapter: string; units: Stu
   return groups;
 }
 
-export function ProblemBrowser({ courseId, student, only, onPick }: BrowserProps) {
+export function ProblemBrowser({ courseId, student, studentId, only, onPick }: BrowserProps) {
+  const portfolio = usePortfolioAdder(courseId, studentId);
   const { obscured } = useCaptureGuards();
   const [units, setUnits] = useState<StudentUnitView[] | null>(null);
   const [unitsError, setUnitsError] = useState<string | null>(null);
@@ -191,6 +195,16 @@ export function ProblemBrowser({ courseId, student, only, onPick }: BrowserProps
           </>
         )}
         <div className="ml-auto flex flex-wrap items-center gap-2">
+          {portfolio.adder && (
+            <button
+              type="button"
+              className={BTN}
+              disabled={portfolio.state!.busy}
+              onClick={() => void portfolio.adder!.press({ id: current.id, label: `${DIFFICULTY_LABEL[current.difficulty]} ${index + 1}번` })}
+            >
+              {portfolio.state!.busy ? "담는 중…" : "포트폴리오에 담기"}
+            </button>
+          )}
           <button type="button" className={onPick ? BTN : BTN_PRIMARY} disabled={checking || answer !== undefined} onClick={check}>
             {answer ? "확인했습니다" : "확인"}
           </button>
@@ -201,7 +215,6 @@ export function ProblemBrowser({ courseId, student, only, onPick }: BrowserProps
           )}
         </div>
       </div>
-      {!only && !onPick && <AiAskPanel key={current.id} courseId={courseId} problemId={current.id} />}
     </div>
   );
 
@@ -292,6 +305,9 @@ export function ProblemBrowser({ courseId, student, only, onPick }: BrowserProps
           {!problems && !shownError && <p className="mt-4 text-fg-muted">문항을 불러오는 중…</p>}
 
           {panel}
+          {/* 안내는 문항·난이도를 넘겨 panel이 다시 만들어져도 남는다(ADR 0037 4절) */}
+          {portfolio.adder && <PortfolioStatus courseId={courseId} adder={portfolio.adder} state={portfolio.state!} />}
+          {!onPick && current && <AiAskPanel key={current.id} courseId={courseId} problemId={current.id} />}
           {problems && !current && <p className="mt-4 rounded border border-line bg-bg-subtle p-4 text-fg-muted">이 난이도에는 공개된 문항이 없습니다.</p>}
         </>
       )}
