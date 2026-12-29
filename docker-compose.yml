@@ -1,7 +1,7 @@
-# 컨테이너 로그에는 오류의 쿼리 값(학생 id·입력)이 섞일 수 있어 크기를 제한한다(ADR 0028 3절).
+# 모든 서비스의 로그 회전(이슈 204). 서비스당 20MB 10개, 합계 1GB 미만. 새 서비스에도 `logging: *logging`을 둔다.
 x-logging: &logging
   driver: json-file
-  options: { max-size: "10m", max-file: "5" }
+  options: { max-size: "20m", max-file: "10" }
 services:
   caddy:
     logging: *logging

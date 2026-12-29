@@ -3,11 +3,21 @@
   servers {
     protocols h1 h2
   }
-  # 접근 로그는 켜지 않지만 기본 로그(응답 중 끊김 warn, 오류 error)에는 요청이 남는다. 상태·err_id·원인·IP는 장애 추적용으로 두고
-  # 어느 문항인지만 가린다(ADR 0029).
+  # 접근 로그는 켜지 않지만 기본 로그(응답 중 끊김 warn, 오류 error)에는 요청이 남는다. 메서드·주소·IP·상태·원인·err_id·시각은 장애 추적용으로
+  # 두고, 요청 헤더는 통째로 지우고(Next-Url·Referer 등에 id가 실린다) 주소의 문항·학생 식별값을 가린다(ADR 0029, 이슈 204).
   log default {
     format filter {
-      request>uri regexp "/problems/[^/?]+" "/problems/-"
+      request>headers delete
+      request>uri regexp "([?&](?:problemId|name|cursor|blob|row)=)[^/?&]+|(/(?:problems|images|students|entries|attachments|threads|notes)/)[0-9a-fA-F]+-[0-9a-fA-F-]+" "$1$2-"
+    }
+  }
+  # handle_errors가 있으면 502·413 오류는 debug로 적혀 기본 로그에서 빠진다. 그 로거만 debug까지 남긴다(이슈 204).
+  log errors {
+    level DEBUG
+    include http.log.error
+    format filter {
+      request>headers delete
+      request>uri regexp "([?&](?:problemId|name|cursor|blob|row)=)[^/?&]+|(/(?:problems|images|students|entries|attachments|threads|notes)/)[0-9a-fA-F]+-[0-9a-fA-F-]+" "$1$2-"
     }
   }
 }

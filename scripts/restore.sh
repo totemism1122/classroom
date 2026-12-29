@@ -123,12 +123,26 @@ fi
 
 # --clean은 백업에 있는 객체만 지운다. DB가 백업보다 새 스키마면 새 표가 남아 복원이 중간에 실패하거나, 성공한 듯 끝난 뒤
 # db:deploy가 "relation already exists"로 막힌다. 그래서 적용된 마이그레이션 목록을 비교해 DB에만 있는 것이 있으면 여기서 멈춘다.
+# 마이그레이션 표가 없는 DB는 비교할 수 없으므로 public에 다른 표가 있으면 마찬가지로 멈춘다.
+refuse_clean() {
+  log "$1 --clean을 쓸 수 없습니다. 다음 순서로 하세요 (docs/deploy-checklist.md 5절):"
+  log "  1) docker compose ls 로 프로젝트와 서버를 확인하고: docker compose stop app worker"
+  log "  2) 지금 상태를 다른 폴더에 백업: BACKUP_DIR=\"\$PWD/backups/before-restore\" ./scripts/backup.sh"
+  log "     그 폴더에 db-*와 files-* 두 파일이 생기고 '완료'가 나온 것을 확인한 뒤에만 다음으로 갑니다."
+  log "  3) docker compose exec -T db sh -c 'dropdb --force -U \"\$POSTGRES_USER\" --maintenance-db=postgres \"\$POSTGRES_DB\" && createdb -U \"\$POSTGRES_USER\" --maintenance-db=postgres \"\$POSTGRES_DB\"'"
+  log "  4) 같은 복원 명령을 --clean 없이 실행"
+  log "  5) 앱을 올리기 전에 pnpm db:deploy (0절 3번의 classroom-migrate 이미지), 이어서 삭제 목록 재적용 (14절)"
+  die "거부했습니다. 아무것도 바꾸지 않았습니다."
+}
 require_same_schema() {
-  local has db_names="" sql dump_names extra
+  local has tables db_names sql dump_names extra
   has=$(query_db "SELECT to_regclass('public._prisma_migrations') IS NOT NULL") || die "대상 DB를 조회할 수 없습니다. DB는 바뀌지 않았습니다."
-  if [ "$has" = t ]; then
-    db_names=$(query_db "SELECT migration_name FROM _prisma_migrations WHERE rolled_back_at IS NULL") || die "대상 DB를 조회할 수 없습니다. DB는 바뀌지 않았습니다."
+  if [ "$has" != t ]; then
+    tables=$(query_db "SELECT count(*) FROM pg_tables WHERE schemaname = 'public'") || die "대상 DB를 조회할 수 없습니다. DB는 바뀌지 않았습니다."
+    [ "$tables" = 0 ] && return 0
+    refuse_clean "대상 DB에 _prisma_migrations 표 없이 다른 표가 있어"
   fi
+  db_names=$(query_db "SELECT migration_name FROM _prisma_migrations WHERE rolled_back_at IS NULL") || die "대상 DB를 조회할 수 없습니다. DB는 바뀌지 않았습니다."
   # pg_restore가 필요한 표만 읽고 먼저 끝나면 age가 SIGPIPE를 받는다. 복호화는 위에서 확인했으므로 pg_restore의 결과만 본다.
   sql=$({ age -d -i "$identity" "$db_backup" 2> /dev/null || true; } | dump_migrations_sql) || die "백업의 마이그레이션 목록을 읽지 못했습니다. DB는 바뀌지 않았습니다."
   dump_names=$(printf '%s\n' "$sql" | awk -F '\t' '
@@ -143,13 +157,7 @@ require_same_schema() {
   extra=$(comm -23 <(printf '%s\n' "$db_names" | sort) <(printf '%s\n' "$dump_names" | sort))
   [ -z "$extra" ] && return 0
   log "대상 DB에만 있는 마이그레이션: $(printf '%s' "$extra" | tr '\n' ' ')"
-  log "DB가 백업보다 새 스키마라 --clean을 쓸 수 없습니다. 다음 순서로 하세요 (docs/deploy-checklist.md 5절):"
-  log "  1) 지금 상태를 다른 폴더에 백업: BACKUP_DIR=\"\$PWD/backups/before-restore\" ./scripts/backup.sh"
-  log "  2) docker compose ls 로 프로젝트와 서버를 확인하고: docker compose stop app worker"
-  log "  3) docker compose exec -T db sh -c 'dropdb --force -U \"\$POSTGRES_USER\" --maintenance-db=postgres \"\$POSTGRES_DB\" && createdb -U \"\$POSTGRES_USER\" --maintenance-db=postgres \"\$POSTGRES_DB\"'"
-  log "  4) 같은 복원 명령을 --clean 없이 실행"
-  log "  5) 앱을 올리기 전에 pnpm db:deploy (0절 3번의 classroom-migrate 이미지), 이어서 삭제 목록 재적용 (13절)"
-  die "거부했습니다. 아무것도 바꾸지 않았습니다."
+  refuse_clean "DB가 백업보다 새 스키마라"
 }
 if [ "$clean" = 1 ]; then require_same_schema; fi
 
@@ -159,4 +167,4 @@ if [ -n "$files_backup" ]; then
   age -d -i "$identity" "$files_backup" | restore_files || die "파일 복원 실패. DB는 이미 백업 시점으로 바뀌었고 파일은 일부만 풀렸을 수 있습니다. app·worker를 켜지 말고 원인을 고친 뒤 같은 명령을 --clean으로 다시 실행하세요."
   log "파일 복원 완료"
 fi
-log "앱을 열기 전에: 마이그레이션 뒤 운영 노트의 삭제 목록을 다시 적용하세요 (docs/deploy-checklist.md 13절)."
+log "앱을 열기 전에: 마이그레이션 뒤 운영 노트의 삭제 목록을 다시 적용하세요 (docs/deploy-checklist.md 14절)."

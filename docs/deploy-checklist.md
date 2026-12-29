@@ -154,30 +154,29 @@ DB 백업에는 pg-boss 큐 스키마(`pgboss`)를 담지 않는다(이슈 183).
    - 비대화 실행은 `--yes`를 붙인다.
    - docker 모드에서 app 또는 worker가 실행 중이거나 재시작 중(restarting)이면 스크립트가 거부한다. 먼저 `docker compose stop app worker`.
    - **실제 장애 복구처럼 이미 객체가 있는 DB에 덮어써야 할 때만** `--clean`을 붙인다. 이때는 `restore` 대신 화면에 보인 값(이 컴퓨터 이름과 compose 프로젝트 이름, 예: `server1 classroom`)을 직접 입력해야 한다. 운영과 리허설이 같은 `.env`(같은 DB 이름)를 쓸 수 있어 DB 이름으로는 구분이 되지 않기 때문이다.
-  - **`--clean`은 백업과 DB의 스키마 버전이 같을 때만 쓴다.** DB에만 있는 마이그레이션이 있으면 스크립트가 아무것도 바꾸기 전에 거부한다. 버전이 다르면 다음 순서로 DB를 새로 만들어 복원한다.
-    1. 지금 상태를 먼저 백업한다. 고르려던 옛 백업이 보관 개수 정리에 지워지지 않게 다른 폴더에 받는다: `BACKUP_DIR="$PWD/backups/before-restore" ./scripts/backup.sh`
-    2. `docker compose ls`와 `hostname`으로 프로젝트와 서버를 확인하고 `docker compose stop app worker`.
-    3. DB를 새로 만든다(**지금 DB가 지워진다**).
-       ```
-       docker compose exec -T db sh -c 'dropdb --force -U "$POSTGRES_USER" --maintenance-db=postgres "$POSTGRES_DB" && createdb -U "$POSTGRES_USER" --maintenance-db=postgres "$POSTGRES_DB"'
-       ```
-    4. 위의 복원 명령을 `--clean` 없이 실행한다.
-    5. 5번의 `db:deploy`와 6번의 재적용을 한 뒤 앱을 올린다.
-  - **옛 백업으로 되돌리면 그 뒤에 올라온 파일은 DB에 기록이 없어 worker 정리가 지운다.** worker를 켜기 전에 현재 볼륨을 백업해 둔다(위 1번의 백업에 파일 볼륨이 들어 있다).
+   - **`--clean`은 백업과 DB의 스키마 버전이 같을 때만 쓴다.** DB에만 있는 마이그레이션이 있으면 스크립트가 아무것도 바꾸기 전에 거부한다. 버전이 다르면 다음 순서로 DB를 새로 만들어 복원한다.
+     1. `docker compose ls`와 `hostname`으로 프로젝트와 서버를 확인하고 `docker compose stop app worker`.
+     2. 지금 상태를 백업한다. 고르려던 옛 백업이 보관 개수 정리에 지워지지 않게 다른 폴더에 받는다: `BACKUP_DIR="$PWD/backups/before-restore" ./scripts/backup.sh`. **DB를 지우기 전에 그 폴더에 `db-*`와 `files-*` 두 파일이 생겼고 `완료`가 나왔는지 확인한다.**
+     3. DB를 새로 만든다(**지금 DB가 지워진다**).
+        ```
+        docker compose exec -T db sh -c 'dropdb --force -U "$POSTGRES_USER" --maintenance-db=postgres "$POSTGRES_DB" && createdb -U "$POSTGRES_USER" --maintenance-db=postgres "$POSTGRES_DB"'
+        ```
+     4. 위의 복원 명령을 `--clean` 없이 실행한다.
+     5. 5번의 `db:deploy`와 6번의 재적용을 한 뒤 앱을 올린다.
+   - **옛 백업으로 되돌리면 그 뒤에 올라온 파일은 DB에 기록이 없어 worker 정리가 지운다.** worker를 켜기 전에 현재 볼륨을 백업해 둔다(위 2번의 백업에 파일 볼륨이 들어 있다).
 5. 저장소의 코드가 백업한 때보다 새것이면 앱을 올리기 전에 0절 3번의 `docker build --target build`와 `pnpm db:deploy`를 실행한다(같은 버전이면 `No pending migrations`).
-6. **앱을 열기 전에** 운영 노트의 삭제 목록을 다시 적용한다(13절 "복구 뒤 재적용", 5번의 마이그레이션 뒤). 복원은 지웠던 학생을 되살린다. 리허설은 운영 노트에 줄이 있을 때만 한다.
+6. **앱을 열기 전에** 운영 노트의 삭제 목록을 다시 적용한다(14절 "복구 뒤 재적용", 5번의 마이그레이션 뒤). 복원은 지웠던 학생을 되살린다. 리허설은 운영 노트에 줄이 있을 때만 한다.
 7. `docker compose up -d` 로 전체를 올리고 확인한다: 학생 코드 로그인, 교사 로그인(이메일·비밀번호), 강좌·명단 열람, 파일이 있으면 내려받기, `docker compose logs worker`의 `worker ready`, 교사 화면에서 docx 하나를 올려 변환되는지.
 8. 소요 시간과 막힌 곳을 운영 노트에 적는다. 새 서버로 옮기는 실제 장애 복구 목표는 DNS 변경 포함 1시간이다.
+9. **뒷정리를 한다.** 받아 온 비밀키 사본을 지운다(원본 보관처 두 곳은 그대로 둔다).
+   - 리허설이면 `docker compose ls`로 프로젝트 이름을 확인하고, **리허설 폴더에서만** `docker compose down -v`를 실행한다. 이어서 그 폴더의 `.env` 사본과 받은 백업 파일을 지운다.
+   - **운영 서버에서는 `docker compose down -v`를 실행하지 않는다**(DB와 업로드 파일이 모두 지워진다). 장애 복구 뒤에는 `.env`를 두고, 따로 받아 온 비밀키와 백업 사본만 지운다.
 
 확인함(날짜 2026-12-28, 로컬 연습, arm64 맥, 가상 학생 3명·파일 10개의 작은 자료):
 - 훅(로컬 폴더로 복사하는 시험 스크립트)이 받은 쌍을 다른 compose 프로젝트의 빈 볼륨에 복원했다. public 표 31개의 행 수와 파일 해시가 원본과 같았고, 교사·학생 코드 로그인, 명단, 엔트리 내용, 첨부 내려받기가 정상이었다.
 - 복원 뒤 worker: 새 docx 변환 `ready`, 주기 정리와 보존 정리 작업 `completed`, 예약 두 건이 다시 생겼다.
 - 실패 경로: app이 떠 있으면 거부, 틀린 비밀키와 `--clean` 없는 재복원은 실패하고 DB가 바뀌지 않았다. `--clean`(호스트 이름 입력)은 성공했다.
 - 소요: 백업 2초, `build` 112초, DB 기동과 복원까지 4초, 전체 기동과 확인까지 약 2분 10초. 빈 서버의 첫 빌드는 더 걸리고(12절), 실제 자료 크기의 복원 시간과 서버 이전·DNS 변경은 **미확인**.
-
-9. **뒷정리를 한다.** 받아 온 비밀키 사본을 지운다(원본 보관처 두 곳은 그대로 둔다).
-   - 리허설이면 `docker compose ls`로 프로젝트 이름을 확인하고, **리허설 폴더에서만** `docker compose down -v`를 실행한다. 이어서 그 폴더의 `.env` 사본과 받은 백업 파일을 지운다.
-   - **운영 서버에서는 `docker compose down -v`를 실행하지 않는다**(DB와 업로드 파일이 모두 지워진다). 장애 복구 뒤에는 `.env`를 두고, 따로 받아 온 비밀키와 백업 사본만 지운다.
 
 DB 복원에 실패하면: DB 복원은 한 트랜잭션이라 DB는 복원 전 상태로 남는다. 복호화 오류면 비밀키 파일과 백업 파일을 확인하고, `age -d -i 키 파일 > /dev/null` 로 따로 시험한다. 비밀키가 맞는데 열리지 않으면 같은 날짜의 다른 백업으로 시도한다.
 
@@ -238,11 +237,24 @@ Apple Silicon(arm64) 맥의 Docker Desktop에서 잰 값이다. **amd64 서버�
 
 4GB 서버에서 직접 빌드: 빈 서버의 첫 빌드는 위 조건에서 성공했다. **서비스가 떠 있는 상태의 업데이트 빌드는 재지 않았다.** 빌드 최대(약 3.1GB)에 실행 중인 컨테이너(위 값)와 OS를 더하면 4GB에 거의 차므로, 서버에 스왑 2GB를 두고 수업이 없는 시간에 빌드한다.
 
-## 13. 학생 개인 삭제 요청 (ADR 0028)
+## 13. 장애가 났을 때: Caddy 오류 로그 (이슈 204)
+"아까 3교시에 왜 안 됐나"는 Caddy 로그에서 찾는다. 앱이 멈춰 있었거나(502) 본문이 너무 큰(413) 요청은 `http.log.error` 줄로, 응답 도중 끊긴 요청은 `http.handlers.reverse_proxy`의 `warn` "aborting with incomplete response" 줄로 남는다.
+```
+docker compose logs caddy | grep -E 'http.log.error|incomplete response'
+docker compose logs --since 2027-03-02T10:00:00 --until 2027-03-02T11:00:00 caddy | grep -E 'http.log.error|incomplete response'
+```
+- `status`가 상태 코드(끊긴 줄에는 없다), `msg`가 원인, `err_id`가 오류 하나를 가리키는 값(`http.log.error` 줄), `ts`가 시각(Unix 초)이다. 요청 주소의 문항·그림·학생·엔트리·첨부·스레드 id와 파일 이름은 `-`로 가려져 있고 요청 헤더는 남지 않는다(ADR 0029).
+- 로그는 서비스마다 20MB 10개까지 남고 오래된 것부터 지워진다(`docker-compose.yml`의 `logging`).
+- 앱 쪽 원인은 같은 시각의 `docker compose logs app`에서 본다.
+- 컨테이너를 새로 만들면(`--force-recreate`, `down`) 그 전 로그는 사라진다. 원인을 보기 전에는 다시 만들지 않는다.
+- 자동 알림은 없다. 외부 감시 서비스를 둘지는 서버를 준비할 때 정한다.
+
+## 14. 학생 개인 삭제 요청 (ADR 0028)
 교사가 화면에서 처리한다. 명단에서 ① 학생이 원하면 먼저 '내 작성 자료 내려받기'를 안내하고 ② 비활성화한 뒤 ③ '삭제'에서 건수를 보고 "번호 이름"을 입력한다. 되돌릴 수 없다.
 - **운영 노트**(서버와 백업 밖): 삭제가 끝나면 화면과 owner 알림에 학생 uuid와 날짜가 나온다. 노트에는 **그 둘만** 적는다(이름·번호·강좌·담당 교사는 적지 않는다). 가장 오래된 백업이 지워지면 그 줄을 지운다.
-- **남는 것**: 지운 자료는 그동안의 암호화 백업(서버 DB 30개·파일 7개, 서버 밖은 저장소의 수명 규칙)에만 남는다. 서버 밖 수명 규칙 기간을 정해 개인정보 안내에 적는다. 교사가 이미 받은 xlsx·zip과 AI 제공자에게 보낸 질문은 지워지지 않는다. 파일은 늦어도 24시간 안에 지워진다. 컨테이너 로그는 지우지 못하며 크기 제한(10MB·5개)으로 밀려난다.
+- **남는 것**: 지운 자료는 그동안의 암호화 백업(서버 DB 30개·파일 7개, 서버 밖은 저장소의 수명 규칙)에만 남는다. 서버 밖 수명 규칙 기간을 정해 개인정보 안내에 적는다. 교사가 이미 받은 xlsx·zip과 AI 제공자에게 보낸 질문은 지워지지 않는다. 파일은 늦어도 24시간 안에 지워진다. 컨테이너 로그는 지우지 못하며 크기 제한(서비스마다 20MB 10개)으로 밀려난다.
 - **스크립트 실행**: app 이미지에는 `scripts`와 `tsx`가 없으므로 빌드 단계 이미지(0절 3번의 `classroom-migrate`, 배포마다 다시 빌드)를 compose 네트워크에 붙이고 파일 볼륨을 마운트해 돌린다. `.env`의 `DATABASE_URL`·`FILES_DIR`·`SESSION_SECRET`이 필요하다. 같은 방식의 스크립트 실행은 이슈 182의 연습에서 확인했고, 이 스크립트를 이미지에서 돌려 본 적은 없다(**미확인**). 볼륨 이름은 `docker volume ls`로 확인한다.
+  - DB 계정은 `.env`의 `DATABASE_URL`, 즉 지금은 app과 같은 소유자 계정을 쓴다. 행 삭제·수정만 하고 스키마는 바꾸지 않는다. ADR 0030(PR 210, 제안)이 채택돼도 `.env`의 `DATABASE_URL`은 소유자 값이라 이 명령은 그대로다.
   ```
   docker build --target build -t classroom-migrate .
   docker run --rm -i --network <프로젝트이름>_default --env-file .env -v <프로젝트이름>_files:/data/files classroom-migrate node --import tsx scripts/reapply-erasures.ts <학생 uuid>...
