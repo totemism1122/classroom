@@ -18,6 +18,7 @@ docs
 **/*.md
 Dockerfile
 worker/Dockerfile
+converter/Dockerfile
 docker-compose.yml
 .dockerignore
 .seed-codes.json

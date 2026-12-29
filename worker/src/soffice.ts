@@ -7,9 +7,11 @@ import { pathToFileURL } from "node:url";
 //  - 시간 제한: 넘으면 프로세스 그룹째 SIGKILL하고 실패로 끝낸다(행 걸린 soffice가 큐를 막지 못한다).
 //  - 프로필 격리: 작업마다 새 UserInstallation 폴더를 쓴다. 동시 실행이 서로의 프로필·잠금 파일을 건드리지 않고, 작업이 끝나면 프로필째 지워진다.
 //  - 매크로·외부 링크 금지: 그 프로필의 레지스트리에 매크로 보안 수준 최상·매크로 실행 끔과, 문서 안 링크(외부 이미지·file:// 포함) 갱신 안 함을 미리 써 둔다.
-//    네트워크는 compose가 worker를 internal 네트워크에만 붙여 막고, 이 설정은 file:// 같은 로컬 링크를 막는다(둘 다 필요하다).
+//    네트워크는 compose가 converter를 `network_mode: none`으로 띄워 막고, 이 설정은 file:// 같은 로컬 링크를 막는다(둘 다 필요하다).
 //  - 입력·출력 이름은 호출자가 정한 고정 경로뿐이다(원본 이름·교사 입력은 soffice에 닿지 않는다).
-//  - 환경변수는 허용 목록만 넘긴다. worker 컨테이너 자체도 compose가 필요한 값(DATABASE_URL·FILES_DIR·TZ)만 주므로 SESSION_SECRET·API 키는 어디에도 없다.
+//  - 환경변수는 허용 목록만 넘긴다.
+//  - 운영에서는 별도 converter 컨테이너(파일 볼륨·네트워크·비밀값 없음)가 전용 uid로 이 코드를 돌린다(ADR 0032, converter-server.ts). 맥 개발과 단위 시험은 worker가 직접 돌린다.
+// converter 이미지는 `node`가 타입만 지워 실행하므로 node 내장 모듈만 가져오고, enum·매개변수 속성을 쓰지 않는다.
 
 export type SofficePaths = {
   /** 변환할 파일(작업 폴더 안, 고정 이름) */
@@ -23,15 +25,16 @@ export type SofficePaths = {
   tmpDir: string;
 };
 
-export type Converter = (paths: SofficePaths) => Promise<void>;
+export type Converter = (paths: SofficePaths, signal?: AbortSignal) => Promise<void>;
 
 export class ConvertError extends Error {
-  constructor(
-    readonly reason: "timeout" | "exit" | "spawn",
-    message: string,
-  ) {
+  /** output은 결과 파일 이상, interrupted는 변환 중 converter가 죽은 것이다. */
+  readonly reason: "timeout" | "exit" | "spawn" | "output" | "interrupted";
+
+  constructor(reason: ConvertError["reason"], message: string) {
     super(message);
     this.name = "ConvertError";
+    this.reason = reason;
   }
 }
 
@@ -100,10 +103,21 @@ function killTree(child: ChildProcess): void {
 
 const STDERR_TAIL = 400;
 
+export type RunOptions = {
+  env: Record<string, string>;
+  cwd: string;
+  timeoutMs: number;
+  /** 지정하면 그 uid·gid로 내려 실행한다(root인 converter의 감시 프로세스, ADR 0032). */
+  runAs?: { uid: number; gid: number };
+  /** abort되면 프로세스 그룹째 죽인다. */
+  signal?: AbortSignal;
+};
+
 /** 시간 제한이 있는 프로세스 실행. 종료 코드를 돌려주고, 제한을 넘기면 죽인 뒤 timeout으로 거절한다. */
-export function runWithTimeout(bin: string, args: string[], options: { env: Record<string, string>; cwd: string; timeoutMs: number }): Promise<void> {
+export function runWithTimeout(bin: string, args: string[], options: RunOptions): Promise<void> {
   return new Promise((resolve, reject) => {
     const child = spawn(bin, args, {
+      ...options.runAs,
       cwd: options.cwd,
       env: options.env as NodeJS.ProcessEnv, // 허용 목록만 담은 환경(NODE_ENV 등은 일부러 넘기지 않는다)
       stdio: ["ignore", "ignore", "pipe"],
@@ -119,17 +133,22 @@ export function runWithTimeout(bin: string, args: string[], options: { env: Reco
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      options.signal?.removeEventListener("abort", onAbort);
       child.stderr.destroy();
       finish();
     };
-    const timer = setTimeout(() => {
+    const stop = (error: ConvertError) => {
       killTree(child);
-      settle(() => reject(new ConvertError("timeout", `변환이 ${options.timeoutMs}ms를 넘어 중단했습니다.`)));
-    }, options.timeoutMs);
+      settle(() => reject(error));
+    };
+    const onAbort = () => stop(new ConvertError("exit", "변환을 중단했습니다."));
+    const timer = setTimeout(() => stop(new ConvertError("timeout", `변환이 ${options.timeoutMs}ms를 넘어 중단했습니다.`)), options.timeoutMs);
     child.once("error", (error) => settle(() => reject(new ConvertError("spawn", `실행하지 못했습니다: ${error.message}`))));
     child.once("close", (code, signal) =>
       settle(() => (code === 0 ? resolve() : reject(new ConvertError("exit", `종료 코드 ${code ?? signal}. ${stderr.trim()}`)))),
     );
+    options.signal?.addEventListener("abort", onAbort);
+    if (options.signal?.aborted) onAbort();
   });
 }
 
@@ -139,14 +158,15 @@ export type SofficeOptions = {
   bin?: string;
   /** bin 뒤, soffice 인자 앞에 붙는 인자(시험이 node 스크립트를 가짜 soffice로 쓸 때). */
   prefixArgs?: string[];
+  runAs?: RunOptions["runAs"];
 };
 
 /** soffice로 docx·xlsx를 pdf로 바꾸는 Converter. 결과는 `<outDir>/<입력 이름 확장자만 pdf>`다. */
-export function sofficeConverter({ timeoutMs, bin = "soffice", prefixArgs = [] }: SofficeOptions): Converter {
-  return async (paths) => {
+export function sofficeConverter({ timeoutMs, bin = "soffice", prefixArgs = [], runAs }: SofficeOptions): Converter {
+  return async (paths, signal) => {
     await mkdir(join(paths.profileDir, "user"), { recursive: true });
     await Promise.all([mkdir(paths.outDir, { recursive: true }), mkdir(paths.homeDir, { recursive: true }), mkdir(paths.tmpDir, { recursive: true })]);
     await writeFile(join(paths.profileDir, "user", "registrymodifications.xcu"), PROFILE_LOCKDOWN_XCU);
-    await runWithTimeout(bin, [...prefixArgs, ...sofficeArgs(paths)], { env: sofficeEnv(paths), cwd: paths.homeDir, timeoutMs });
+    await runWithTimeout(bin, [...prefixArgs, ...sofficeArgs(paths)], { env: sofficeEnv(paths), cwd: paths.homeDir, timeoutMs, runAs, signal });
   };
 }

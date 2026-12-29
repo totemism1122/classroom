@@ -3,9 +3,24 @@ import { join } from "node:path";
 import { parse } from "yaml";
 import { describe, expect, it } from "vitest";
 
-// ADR 0018 3절 "한계 없음": worker(LibreOffice)는 문서 안 외부 링크를 가져오지 못해야 한다. worker에는 외부 호출이 없으므로
-// 외부로 나가는 길이 없는 internal 네트워크에만 붙이고(DB는 두 네트워크에 붙는다), 컨테이너 환경에는 필요한 값만 둔다.
-type Service = { networks?: string[] | Record<string, unknown>; network_mode?: string; env_file?: unknown; environment?: Record<string, unknown> | string[]; mem_limit?: string };
+// worker에는 외부 호출이 없으므로 외부로 나가는 길이 없는 internal 네트워크에만 붙이고(DB는 두 네트워크에 붙는다), 컨테이너 환경에는 필요한 값만 둔다.
+// 문서를 여는 LibreOffice는 네트워크·파일 볼륨·비밀값이 없는 converter 컨테이너에 있다(ADR 0032). 실제 동작은 CI의 tests/container가 확인한다.
+type Service = {
+  networks?: string[] | Record<string, unknown>;
+  network_mode?: string;
+  env_file?: unknown;
+  environment?: Record<string, unknown> | string[];
+  mem_limit?: string;
+  memswap_limit?: string;
+  volumes?: string[];
+  tmpfs?: string[];
+  read_only?: boolean;
+  cap_drop?: string[];
+  cap_add?: string[];
+  security_opt?: string[];
+  pids_limit?: number;
+  restart?: string;
+};
 const compose = parse(readFileSync(join(import.meta.dirname, "..", "..", "docker-compose.yml"), "utf8")) as {
   services: Record<string, Service>;
   networks: Record<string, { internal?: boolean } | null>;
@@ -37,11 +52,44 @@ describe("docker-compose.yml worker 격리", () => {
     const { env_file, environment } = compose.services.worker;
     expect(env_file).toBeUndefined();
     const keys = Array.isArray(environment) ? environment.map((entry) => String(entry).split("=")[0]) : Object.keys(environment ?? {});
-    expect(keys.sort()).toEqual(["DATABASE_URL", "FILES_DIR", "TZ"]);
+    expect(keys.sort()).toEqual(["CONVERTER_DIR", "DATABASE_URL", "FILES_DIR", "TZ"]);
   });
 
-  it("worker에는 메모리 상한이 있다 (soffice 한 건이 수백 MB를 쓴다)", () => {
+  it("worker에는 메모리 상한이 있다", () => {
     expect(compose.services.worker.mem_limit).toMatch(/^\d+[mg]$/);
+  });
+});
+
+describe("docker-compose.yml converter 격리 (ADR 0032)", () => {
+  const converter = () => compose.services.converter;
+
+  it("네트워크가 없고 env_file 없이 TZ만 받는다", () => {
+    expect(converter().network_mode).toBe("none");
+    expect(converter().networks).toBeUndefined();
+    expect(converter().env_file).toBeUndefined();
+    expect(converter().environment).toEqual({ TZ: "Asia/Seoul" });
+  });
+
+  it("볼륨은 worker와 주고받는 exchange 하나뿐이고 파일 볼륨이 없다", () => {
+    expect(converter().volumes).toEqual(["exchange:/exchange"]);
+    expect(compose.services.worker.volumes).toEqual(["files:/data/files", "exchange:/exchange"]);
+    const users = Object.keys(compose.services).filter((name) => compose.services[name].volumes?.some((volume) => volume.startsWith("exchange:")));
+    expect(users.sort()).toEqual(["converter", "worker"]);
+  });
+
+  it("루트는 읽기 전용, capability는 넷뿐이고 상승을 막는다", () => {
+    expect(converter().read_only).toBe(true);
+    expect(converter().tmpfs).toEqual(["/tmp:size=512m"]);
+    expect(converter().cap_drop).toEqual(["ALL"]);
+    expect(converter().cap_add).toEqual(["SETUID", "SETGID", "KILL", "DAC_OVERRIDE"]);
+    expect(converter().security_opt).toEqual(["no-new-privileges:true"]);
+    expect(converter().pids_limit).toBeGreaterThan(0);
+  });
+
+  it("작업마다 종료하므로 다시 띄우고, 메모리와 스왑에 상한이 있다", () => {
+    expect(converter().restart).toBe("unless-stopped");
+    expect(converter().mem_limit).toBe("1536m");
+    expect(converter().memswap_limit).toBe("2g");
   });
 });
 
