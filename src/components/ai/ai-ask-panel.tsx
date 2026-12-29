@@ -12,7 +12,7 @@ import { createSseParser, savedNotice, threadIdOf } from "./sse";
 // 답은 SSE로 한 조각씩 받아 화면에 붙인다. 화면을 닫아도 서버는 끝까지 받아 기록한다.
 // 연결이 끊기면 서버가 기록했을 수 있으므로(이슈 150) "다시 보내기"를 내기 전에 내 기록(threads/mine)을 다시 읽어 확인한다. 저장됐으면 그대로 보여 주고 다시 보내기는 없다.
 // 끊긴 시점이 첫 글자 전이든 뒤든(이슈 151) 서버가 아직 받는 중일 수 있어, 몇 초 간격으로 기록을 몇 번 다시 읽어 저장되면 반영한다(그동안 보내기 버튼은 막혀 있다). 다시 확인해도 기록이 없을 때만
-// 첫 글자 전이면 "다시 보내기"를 내고(서버에 닿지 못한 것), 글자를 받은 뒤면 중복 질문·비용을 피하려고 다시 보내기 없이 "기록에서 확인"만 안내한다.
+// 첫 글자 전이면 "다시 보내기"를 내고(서버가 아직 받는 중일 수 있어 보냈는지는 모른다), 글자를 받은 뒤면 중복 질문·비용을 피하려고 다시 보내기 없이 "기록에서 확인"만 안내한다.
 
 type Message = { id: string; role: "user" | "assistant"; content: string; failed?: boolean };
 type Mine = { available: boolean; threads: { id: string; messages: Message[] }[] };
@@ -85,7 +85,7 @@ export function AiAskPanel({ courseId, problemId }: { courseId: string; problemI
     const extra = work.trim() === "" ? {} : { work: work.trim() };
     let failed: string | null = null;
     let disconnected = false;
-    let recorded = false; // 서버가 이 질문을 기록했다고 알렸는가(done, 또는 일부 답이 기록된 error)
+    let recorded = false; // 서버가 이 질문을 기록했다고 알렸는가(done, 또는 질문이 기록된 error)
     let gotText = false; // 답을 한 조각이라도 받았는가
     try {
       const res = await fetch(`/api/courses/${courseId}/ai/ask`, {
@@ -158,7 +158,7 @@ export function AiAskPanel({ courseId, problemId }: { courseId: string; problemI
         setSending(false);
         return;
       }
-      failed = "연결이 끊겨 질문을 보내지 못했습니다. 다시 보내 주세요.";
+      failed = "연결이 끊겨 질문을 보냈는지 확인하지 못했습니다. 잠시 뒤 화면을 다시 열어 확인하거나 다시 보내 주세요.";
     }
     if (failed !== null) {
       setNotice(failed);

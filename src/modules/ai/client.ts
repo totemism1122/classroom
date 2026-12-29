@@ -27,15 +27,43 @@ export interface AiClient {
  */
 export class AiNotBilledError extends Error {}
 
-/** 연결 단계에서만 나는 오류 코드. ECONNRESET처럼 보낸 뒤에도 날 수 있는 것은 넣지 않는다. */
-const NOT_CONNECTED_CODES = new Set(["ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN", "UND_ERR_CONNECT_TIMEOUT"]);
+/** 요청을 보내기 전(이름 찾기·TCP 연결·인증서 확인)에만 나는 오류 코드. ECONNRESET·일반 TLS 오류처럼 보낸 뒤에도 날 수 있는 것은 넣지 않는다. */
+const NOT_SENT_CODES = new Set([
+  "ECONNREFUSED",
+  "ENOTFOUND",
+  "EAI_AGAIN",
+  "UND_ERR_CONNECT_TIMEOUT",
+  "CERT_HAS_EXPIRED",
+  "CERT_NOT_YET_VALID",
+  "DEPTH_ZERO_SELF_SIGNED_CERT",
+  "SELF_SIGNED_CERT_IN_CHAIN",
+  "UNABLE_TO_GET_ISSUER_CERT_LOCALLY",
+  "UNABLE_TO_VERIFY_LEAF_SIGNATURE",
+  "ERR_TLS_CERT_ALTNAME_INVALID",
+]);
+
+function causes(error: unknown): Error[] {
+  return error instanceof Error ? [error, ...causes(error.cause)] : [];
+}
+
+/**
+ * SDK에 넘기는 fetch. 보내기 전의 연결 실패를 AiNotBilledError로 바꿔 던진다. SDK는 연결 시간 초과를 cause 없는
+ * APIConnectionTimeoutError로 바꿔 버리므로 여기서 가려야 한다. 오류 문구·cause에 "timeout"이 있으면 SDK가 다시 시간 초과로 보므로 싣지 않는다.
+ */
+export function connectGuardedFetch(send: typeof fetch = fetch): typeof fetch {
+  return async (input, init) => {
+    try {
+      return await send(input, init);
+    } catch (error) {
+      if (causes(error).some((cause) => NOT_SENT_CODES.has((cause as NodeJS.ErrnoException).code ?? ""))) throw new AiNotBilledError("API에 연결하지 못했습니다.");
+      throw error;
+    }
+  };
+}
 
 function isNotBilled(error: unknown): boolean {
   if (error instanceof Anthropic.APIError && typeof error.status === "number") return true;
-  for (let cause = error; cause instanceof Error; cause = cause.cause) {
-    if (NOT_CONNECTED_CODES.has((cause as NodeJS.ErrnoException).code ?? "")) return true;
-  }
-  return false;
+  return causes(error).some((cause) => cause instanceof AiNotBilledError);
 }
 
 const unavailable = () => new HttpError(503, "AI 질문을 지금 쓸 수 없습니다.", "ai_unavailable");
@@ -136,6 +164,6 @@ export function getAiClient(): AiClient {
   }
   const apiKey = process.env.ANTHROPIC_API_KEY;
   if (!apiKey) throw unavailable();
-  cached ??= createAnthropicClient(new Anthropic({ apiKey, baseURL: resolveBaseUrl(), timeout: REQUEST_TIMEOUT_MS, maxRetries: MAX_RETRIES }));
+  cached ??= createAnthropicClient(new Anthropic({ apiKey, baseURL: resolveBaseUrl(), timeout: REQUEST_TIMEOUT_MS, maxRetries: MAX_RETRIES, fetch: connectGuardedFetch() }));
   return cached;
 }

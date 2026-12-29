@@ -7,7 +7,7 @@ import * as mineRoute from "@/app/api/courses/[courseId]/ai/threads/mine/route";
 import { db } from "@/lib/db";
 import { toDateColumn, today } from "@/lib/time";
 import { AI_MAX_OUTPUT_TOKENS, AI_MODEL } from "@/modules/ai/constants";
-import { AiNotBilledError, createAnthropicClient, type AiClient, type AiRequest, type AiStreamEvent } from "@/modules/ai/client";
+import { AiNotBilledError, connectGuardedFetch, createAnthropicClient, type AiClient, type AiRequest, type AiStreamEvent } from "@/modules/ai/client";
 import { costUsd, estimateMaxCostUsd } from "@/modules/ai/pricing";
 import { createSession } from "@/modules/auth/session";
 import { errorCode, routeCaller } from "./support/auth-http";
@@ -492,7 +492,7 @@ describe("첫 사용량을 받기 전의 실패", () => {
     await new Promise<void>((resolve) => server!.listen(0, "127.0.0.1", resolve));
     const { port } = server.address() as AddressInfo;
     if (mode === "refused") await new Promise((resolve) => server!.close(resolve));
-    seam.client = createAnthropicClient(new Anthropic({ apiKey: "test-key", baseURL: `http://127.0.0.1:${port}`, maxRetries: 0, timeout: 500 }), 1500);
+    seam.client = createAnthropicClient(new Anthropic({ apiKey: "test-key", baseURL: `http://127.0.0.1:${port}`, maxRetries: 0, timeout: 500, fetch: connectGuardedFetch() }), 1500);
   }
 
   beforeEach(() => vi.stubEnv("AI_DAILY_LIMIT_PER_STUDENT", "1"));

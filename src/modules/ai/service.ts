@@ -140,7 +140,7 @@ export async function prepareAsk(student: { studentId: string; courseId: string 
     // 얼마나 청구됐는지 모르면 보수적으로 예산에 넣는다: 끝까지 못 받았으면 출력 토큰을 상한(max_tokens)으로, 사용량을 아예 못 받았으면 예약 추정값으로.
     const rejected = failure instanceof AiNotBilledError;
     const billed: AiUsage = complete || rejected ? usage : { ...usage, outputTokens: AI_MAX_OUTPUT_TOKENS };
-    const cost = rejected ? 0 : sawUsage || complete ? costUsd(billed) : estimatedCostUsd;
+    const cost = rejected ? 0 : sawUsage ? costUsd(billed) : estimatedCostUsd;
     const recording = { studentId, courseId, threadId, isNew, problemId, question: input.message, answer: text, usage: billed, cost, startedAt: at, at: new Date(Math.max(deps.now().getTime(), at.getTime() + 1)) };
     try {
       if (!rejected) await record(recording);
