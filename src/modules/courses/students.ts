@@ -164,13 +164,13 @@ export async function reissueCode(teacherId: string, courseId: string, studentId
 }
 
 /**
- * 다른 내 강좌로 이동. 대상 강좌도 내 강좌여야 하고(아니면 403), 같은 번호가 이미 있으면 409다. 코드는 그대로다.
+ * 다른 내 강좌로 이동. 대상 강좌도 내 강좌여야 하고(아니면 403), 옮길 번호(number, 없으면 지금 번호)가 이미 있으면 409다(비활성 학생의 번호도 같다). 코드는 그대로다.
  * 이동하면 그 학생의 세션·remember를 모두 폐기한다: 세션은 학생 id에 묶여 있어 기술적으로는 계속 유효하지만,
  * 학생이 보던 강좌가 바뀌었고 remember는 강좌별 ON/OFF 설정(ADR 0013)이 다른 강좌로 옮겨 가면 의미가 달라지므로
  * 새 강좌의 조건으로 다시 로그인하게 하는 편이 안전하다.
  * 잠금 순서: 두 강좌(id 순서) → 학생 행 → remember 토큰 → 세션 → 학생 UPDATE.
  */
-export async function moveStudent(teacherId: string, courseId: string, studentId: string, targetCourseId: string, at: Date): Promise<StudentView> {
+export async function moveStudent(teacherId: string, courseId: string, studentId: string, targetCourseId: string, at: Date, number?: number): Promise<StudentView> {
   assertWritable(await loadOwnCourse(teacherId, courseId));
   if (targetCourseId === courseId) throw new HttpError(400, "같은 강좌로는 이동할 수 없습니다.", "invalid_request");
   assertWritable(await loadOwnCourse(teacherId, targetCourseId));
@@ -178,12 +178,13 @@ export async function moveStudent(teacherId: string, courseId: string, studentId
     return await db.$transaction(async (tx) => {
       await lockCourse(tx, courseId, targetCourseId);
       if (!(await lockStudent(tx, courseId, studentId))) throw notFound();
+      const before = await tx.student.findFirstOrThrow({ where: { id: studentId, courseId }, select: { number: true } });
       await revokeAllRememberForStudent(studentId, at, tx);
       await revokeAllForStudent(studentId, at, tx);
-      await tx.student.updateMany({ where: { id: studentId, courseId }, data: { courseId: targetCourseId } });
+      await tx.student.updateMany({ where: { id: studentId, courseId }, data: { courseId: targetCourseId, number } });
       const row = await tx.student.findFirstOrThrow({ where: { id: studentId, courseId: targetCourseId }, select: VIEW });
       await record(
-        { actorType: "teacher", actorId: teacherId, courseId, action: "student.move", target: studentId, meta: { number: row.number, fromCourseId: courseId, toCourseId: targetCourseId } },
+        { actorType: "teacher", actorId: teacherId, courseId, action: "student.move", target: studentId, meta: { number: row.number, previousNumber: before.number, fromCourseId: courseId, toCourseId: targetCourseId } },
         tx,
       );
       return toStudentView(row);

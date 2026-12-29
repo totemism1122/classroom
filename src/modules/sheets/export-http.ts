@@ -15,12 +15,9 @@ import { assertExportSize, buildExportXlsx } from "./export-xlsx";
 type Kind = "xlsx" | "zip";
 const busy = new Set<string>();
 
-/** 교사당 종류별 한 건. 이미 만드는 중이면 429. 돌려준 함수로 해제한다(두 번 불러도 안전). */
-function assertFree(teacherId: string, kind: Kind): void {
-  if (busy.has(`${teacherId}:${kind}`)) throw busyError();
-}
 const busyError = () => new HttpError(429, "내보내기를 만드는 중입니다. 끝난 뒤 다시 눌러 주세요.", "export_busy", { "Retry-After": "5" });
 
+/** 교사당 종류별 한 건(`?check=1`도 센다). 이미 만드는 중이면 429. 돌려준 함수로 해제한다(두 번 불러도 안전). */
 function takeSlot(teacherId: string, kind: Kind): () => void {
   const slot = `${teacherId}:${kind}`;
   if (busy.has(slot)) throw busyError();
@@ -43,6 +40,16 @@ function onlyParams(url: URL, allowed: string[]): void {
 }
 /** `?check=1`: 파일을 만들지 않고 내려받을 수 있는지만 JSON으로 답한다(화면이 오류를 문구로 보이려고 먼저 부른다). */
 const isCheck = (url: URL) => flag(url, "check") === true;
+
+async function check(teacherId: string, kind: Kind, assertDownloadable: () => Promise<void>): Promise<Response> {
+  const release = takeSlot(teacherId, kind);
+  try {
+    await assertDownloadable();
+    return jsonNoStore({ ok: true });
+  } finally {
+    release();
+  }
+}
 
 export function parseXlsxOptions(url: URL): Omit<ExportOptions, "teacherColumns"> & { teacherColumns: boolean | null } {
   onlyParams(url, ["layout", "teacherColumns", "hidden", "check"]);
@@ -78,11 +85,7 @@ export const downloadHeaders = (type: string, name: string) => ({
 
 export async function xlsxResponse(teacherId: string, courseId: string, templateId: string, url: URL): Promise<Response> {
   const options = parseXlsxOptions(url);
-  if (isCheck(url)) {
-    assertFree(teacherId, "xlsx");
-    assertExportSize(await loadExport(teacherId, courseId, templateId, options));
-    return jsonNoStore({ ok: true });
-  }
+  if (isCheck(url)) return check(teacherId, "xlsx", async () => assertExportSize(await loadExport(teacherId, courseId, templateId, options)));
   const release = takeSlot(teacherId, "xlsx");
   try {
     const data = await loadExport(teacherId, courseId, templateId, options);
@@ -108,9 +111,9 @@ async function noImagesFor(teacherId: string, courseId: string, templateId: stri
 export async function imagesZipResponse(teacherId: string, courseId: string, templateId: string, url: URL): Promise<Response> {
   const options = parseZipOptions(url);
   if (isCheck(url)) {
-    assertFree(teacherId, "zip");
-    if (exportImages(await loadExport(teacherId, courseId, templateId, options)).length === 0) throw await noImagesFor(teacherId, courseId, templateId, options);
-    return jsonNoStore({ ok: true });
+    return check(teacherId, "zip", async () => {
+      if (exportImages(await loadExport(teacherId, courseId, templateId, options)).length === 0) throw await noImagesFor(teacherId, courseId, templateId, options);
+    });
   }
   const release = takeSlot(teacherId, "zip");
   let zip: Readable | null = null;
