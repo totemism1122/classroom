@@ -34,7 +34,7 @@ export function teacherPasswordFailureMessage(f: Failure): string {
 }
 
 export function passwordChangeFailureMessage(f: Failure): string {
-  if (f.code === "invalid_password" && f.message) return f.message;
+  if ((f.code === "invalid_password" || f.code === "wrong_password") && f.message) return f.message;
   if (f.code === "invalid_credentials") return f.message ?? "임시 비밀번호가 만료되었습니다. 관리자에게 다시 발급을 요청해 주세요.";
   if (f.status === 409) return "계정 정보가 바뀌었습니다. 처음부터 다시 로그인해 주세요.";
   if (f.status === 401 || f.status === 403) return SESSION_EXPIRED;

@@ -10,7 +10,7 @@ import { useHydrated } from "@/lib/use-hydrated";
 // 교사 로그인 (이슈 #8, ADR 0014, 0021): 이메일·비밀번호가 맞으면 곧바로 로그인된다(2차 인증 없음).
 // 초대·재발급으로 임시 비밀번호를 받은 교사(next: "password")는 같은 폼 안에서 새 비밀번호를 정하는 단계로 넘어가고,
 // 그 전에는 교사 화면·API를 쓸 수 없다(서버가 막는다).
-const MIN_PASSWORD_LENGTH = 12; // 서버 정책(password.ts)과 같다. 최종 판정은 서버가 한다.
+export const MIN_PASSWORD_LENGTH = 12; // 서버 정책(password.ts)과 같다. 최종 판정은 서버가 한다.
 const HINT = "text-head font-normal text-fg-muted";
 const INPUT = "min-h-touch w-full rounded border border-line-strong bg-bg px-3";
 const PRIMARY = "min-h-touch w-full rounded bg-accent px-4 font-semibold text-white hover:bg-accent-hover disabled:bg-fg-muted";
