@@ -106,6 +106,28 @@ export function sameValue(a: unknown, b: unknown): boolean {
   return keys.length === Object.keys(b).length && keys.every((k) => k in b && sameValue((a as Record<string, unknown>)[k], (b as Record<string, unknown>)[k]));
 }
 
+/** 칸마다 보냈지만 답을 받지 못한 값(rowId → key). 서버에 반영됐을 수 있다. */
+export type SentValues = Record<string, Record<string, unknown[]>>;
+
+/** 칸마다 기억하는 수. 넘으면 오래된 것을 잊는다: 그 값이 서버에 있으면 남이 바꾼 것으로 보고 묻는다. */
+export const MAX_SENT = 10;
+
+export function addSent(sent: SentValues, changes: PendingChanges): SentValues {
+  const next = { ...sent };
+  for (const [rowId, row] of Object.entries(changes.cells))
+    for (const [key, value] of Object.entries(row)) {
+      const rest = (next[rowId]?.[key] ?? []).filter((v) => !sameCell(v, value));
+      next[rowId] = { ...next[rowId], [key]: [...rest, value].slice(-MAX_SENT) };
+    }
+  return next;
+}
+
+/** 셀 값이 같은가. 문항 칸은 보낸 값 `{id}`에 서버가 요약 등을 덧붙여 돌려주므로 id만 본다. */
+export function sameCell(a: unknown, b: unknown): boolean {
+  const id = (v: unknown) => (typeof v === "object" && v !== null && "id" in v ? v.id : v);
+  return sameValue(id(a), id(b));
+}
+
 /** 이 변경을 올려도 서버가 확인한 행들이 그대로인가(이미 반영된 내용). 참이면 버려도 잃는 것이 없다. */
 export const changesNothing = (rows: RowData[], p: PendingChanges): boolean => sameValue(applyChanges(rows, p), rows);
 
