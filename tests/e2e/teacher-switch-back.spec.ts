@@ -2,7 +2,7 @@ import { expect, test, type Page } from "@playwright/test";
 import { createTestDb } from "../db/helpers";
 import { loginAsTeacher } from "./support/admin";
 import { createTeacherAccount, type TestTeacher } from "./support/fixtures";
-import { ASSESSMENT_TITLE, hydrated, loginStudent, seedSheetCourse, type SheetSeed } from "./support/sheets";
+import { ASSESSMENT_TITLE, expectNewDocument, hydrated, loginStudent, seedSheetCourse, type SheetSeed } from "./support/sheets";
 
 // 이슈 294: 공용 PC에서 앞사람의 세션이 끝난 뒤(또는 로그아웃 뒤) 같은 탭에서 뒤로 가도, 앞 교사·학생의 화면은 보이지 않는다.
 const NAME = "가나다앞학생";
@@ -78,10 +78,10 @@ async function goBackAndLook(page: Page, secrets: string[]) {
 /** 메뉴를 눌러 서버가 돌려보낸 로그인 화면은 앞 화면이 캐시에 있어 문서를 한 번 새로 읽는다. 그 뒤에 입력한다. */
 async function moveToLogin(page: Page, teacherId: string) {
   await revoke({ teacherId });
-  await page.evaluate(() => ((window as unknown as { __before?: boolean }).__before = true));
-  await menu(page, "라이브러리").click();
-  await expect(page).toHaveURL(/\/admin\/login/);
-  await page.waitForFunction(() => !(window as unknown as { __before?: boolean }).__before);
+  await expectNewDocument(page, async () => {
+    await menu(page, "라이브러리").click();
+    await expect(page).toHaveURL(/\/admin\/login/);
+  });
   await hydrated(page);
 }
 
@@ -114,6 +114,31 @@ test("교사 세션이 끝난 뒤 아무도 들어가지 않고 뒤로 간다", 
   const a = await browseAsA(page);
   await moveToLogin(page, a.teacher.id);
   await goBackAndLook(page, [NAME, WROTE, a.teacher.email]);
+});
+
+test("새로 읽히는 동안에는 입력과 로그인이 잠긴다", async ({ page }) => {
+  const a = await browseAsA(page);
+  await revoke({ teacherId: a.teacher.id });
+  // 느린 망: 새로 읽는 문서의 응답을 붙잡는다(화면 안 이동의 요청은 그대로 간다)
+  let release = () => {};
+  const held = new Promise<void>((resolve) => (release = resolve));
+  let holding = false;
+  await page.route("**/admin/login", async (route) => {
+    if (route.request().resourceType() !== "document") return route.continue();
+    holding = true;
+    await held;
+    await route.continue();
+  });
+  await expectNewDocument(page, async () => {
+    await menu(page, "라이브러리").click();
+    await expect.poll(() => holding, { message: "로그인 화면을 새로 읽지 않았다" }).toBe(true);
+    await expect(page.getByLabel("이메일")).toBeDisabled();
+    await expect(page.getByLabel("비밀번호", { exact: true })).toBeDisabled();
+    await expect(page.getByRole("button", { name: "로그인" })).toBeDisabled();
+    release();
+  });
+  await expect(page.getByLabel("이메일")).toBeEnabled();
+  await expect(page.getByLabel("비밀번호", { exact: true })).toBeEnabled();
 });
 
 test("교사가 로그아웃한 뒤 뒤로 간다", async ({ page }) => {

@@ -74,6 +74,15 @@ export async function seedSheetCourse(count = 1, year = YEAR): Promise<SheetSeed
 /** React가 문서에 hydration을 끝냈다. */
 export const hydrated = (page: Page) => page.waitForFunction(() => Object.keys(document).some((k) => k.startsWith("__reactContainer")));
 
+/** `act`로 옮긴 화면이 문서를 새로 읽을 때까지 기다린다. 읽히기 전의 문서에 대고 다음 일을 하면 새로 읽기와 겹친다. */
+export async function expectNewDocument(page: Page, act: () => Promise<unknown>): Promise<void> {
+  await page.evaluate(() => ((window as unknown as { __before?: boolean }).__before = true));
+  await act();
+  await page.waitForFunction(() => !(window as unknown as { __before?: boolean }).__before).catch((cause: unknown) => {
+    throw new Error("로그인 화면을 새로 읽지 않았다", { cause });
+  });
+}
+
 /** 개별 코드로 로그인해 강좌 홈까지 간다. */
 export async function loginStudent(page: Page, code: string, courseId: string): Promise<void> {
   await page.goto("/login");
