@@ -19,7 +19,11 @@ export type AiPrices = {
  */
 export const AI_PRICES: AiPrices = { inputPerMTok: 0.1, outputPerMTok: 0.5, cacheWritePerMTok: 0.125, cacheReadPerMTok: 0.01 };
 
-/** 기본 월 예산(USD)과 학생당 일일 질문 수(ADR 0004). budget.ts가 환경변수로 덮어쓸 수 있고, 단가 측정 도구(scripts/ai-cost)도 같은 값을 쓴다. */
+/** 화면에서 바꿀 수 있는 범위(ADR 0039, DB CHECK ai_global_monthly_budget_range·ai_global_daily_limit_range와 같다). 월 예산의 최댓값은 환경변수로도 넘지 못한다. */
+export const AI_BUDGET_CEILING_USD = 90;
+export const AI_STUDENT_DAILY_LIMIT_MAX = 100;
+
+/** 기본 월 예산(USD)과 학생당 일일 질문 수(ADR 0004). budget.ts가 환경변수와 owner가 저장한 값(ADR 0039)으로 덮어쓰고, 단가 측정 도구(scripts/ai-cost)도 같은 값을 쓴다. */
 export const AI_DEFAULT_MONTHLY_BUDGET_USD = 90;
 export const AI_DEFAULT_STUDENT_DAILY_LIMIT = 30;
 
@@ -64,7 +68,7 @@ export function isUnanswered(messages: readonly { role: string; threadId?: strin
 
 /** 학교 쪽 까닭으로 질문을 받지 못할 때의 안내(이슈 270). 학생 질문 창과 서버의 거절 문구가 같이 쓴다. 금액은 싣지 않는다. */
 export const AI_BLOCKED_TEXT = {
-  monthly_budget: "이번 달 학교 AI 사용량을 모두 써서 질문할 수 없습니다. 다음 달에 다시 열립니다.",
+  monthly_budget: "이번 달 학교 AI 사용량을 모두 써서 질문할 수 없습니다. 다음 달이 되거나 학교에서 한도를 올리면 다시 열립니다.",
   daily_cap: "오늘 학교 전체 AI 사용량을 모두 썼습니다. 내일 다시 질문해 주세요.",
   no_school_days: "이번 달에 남은 수업일이 없어 AI 질문을 받지 않습니다.",
 };

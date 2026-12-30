@@ -751,6 +751,9 @@ model AiGlobal {
   enabled            Boolean   @default(true)
   budgetStoppedMonth DateTime? @map("budget_stopped_month") @db.Date
   budgetWarnedMonth  DateTime? @map("budget_warned_month") @db.Date
+  /// owner가 화면에서 바꾸는 값(ADR 0039). null = 서버 기본값
+  monthlyBudgetUsd   Int?      @map("monthly_budget_usd") @db.SmallInt
+  studentDailyLimit  Int?      @map("student_daily_limit") @db.SmallInt
   updatedAt          DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
 
   @@map("ai_global")

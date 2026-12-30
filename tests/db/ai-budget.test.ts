@@ -18,7 +18,7 @@ vi.mock("@/modules/auth/request-session", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/modules/auth/request-session")>();
   return { ...actual, readSessionToken: async () => cookie.token };
 });
-const seam = vi.hoisted(() => ({ client: undefined as unknown, delayMs: 0 }));
+const seam = vi.hoisted(() => ({ client: undefined as unknown, gate: undefined as Promise<void> | undefined }));
 vi.mock("@/modules/ai/client", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/modules/ai/client")>();
   return { ...actual, getAiClient: () => seam.client };
@@ -37,8 +37,8 @@ const requests: number[] = [];
 const fakeClient = (): AiClient => ({
   async *stream(request) {
     requests.push(JSON.stringify(request.system).length + JSON.stringify(request.messages).length);
-    // 요청들이 겹치도록 잠깐 기다린다(검사~기록 사이에 다른 요청이 끼는 상황)
-    if (seam.delayMs > 0) await new Promise((resolve) => setTimeout(resolve, seam.delayMs));
+    // 열어 줄 때까지 답을 보내지 않는다(askAllBeforeAnswering)
+    await seam.gate;
     for (const event of script) yield event;
   },
 });
@@ -63,7 +63,7 @@ beforeEach(async () => {
   cookie.token = undefined;
   requests.length = 0;
   seam.client = fakeClient();
-  seam.delayMs = 0;
+  seam.gate = undefined;
   await resetRuntime();
   await db.aiUsageDaily.deleteMany();
   await db.aiGlobal.deleteMany();
@@ -85,6 +85,18 @@ const drain = async (res: Response) => (res.status === 200 ? (await res.text(), 
 const monthRow = (date: string) => toDateColumn(date);
 const seedUsage = (onDate: string, cost: number) => db.aiUsageDaily.upsert({ where: { onDate: monthRow(onDate) }, create: { onDate: monthRow(onDate), costUsd: cost.toFixed(6), requestCount: 1 }, update: { costUsd: cost.toFixed(6) } });
 
+/**
+ * 모든 요청의 한도 검사가 끝날 때까지 어떤 답도 끝나지 않게 한다. 앞 요청이 먼저 끝나 예약이 실제 비용(추정보다 작다)으로 바뀌면
+ * 뒤 요청이 하나 더 들어가는 것이 정상이라, 건수를 세려면 겹침을 시간이 아니라 신호로 만들어야 한다.
+ */
+async function askAllBeforeAnswering(tokens: string[]): Promise<{ results: Response[]; statuses: number[] }> {
+  let open = () => {};
+  seam.gate = new Promise<void>((resolve) => (open = resolve));
+  const results = await Promise.all(tokens.map((token) => ask(token)));
+  open();
+  return { results, statuses: await Promise.all(results.map(drain)) };
+}
+
 /** 학생 n명(A 강좌)의 세션 토큰 */
 async function manyStudents(n: number): Promise<string[]> {
   const tokens: string[] = [];
@@ -97,10 +109,8 @@ async function manyStudents(n: number): Promise<string[]> {
 
 describe("동시 요청: 학생 일일 한도", () => {
   it("같은 학생이 Promise.all로 40건을 보내도 30건만 통과하고 나머지는 429 ai_student_limit이다", async () => {
-    seam.delayMs = 25;
     const token = sessions.get("a1")!;
-    const results = await Promise.all(Array.from({ length: 40 }, () => ask(token)));
-    const statuses = await Promise.all(results.map(drain));
+    const { results, statuses } = await askAllBeforeAnswering(Array.from({ length: 40 }, () => token));
     expect(statuses.filter((s) => s === 200)).toHaveLength(30);
     expect(statuses.filter((s) => s === 429)).toHaveLength(10);
     expect(await errorCode(results[statuses.indexOf(429)])).toBe("ai_student_limit");
@@ -146,10 +156,7 @@ describe("동시 요청: 일일 전체 상한", () => {
     expect(estimate).toBeGreaterThan(CALL_COST);
     // 오늘 상한 = B ÷ 22일 = 오늘 쓴 CALL_COST + 추정값의 3.5배라 추정값 기준 3건이 들어간다.
     vi.stubEnv("AI_MONTHLY_BUDGET_USD", String(((CALL_COST + estimate * 3.5) * DAYS).toFixed(9)));
-    seam.delayMs = 25;
-    const tokens = await manyStudents(8);
-    const results = await Promise.all(tokens.map((token) => ask(token)));
-    const statuses = await Promise.all(results.map(drain));
+    const { results, statuses } = await askAllBeforeAnswering(await manyStudents(8));
     expect(statuses.filter((s) => s === 200)).toHaveLength(3);
     expect(statuses.filter((s) => s === 429)).toHaveLength(5);
     expect(await errorCode(results[statuses.indexOf(429)])).toBe("ai_daily_cap");
