@@ -15,7 +15,7 @@ pnpm dev · pnpm test · pnpm e2e · pnpm db:migrate · pnpm lint · docker comp
 3. 시간대와 마감 검사는 access 모듈의 판정 함수만 사용(ADR 0027). 직접 시각 비교 금지. 서버 시각 Asia/Seoul.
 4. 교사는 학생 입력 셀을 수정할 수 없다(서버 403). 교사가 쓰는 것은 `teacherOnly` 열과 `cell_notes`뿐.
 5. 개별코드 평문은 발급 직후 응답에만 존재. DB에는 Argon2id 해시만. remember 토큰은 selector+validator(해시) 방식, 코드 자체는 어디에도 저장 안 함.
-6. Anthropic API 키는 서버 환경변수에만. 모델은 Haiku 5.5 고정, 학생당 일일 30회, 월 예산 $90, 일일 전체 상한 = 남은 예산 ÷ 남은 수업일.
+6. Anthropic API 키는 서버 환경변수에만. 모델은 Haiku 5.5 고정, 학생당 과목마다 일일 30회, 월 예산 $90, 일일 전체 상한 = 남은 예산 ÷ 남은 수업일.
 7. 영상은 서버에 올리지 않는다. 유튜브(일부 공개)·Vimeo 링크 임베드(youtube-nocookie, rel=0). ffmpeg 경로는 예비(기본 비활성).
 8. 스키마·API·모듈 경계를 바꿔야 하면 코드 전에 ARCHITECTURE.md와 docs/decisions/에 ADR을 먼저 쓰고 PR에 링크.
 9. PR에는 테스트 포함. E2E는 iPad(1024×768)·크롬북(1366×768) 뷰포트 둘 다 통과.
