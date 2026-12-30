@@ -123,10 +123,12 @@ export function WeekTimeline({ label, windows, disabled, onChange }: Props) {
       </button>
       {shown && (
         <div data-testid="week-timeline" className="mt-2 select-none [-webkit-touch-callout:none]">
-          <p className="text-fg-muted">
-            빈 곳을 가로로 끌면 구간이 생깁니다. 구간을 누르면 선택되고, 양옆 손잡이를 끌어 늘이거나 줄입니다. 마우스는 구간을 바로 끌어 옮기고, 손가락·펜은 눌러서 선택한 뒤 끕니다. 손잡이에 가린 구간도 누르면 선택됩니다. 끄는 중에 Esc를 누르면 되돌립니다. 10분 단위이며 더 잘게는 위 입력 칸에서
-            고칩니다. 저장해야 반영됩니다.
-          </p>
+          <ul className="list-disc pl-5 text-fg-muted">
+            <li>만들기: 빈 곳을 가로로 끕니다.</li>
+            <li>옮기기: 마우스는 구간을 바로 끕니다. 손가락·펜은 구간을 눌러 선택한 뒤 끕니다.</li>
+            <li>늘이기·줄이기: 구간을 눌러 선택하고 양옆 손잡이를 끕니다. 손잡이에 가린 구간은 먼저 눌러 선택한 뒤 끕니다.</li>
+            <li>끄는 중에 Esc를 누르면 되돌립니다. 10분 단위이며 더 잘게는 위 입력 칸에서 고칩니다. 저장해야 반영됩니다.</li>
+          </ul>
           <label className="flex min-h-touch items-center gap-2">
             <input type="checkbox" className="size-5" checked={wholeDay} onChange={(event) => setWholeDay(event.target.checked)} />
             <span>하루 전체(0~24시) 보기</span>
