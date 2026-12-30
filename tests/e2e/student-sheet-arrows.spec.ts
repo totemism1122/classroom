@@ -31,7 +31,7 @@ async function editSchema(templateId: string, edit: (schema: { rowCount: number;
   }
 }
 
-test("한 줄 칸: ↑↓는 같은 열, ←→는 커서가 글 끝에 있을 때만 옆 칸. 옮기면 저장되고 Tab 순서는 그대로다", async ({ page, browserName }) => {
+test("한 줄 칸: ↑↓는 같은 열, ←는 맨 앞·→는 맨 끝에서만 옆 칸. 옮기면 저장되고 Tab 순서는 그대로다", async ({ page, browserName }) => {
   const seed = await seedSheetCourse();
   await open(page, seed);
   const name1 = cell(page, 1, "이름");
@@ -67,8 +67,8 @@ test("한 줄 칸: ↑↓는 같은 열, ←→는 커서가 글 끝에 있을 �
   await expect(name1).toHaveValue("가나다");
   await expect(name2).toHaveValue("라마");
 
-  await name1.press("Tab"); // WebKit의 Tab은 원래 단추를 건너뛴다
-  await expect(browserName === "webkit" ? cell(page, 1, "점수") : longCell(page, 1)).toBeFocused();
+  await name1.press("Tab"); // 맥의 WebKit의 Tab은 단추를 건너뛴다
+  await expect(browserName === "webkit" && process.platform === "darwin" ? cell(page, 1, "점수") : longCell(page, 1)).toBeFocused();
 });
 
 test("단추·체크 칸에서 ←→로 옮기면 글 칸은 들어간 쪽 끝에서 시작한다", async ({ page }) => {
@@ -241,6 +241,36 @@ test("옮긴 칸은 고정 머리글과 번호 칸 밑에 가리지 않는다", 
   await expectUncovered(cell(page, 16, "이름"));
 });
 
+test("창이 낮아 페이지까지 내려가 있어도 옮긴 칸은 앱 상단 막대 밑에 가리지 않는다", async ({ page }) => {
+  const seed = await seedSheetCourse();
+  await editSchema(seed.assessmentId, (schema) => {
+    schema.rowCount = 30;
+  });
+  await page.setViewportSize({ width: page.viewportSize()!.width, height: 650 });
+  await open(page, seed);
+  const bar = page.locator("header.sticky");
+  const scroller = page.getByTestId("sheet-scroll");
+
+  // 표 맨 위에 20행이 오게 하고 페이지를 끝까지 내린다
+  await cell(page, 20, "이름").evaluate((el) => {
+    const scroll = el.closest<HTMLElement>('[data-testid="sheet-scroll"]')!;
+    scroll.scrollTop += el.closest("td")!.getBoundingClientRect().top - scroll.querySelector("thead")!.getBoundingClientRect().bottom;
+    window.scrollTo(0, document.documentElement.scrollHeight);
+    el.focus({ preventScroll: true });
+  });
+  const barBottom = async () => {
+    const box = (await bar.boundingBox())!;
+    return box.y + box.height;
+  };
+  expect((await scroller.boundingBox())!.y).toBeLessThan(await barBottom()); // 표 위쪽이 막대 뒤에 있다
+  for (let row = 19; row >= 15; row--) {
+    await page.keyboard.press("ArrowUp");
+    await expect(cell(page, row, "이름")).toBeFocused();
+    const td = (await cell(page, row, "이름").locator("xpath=ancestor::td").boundingBox())!;
+    expect(td.y, `${row}행`).toBeGreaterThanOrEqual((await barBottom()) - 1);
+  }
+});
+
 /** 등급 옆에 고르는 칸을 하나 더 두고 4행으로 늘린 표. */
 async function openWithSelects(page: Page) {
   const seed = await seedSheetCourse();
@@ -306,52 +336,70 @@ test("방향키로 들어온 고르는 칸은 네 방향이 칸 옮기기라 값
   expect(await stored()).toBe(before);
 });
 
-test("고르는 칸은 Space·Enter·Alt+↓나 누르기로 열면 원래 동작이고, 고르거나 Escape 뒤에는 다시 칸 옮기기다", async ({ page }) => {
+/** 브라우저가 이 칸의 목록이 열려 있다고 하는가. */
+const listOpen = (target: Locator) => target.evaluate((el) => el.matches(":open"));
+
+test("고르는 칸은 Space·Alt+↓나 누르기로 열면 원래 동작이고, 고르거나 Escape 뒤에는 다시 칸 옮기기다", async ({ page }) => {
   await openWithSelects(page);
   const grade = cell(page, 1, "등급");
   const tier = cell(page, 1, "단계");
+  const below = cell(page, 2, "등급");
   const enterByArrow = async () => {
     await cell(page, 1, "확인").focus();
     await page.keyboard.press("ArrowLeft");
     await page.keyboard.press("ArrowLeft");
     await expect(grade).toBeFocused();
   };
-
-  for (const [key, init] of [[" ", {}], ["Enter", {}], ["ArrowDown", { altKey: true }]] as const) {
-    await enterByArrow();
-    expect(await prevented(grade, key, init), `${key} 열기`).toBe(false);
-    for (const arrow of ["ArrowDown", "ArrowUp", "ArrowLeft", "ArrowRight"]) expect(await prevented(grade, arrow), `${key} 뒤 ${arrow}`).toBe(false);
+  /** 열린 목록에서는 네 방향 모두 화면이 막지 않는다. */
+  const expectOriginal = async (how: string) => {
+    for (const arrow of ["ArrowDown", "ArrowUp", "ArrowLeft", "ArrowRight"]) expect(await prevented(grade, arrow), `${how} 뒤 ${arrow}`).toBe(false);
     await expect(grade).toBeFocused();
+  };
+
+  for (const key of [" ", "Alt+ArrowDown"]) {
+    await enterByArrow();
+    await page.keyboard.press(key);
+    expect(await listOpen(grade), `${key} 열림`).toBe(true);
+    await expectOriginal(key);
   }
 
   // 고른 뒤: 값이 바뀌고, 다음 방향키는 다시 칸 옮기기다
   await grade.selectOption("상");
   await expect(grade).toHaveValue("상");
   await page.keyboard.press("ArrowDown");
-  await expect(cell(page, 2, "등급")).toBeFocused();
+  await expect(below).toBeFocused();
   await expect(grade).toHaveValue("상");
   await expectSaved(page);
 
   // Escape로 닫은 뒤에도 칸 옮기기다
   await enterByArrow();
-  expect(await prevented(grade, " ")).toBe(false);
-  await prevented(grade, "Escape");
+  await page.keyboard.press(" ");
+  await page.keyboard.press("Escape");
   await page.keyboard.press("ArrowDown");
-  await expect(cell(page, 2, "등급")).toBeFocused();
+  await expect(below).toBeFocused();
+  await expect(grade).toHaveValue("상");
+
+  // 여는 키를 눌렀어도 목록이 열려 있지 않으면 칸 옮기기다(합성 키는 목록을 띄우지 않는다)
+  await enterByArrow();
+  await prevented(grade, " ");
+  expect(await listOpen(grade)).toBe(false);
+  await page.keyboard.press("ArrowDown");
+  await expect(below).toBeFocused();
   await expect(grade).toHaveValue("상");
 
   // 마우스·터치로 누르면 그때부터 원래 동작이다
   await enterByArrow();
-  await grade.dispatchEvent("pointerdown");
-  expect(await prevented(grade, "ArrowDown")).toBe(false);
-  await expect(grade).toBeFocused();
+  await grade.click();
+  expect(await listOpen(grade)).toBe(true);
+  await expectOriginal("누르기");
+  await page.keyboard.press("Escape");
 
   // Tab으로 들어온 칸은 처음부터 원래 동작이다. 방향키로 들어왔던 칸도 떠났다가 Tab으로 오면 그렇다
+  await tier.focus();
   await enterByArrow();
   await page.keyboard.press("Tab");
   await expect(tier).toBeFocused();
   await page.keyboard.press("Shift+Tab");
   await expect(grade).toBeFocused();
-  expect(await prevented(grade, "ArrowDown")).toBe(false);
-  await expect(grade).toBeFocused();
+  await expectOriginal("Tab");
 });

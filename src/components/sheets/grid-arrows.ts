@@ -3,7 +3,8 @@ import type { DOMAttributes, KeyboardEvent } from "react";
 // 학생 표의 방향키 이동(이슈 306). 쓰던 글을 건드리지 않는 것이 먼저다: 한글 조합 중이거나 보조키와 함께 누르면 아무것도 하지 않고,
 // 글 칸의 ←·→는 커서가 그쪽 끝에 있을 때만 옮긴다.
 // 고르는 칸은 방향키로 지나가다 값이 모르게 바뀌지 않게, 들어온 길을 data-arrow에 둔다. nav(방향키로 들어옴): 네 방향 모두 칸 옮기기. open(Space·Enter·Alt+↓로 엶): 원래 동작이고
-// 고르거나 Escape를 누르면 nav로 돌아간다. 표시가 없으면(Tab·누르기) 원래 동작이다.
+// 고르거나 Escape를 누르거나
+// 브라우저가 목록이 닫혔다고 하면(:open) nav로 돌아간다. 표시가 없으면(Tab·누르기) 원래 동작이다.
 // 긴 글은 표 밖의 창에서 쓰므로(표의 칸은 단추다) 그 안의 방향키는 여기에 오지 않는다. 초점이 옮겨 가면 앞 칸의 blur 저장이 그대로 일어난다.
 
 type Arrow = "ArrowUp" | "ArrowDown" | "ArrowLeft" | "ArrowRight";
@@ -30,7 +31,13 @@ function nextControl(cell: HTMLTableCellElement, key: Arrow): HTMLElement | null
   return null;
 }
 
-/** 초점을 옮기고, 고정 머리글과 번호 칸 밑에 들어가면 그만큼 더 민다(브라우저의 초점 스크롤은 고정 영역을 모른다). */
+/** 앱의 상단 고정 막대(app-shell의 header)의 아래 끝. 없으면 0이다. */
+function appBarBottom(): number {
+  const bar = Array.from(document.querySelectorAll("header")).find((header) => getComputedStyle(header).position === "sticky");
+  return bar ? bar.getBoundingClientRect().bottom : 0;
+}
+
+/** 초점을 옮기고, 고정 머리글·번호 칸·앱 상단 막대 밑에 들어가면 그만큼 더 민다(브라우저의 초점 스크롤은 고정 영역을 모른다). */
 function reveal(control: HTMLElement) {
   control.focus({ preventScroll: true });
   if (control instanceof HTMLSelectElement) control.dataset.arrow = "nav";
@@ -42,10 +49,21 @@ function reveal(control: HTMLElement) {
   if (above > 0) scroller.scrollTop -= above;
   const under = (cell.parentElement as HTMLTableRowElement).cells[0].getBoundingClientRect().right - cell.getBoundingClientRect().left;
   if (under > 0) scroller.scrollLeft -= under;
+  const behind = appBarBottom() - cell.getBoundingClientRect().top; // 표를 민 뒤에도 페이지가 내려가 있으면 막대 뒤다
+  if (behind > 0) window.scrollBy(0, -behind);
 }
 
 /** 방향키로 들어온 고르는 칸(data-arrow가 있는 select). 아니면 null. */
 const arrowSelect = (target: EventTarget) => (target instanceof HTMLSelectElement && target.dataset.arrow ? target : null);
+
+/** 브라우저가 이 칸의 목록이 닫혀 있다고 하는가. :open을 모르는 브라우저는 알 수 없어 아니라고 본다. */
+function listClosed(select: HTMLSelectElement): boolean {
+  try {
+    return !select.matches(":open");
+  } catch {
+    return false;
+  }
+}
 
 /** 연 목록에서 고르거나 닫았으면 다시 칸 옮기기다. */
 function backToNav(target: EventTarget) {
@@ -59,6 +77,7 @@ const release = (target: EventTarget) => delete arrowSelect(target)?.dataset.arr
 function onKeyDown(event: KeyboardEvent<HTMLElement>) {
   const { key, target, nativeEvent } = event;
   const select = arrowSelect(target);
+  if (select?.dataset.arrow === "open" && listClosed(select)) select.dataset.arrow = "nav";
   if (select && (key === " " || key === "Enter" || (event.altKey && key === "ArrowDown"))) {
     select.dataset.arrow = "open";
     return;
