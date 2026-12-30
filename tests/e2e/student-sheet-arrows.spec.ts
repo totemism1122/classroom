@@ -378,17 +378,22 @@ test("고르는 칸은 Space·Alt+↓나 누르기로 열면 원래 동작이고
     if (opened) await expectOriginal(grade, key);
   }
 
-  // 고른 뒤: 떠 있는 목록이 키를 가져가면 실제 키로 골라지고, 아니면 selectOption으로 고른다
+  // 고른 뒤: 떠 있는 목록이 키를 가져가면 실제 키로 골라지고, 아니면 selectOption으로 고른다.
+  // 목록을 띄우지 않는 브라우저에서는 위의 Alt+↓가 값을 바꾸므로, 비우고 시작해 여기서 고른 것만 본다
+  await grade.selectOption("");
+  await expectSaved(page);
   await enterByArrow();
   await page.keyboard.press(" ");
-  if (await listOpen(grade)) {
+  const opened = await listOpen(grade);
+  if (opened) {
     await page.keyboard.press("ArrowDown");
     await page.keyboard.press("Enter");
   }
-  const picked = (await grade.inputValue()) === "상";
+  const picked = opened && (await grade.inputValue()) === "상";
   note(`고르기: ${picked ? "실제 키" : "selectOption"}`);
   if (!picked) await grade.selectOption("상");
   await expect(grade).toHaveValue("상");
+  await expect(grade).toHaveAttribute("data-arrow", "nav");
   await page.keyboard.press("ArrowDown");
   await expect(below).toBeFocused();
   await expect(grade).toHaveValue("상");

@@ -76,12 +76,15 @@ export type SubmitResult =
   /** 확인한 버전 뒤에 서버 내용이 바뀌었다(다른 곳에서 저장). current로 기준을 바꾸고 다시 확인해야 한다. */
   | { kind: "conflict"; current: Confirmed }
   | { kind: "session_changed" }
+  /** 처리됐는지 알 수 없거나(연결 끊김·5xx·본문 없는 성공) 이미 제출·채점된 기록이다(entry_locked): 지금 상태를 읽어 확인해야 한다. */
+  | { kind: "unknown" }
+  /** 서버가 분명히 거부했다. message는 서버의 문장이다. */
   | { kind: "error"; message: string };
 
 /** 제출(assessment만). 저장되지 않은 변경이 없을 때(자동 저장이 끝난 뒤) 부른다. `version`은 화면이 확인한 버전(If-Match)이다. */
-export async function submitEntry(courseId: string, studentId: string, entryId: string, version: number): Promise<SubmitResult> {
-  const result = await postEmpty<{ entry: EntryView }>(`/api/courses/${courseId}/entries/${entryId}/submit`, { headers: { ...studentHeader(studentId), "If-Match": `"${version}"` } });
-  if (result.ok) return { kind: "ok", entry: confirmedOf(result.data.entry) };
+export async function submitEntry(courseId: string, studentId: string, entryId: string, version: number, signal?: AbortSignal): Promise<SubmitResult> {
+  const result = await postEmpty<{ entry: EntryView }>(`/api/courses/${courseId}/entries/${entryId}/submit`, { headers: { ...studentHeader(studentId), "If-Match": `"${version}"` }, signal });
+  if (result.ok) return result.data?.entry ? { kind: "ok", entry: confirmedOf(result.data.entry) } : { kind: "unknown" };
   if (result.code === "session_changed") return { kind: "session_changed" };
   if (result.code === "required_missing" && Array.isArray(result.extra?.missing)) {
     return { kind: "missing", message: result.message ?? "필수 항목이 비어 있습니다.", missing: result.extra.missing as MissingRequired[] };
@@ -90,7 +93,7 @@ export async function submitEntry(courseId: string, studentId: string, entryId: 
     const current = currentOf(result);
     if (current) return { kind: "conflict", current };
   }
-  if (result.status === 0) return { kind: "error", message: "인터넷에 연결되지 않아 제출하지 못했습니다. 연결을 확인하고 다시 눌러 주세요." };
+  if (result.status === 0 || result.status >= 500 || result.code === "entry_locked") return { kind: "unknown" };
   return { kind: "error", message: result.message ?? "제출하지 못했습니다." };
 }
 

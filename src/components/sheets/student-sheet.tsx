@@ -1,7 +1,7 @@
 "use client";
 
 import { Send } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { registerBeforeLogout } from "@/lib/logout-hooks";
 import { closingAdvice, TabAccessBanner } from "@/components/access/tab-access-banner";
 import { useTabAccess } from "@/components/access/use-tab-access";
@@ -55,12 +55,40 @@ function displayRows(template: StudentTemplate, rows: RowData[]): RowData[] {
 
 const newRowId = () => crypto.randomUUID();
 
+// 「제출」은 표를 잠그고 진행하므로 응답이 없어도 풀려야 한다(이슈 319). 저장·제출 요청을 각각 이만큼 기다린다.
+const SUBMIT_WAIT_MS = 30_000;
+const RECHECK_WAIT_MS = 10_000;
+function abortAfter(ms: number): AbortSignal {
+  const controller = new AbortController();
+  setTimeout(() => controller.abort(), ms);
+  return controller.signal;
+}
+const whenAborted = (signal: AbortSignal) => new Promise<void>((resolve) => signal.addEventListener("abort", () => resolve(), { once: true }));
+
+const UNREADABLE = "최신 내용을 불러오지 못했습니다. 연결을 확인하고 다시 불러와 주세요.";
+
+/** 「제출」 뒤의 안내 가운데 나중에 결과가 분명해지면 거두는 것(이슈 319). */
+type SubmitNote =
+  /** 저장이 끝나지 않아 제출하지 않았다: 저장되면 거둔다. */
+  | { kind: "unsaved" }
+  /** 제출됐는지 모른다: 제출됨을 읽거나 그 뒤의 저장이 앞서면(제출되지 않았다) 결과를 알린다. connected는 그 뒤에 서버의 답을 받았는가. */
+  | { kind: "doubt"; version: number; connected: boolean }
+  /** 제출되지 않았다고 알렸다: 나중에 다른 곳에서 제출되면 바꾼다. */
+  | { kind: "unsubmitted" };
+
+function noteText(note: SubmitNote): string {
+  if (note.kind === "unsaved") return "저장하지 못한 내용이 있어 아직 제출하지 않았습니다. 저장 상태를 확인한 뒤 다시 눌러 주세요.";
+  if (note.kind === "unsubmitted") return "제출되지 않았습니다. 「제출」을 다시 눌러 주세요.";
+  return `제출됐는지 확인하지 못했습니다. 이미 제출됐다면 지금부터 쓰는 글은 저장되지 않습니다. ${note.connected ? "새로 고쳐" : "인터넷이 연결되면"} 확인한 뒤 이어 써 주세요.`;
+}
+
 export function StudentSheet({ courseId, studentId, student, template: initialTemplate, entry, dueAt, duePassed }: Props) {
   const hydrated = useHydrated();
   const [template, setTemplate] = useState(initialTemplate);
   const [saver, setSaver] = useState<Autosaver | null>(null);
   const [missing, setMissing] = useState<ReadonlySet<string>>(new Set());
   const [submitMessage, setSubmitMessage] = useState<string | null>(null);
+  const [submitNote, setSubmitNote] = useState<SubmitNote | null>(null);
   // 「제출」이 진행 중인 단계. 그동안 버튼에 보인다.
   const [submitting, setSubmitting] = useState<"저장하는 중…" | "제출하는 중…" | null>(null);
   // 열린 긴 글 창. 창의 글을 여기에도 둔다: 창을 연 채 그 열이 없어지면 셀 값이 표에서 빠지기 때문이다(이슈 207).
@@ -217,7 +245,17 @@ export function StudentSheet({ courseId, studentId, student, template: initialTe
 
   const rows = useMemo(() => displayRows(template, snapshot.rows), [template, snapshot.rows]);
   const growable = template.rowMode === "growable";
-  const disabled = !hydrated || !saver || !ready || snapshot.readOnly || timeLocked;
+  // 「제출」이 끝날 때까지 잠근다: 그 사이에 쓴 글은 제출에 빠져 버려지거나, 먼저 저장되면 제출이 충돌로 거부된다(이슈 319).
+  const disabled = !hydrated || !saver || !ready || snapshot.readOnly || timeLocked || submitting !== null;
+  const submitRef = useRef<HTMLButtonElement>(null);
+  const wasSubmitting = useRef(false);
+  // 「제출」을 누른 횟수. 앞선 확인이 늦게 끝나면 그 뒤에 누른 제출의 안내를 건드리지 않는다.
+  const submitCountRef = useRef(0);
+  useEffect(() => {
+    // 잠그며 초점이 문서로 빠졌으면, 다시 누를 수 있게 「제출」에 돌려준다(제출됐으면 버튼이 꺼져 옮기지 않는다).
+    if (wasSubmitting.current && submitting === null && document.activeElement === document.body) submitRef.current?.focus();
+    wasSubmitting.current = submitting !== null;
+  }, [submitting]);
 
   const onCellChange = useCallback(
     (rowId: string, key: string, value: unknown) => {
@@ -310,19 +348,24 @@ export function StudentSheet({ courseId, studentId, student, template: initialTe
 
   const submit = async () => {
     if (!saver || submitting) return;
+    // 잠그기 전에 쓰던 칸을 떠난다: 조합 중인 글자까지 저장기에 들어간다.
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+    submitCountRef.current++;
     setSubmitting("저장하는 중…");
     setSubmitMessage(null);
+    setSubmitNote(null);
     setMissing(new Set());
     try {
-      await saver.retry(); // 아직 보내지 못한 변경을 먼저 저장한다(제출은 서버에 저장된 내용을 확정한다)
-      await saver.settled();
+      const saving = abortAfter(SUBMIT_WAIT_MS);
+      // 아직 보내지 못한 변경을 먼저 저장한다(제출은 서버에 저장된 내용을 확정한다)
+      await Promise.race([saver.retry(saving).then(() => saver.settled()), whenAborted(saving)]);
       const now = saver.getSnapshot();
-      if (now.unsaved || now.state === "offline") return setSubmitMessage("저장하지 못한 내용이 있어 아직 제출하지 않았습니다. 저장 상태를 확인한 뒤 다시 눌러 주세요.");
+      if (now.unsaved || now.state === "offline") return setSubmitNote({ kind: "unsaved" });
       if (now.entry.id === null) return setSubmitMessage("아직 입력한 내용이 없어 제출할 수 없습니다.");
       // 저장을 마친 뒤에 한 번만 묻는다. 다른 탭의 글은 막지 않는다: 찾지 못하는 멈춘 탭이 있어도 제출할 수 있어야 한다.
       if (!window.confirm(submitQuestion({ message: template.submitMessage, uploading: uploadingRef.current > 0, elsewhere: now.state === "elsewhere" }))) return;
       setSubmitting("제출하는 중…");
-      const result = await submitEntry(courseId, studentId, now.entry.id, now.entry.version);
+      const result = await submitEntry(courseId, studentId, now.entry.id, now.entry.version, abortAfter(SUBMIT_WAIT_MS));
       if (result.kind === "session_changed") {
         saver.stopForSessionChange();
         return;
@@ -343,6 +386,12 @@ export function StudentSheet({ courseId, studentId, student, template: initialTe
         setSubmitMessage(noRows ? "행을 1개 이상 입력한 뒤 제출해 주세요." : `${result.message} 빨간 표시가 된 칸을 채운 뒤 다시 제출해 주세요.`);
         return;
       }
+      if (result.kind === "unknown") {
+        // 답이 없거나 유실돼도 서버는 처리했을 수 있다: 지금 상태를 읽어 확인한다.
+        const problem = await reread(abortAfter(RECHECK_WAIT_MS));
+        if (saver.getSnapshot().state === "locked") return setSubmitMessage("제출했습니다.");
+        return setSubmitNote({ kind: "doubt", version: now.entry.version, connected: problem !== UNREADABLE });
+      }
       setSubmitMessage(result.message);
     } finally {
       setSubmitting(null);
@@ -356,28 +405,63 @@ export function StudentSheet({ courseId, studentId, student, template: initialTe
     await saver.settled();
     return restoreBlocked(saver.getSnapshot(), uploadingRef.current > 0);
   };
-  const onRestored = (view: EntryView) => {
+  const onRestored = (view: EntryView, keepNotices = false) => {
     // 답이 늦는 사이 더 새 내용을 읽었으면(다른 탭의 「담기」) 이 답은 옛것이다.
     if (saver && view.version < saver.getSnapshot().entry.version) return;
     saver?.setConfirmed(confirmedOf(view));
     setNotes(view.notes);
+    if (keepNotices) return;
     setMissing(new Set());
     setSubmitMessage(null);
   };
   // 지금 내용을 읽어 화면을 맞춘다. 읽지 못했으면 까닭을 돌려준다.
-  const reread = async () => {
-    const fetched = await fetchMyEntries(courseId, studentId);
+  const reread = async (signal?: AbortSignal, submitCount = submitCountRef.current) => {
+    const fetched = await fetchMyEntries(courseId, studentId, signal);
     if (fetched.kind === "session_changed") {
       saver?.stopForSessionChange();
       return null;
     }
     if (fetched.kind === "unauthorized") return "로그인이 끝났습니다. 화면을 새로 고쳐 다시 로그인해 주세요.";
-    if (fetched.kind !== "ok") return "최신 내용을 불러오지 못했습니다. 연결을 확인하고 다시 불러와 주세요.";
+    if (fetched.kind !== "ok") return UNREADABLE;
     const found = fetched.entries.find((e) => e.template.id === templateId);
     if (!found) return "표가 닫혀 있어 지금 내용을 읽지 못했습니다. 다시 열린 뒤 불러와 주세요. 다른 화면으로 가려면 새로 고쳐 주세요.";
-    onRestored(found.entry);
+    // 읽는 사이 저장이 떠났으면 그 답을 먼저 받는다. 이미 잠겼는데 다시 확정하면 저장기가 버린 변경의 안내를 0개로 덮어 지운다.
+    await (signal ? Promise.race([saver?.settled(), whenAborted(signal)]) : saver?.settled());
+    if (signal?.aborted) return UNREADABLE;
+    if (saver?.getSnapshot().state !== "locked") onRestored(found.entry, submitCountRef.current !== submitCount);
     return null;
   };
+
+  // 결과가 분명해진 안내는 바꾼다. 어느 길(자동 저장·다시 읽기)로든 잠겼으면 제출된 것이고, 잠기지 않은 채 버전이 앞섰으면 제출되지 않은 것이다.
+  const locked = snapshot.state === "locked";
+  if (submitNote && locked) {
+    setSubmitNote(null);
+    if (submitNote.kind !== "unsaved") setSubmitMessage("제출했습니다.");
+  } else if (submitNote?.kind === "unsaved" && snapshot.state === "saved" && !snapshot.unsaved) {
+    setSubmitNote(null);
+  } else if (submitNote?.kind === "doubt" && snapshot.entry.version > submitNote.version) {
+    setSubmitNote({ kind: "unsubmitted" });
+  }
+  const submitAlert = submitMessage ?? (submitNote && noteText(submitNote));
+  // 확인하지 못한 채 연결이 돌아오면 한 번 확인한다. 쓴 글을 먼저 보내고(제출됐으면 저장기가 잠기며 버린 수를 알린다), 잠기지 않았을 때만 읽는다:
+  // 둘이 겹치면 버린 변경의 안내가 지워진다. 다시 끊겨 끝나지 않으면 다음 online에서 다시 한다.
+  const recheck = useEffectEvent(async () => {
+    if (!saver) return;
+    const submitCount = submitCountRef.current;
+    const saving = abortAfter(SUBMIT_WAIT_MS);
+    await Promise.race([saver.retry(saving).then(() => saver.settled()), whenAborted(saving)]);
+    if (saving.aborted || saver.getSnapshot().state === "locked") return;
+    if ((await reread(abortAfter(RECHECK_WAIT_MS), submitCount)) === UNREADABLE || submitCountRef.current !== submitCount) return;
+    setSubmitNote((note) => (note?.kind === "doubt" ? { ...note, connected: true } : note));
+  });
+  // 리스너는 확인할 것이 있는 동안 하나를 그대로 둔다: 그리기마다 바꿔 끼우면 online을 처리하는 중의 다시 그리기가 이 리스너를 건너뛴다.
+  const doubting = submitNote?.kind === "doubt";
+  useEffect(() => {
+    if (!doubting) return;
+    const check = () => void recheck();
+    window.addEventListener("online", check);
+    return () => window.removeEventListener("online", check);
+  }, [doubting]);
 
   const dialogRow = openLong ? rows.find((r) => r.id === openLong.rowId) : undefined;
   const dialogColumn = openLong ? template.columns.find((c) => c.key === openLong.key) : undefined;
@@ -425,7 +509,7 @@ export function StudentSheet({ courseId, studentId, student, template: initialTe
         </div>
         <SaveStatus snapshot={snapshot} onRetry={() => void saver?.retry()} />
         {submittable && (
-          <button type="button" onClick={() => void submit()} disabled={disabled || submitting !== null} className={`${BTN_PRIMARY} shrink-0`}>
+          <button ref={submitRef} type="button" onClick={() => void submit()} disabled={disabled} className={`${BTN_PRIMARY} shrink-0`}>
             <Send aria-hidden className="size-4" />
             {submitting ?? "제출"}
           </button>
@@ -434,6 +518,10 @@ export function StudentSheet({ courseId, studentId, student, template: initialTe
 
       <DeadlineText templateId={templateId} initialDueAt={dueAt} initialPassed={duePassed} data={access.poll.data} receivedAtMs={access.poll.receivedAtMs} />
       <BottomNotices>
+        {/* 낭독기가 읽도록 상자는 늘 두고 글만 바꾼다 */}
+        <p role="status" className={submitting ? "rounded border border-line-strong bg-bg p-3" : "sr-only"}>
+          {submitting ? "제출하는 중입니다." : ""}
+        </p>
         {access.deadline?.phase === "closing" && advice && (
           <p role="alert" data-testid="deadline-warning" className="rounded border border-warning bg-bg p-3 text-warning">
             곧 마감입니다. {advice}
@@ -494,9 +582,9 @@ export function StudentSheet({ courseId, studentId, student, template: initialTe
         </div>
       )}
       <DroppedValues values={droppedValues} unsaved={snapshot.lostUnsaved} since={snapshot.lostSince} focus={goneLong} onFocused={() => setGoneLong(null)} onClose={() => saver?.closeDropped()} />
-      {submitMessage && (
+      {submitAlert && (
         <p role="alert" data-testid="submit-message" className={`rounded border p-3 ${missing.size > 0 || !snapshot.readOnly ? "border-danger text-danger" : "border-line text-fg"}`}>
-          {submitMessage}
+          {submitAlert}
         </p>
       )}
       {growable && rows.length === 0 && <p className="rounded border border-line bg-bg-subtle p-3 text-fg-muted">아직 행이 없습니다. 아래 &quot;행 추가&quot;를 눌러 시작하세요.</p>}

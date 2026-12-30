@@ -83,7 +83,16 @@ describe("HTTP 전송", () => {
     expect(await submitEntry("c1", "s1", "e1", 3)).toEqual({ kind: "error", message: "아직 저장한 내용이 없어 제출할 수 없습니다." });
 
     vi.stubGlobal("fetch", vi.fn(async () => Promise.reject(new TypeError("net"))));
-    expect((await submitEntry("c1", "s1", "e1", 3)).kind).toBe("error");
+    // 처리됐는지 알 수 없는 답(연결 끊김·5xx·빈 본문)과 이미 제출된 기록은 읽어서 확인해야 한다(이슈 319)
+    expect(await submitEntry("c1", "s1", "e1", 3)).toEqual({ kind: "unknown" });
+    vi.stubGlobal("fetch", respond(502, {}));
+    expect(await submitEntry("c1", "s1", "e1", 3)).toEqual({ kind: "unknown" });
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("", { status: 200 })));
+    expect(await submitEntry("c1", "s1", "e1", 3)).toEqual({ kind: "unknown" });
+    vi.stubGlobal("fetch", respond(403, { error: { code: "entry_locked", message: "고칠 수 없습니다." } }));
+    expect(await submitEntry("c1", "s1", "e1", 3)).toEqual({ kind: "unknown" });
+    vi.stubGlobal("fetch", respond(423, { error: { code: "deadline_passed", message: "마감이 지났습니다." } }));
+    expect(await submitEntry("c1", "s1", "e1", 3)).toEqual({ kind: "error", message: "마감이 지났습니다." });
 
     const current = view({ version: 9 });
     vi.stubGlobal("fetch", respond(409, { error: { code: "version_conflict", message: "바뀜" }, current }));
