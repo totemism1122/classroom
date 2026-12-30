@@ -46,4 +46,28 @@ test("명단에 마지막 접속 시각이나 기록 없음을 보이고, 오래
   }
   await page.setViewportSize({ width: 1024, height: 768 });
   expect(await page.locator("table").first().evaluate((table) => table.getBoundingClientRect().width - table.parentElement!.clientWidth)).toBeLessThanOrEqual(0);
+
+  // 긴 이름이 있어 표가 조금 밀려도 단추 글자는 꺾이지 않고 아이콘은 줄지 않는다
+  const renamed = createTestDb();
+  try {
+    await renamed.student.updateMany({ where: { courseId: course.id, number: 1 }, data: { name: "남궁가나다라마" } });
+  } finally {
+    await renamed.$disconnect();
+  }
+  await page.reload();
+  await expect(rows.nth(0)).toContainText("남궁가나다라마");
+  for (const width of [1024, 375]) {
+    await page.setViewportSize({ width, height: 768 });
+    const buttons = await rows.locator("button").evaluateAll((list) =>
+      list.map((button) => {
+        const text = document.createRange();
+        const label = [...button.childNodes].find((node) => node.nodeType === Node.TEXT_NODE)!;
+        text.selectNodeContents(label);
+        return { label: label.textContent, lines: text.getClientRects().length, icon: Math.round(button.querySelector("svg")!.getBoundingClientRect().width) };
+      }),
+    );
+    expect(buttons.filter((b) => b.lines !== 1 || b.icon !== 20), `폭 ${width}`).toEqual([]);
+    for (const height of (await rowHeights()).slice(0, 3)) expect(height, `폭 ${width}`).toBeLessThanOrEqual(64);
+    expect(await overflow(), `폭 ${width}`).toBeLessThanOrEqual(0);
+  }
 });

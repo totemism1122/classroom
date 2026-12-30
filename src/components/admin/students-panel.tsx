@@ -313,8 +313,8 @@ export function StudentsPanel({ course, initialStudents, targets }: Props) {
                     )}
                   </td>
                   <td className={TD}>
-                    {/* 활성 줄의 단추 셋은 한 줄에 둔다(다른 열이 두 줄이 되어도 줄 높이는 같다) */}
-                    <div className={`flex gap-2 ${student.status === "active" ? "flex-nowrap" : "flex-wrap"}`}>
+                    {/* 활성 줄의 단추 셋은 한 줄에 둔다(다른 열이 두 줄이 되어도 줄 높이는 같다). 단추는 줄지도 글자가 꺾이지도 않는다 */}
+                    <div className={`flex gap-2 [&>button]:shrink-0 [&>button]:whitespace-nowrap ${student.status === "active" ? "flex-nowrap" : "flex-wrap"}`}>
                       <button type="button" disabled={busy || !hydrated} onClick={() => void openReissue(student)} className={BTN} aria-label={`${student.number}번 재발급`}>
                         <KeyRound aria-hidden className="size-5" />
                         재발급
