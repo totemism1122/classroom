@@ -4,9 +4,12 @@
 // 서버가 아니라 브라우저에서 그린다: 답이 SSE로 조각조각 오고 DB에는 글만 있어, 서버 렌더는 응답 모양을 바꿔야 한다.
 // HTML 문자열을 넣지 않는다: katex.render가 DOM 노드를 직접 만든다(trust 끔). KaTeX를 불러오기 전과 잘못된 수식은 원문이 보인다.
 import { memo, useLayoutEffect, useMemo, useRef } from "react";
-import { splitMath } from "./math-segments";
+import { splitMath, type MathSegment } from "./math-segments";
 
 type Katex = (typeof import("./katex-runtime"))["default"];
+
+const WIDE_LABEL = "넓은 수식, 좌우로 밀어 보기";
+const BOX = ["inline-block", "max-w-full", "overflow-x-auto", "overflow-y-hidden", "align-bottom"];
 
 const OPTIONS = { throwOnError: true, strict: "ignore", trust: false, maxExpand: 100, maxSize: 20 } as const;
 
@@ -23,6 +26,23 @@ function loadKatex(): Promise<Katex> {
   return loading;
 }
 
+/**
+ * 넘치는 수식만 가로로 미는 상자로 만들고 키보드 초점과 이름을 준다. 문장 속 수식은 보통 inline이어야 글자 줄에 맞으므로
+ * (연산 기호에서는 KaTeX가 줄을 바꾼다) 그래도 말풍선보다 넓은 것만 상자로 바꾼다.
+ */
+function fit(element: HTMLElement, display: boolean) {
+  const width = element.parentElement?.clientWidth ?? 0;
+  if (!display) {
+    element.classList.remove(...BOX);
+    if ([...element.getClientRects()].some((rect) => rect.width > width)) element.classList.add(...BOX);
+  }
+  if (element.scrollWidth > element.clientWidth && element.clientWidth > 0) {
+    element.tabIndex = 0;
+    element.setAttribute("role", "group");
+    element.setAttribute("aria-label", WIDE_LABEL);
+  } else for (const name of ["tabindex", "role", "aria-label"]) element.removeAttribute(name);
+}
+
 function draw(engine: Katex, element: HTMLElement, tex: string, raw: string, display: boolean) {
   try {
     engine.render(tex, element, { ...OPTIONS, displayMode: display });
@@ -37,27 +57,39 @@ const Formula = memo(function Formula({ tex, raw, display }: { tex: string; raw:
   useLayoutEffect(() => {
     const element = ref.current;
     if (!element) return;
-    if (katex) {
-      draw(katex, element, tex, raw, display);
-      return;
-    }
-    element.textContent = raw;
     let cancelled = false;
-    void loadKatex().then(
-      (engine) => {
-        if (!cancelled) draw(engine, element, tex, raw, display);
-      },
-      () => {},
-    );
+    let observer: ResizeObserver | null = null;
+    const show = (engine: Katex) => {
+      if (cancelled) return;
+      draw(engine, element, tex, raw, display);
+      // 처음 한 번과 말풍선 폭이 바뀔 때, 수식 글꼴이 도착한 뒤에 다시 잰다.
+      observer = new ResizeObserver(() => fit(element, display));
+      observer.observe(element.parentElement!);
+      void document.fonts.ready.then(() => !cancelled && fit(element, display));
+    };
+    if (katex) show(katex);
+    else {
+      element.textContent = raw;
+      void loadKatex().then(show, () => {});
+    }
     return () => {
       cancelled = true;
+      observer?.disconnect();
     };
   }, [tex, raw, display]);
-  // 긴 수식은 말풍선을 넓히지 않고 그 안에서 가로로 민다.
-  return <span ref={ref} data-testid="ai-math" className={`max-w-full overflow-x-auto overflow-y-hidden ${display ? "block" : "inline-block align-bottom"}`} />;
+  // katex.min.css는 layer 밖이라 Tailwind 유틸리티보다 앞선다: 여백을 없애려면 !가 필요하다.
+  return <span ref={ref} data-testid="ai-math" className={display ? "block max-w-full overflow-x-auto overflow-y-hidden [&_.katex-display]:my-0!" : undefined} />;
 });
 
 export function MathText({ text }: { text: string }) {
   const segments = useMemo(() => splitMath(text), [text]);
-  return segments.map((segment, index) => (segment.tex === null ? segment.raw : <Formula key={index} tex={segment.tex} raw={segment.raw} display={segment.display} />));
+  const isDisplay = (segment: MathSegment | undefined) => segment !== undefined && segment.tex !== null && segment.display;
+  return segments.map((segment, index) => {
+    if (segment.tex !== null) return <Formula key={index} tex={segment.tex} raw={segment.raw} display={segment.display} />;
+    // 따로 한 줄 수식은 그 자체로 줄이 바뀐다: 붙은 줄바꿈을 그대로 두면 pre-wrap에서 빈 줄이 더 생긴다.
+    let plain = segment.raw;
+    if (isDisplay(segments[index - 1])) plain = plain.replace(/^\n/, "");
+    if (isDisplay(segments[index + 1])) plain = plain.replace(/\n$/, "");
+    return plain;
+  });
 }

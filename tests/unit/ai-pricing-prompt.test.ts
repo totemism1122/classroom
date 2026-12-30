@@ -62,6 +62,7 @@ describe("시스템 프롬프트", () => {
     expect(FIXED_INSTRUCTIONS).toContain("다음 한 걸음");
     expect(FIXED_INSTRUCTIONS).toContain("거절");
     expect(FIXED_INSTRUCTIONS).toContain("3~5문장");
+    expect(FIXED_INSTRUCTIONS).toContain("문장 안의 것은 $…$, 따로 한 줄은 $$…$$로 감쌉니다");
   });
 
   it("교사 지침이 없으면 고정 지침 한 블록이고 거기에 캐시 표시가 있다", () => {

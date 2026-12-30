@@ -138,6 +138,47 @@ test("답의 수식만 그리고 금액·HTML·마크다운·잘못된 수식·�
   expect(dialogs).toBe(0);
 });
 
+test("문장 속 수식은 글자 줄에 놓이고, 따로 한 줄 수식에 빈 줄이 없고, 넘치는 수식만 초점을 받아 가로로 민다", async ({ page }) => {
+  const s = await seed(true);
+  await openProblems(page, s);
+  await page.setViewportSize({ width: 375, height: 700 });
+  const panel = page.getByTestId("ai-panel");
+  await panel.getByLabel("질문", { exact: true }).fill("[수식 모양]");
+  await panel.getByRole("button", { name: "질문하기" }).click();
+
+  const reply = panel.locator('[data-role="assistant"]');
+  const formulas = reply.getByTestId("ai-math");
+  await expect(formulas.locator(".katex")).toHaveCount(5);
+  await expect(formulas.nth(0)).toHaveCSS("display", "inline");
+  await expect(formulas.nth(1)).toHaveCSS("display", "inline");
+  // 따로 한 줄 수식: 앞 글과 뒤 글 사이에 빈 줄이 없다
+  const gaps = await formulas.nth(2).evaluate((element) => {
+    const rect = (node: ChildNode) => {
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      return [...range.getClientRects()];
+    };
+    const own = element.getBoundingClientRect();
+    return { above: own.top - rect(element.previousSibling!).at(-1)!.bottom, below: rect(element.nextSibling!)[0].top - own.bottom };
+  });
+  expect(gaps.above).toBeLessThan(12);
+  expect(gaps.below).toBeLessThan(12);
+
+  // 넘치는 것(긴 문장 속 수식, 긴 한 줄 수식)만 초점을 받고 이름이 있다
+  const wide = reply.getByRole("group", { name: "넓은 수식, 좌우로 밀어 보기" });
+  await expect(wide).toHaveCount(2);
+  for (const box of await wide.all()) {
+    await expect(box).toHaveAttribute("tabindex", "0");
+    await expect(box).toHaveCSS("overflow-x", "auto");
+  }
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375);
+
+  // 넓어지면 넘치지 않으므로 보통 문장 속 수식으로 돌아온다
+  await page.setViewportSize({ width: 1024, height: 768 });
+  await expect(wide).toHaveCount(0);
+  await expect(formulas.nth(3)).toHaveCSS("display", "inline");
+});
+
 test("AI가 꺼진 강좌에는 질문 창이 없다", async ({ page }) => {
   const s = await seed(false);
   await openProblems(page, s);
