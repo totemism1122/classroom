@@ -1,0 +1,242 @@
+import { expect, test, type Locator, type Page } from "@playwright/test";
+import { createTestDb } from "../db/helpers";
+import { expectSaved, loginStudent, openGrid, readEntry, seedProblems, seedSheetCourse, type SheetSeed } from "./support/sheets";
+
+// 이슈 306: 학생 표에서 방향키로 칸을 옮긴다(외장 키보드·크롬북). iPad(1024×768)·크롬북(1366×768) 둘 다에서 돈다.
+
+test.describe.configure({ timeout: 120_000 });
+
+const cell = (page: Page, row: number, label: string) => page.getByLabel(`${row}번째 행 ${label}`, { exact: true });
+const longCell = (page: Page, row: number) => page.getByRole("button", { name: `${row}번째 행 소감 (긴 글 편집창 열기)` });
+const photoCell = (page: Page, row: number) => page.getByRole("button", { name: new RegExp(`^${row}번째 행 사진 `) });
+
+const caret = (input: Locator) => input.evaluate((el: HTMLInputElement) => [el.selectionStart, el.selectionEnd]);
+const setCaret = (input: Locator, at: number) => input.evaluate((el: HTMLInputElement, at) => el.setSelectionRange(at, at), at);
+
+async function open(page: Page, seed: SheetSeed, mode: "assessment" | "portfolio" = "assessment") {
+  await loginStudent(page, seed.students[0].code, seed.courseId);
+  await openGrid(page, seed.courseId, mode, mode === "assessment" ? seed.assessmentId : seed.portfolioId);
+}
+
+/** 수행평가 템플릿의 문서를 DB에서 고친다(화면을 열기 전에). */
+async function editSchema(templateId: string, edit: (schema: { rowCount: number; columns: Record<string, unknown>[] }) => void) {
+  const db = createTestDb();
+  try {
+    const row = await db.sheetTemplate.findUniqueOrThrow({ where: { id: templateId } });
+    const schema = row.schemaJson as unknown as { rowCount: number; columns: Record<string, unknown>[] };
+    edit(schema);
+    await db.sheetTemplate.update({ where: { id: templateId }, data: { schemaJson: schema as object } });
+  } finally {
+    await db.$disconnect();
+  }
+}
+
+test("한 줄 칸: ↑↓는 같은 열, ←→는 커서가 글 끝에 있을 때만 옆 칸. 옮기면 저장되고 Tab 순서는 그대로다", async ({ page, browserName }) => {
+  const seed = await seedSheetCourse();
+  await open(page, seed);
+  const name1 = cell(page, 1, "이름");
+  const name2 = cell(page, 2, "이름");
+
+  await name1.fill("가나다");
+  await name1.press("ArrowLeft"); // 글 안에서는 커서만 움직인다
+  await expect(name1).toBeFocused();
+  expect(await caret(name1)).toEqual([2, 2]);
+  await name1.press("ArrowRight");
+  await expect(name1).toBeFocused();
+  await name1.press("ArrowRight"); // 맨 끝에서 옆 칸(긴 글 칸은 단추다)
+  await expect(longCell(page, 1)).toBeFocused();
+  await page.keyboard.press("ArrowLeft");
+  await expect(name1).toBeFocused();
+  expect(await caret(name1)).toEqual([3, 3]); // 오른쪽에서 왔으면 글 끝에서 이어진다
+
+  await name1.press("ArrowDown");
+  await expect(name2).toBeFocused();
+  await expectSaved(page);
+  expect(JSON.stringify((await readEntry(seed.assessmentId, seed.students[0].id))?.dataJson)).toContain("가나다");
+
+  await name2.fill("라마");
+  await name2.press("ArrowUp");
+  await expect(name1).toBeFocused();
+  expect(await caret(name1)).toEqual([3, 3]);
+
+  await setCaret(name1, 0);
+  await name1.press("ArrowLeft"); // 첫 열 왼쪽(번호 칸)으로는 가지 않는다
+  await expect(name1).toBeFocused();
+  await name1.press("ArrowUp"); // 첫 행 위로도 가지 않는다
+  await expect(name1).toBeFocused();
+  await expect(name1).toHaveValue("가나다");
+  await expect(name2).toHaveValue("라마");
+
+  await name1.press("Tab"); // WebKit의 Tab은 원래 단추를 건너뛴다
+  await expect(browserName === "webkit" ? cell(page, 1, "점수") : longCell(page, 1)).toBeFocused();
+});
+
+test("단추·체크 칸에서 ←→로 옮기면 글 칸은 들어간 쪽 끝에서 시작한다", async ({ page }) => {
+  const seed = await seedSheetCourse();
+  await open(page, seed);
+  await cell(page, 1, "이름").fill("가나다");
+  await cell(page, 1, "점수").fill("85");
+
+  await longCell(page, 1).focus();
+  await page.keyboard.press("ArrowRight");
+  const score = cell(page, 1, "점수");
+  await expect(score).toBeFocused();
+  expect(await caret(score)).toEqual([0, 0]);
+  await score.press("ArrowLeft");
+  await expect(longCell(page, 1)).toBeFocused();
+
+  await cell(page, 1, "확인").focus();
+  await page.keyboard.press("ArrowRight");
+  await expect(photoCell(page, 1)).toBeFocused();
+  await page.keyboard.press("ArrowDown");
+  await expect(photoCell(page, 2)).toBeFocused();
+});
+
+test("글 고르기(Shift), Ctrl·Alt·Cmd, 한글 조합 중에는 옮기지 않는다", async ({ page }) => {
+  const seed = await seedSheetCourse();
+  await open(page, seed);
+  const name1 = cell(page, 1, "이름");
+  await name1.fill("가나다");
+
+  for (const key of ["Shift+ArrowDown", "Shift+ArrowRight", "Control+ArrowDown", "Alt+ArrowDown", "Meta+ArrowDown"]) {
+    await setCaret(name1, 3);
+    await name1.press(key);
+    await expect(name1, key).toBeFocused();
+  }
+  await setCaret(name1, 3);
+  await name1.press("Shift+ArrowLeft"); // 글 고르기는 그대로다
+  expect(await caret(name1)).toEqual([2, 3]);
+  await name1.press("ArrowRight"); // 고른 글이 있으면 먼저 고르기가 풀린다
+  await expect(name1).toBeFocused();
+
+  // 조합 중의 키는 isComposing으로, 사파리의 조합 확정 키는 keyCode 229로 온다
+  for (const init of [{ isComposing: true }, { keyCode: 229 }]) {
+    for (const key of ["ArrowDown", "ArrowUp", "ArrowRight", "ArrowLeft"]) {
+      await name1.dispatchEvent("keydown", { key, ...init });
+      await expect(name1, `${key} ${JSON.stringify(init)}`).toBeFocused();
+    }
+  }
+  await name1.dispatchEvent("keydown", { key: "ArrowDown" }); // 같은 방법의 조합 아닌 키는 옮긴다(위 단언이 헛돌지 않는지)
+  await expect(cell(page, 2, "이름")).toBeFocused();
+  await expect(name1).toHaveValue("가나다");
+});
+
+test("숫자·날짜 칸은 방향키가 값을 바꾸지 않고, 고르는 칸과 긴 글 창은 원래대로다", async ({ page }) => {
+  const seed = await seedSheetCourse();
+  await open(page, seed);
+  await cell(page, 1, "점수").fill("50");
+  await cell(page, 1, "점수").press("ArrowDown");
+  await expect(cell(page, 2, "점수")).toBeFocused();
+  await cell(page, 2, "점수").press("ArrowUp");
+  await expect(cell(page, 1, "점수")).toBeFocused();
+  await expect(cell(page, 1, "점수")).toHaveValue("50");
+
+  const day1 = cell(page, 1, "날짜");
+  const day2 = cell(page, 2, "날짜");
+  await day1.fill("2026-03-05");
+  await day1.focus();
+  await page.keyboard.press("ArrowDown");
+  await expect(day2).toBeFocused();
+  await page.keyboard.press("ArrowUp");
+  await expect(day1).toBeFocused();
+  await page.keyboard.press("ArrowUp"); // 첫 행에서도 값이 올라가지 않는다
+  await page.keyboard.press("Shift+ArrowUp");
+  await page.keyboard.press("ArrowRight"); // 연·월·일 사이의 이동은 브라우저에 맡긴다
+  await page.keyboard.press("ArrowLeft");
+  await expect(day1).toBeFocused();
+  await expect(day1).toHaveValue("2026-03-05");
+  await expect(day2).toHaveValue("");
+
+  const grade = cell(page, 1, "등급");
+  await grade.focus();
+  for (const key of ["ArrowDown", "ArrowUp", "ArrowLeft", "ArrowRight"]) {
+    await grade.press(key);
+    await expect(grade, key).toBeFocused();
+    await page.keyboard.press("Escape");
+  }
+
+  await longCell(page, 1).click();
+  const area = page.getByRole("dialog").getByRole("textbox");
+  await area.fill("첫 줄\n둘째 줄");
+  for (const key of ["ArrowUp", "ArrowUp", "ArrowLeft", "ArrowDown", "ArrowDown", "ArrowRight"]) {
+    await area.press(key);
+    await expect(area, key).toBeFocused();
+  }
+  await expect(area).toHaveValue("첫 줄\n둘째 줄");
+});
+
+test("조작할 것이 없는 지정 문항 칸은 건너뛰고, 가변 행에서 ↓가 새 행을 만들지 않는다", async ({ page }) => {
+  const seed = await seedSheetCourse();
+  const { hiddenId } = await seedProblems(seed.courseId);
+  await editSchema(seed.assessmentId, (schema) => {
+    schema.columns = schema.columns.map((c) => (c.key === "ref" ? { ...c, presets: { r1: hiddenId } } : c));
+    schema.columns.push({ key: "tail", label: "끝", type: "text" });
+  });
+  await open(page, seed);
+  await photoCell(page, 1).focus();
+  await page.keyboard.press("ArrowRight");
+  await expect(cell(page, 1, "끝")).toBeFocused();
+  await cell(page, 1, "끝").press("ArrowLeft");
+  await expect(photoCell(page, 1)).toBeFocused();
+
+  // 같은 열의 위·아래에서도 건너뛴다: 2행의 문항 단추에서 ↑는 갈 곳이 없다
+  const pick2 = page.getByRole("button", { name: /^2번째 행 문항 \(문항 고르기 창 열기\)/ });
+  await pick2.focus();
+  await page.keyboard.press("ArrowUp");
+  await expect(pick2).toBeFocused();
+
+  await openGrid(page, seed.courseId, "portfolio", seed.portfolioId);
+  await page.getByRole("button", { name: "행 추가" }).click();
+  const book = cell(page, 1, "책 제목");
+  await book.focus();
+  await page.keyboard.press("ArrowDown");
+  await expect(book).toBeFocused();
+  await expect(page.getByRole("table", { name: "표" }).locator("tbody tr")).toHaveCount(1);
+});
+
+test("옮긴 칸은 고정 머리글과 번호 칸 밑에 가리지 않는다", async ({ page }) => {
+  const seed = await seedSheetCourse();
+  await editSchema(seed.assessmentId, (schema) => {
+    schema.rowCount = 30;
+  });
+  await open(page, seed);
+  const scroller = page.getByTestId("sheet-scroll");
+  const header = scroller.locator("thead th").first();
+
+  /** 칸(td)이 머리글 아래, 번호 열 오른쪽, 표 안에 온전히 보인다. */
+  async function expectUncovered(target: Locator) {
+    await expect(target).toBeFocused();
+    const td = (await target.locator("xpath=ancestor::td").boundingBox())!;
+    const head = (await header.boundingBox())!;
+    const box = (await scroller.boundingBox())!;
+    expect(td.y).toBeGreaterThanOrEqual(head.y + head.height - 1);
+    expect(td.x).toBeGreaterThanOrEqual(head.x + head.width - 1);
+    expect(td.y + td.height).toBeLessThanOrEqual(box.y + box.height + 1);
+    expect(td.x + td.width).toBeLessThanOrEqual(box.x + box.width + 1);
+  }
+
+  // 위로: 9행이 머리글 밑에 반쯤 걸친 상태에서 10행 → 9행
+  const name10 = cell(page, 10, "이름");
+  await name10.evaluate((el) => {
+    const scroll = el.closest<HTMLElement>('[data-testid="sheet-scroll"]')!;
+    const td = el.closest("td")!;
+    scroll.scrollTop += td.getBoundingClientRect().top - scroll.querySelector("thead")!.getBoundingClientRect().bottom - 8;
+    el.focus({ preventScroll: true });
+  });
+  await page.keyboard.press("ArrowUp");
+  await expectUncovered(cell(page, 9, "이름"));
+
+  // 아래로 끝까지: 표 아래에 가려지지 않는다
+  for (let row = 10; row <= 16; row++) {
+    await page.keyboard.press("ArrowDown");
+    await expectUncovered(cell(page, row, "이름"));
+  }
+
+  // 왼쪽: 이름 열이 번호 칸 밑에 들어간 상태에서 소감 → 이름
+  await longCell(page, 16).evaluate((el) => {
+    el.closest<HTMLElement>('[data-testid="sheet-scroll"]')!.scrollLeft = 120;
+    el.focus({ preventScroll: true });
+  });
+  await page.keyboard.press("ArrowLeft");
+  await expectUncovered(cell(page, 16, "이름"));
+});

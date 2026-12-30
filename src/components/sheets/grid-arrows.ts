@@ -1,0 +1,72 @@
+import type { KeyboardEvent } from "react";
+
+// 학생 표의 방향키 이동(이슈 306). 쓰던 글을 건드리지 않는 것이 먼저다: 한글 조합 중이거나 보조키와 함께 누르면 아무것도 하지 않고,
+// 글 칸의 ←·→는 커서가 그쪽 끝에 있을 때만 옮긴다. 고르는 칸은 방향키가 값을 고르는 원래 동작이라 옮기지 않는다.
+// 긴 글은 표 밖의 창에서 쓰므로(표의 칸은 단추다) 그 안의 방향키는 여기에 오지 않는다. 초점이 옮겨 가면 앞 칸의 blur 저장이 그대로 일어난다.
+
+type Arrow = "ArrowUp" | "ArrowDown" | "ArrowLeft" | "ArrowRight";
+
+/** 칸의 입력기(메모 표시 단추와 삭제 단추는 뺀다). 잠겼거나 조작할 것이 없는 칸은 null이라 건너뛴다. */
+const controlIn = (cell: Element) => cell.querySelector<HTMLElement>(":scope > div > div :is(input, select, button):not(:disabled)");
+
+/** 누른 방향에서 가장 가까운, 조작할 수 있는 칸. 첫 칸(번호)은 대상이 아니다. */
+function nextControl(cell: HTMLTableCellElement, key: Arrow): HTMLElement | null {
+  const row = cell.parentElement as HTMLTableRowElement;
+  const step = key === "ArrowUp" || key === "ArrowLeft" ? -1 : 1;
+  if (key === "ArrowLeft" || key === "ArrowRight") {
+    for (let i = cell.cellIndex + step; i > 0 && i < row.cells.length; i += step) {
+      const control = controlIn(row.cells[i]);
+      if (control) return control;
+    }
+    return null;
+  }
+  const rows = (row.parentElement as HTMLTableSectionElement).rows;
+  for (let i = row.sectionRowIndex + step; i >= 0 && i < rows.length; i += step) {
+    const control = controlIn(rows[i].cells[cell.cellIndex]);
+    if (control) return control;
+  }
+  return null;
+}
+
+/** 초점을 옮기고, 고정 머리글과 번호 칸 밑에 들어가면 그만큼 더 민다(브라우저의 초점 스크롤은 고정 영역을 모른다). */
+function reveal(control: HTMLElement) {
+  control.focus({ preventScroll: true });
+  const cell = control.closest("td")!;
+  cell.scrollIntoView({ block: "nearest", inline: "nearest" });
+  const table = cell.closest("table")!;
+  const scroller = table.parentElement!;
+  const above = table.tHead!.getBoundingClientRect().bottom - cell.getBoundingClientRect().top;
+  if (above > 0) scroller.scrollTop -= above;
+  const under = (cell.parentElement as HTMLTableRowElement).cells[0].getBoundingClientRect().right - cell.getBoundingClientRect().left;
+  if (under > 0) scroller.scrollLeft -= under;
+}
+
+export function moveByArrow(event: KeyboardEvent<HTMLElement>) {
+  const { key, target, nativeEvent } = event;
+  if (key !== "ArrowUp" && key !== "ArrowDown" && key !== "ArrowLeft" && key !== "ArrowRight") return;
+  if (event.ctrlKey || event.altKey || event.metaKey) return;
+  if (nativeEvent.isComposing || event.keyCode === 229) return; // 사파리는 조합을 확정하는 키를 keyCode 229로 보낸다
+  if (!(target instanceof HTMLElement) || target instanceof HTMLSelectElement) return;
+  const cell = target.closest("td");
+  if (!cell || cell.cellIndex === 0) return;
+
+  const vertical = key === "ArrowUp" || key === "ArrowDown";
+  const date = target instanceof HTMLInputElement && target.type === "date";
+  if (date) {
+    if (!vertical) return; // 연·월·일 사이의 이동. 지금 어느 부분인지 알 수 없어 옆 칸으로 가지 않는다(Tab으로 간다)
+    event.preventDefault(); // ↑·↓가 날짜를 바꾸지 않게: 갈 칸이 없어도, Shift와 함께여도
+  }
+  if (event.shiftKey) return;
+  if (!vertical && target instanceof HTMLInputElement && target.type === "text") {
+    const edge = key === "ArrowLeft" ? 0 : target.value.length;
+    if (target.selectionStart !== edge || target.selectionEnd !== edge) return;
+  }
+  const next = nextControl(cell, key);
+  if (!next) return;
+  event.preventDefault(); // 옮겨 간 칸에 이 키의 기본 동작이 이어지지 않게
+  reveal(next);
+  if (next instanceof HTMLInputElement && next.type === "text") {
+    const at = key === "ArrowRight" ? 0 : next.value.length; // 들어간 쪽 끝. 위·아래에서는 이어 쓰게 글 끝
+    next.setSelectionRange(at, at);
+  }
+}
