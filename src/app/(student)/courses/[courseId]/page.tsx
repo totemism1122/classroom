@@ -6,9 +6,8 @@ import { LoginNotice } from "@/components/auth/login-notice";
 import { PrivacyLink } from "@/components/shell/privacy-link";
 import { parseNotice } from "@/lib/notice-kinds";
 import { now } from "@/lib/time";
-import { studentAccess } from "@/modules/access/settings";
+import { courseAccess } from "@/modules/access/settings";
 import { listLinkedCourses } from "@/modules/auth/course-switch";
-import { linkedMembers } from "@/modules/auth/linked";
 import { getStudentContext } from "./student-context";
 
 export const metadata: Metadata = { title: "강좌 홈" };
@@ -36,7 +35,7 @@ export default async function CourseHomePage({
   // 과목마다 번호가 달라, 묶인 학생에게는 과목 이름을 함께 보인다(남의 계정으로 오해하지 않게).
   const linked = kind && (await listLinkedCourses(me.studentId)).length > 0;
   const who = linked ? `${me.courseLabel} ${me.number}번` : `${me.number}번`;
-  const access = await studentAccess(courseId, me.studentId, (await linkedMembers(me.studentId)).map((m) => m.courseId), now());
+  const access = await courseAccess(courseId, now());
 
   return (
     <>

@@ -3,7 +3,7 @@
 import { toSample, viewAt } from "@/lib/access-clock";
 import { formatSeoulDateTime } from "@/lib/format";
 import type { AccessTab } from "@/modules/access";
-import type { StudentAccess } from "@/modules/access/settings";
+import type { CourseAccess } from "@/modules/access/settings";
 import { useAccessPoll } from "./use-tab-access";
 
 // 강좌 홈의 수업 시간 안내(이슈 145): 탭마다 지금 열려 있는지와 다음 경계를 서버 기준으로 보인다. 자료·문항은 시간 밖에도 읽을 수 있어(쓰기가 없다) 안내일 뿐이다.
@@ -19,7 +19,7 @@ const TAB_KEYS = TABS.map((t) => t.tab);
 const at = (ms: number) => formatSeoulDateTime(new Date(ms).toISOString());
 
 /** initial은 서버가 화면과 함께 그린 값이다. 늦게 끼어들어 아래 누를 것을 밀지 않게 처음부터 보인다(이슈 322). */
-export function CourseAccessCard({ courseId, initial }: { courseId: string; initial: StudentAccess }) {
+export function CourseAccessCard({ courseId, initial }: { courseId: string; initial: CourseAccess }) {
   const poll = useAccessPoll(courseId, TAB_KEYS);
   const data = poll.data ?? initial;
   // 응답 전에는 받은 순간을 0으로 두고 같은 순간으로 판정한다: 서버의 now 그대로라 서버와 브라우저가 같은 글을 그린다.
