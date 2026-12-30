@@ -1,8 +1,10 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import { toTimeColumn } from "../../src/lib/time";
 import { createTestDb } from "../db/helpers";
+import { loginAsTeacher } from "./support/admin";
 import { currentSchoolYear, exclusiveAiGlobal } from "./support/ai-e2e";
 import { exclusiveClock, setServerClock } from "./support/clock";
+import { watchViolations } from "./support/csp-watch";
 import { traceInputs } from "./support/input-trace";
 import { addStudentsTo, createCourseFor, createTeacherAccount, createUnitFor, ensureSchoolYear } from "./support/fixtures";
 
@@ -27,7 +29,7 @@ const SCHOOL_YEAR = currentSchoolYear(WEEKDAY.date);
 
 test.beforeEach(async ({}, info) => setServerClock(info, WEEKDAY));
 
-type Seed = { courseId: string; code: string };
+type Seed = { courseId: string; code: string; teacher: Awaited<ReturnType<typeof createTeacherAccount>> };
 
 async function seed(aiEnabled: boolean): Promise<Seed> {
   const teacher = await createTeacherAccount("active");
@@ -41,7 +43,7 @@ async function seed(aiEnabled: boolean): Promise<Seed> {
   } finally {
     await db.$disconnect();
   }
-  return { courseId: course.id, code: student.code };
+  return { courseId: course.id, code: student.code, teacher };
 }
 
 const hydrated = (page: Page) => page.waitForFunction(() => Object.keys(document).some((k) => k.startsWith("__reactContainer")));
@@ -85,6 +87,150 @@ test("질문하면 답이 조각조각 나타나고, 다시 열어도 기록이 
   await hydrated(page);
   await expect(page.getByTestId("ai-panel").locator('[data-role="assistant"]')).toContainText(SECOND);
   await expect(page.getByTestId("ai-panel").locator('[data-role="user"]')).toContainText("어디서 시작해요?");
+});
+
+test("답의 수식만 그리고 금액·HTML·마크다운·잘못된 수식·금지 명령은 글자 그대로다(교사 화면도)", async ({ page, browser, baseURL }) => {
+  const s = await seed(true);
+  const violations = await watchViolations(page);
+  let dialogs = 0;
+  page.on("dialog", (dialog) => {
+    dialogs += 1;
+    void dialog.dismiss();
+  });
+  await openProblems(page, s);
+  const panel = page.getByTestId("ai-panel");
+  await panel.getByLabel("질문", { exact: true }).fill("[수식 시험] $y$는 뭐예요?");
+  await panel.getByRole("button", { name: "질문하기" }).click();
+
+  const reply = panel.locator('[data-role="assistant"]');
+  const formulas = reply.getByTestId("ai-math");
+  // 첫 조각: 닫힌 수식은 그리고, 닫히지 않은 것은 글자 그대로다.
+  await expect(formulas.locator(".katex")).toHaveCount(1);
+  await expect(reply).toContainText("$5에서 $10 사이이고 $$x=");
+  await formulas.first().evaluate((element) => element.firstElementChild!.setAttribute("data-first", ""));
+
+  const check = async (bubble: Locator) => {
+    await expect(bubble.locator(".katex-display")).toHaveCount(1);
+    await expect(bubble.getByTestId("ai-math").locator(".katex")).toHaveCount(2); // 셋째는 잘못된 수식
+    await expect(bubble).toContainText("$5에서 $10 사이");
+    await expect(bubble).toContainText("<img src=x onerror=alert(1)> **굵게** $\\href{javascript:alert(1)}{누르기}$ $\\frac{1}$");
+    await expect(bubble.locator("img, a, strong")).toHaveCount(0);
+  };
+  await check(reply);
+  await expect(reply.locator("[data-first]"), "이어지는 조각이 이미 그린 수식을 다시 그리지 않는다").toHaveCount(1);
+  // 학생의 질문은 수식으로 그리지 않는다
+  await expect(panel.locator('[data-role="user"]')).toContainText("$y$");
+  await expect(panel.locator('[data-role="user"] .katex')).toHaveCount(0);
+  // 폭 375에서도 말풍선이 화면을 넓히지 않는다
+  await page.setViewportSize({ width: 375, height: 700 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375);
+
+  const teacher = await (await browser.newContext({ baseURL })).newPage();
+  try {
+    await loginAsTeacher(teacher, s.teacher);
+    await teacher.goto(`/admin/courses/${s.courseId}/ai/threads`);
+    await teacher.getByRole("button", { name: /대화 보기/ }).click();
+    await check(teacher.getByTestId("thread-detail").locator('[data-role="assistant"]'));
+  } finally {
+    await teacher.context().close();
+  }
+  expect(await violations()).toEqual([]);
+  expect(dialogs).toBe(0);
+});
+
+test("문장 속 수식은 글자 줄에 놓이고, 따로 한 줄 수식에 빈 줄이 없고, 넘치는 수식만 초점을 받아 가로로 민다", async ({ page }) => {
+  const s = await seed(true);
+  await openProblems(page, s);
+  await page.setViewportSize({ width: 375, height: 700 });
+  const panel = page.getByTestId("ai-panel");
+  await panel.getByLabel("질문", { exact: true }).fill("[수식 모양]");
+  await panel.getByRole("button", { name: "질문하기" }).click();
+
+  const reply = panel.locator('[data-role="assistant"]');
+  const formulas = reply.getByTestId("ai-math");
+  await expect(formulas.locator(".katex")).toHaveCount(5);
+  await expect(formulas.nth(0)).toHaveCSS("display", "inline");
+  await expect(formulas.nth(1)).toHaveCSS("display", "inline");
+  // 따로 한 줄 수식: 앞 글과 뒤 글 사이에 빈 줄이 없다
+  const gaps = await formulas.nth(2).evaluate((element) => {
+    const rect = (node: ChildNode) => {
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      return [...range.getClientRects()];
+    };
+    const own = element.getBoundingClientRect();
+    return { above: own.top - rect(element.previousSibling!).at(-1)!.bottom, below: rect(element.nextSibling!)[0].top - own.bottom };
+  });
+  expect(gaps.above).toBeLessThan(12);
+  expect(gaps.below).toBeLessThan(12);
+
+  // 넘치는 것(긴 문장 속 수식, 긴 한 줄 수식)만 초점을 받고 이름이 있다
+  const wide = reply.getByRole("group", { name: "넓은 수식, 좌우로 밀어 보기" });
+  await expect(wide).toHaveCount(2);
+  for (const box of await wide.all()) {
+    // 말풍선이 밖을 자르므로 초점 테두리(약 3px)가 들어갈 자리가 있어야 한다
+    const inset = await box.evaluate((el) => {
+      const [own, bubble] = [el.getBoundingClientRect(), el.closest("li")!.getBoundingClientRect()];
+      return Math.min(own.left - bubble.left, bubble.right - own.right, bubble.bottom - own.bottom);
+    });
+    expect(inset).toBeGreaterThanOrEqual(4);
+    await expect(box).toHaveAttribute("tabindex", "0");
+    await expect(box).toHaveCSS("overflow-x", "auto");
+  }
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375);
+
+  // 넓어지면 넘치지 않으므로 보통 문장 속 수식으로 돌아온다
+  await page.setViewportSize({ width: 1024, height: 768 });
+  await expect(wide).toHaveCount(0);
+  await expect(formulas.nth(3)).toHaveCSS("display", "inline");
+});
+
+/** 답의 큰 사각형이 말풍선 밖의 무엇도 덮지 않고(자리가 없어도 잘린다) 페이지가 옆으로 넘치지 않는다. */
+async function expectClipped(bubble: Locator): Promise<void> {
+  await expect(bubble.locator(".katex .rule")).toHaveCount(2);
+  for (const rule of await bubble.locator(".katex .rule").all()) {
+    const seen = await rule.evaluate((element) => {
+      const li = element.closest("li")!;
+      li.scrollIntoView({ block: "center" });
+      const [own, box] = [element.getBoundingClientRect(), li.getBoundingClientRect()];
+      let outside = 0;
+      let covered = 0;
+      for (let x = Math.max(own.left, 0) + 2; x < Math.min(own.right, innerWidth); x += 8) {
+        for (let y = Math.max(own.top, 0) + 2; y < Math.min(own.bottom, innerHeight); y += 8) {
+          if (x >= box.left && x <= box.right && y >= box.top && y <= box.bottom) continue;
+          outside += 1;
+          if (li.contains(document.elementFromPoint(x, y))) covered += 1;
+        }
+      }
+      return { outside, covered };
+    });
+    expect(seen.outside, "사각형이 말풍선 밖까지 뻗는다(시험이 헛돌지 않게)").toBeGreaterThan(0);
+    expect(seen.covered).toBe(0);
+  }
+  expect(await bubble.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
+}
+
+test("자리 없이 밖을 덮는 수식은 답 말풍선에서 잘린다(교사 화면도, 폭 375)", async ({ page, browser, baseURL }) => {
+  const s = await seed(true);
+  await openProblems(page, s);
+  await page.setViewportSize({ width: 375, height: 700 });
+  const panel = page.getByTestId("ai-panel");
+  await panel.getByLabel("질문", { exact: true }).fill("[수식 덮기]");
+  await panel.getByRole("button", { name: "질문하기" }).click();
+  const reply = panel.locator('[data-role="assistant"]');
+  await expect(reply).toContainText("끝");
+  await expectClipped(reply);
+
+  const teacher = await (await browser.newContext({ baseURL })).newPage();
+  try {
+    await loginAsTeacher(teacher, s.teacher);
+    await teacher.setViewportSize({ width: 375, height: 700 });
+    await teacher.goto(`/admin/courses/${s.courseId}/ai/threads`);
+    await teacher.getByRole("button", { name: /대화 보기/ }).click();
+    await expectClipped(teacher.getByTestId("thread-detail").locator('[data-role="assistant"]'));
+  } finally {
+    await teacher.context().close();
+  }
 });
 
 test("AI가 꺼진 강좌에는 질문 창이 없다", async ({ page }) => {
