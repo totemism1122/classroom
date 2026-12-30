@@ -29,7 +29,7 @@ async function windowsByTab(courseId: string): Promise<Record<AccessTab, ClockWi
   return result;
 }
 
-type CourseAccess = AccessStatuses & { now: string; windows: Record<AccessTab, ClockWindow[]> };
+export type CourseAccess = AccessStatuses & { now: string; windows: Record<AccessTab, ClockWindow[]> };
 /** deadlines: 게시·미보관 과제의 내 마감(연장 반영, templateId → ISO). 수행평가 탭이 닫혀 있으면 빈 객체(ADR 0027 6절). */
 /** aiBlock: AI 질문을 막는 수행평가(묶인 다른 과목 포함, ADR 0038 7절). */
 export type StudentAccess = CourseAccess & { deadlines: Record<string, string>; aiBlock: AiBlockStatus };
@@ -40,8 +40,8 @@ export async function studentAccess(courseId: string, studentId: string, linkedC
   return { ...data, aiBlock: await aiBlockStatus(data.assessmentSession, linkedCourseIds, now), deadlines: data.tabs.assessment.open ? await studentDeadlines(courseId, studentId) : {} };
 }
 
-/** 학생·교사 응답의 공통 부분(강좌 설정). */
-async function courseAccess(courseId: string, now: Date): Promise<CourseAccess> {
+/** 학생·교사 응답의 공통 부분(강좌 설정, 학생 자료 없음). 학생 강좌 홈이 첫 화면을 그릴 때도 쓴다(이슈 322). */
+export async function courseAccess(courseId: string, now: Date): Promise<CourseAccess> {
   const [statuses, windows] = await Promise.all([accessStatuses(courseId, now), windowsByTab(courseId)]);
   return { now: now.toISOString(), ...statuses, windows };
 }

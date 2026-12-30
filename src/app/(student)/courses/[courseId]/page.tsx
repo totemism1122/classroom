@@ -5,6 +5,8 @@ import { MyWorkDownload } from "@/components/access/my-work-download";
 import { LoginNotice } from "@/components/auth/login-notice";
 import { PrivacyLink } from "@/components/shell/privacy-link";
 import { parseNotice } from "@/lib/notice-kinds";
+import { now } from "@/lib/time";
+import { courseAccess } from "@/modules/access/settings";
 import { listLinkedCourses } from "@/modules/auth/course-switch";
 import { getStudentContext } from "./student-context";
 
@@ -33,6 +35,7 @@ export default async function CourseHomePage({
   // 과목마다 번호가 달라, 묶인 학생에게는 과목 이름을 함께 보인다(남의 계정으로 오해하지 않게).
   const linked = kind && (await listLinkedCourses(me.studentId)).length > 0;
   const who = linked ? `${me.courseLabel} ${me.number}번` : `${me.number}번`;
+  const access = await courseAccess(courseId, now());
 
   return (
     <>
@@ -48,7 +51,7 @@ export default async function CourseHomePage({
           </li>
         ))}
       </ul>
-      <CourseAccessCard courseId={courseId} />
+      <CourseAccessCard courseId={courseId} initial={access} />
       <MyWorkDownload courseId={courseId} />
       <PrivacyLink />
     </>
