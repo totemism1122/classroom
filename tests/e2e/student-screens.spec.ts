@@ -126,7 +126,7 @@ test("실패한 뒤 같은 값으로 자동 반복 제출하지 않고, 고쳐�
   await expect(loginError(page)).toHaveText("");
   await codeInput(page).fill("ZZZZ2223"); // 다시 8자: 한 번 더
   // 첫 응답이 기기 키를 내려줬으므로 여기부터 세고 남은 횟수를 말한다(이슈 287).
-  await expect(loginError(page)).toHaveText("코드를 다시 확인해 주세요. 4번 더 틀리면 15분 동안 로그인할 수 없습니다.");
+  await expect(loginError(page)).toHaveText("코드를 다시 확인해 주세요. 이 기기에서 4번 더 틀리면 15분 동안 로그인할 수 없습니다.");
   expect(requests.count()).toBe(2);
 });
 
@@ -155,7 +155,7 @@ test("실패가 쌓이면 429 안내에 기다릴 시간이 나온다", async ({
   expect(locked).toBe(true);
   expect(failures).toBe(6);
   expect(shown.at(-2)).toContain("1번 더 틀리면");
-  expect(shown.at(-1)).toContain("이제 15분 동안");
+  expect(shown.at(-1)).toContain("이제 이 기기에서 15분 동안");
   await expect(loginError(page)).toHaveText(/시도 횟수가 많습니다\. \d+(분|초) 뒤에 다시 시도해 주세요\./);
 
   // 429 뒤에도 같은 값을 자동으로 다시 보내지 않는다

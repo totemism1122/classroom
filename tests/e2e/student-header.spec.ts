@@ -52,6 +52,10 @@ test("상단에 번호와 이름이 보이고, 상단 높이와 표·제출 위�
   }
   // 낭독기는 메뉴 아래의 같은 번호·이름을 다시 읽지 않는다
   await expect(page.locator("aside p[aria-hidden]")).toContainText(`${student.number}번`);
+  // 767 이하에서 메뉴 서랍을 열면 상단은 inert라, 그동안은 메뉴 아래의 것을 읽는다(이슈 292)
+  await page.setViewportSize({ width: 375, height: 700 });
+  await page.getByRole("button", { name: "메뉴", exact: true }).click();
+  await expect(page.locator("aside p[aria-hidden]")).toHaveCount(0);
 });
 
 test("이름이 없으면 번호만 보이고, 로그인 화면과 /privacy에는 없다", async ({ page }) => {
