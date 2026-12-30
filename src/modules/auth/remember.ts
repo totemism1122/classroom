@@ -278,7 +278,7 @@ async function lockOwnGroup(tx: Prisma.TransactionClient, row: TokenRow): Promis
 // 도난 처리. 코드 하나로 묶인 과목이 모두 열리므로 묶음 전체의 remember·세션을 끊는다.
 async function theft(row: TokenRow, input: RememberLoginInput): Promise<RememberLoginResult> {
   const { at } = input;
-  const revoke = async (tx: Prisma.TransactionClient, ids: string[]) => {
+  const revoke = async (tx: Prisma.TransactionClient, ids: string[], note = "") => {
     // 동시에 들어온 다른 재사용 요청이 먼저 처리했다면 폐기한 수가 0이다. 알림·감사는 한 번만 남긴다.
     if ((await revokeAllRememberForStudent(ids, at, tx)) === 0) return;
     await revokeAllForStudent(ids, at, tx);
@@ -288,7 +288,7 @@ async function theft(row: TokenRow, input: RememberLoginInput): Promise<Remember
         courseId: row.student.courseId,
         studentId: row.studentId,
         kind: "remember_reuse",
-        body: `${studentLabel(row.student)} 학생의 '이 기기 기억' 쿠키가 폐기되었거나 이미 바뀐 값으로 다시 쓰였습니다. 쿠키 도난이 의심되어 이 학생의 기억된 기기와 로그인을 모두 해제했습니다.${ids.length > 1 ? " 묶인 다른 과목의 것도 해제했습니다." : ""}`,
+        body: `${studentLabel(row.student)} 학생의 '이 기기 기억' 쿠키가 폐기되었거나 이미 바뀐 값으로 다시 쓰였습니다. 쿠키 도난이 의심되어 이 학생의 기억된 기기와 로그인을 모두 해제했습니다.${ids.length > 1 ? " 묶인 다른 과목의 것도 해제했습니다." : note}`,
       },
     });
     await record(
@@ -311,6 +311,11 @@ async function theft(row: TokenRow, input: RememberLoginInput): Promise<Remember
     });
     if (done) return rejected();
   }
+  // 끝내 묶음을 잠그지 못해도 도난당한 학생의 것은 남기지 않는다. 409와 별도의 트랜잭션이라 되돌려지지 않는다.
+  await db.$transaction(async (tx) => {
+    await lockStudents(tx, [row.studentId]);
+    await revoke(tx, [row.studentId], " 묶음이 바뀌는 중이라 묶인 다른 과목은 해제하지 못했습니다. 묶인 과목의 코드도 함께 다시 발급해 주세요.");
+  });
   throw new HttpError(409, "잠시 후 다시 시도해 주세요.");
 }
 

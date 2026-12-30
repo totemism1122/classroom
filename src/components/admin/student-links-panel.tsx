@@ -214,13 +214,14 @@ export function StudentLinksPanel({ years, initial }: Props) {
 
       <ConfirmDialog open={confirming !== null} title="묶기 전에 확인해 주세요" confirmLabel="묶기" pending={busy} onConfirm={() => void link()} onCancel={() => setConfirming(null)}>
         <p>두 줄이 같은 학생인지 확인해 주세요. 잘못 묶으면 다른 학생의 표와 AI에 들어가 읽고, 쓰고, 제출할 수 있습니다. 나중에 풀어도 그 사이에 한 일은 남습니다.</p>
+        <p>자동 로그인을 허용하지 않는 과목이 들어가면, 묶은 과목 모두에서 ‘이 기기 기억’이 해제되어 다음에는 코드를 다시 입력합니다.</p>
         <ul className="max-h-60 overflow-y-auto">
           {confirming?.map((g) => <li key={g[0].id}>{g.map(describe).join(" · ")}</li>)}
         </ul>
       </ConfirmDialog>
       <ConfirmDialog open={unlinking !== null} title="묶음을 풀까요?" confirmLabel="풀기" pending={busy} onConfirm={() => void unlink()} onCancel={() => setUnlinking(null)}>
         <p>{unlinking?.members.map(describe).join(" · ")}</p>
-        <p>학생의 자료는 그대로 남습니다.</p>
+        <p>학생은 묶은 과목 모두에서 로그아웃되고 ‘이 기기 기억’도 해제됩니다. 학생의 자료는 그대로 남습니다.</p>
       </ConfirmDialog>
     </>
   );

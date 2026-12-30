@@ -13,6 +13,17 @@ import { resetDb } from "./support/reset";
 
 // 묶음 전체의 끊기(ADR 0038 4절)와 로그인·자동 로그인의 겹침.
 
+// 켜면 부를 때마다 번갈아 빈 묶음을 돌려준다: 잠그는 사이 묶음이 계속 바뀌는 상황
+const churn = vi.hoisted(() => ({ on: false, calls: 0 }));
+vi.mock("@/modules/auth/linked", async (importOriginal) => {
+  const real = await importOriginal<typeof import("@/modules/auth/linked")>();
+  const linkedMembers: typeof real.linkedMembers = async (studentId, client) => {
+    const rows = await real.linkedMembers(studentId, client);
+    return churn.on && churn.calls++ % 2 === 0 ? [] : rows;
+  };
+  return { linkedMembers };
+});
+
 let world: World;
 let math: { id: string };
 let science: { id: string };
@@ -36,6 +47,7 @@ async function student(course: { id: string }): Promise<Row> {
 }
 
 beforeEach(async () => {
+  churn.on = false;
   await resetDb();
   world = await makeWorld();
   math = world.courseA;
@@ -51,6 +63,13 @@ const login = (code: string) =>
   loginStudent({ code, did: undefined, trusted: false, ip: "10.2.2.2", deviceSummary: "race", remember: true, previousRememberCookie: undefined, previousSessionToken: undefined, at: new Date() });
 const remember = (s: Row) => db.$transaction((tx) => issueRemember(tx, { studentId: s.id, deviceLabel: "race", at: new Date() }));
 const redeem = (value: string) => loginWithRemember({ cookie: value, deviceSummary: "race", previousSessionToken: undefined, at: new Date() });
+/** 한 번 쓴 뒤 유예가 지난 쿠키: 다시 쓰면 도난 처리 */
+async function stolenCookie(s: Row): Promise<string> {
+  const { value } = (await remember(s))!;
+  await redeem(value);
+  await db.rememberToken.updateMany({ data: { lastUsedAt: new Date(Date.now() - 3600_000) } });
+  return value;
+}
 const liveOf = async (...ids: string[]) => ({
   sessions: await db.session.count({ where: { studentId: { in: ids }, revokedAt: null } }),
   remember: await db.rememberToken.count({ where: { studentId: { in: ids }, revokedAt: null } }),
@@ -92,16 +111,14 @@ describe("끊기와 로그인의 겹침", () => {
   });
 
   it("다른 과목의 자동 로그인이 커밋 전에 도난이 감지되면, 기다렸다가 그 세션까지 끊는다", async () => {
-    const stolen = (await remember(a))!;
-    await redeem(stolen.value);
-    await db.rememberToken.updateMany({ data: { lastUsedAt: new Date(Date.now() - 3600_000) } });
+    const stolen = await stolenCookie(a);
     await remember(b);
     // 회전과 같은 순서: 토큰 행 갱신 → 세션 INSERT.
     const commit = await hold(async (tx) => {
       await tx.rememberToken.updateMany({ where: { studentId: b.id }, data: { lastUsedAt: new Date() } });
       await createSession({ studentId: b.id }, new Date(), tx);
     });
-    const theft = redeem(stolen.value);
+    const theft = redeem(stolen);
     try {
       await expectWaiting(theft);
     } finally {
@@ -109,6 +126,51 @@ describe("끊기와 로그인의 겹침", () => {
     }
     expect((await theft).kind).toBe("rejected");
     expect(await liveOf(a.id, b.id)).toEqual({ sessions: 0, remember: 0 });
+  });
+
+  it("다른 과목의 코드 로그인이 커밋 전에 도난이 감지되면, 학생 행을 기다려 그 세션까지 끊는다", async () => {
+    const stolen = await stolenCookie(a);
+    const commit = await hold(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM students WHERE id = ${b.id}::uuid FOR NO KEY UPDATE`;
+      await createSession({ studentId: b.id }, new Date(), tx);
+    });
+    const theft = redeem(stolen);
+    try {
+      await expectWaiting(theft);
+    } finally {
+      await commit();
+    }
+    expect((await theft).kind).toBe("rejected");
+    expect(await liveOf(a.id, b.id)).toEqual({ sessions: 0, remember: 0 });
+  });
+
+  it("도난 처리가 잠금을 기다리는 사이 묶음에 과목이 늘면, 다시 읽어 그 학생까지 끊는다", async () => {
+    const stolen = await stolenCookie(a);
+    const english = await makeCourse({ teacher: world.teacherA, year: world.year, subject: "영어" });
+    const c = await student(english);
+    await createSession({ studentId: c.id });
+    const { linkId } = await db.studentLinkMember.findUniqueOrThrow({ where: { studentId: a.id } });
+    const commit = await hold(async (tx) => {
+      await tx.$queryRaw`SELECT 1 FROM courses WHERE id = ${math.id}::uuid FOR NO KEY UPDATE`;
+      await tx.studentLinkMember.create({ data: { linkId, studentId: c.id, courseId: english.id, teacherId: world.teacherA.id, schoolYearId: world.year.id } });
+    });
+    const theft = redeem(stolen);
+    try {
+      await expectWaiting(theft);
+    } finally {
+      await commit();
+    }
+    expect((await theft).kind).toBe("rejected");
+    expect(await liveOf(a.id, b.id, c.id)).toEqual({ sessions: 0, remember: 0 });
+  });
+
+  it("잠그는 사이 묶음이 세 번 내리 바뀌면 409지만, 내 토큰·세션은 끊고 알림을 남긴다", async () => {
+    const stolen = await stolenCookie(a);
+    churn.on = true;
+    await expect(redeem(stolen)).rejects.toMatchObject({ status: 409 });
+    expect(await liveOf(a.id)).toEqual({ sessions: 0, remember: 0 });
+    const notice = await db.notification.findFirstOrThrow({ where: { kind: "remember_reuse" } });
+    expect(notice.body).toContain("묶인 다른 과목은 해제하지 못했습니다");
   });
 
   it("두 과목에서 동시에 도난이 감지돼도 교착 없이 모두 끊기고 알림은 한 번이다", async () => {

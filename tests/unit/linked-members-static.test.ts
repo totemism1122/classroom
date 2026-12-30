@@ -12,6 +12,18 @@ const ALLOWED = [
   "src/modules/auth/remember.ts",
 ];
 
+// 묶음 표를 직접 읽어 `linkedMembers`를 비켜 가지 못하게, 표·관계 이름을 쓰는 파일도 고정한다.
+const TABLE_FILES = [
+  "scripts/seed.ts",
+  "src/components/admin/erase-student-dialog.tsx",
+  "src/modules/auth/duplicate-session.ts",
+  "src/modules/auth/linked.ts",
+  "src/modules/auth/remember.ts",
+  "src/modules/courses/erasure.ts",
+  "src/modules/courses/link-members.ts",
+  "src/modules/courses/links.ts",
+];
+
 const ROOT = join(import.meta.dirname, "..", "..");
 const files = ["src", "worker/src", "scripts"].flatMap((dir) =>
   readdirSync(join(ROOT, dir), { recursive: true, encoding: "utf8" })
@@ -19,8 +31,24 @@ const files = ["src", "worker/src", "scripts"].flatMap((dir) =>
     .filter((file) => /\.tsx?$/.test(file) && !file.startsWith("src/generated/")),
 );
 
+const read = (file: string) => readFileSync(join(ROOT, file), "utf8");
+const using = (pattern: RegExp) => files.filter((f) => pattern.test(read(f))).sort();
+/** 주석과 import 문을 뺀 코드 */
+const body = (file: string) => read(file).replace(/\/\*[\s\S]*?\*\/|^\s*\/\/.*$|^import [^;]*;/gm, "");
+
 describe("linkedMembers를 부를 수 있는 곳 (절대 규칙 2 예외, ADR 0038)", () => {
+  const callers = () => using(/\blinkedMembers\b|auth\/linked["']|from "\.\/linked"/);
+
   it("정해 둔 파일만 linkedMembers를 가리킨다", () => {
-    expect(files.filter((f) => /\blinkedMembers\b|auth\/linked["']|from "\.\/linked"/.test(readFileSync(join(ROOT, f), "utf8"))).sort()).toEqual(ALLOWED);
+    expect(callers()).toEqual(ALLOWED);
+  });
+
+  it("허용 파일도 부르기만 하고 다시 내보내거나 다른 이름을 붙이지 않는다", () => {
+    const passedOn = callers().filter((f) => /\blinkedMembers\b(?!\()|\bas linkedMembers\b/.test(body(f)) || /\blinkedMembers as\b|export [^;=]*from ["'][^"']*linked["']/.test(read(f)));
+    expect(passedOn).toEqual([]);
+  });
+
+  it("묶음 표와 관계 이름은 정해 둔 파일만 쓴다", () => {
+    expect(using(/studentLinkMember|\bstudentLink\b|\blinkMembers\b|student_link/)).toEqual(TABLE_FILES);
   });
 });

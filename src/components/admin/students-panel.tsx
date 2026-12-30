@@ -1,7 +1,7 @@
 "use client";
 
 import { ArrowRightLeft, KeyRound, Power, PowerOff, Trash2 } from "lucide-react";
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 import { getJson, patchJson, postEmpty, postJson } from "@/lib/api-client";
 import { courseLabel, formatSeoulDateTime, studentLabel } from "@/lib/format";
 import { useHydrated } from "@/lib/use-hydrated";
@@ -44,6 +44,8 @@ export function StudentsPanel({ course, initialStudents, targets }: Props) {
   const [linkedRows, setLinkedRows] = useState<LinkedRow[] | null>(null);
   const [withLinked, setWithLinked] = useState(false);
   const [linkedSlips, setLinkedSlips] = useState<Slip[]>([]);
+  // 재발급 확인창을 열거나 닫을 때마다 올린다. 늦게 온 묶인 과목 응답이 다른 학생의 창에 들어가지 않게 한다.
+  const reissueAsk = useRef(0);
   const [moving, setMoving] = useState<StudentView | null>(null);
   const [erasing, setErasing] = useState<ErasurePreview | null>(null);
   const [erased, setErased] = useState<ErasureResult[]>([]);
@@ -119,7 +121,9 @@ export function StudentsPanel({ course, initialStudents, targets }: Props) {
     setPending({ kind: "reissue", student });
     setLinkedRows(null);
     setWithLinked(false);
+    const ask = ++reissueAsk.current;
     const result = await getJson<{ linked: LinkedRow[] }>(`${base}/${student.id}/reissue`);
+    if (ask !== reissueAsk.current) return;
     if (result.ok) setLinkedRows(result.data.linked);
     else {
       setPending(null);
@@ -138,7 +142,8 @@ export function StudentsPanel({ course, initialStudents, targets }: Props) {
         const others = result.data.linked.map(({ courseLabel: other, number, name, code }) => ({ courseLabel: other, number, name, code }));
         setLinkedSlips((current) => [...current.filter((c) => !others.some((o) => o.courseLabel === c.courseLabel && o.number === c.number)), ...others]);
         setStudents((rows) => rows.map((s) => (s.id === student.id ? result.data.student : s)));
-        ok(`${student.number}번의 코드를 재발급했습니다. 이전 코드는 쓸 수 없고 로그인된 기기는 로그아웃됩니다.`);
+        const linkedNote = others.length > 0 ? ` 묶인 과목(${others.map((o) => o.courseLabel).join(", ")})의 코드도 바꿨습니다.` : linkedRows?.length ? " 묶인 과목의 코드는 바꾸지 않았습니다." : "";
+        ok(`${student.number}번의 코드를 재발급했습니다. 이전 코드는 쓸 수 없고 로그인된 기기는 로그아웃됩니다.${linkedNote}`);
       } else fail(result.message ?? "재발급하지 못했습니다. 다시 시도해 주세요.");
     } else {
       const result = await patchJson<{ student: StudentView }>(`${base}/${student.id}`, { status: "inactive" });
@@ -352,7 +357,10 @@ export function StudentsPanel({ course, initialStudents, targets }: Props) {
         pending={busy}
         confirmDisabled={linkedRows === null}
         onConfirm={confirmPending}
-        onCancel={() => setPending(null)}
+        onCancel={() => {
+          reissueAsk.current++;
+          setPending(null);
+        }}
       >
         <p>이전 코드는 바로 쓸 수 없게 되고, 이 학생이 로그인한 기기는 모두 로그아웃됩니다.</p>
         {linkedRows && linkedRows.length > 0 && (
@@ -362,6 +370,7 @@ export function StudentsPanel({ course, initialStudents, targets }: Props) {
               <input type="checkbox" className="size-5" checked={withLinked} onChange={(event) => setWithLinked(event.target.checked)} disabled={busy} />
               <span>묶인 과목의 코드도 함께 다시 발급</span>
             </label>
+            <p>코드가 새어 나갔다면 함께 다시 발급하세요.</p>
           </div>
         )}
         <p>새 코드는 이 화면에만 표시됩니다. 인쇄하기 전에 새로고침하거나 떠나지 마세요.</p>
