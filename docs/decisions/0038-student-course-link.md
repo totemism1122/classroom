@@ -40,7 +40,7 @@ student_link_members(link_id, student_id, course_id, teacher_id, school_year_id)
 - `POST /api/me/course`(첫 줄 `requireStudent()`, 본문 `{courseId}`, 같은 사이트 검사, `X-Student-Id` 필수): 한 트랜잭션에서 4절의 잠금 순서대로 잠그고 묶음과 대상의 `active`를 다시 확인한다. 그 뒤 **지금 세션을 조건부로 폐기**(미폐기·미만료인 것만)해 **정확히 1건일 때만** 대상 학생의 새 세션을 만든다. 아니면 되돌리고 401이다. 가드를 지난 뒤 재발급이 커밋되면 폐기된 세션으로는 새 세션이 생기지 않는다. 묶이지 않은 강좌는 403.
 - **새 세션의 만료 시각은 지금 세션의 것을 그대로 쓴다.** 과목을 번갈아 바꿔 12시간을 늘릴 수 없다.
 - 세션은 지금처럼 학생 행 하나만 가리킨다. 가드와 학생 자료 조회의 `studentId` 조건은 그대로다.
-- **절대 규칙 2의 예외가 필요하다.** "내 묶음의 다른 행"은 auth 모듈의 함수 하나(`linkedMembers(session.studentId)` → 강좌 id와 학생 id)만 읽는다. 부를 수 있는 곳은 ① 과목 목록 ② 바꾸기 ③ AI(횟수는 `ai_messages` 행 **수**만, 평가 중 막기는 강좌 id만) ④ 중복 세션 수 ⑤ remember 도난 처리(교사 없이 일어나며 다른 행의 토큰·세션을 폐기만 한다)이고, **부를 수 있는 파일을 정적 시험으로 고정한다.** 학생이 쓴 내용은 읽지 않는다. 교사 쪽의 끊기는 `course: { teacherId }` 조건 안이라 예외가 필요 없다. 채택하면 CLAUDE.md 규칙 2에 적어야 한다(사용자 승인 필요).
+- **절대 규칙 2의 예외가 필요하다.** "내 묶음의 다른 행"은 auth 모듈의 함수 하나(`linkedMembers(studentId)` → 강좌 id와 학생 id)만 읽는다. 인자는 `session.studentId` 또는 확인을 마친 코드·remember 토큰의 학생 id만 받는다(로그인·도난 처리 때는 세션이 없다). 부를 수 있는 곳은 ① 과목 목록 ② 바꾸기 ③ AI(횟수는 `ai_messages` 행 **수**만, 평가 중 막기는 강좌 id만) ④ 중복 세션 수 ⑤ remember 도난 처리(교사 없이 일어나며 다른 행의 토큰·세션을 폐기만 한다) ⑥ remember 발급·받기(묶인 강좌의 허용 여부를 보려고 강좌 id만)이고, **부를 수 있는 파일을 정적 시험으로 고정한다.** 학생이 쓴 내용은 읽지 않는다. 교사 쪽의 끊기는 `course: { teacherId }` 조건 안이라 예외가 필요 없다. 채택하면 CLAUDE.md 규칙 2에 적어야 한다(사용자 승인 필요).
 
 ### 4. 한쪽에 생긴 일
 
@@ -52,6 +52,8 @@ student_link_members(link_id, student_id, course_id, teacher_id, school_year_id)
 2. 묶인 학생 행 **전부**를 한 문장으로 id 순 `FOR NO KEY UPDATE`.
 3. 구성원을 다시 읽는다. 1·2 앞에서 읽은 것과 다르면 되돌리고 처음부터 다시 한다.
 4. remember 토큰 → 세션.
+
+개인 삭제는 2에서 묶음 전부를 `NO KEY UPDATE`로 잡은 뒤 지울 학생 행만 `FOR UPDATE`로 올린다(ADR 0028).
 
 지금 `theft`와 명단 반영은 학생 행을 잠그지 않으므로 이 순서에 맞게 고친다.
 
@@ -79,7 +81,7 @@ student_link_members(link_id, student_id, course_id, teacher_id, school_year_id)
 
 - 바꾸기 전에 로그아웃과 같은 훅(`runBeforeLogout`)으로 마지막 전송을 한다. 지금 경고는 로그아웃용 문구이므로 훅이 까닭(로그아웃·바꾸기)을 받아 바꾸기용을 낸다(안): "아직 서버에 보내지 못한 내용이 이 기기에 있습니다. 이 과목으로 돌아오면 보냅니다. 마감이 지나면 보낼 수 없습니다. 과목을 바꿀까요?" 보관분은 `studentId`별이라 다른 과목 화면에서 섞이거나 지워지지 않는다(7일 보존은 그대로, ADR 0022).
 - AI 질문 칸과 「내 풀이」는 화면에만 있으므로 쓴 것이 있으면 확인창에 적는다.
-- **다른 탭.** 옛 과목 탭의 요청은 가드 `requireStudent(courseId)`가 먼저라 `X-Student-Id` 409가 아니라 **403**이고, 지금 화면은 이를 "지금은 작성할 수 없는 시간입니다"로 보인다. 그래서 바꾼 탭이 `session-channel`로 "과목을 바꿨습니다(대상 강좌 id)"를 따로 알리고, 받은 탭은 새로 고침 대신 `/courses/<대상>?notice=switched`로 가서 "과목을 바꿨습니다"를 보인다. 옛 탭에 쓰던 글은 기기 보관분으로 남는다. `BroadcastChannel`이 없거나 알림보다 요청이 먼저 가면 지금의 403 안내가 잠깐 보일 수 있다. 새로 고치면 화면 가드 → 로그인 화면 → `redirectSignedInStudent`로 지금 과목에 간다(remember를 부르지 않아 서로 되돌리지 않는다).
+- **다른 탭.** 옛 과목 탭의 요청은 가드 `requireStudent(courseId)`가 먼저라 `X-Student-Id` 409가 아니라 **403**이고, 지금 화면은 이를 "지금은 작성할 수 없는 시간입니다"로 보인다. 그래서 바꾼 탭이 `session-channel`로 "과목을 바꿨습니다(대상 강좌 id)"를 따로 알리고, `onSessionChange`는 지금 메시지 종류를 가리지 않으므로 `type`을 나눠, 과목 바꿈을 받은 탭은 새로 고침 대신 `/courses/<대상>?notice=switched`로 가서 "과목을 바꿨습니다"를 보인다. 옛 탭에 쓰던 글은 기기 보관분으로 남는다. `BroadcastChannel`이 없거나 알림보다 요청이 먼저 가면 지금의 403 안내가 잠깐 보일 수 있다. 새로 고치면 화면 가드 → 로그인 화면 → `redirectSignedInStudent`로 지금 과목에 간다(remember를 부르지 않아 서로 되돌리지 않는다).
 
 ### 7. 평가·AI·알림·기록
 
