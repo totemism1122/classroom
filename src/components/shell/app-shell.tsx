@@ -255,11 +255,12 @@ export function AppShell({ title, nav, account, logoutTo, headerEnd, children }:
                       onClick={() => setDrawerOpen(false)}
                       className={`${base} ${active ? "border-accent bg-accent-soft font-semibold text-accent" : "border-transparent text-fg hover:bg-accent-soft"}`}
                     >
-                      <span className="relative shrink-0">
+                      <span className={labelHide}>{item.label}</span>
+                      {/* 보이기는 아이콘이 앞, 링크 이름은 메뉴 말 뒤에 표시의 말이 오게 DOM은 뒤에 둔다. */}
+                      <span className="relative order-first shrink-0">
                         <Icon aria-hidden className="size-5" />
                         {item.mark}
                       </span>
-                      <span className={labelHide}>{item.label}</span>
                     </GuardedLink>
                   )}
                 </li>
