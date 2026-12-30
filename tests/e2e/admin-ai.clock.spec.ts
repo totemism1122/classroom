@@ -247,6 +247,45 @@ test("owner가 학교 전체 AI를 끄면 학생 질문이 403 안내로 막히�
   }
 });
 
+test("owner가 학교 AI 한도를 바꾸면 확인창을 거쳐 적용되고 학생의 남은 횟수가 바뀐다", async ({ page, browser, baseURL }, testInfo) => {
+  const { teacher, course, students } = await seedCourse({ aiEnabled: true });
+  const student = await tryStudentLogin(browser, baseURL!, students[0].code, testInfo);
+  expect(student.ok).toBe(true);
+  try {
+    await openProblems(student.page, course.id);
+    await expect(student.page.getByTestId("ai-quota")).toContainText("30");
+
+    await loginAsTeacher(page, teacher);
+    await page.goto("/admin/ai/global");
+    const daily = page.getByLabel(/하루 질문 횟수/);
+    const budget = page.getByLabel(/월 예산, 달러/);
+    const save = page.getByRole("button", { name: "저장" });
+    await expect(save).toBeDisabled();
+    await daily.fill("101");
+    await expect(save).toBeDisabled();
+    await daily.fill("7");
+    await budget.fill("50");
+    expect((await save.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+    await save.click();
+    const confirm = page.getByRole("dialog", { name: "AI 한도를 바꿀까요?" });
+    await expect(confirm.getByTestId("limits-changes")).toContainText("30회 → 7회");
+    await expect(confirm.getByTestId("limits-changes")).toContainText("$90.00 → $50.00");
+    await expect(confirm.getByTestId("limits-changes")).toContainText("오늘 전체 상한");
+    await confirm.getByRole("button", { name: "한도 바꾸기" }).click();
+    await expect(page.getByTestId("panel-message")).toHaveText("AI 한도를 바꿨습니다.");
+    await expect(page.getByTestId("limits-now")).toContainText("하루 7회 · 월 예산 $50.00");
+    await student.page.reload();
+    await expect(student.page.getByTestId("ai-quota")).toContainText("7");
+
+    await page.getByRole("button", { name: "기본값으로" }).click();
+    await confirm.getByRole("button", { name: "한도 바꾸기" }).click();
+    await expect(page.getByTestId("limits-now")).toContainText("하루 30회 · 월 예산 $90.00");
+    await expect(daily).toHaveValue("");
+  } finally {
+    await student.close();
+  }
+});
+
 test("일반 교사에게는 학교 전체 AI 메뉴가 없고 주소로 들어가도 403 안내다", async ({ page }) => {
   const teacher = await createTeacherAccount("active");
   await loginAsTeacher(page, teacher);

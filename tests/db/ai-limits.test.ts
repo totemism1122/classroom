@@ -6,6 +6,7 @@ import { db } from "@/lib/db";
 import { toDateColumn } from "@/lib/time";
 import { setAiLimits } from "@/modules/ai/admin";
 import { getBudgetSnapshot, settleUsage } from "@/modules/ai/budget";
+import type { StoredAiLimits } from "@/modules/ai/budget-calc";
 import { getAiQuota, reserveAiCall } from "@/modules/ai/limits";
 import { createSession } from "@/modules/auth/session";
 import { errorCode, json, routeCaller } from "./support/auth-http";
@@ -31,9 +32,9 @@ let sessionOwner: string;
 let sessionOther: string;
 let sessionStudent: string;
 
-const nothing = { monthlyBudgetUsd: null, studentDailyLimit: null };
+const nothing: StoredAiLimits = { monthlyBudgetUsd: null, studentDailyLimit: null };
 const put = (body: unknown, as: string | undefined = sessionOwner) => call(limitsPut, "PUT", "/api/admin/ai/limits", { as, body });
-const change = (next: { monthlyBudgetUsd: number | null; studentDailyLimit: number | null }, expected = nothing) => setAiLimits(owner.id, { ...next, expected });
+const change = (next: StoredAiLimits, expected = nothing) => setAiLimits(owner.id, { ...next, expected });
 const row = () => db.aiGlobal.findUnique({ where: { id: 1 } });
 const marks = async () => {
   const { budgetWarnedMonth, budgetStoppedMonth } = await getBudgetSnapshot(NOW);
