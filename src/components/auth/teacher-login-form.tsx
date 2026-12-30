@@ -1,15 +1,16 @@
 "use client";
 
 import Link from "next/link";
-import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { postJson } from "@/lib/api-client";
 import { passwordChangeFailureMessage, teacherPasswordFailureMessage } from "@/lib/auth-messages";
+import { reloadIfSignedInScreenCached } from "@/lib/screen-cache";
 import { useHydrated } from "@/lib/use-hydrated";
 
 // 교사 로그인 (이슈 #8, ADR 0014, 0021): 이메일·비밀번호가 맞으면 곧바로 로그인된다(2차 인증 없음).
 // 초대·재발급으로 임시 비밀번호를 받은 교사(next: "password")는 같은 폼 안에서 새 비밀번호를 정하는 단계로 넘어가고,
 // 그 전에는 교사 화면·API를 쓸 수 없다(서버가 막는다).
+// 학생 로그인처럼 앞사람의 화면이 캐시에 남지 않게 한다(이슈 294): 열릴 때 필요하면 문서를 새로 읽고, 들어갈 때는 언제나 새로 읽는다.
 export const MIN_PASSWORD_LENGTH = 12; // 서버 정책(password.ts)과 같다. 최종 판정은 서버가 한다.
 const HINT = "text-head font-normal text-fg-muted";
 const INPUT = "min-h-touch w-full rounded border border-line-strong bg-bg px-3";
@@ -17,8 +18,10 @@ const PRIMARY = "min-h-touch w-full rounded bg-accent px-4 font-semibold text-wh
 
 type Step = "password" | "change";
 
+/** 관리자 홈으로 들어간다. router 이동은 앞사람의 화면 캐시를 남기므로 문서를 바꾼다. */
+const enter = () => window.location.replace("/admin");
+
 export function TeacherLoginForm() {
-  const router = useRouter();
   const [step, setStep] = useState<Step>("password");
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
@@ -27,6 +30,10 @@ export function TeacherLoginForm() {
   const hydrated = useHydrated();
   const formRef = useRef<HTMLFormElement>(null);
   const tempPassword = useRef(""); // 임시 비밀번호로 들어온 교사: "임시 비밀번호와 달라야 한다"를 화면에서 먼저 확인하려고 이 컴포넌트 안에서만 쓴다
+
+  useEffect(() => {
+    reloadIfSignedInScreenCached();
+  }, []);
 
   // 오류가 나면 초점을 그 단계의 입력란으로 옮긴다(스크린리더는 role=alert 문구를 바로 읽는다).
   useEffect(() => {
@@ -57,7 +64,7 @@ export function TeacherLoginForm() {
       setStep("change");
       return;
     }
-    router.replace("/admin");
+    enter();
   };
 
   const submitChange = async (event: React.FormEvent<HTMLFormElement>) => {
@@ -83,7 +90,7 @@ export function TeacherLoginForm() {
       return;
     }
     tempPassword.current = "";
-    router.replace("/admin");
+    enter();
   };
 
   const errorLine = (
