@@ -12,6 +12,8 @@ import { assertWritable, loadOwnCourse, lockCourse, lockStudent } from "./scope"
 // 평문 코드는 발급·재발급 반환값에만 있다. audit meta에는 번호·개수만 싣고 이름·코드는 싣지 않는다(개인정보·비밀).
 
 export type StudentView = { id: string; number: number; name: string | null; status: StudentStatus; codeIssuedAt: string };
+/** 명단 한 줄. `lastSeenAt`은 남아 있는 세션의 last_seen_at 중 가장 늦은 값이다(5분 간격으로 적히고, 끝난 세션은 30일 뒤 지워진다). */
+export type RosterStudent = StudentView & { lastSeenAt: string | null };
 export type IssuedStudent = { student: StudentView; code: string };
 
 const VIEW = { id: true, number: true, name: true, status: true, codeIssuedAt: true } satisfies Prisma.StudentSelect;
@@ -27,9 +29,14 @@ export const staleRoster = () => new HttpError(409, "명단이 그 사이 바뀌
 const isNumberConflict = (error: unknown) =>
   error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002" && !isCodeHashConflict(error);
 
-export async function listStudents(teacherId: string, courseId: string): Promise<StudentView[]> {
+export async function listStudents(teacherId: string, courseId: string): Promise<RosterStudent[]> {
   await loadOwnCourse(teacherId, courseId);
-  return (await db.student.findMany({ where: { courseId }, select: VIEW, orderBy: { number: "asc" } })).map(toStudentView);
+  const [students, seen] = await Promise.all([
+    db.student.findMany({ where: { courseId }, select: VIEW, orderBy: { number: "asc" } }),
+    db.session.groupBy({ by: ["studentId"], where: { student: { courseId, course: { teacherId } } }, _max: { lastSeenAt: true } }),
+  ]);
+  const lastSeen = new Map(seen.map((row) => [row.studentId, row._max.lastSeenAt]));
+  return students.map((row) => ({ ...toStudentView(row), lastSeenAt: lastSeen.get(row.id)?.toISOString() ?? null }));
 }
 
 /** 학생 한 명 추가 + 코드 발급. 번호가 이미 있으면 409. */

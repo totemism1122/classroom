@@ -12,6 +12,22 @@ const gap = Number(process.env.FAKE_ANTHROPIC_GAP_MS ?? 1500);
 const FIRST_PART = "맞는 부분은 양변에 같은 수를 더한 것입니다. ";
 const SECOND_PART = "이제 x만 남기려면 어떻게 하면 좋을까요?";
 
+// 마지막 질문에 MATH_MARK가 있으면 수식·금액·HTML·금지 명령이 섞인 답을 보낸다(이슈 308). 첫 조각은 둘째 수식이 닫히기 전에 끊는다.
+const MATH_MARK = "[수식 시험]";
+const MATH_FIRST_PART = "먼저 $x+1=3$을 봅니다. 값은 $5에서 $10 사이이고 $$x=";
+const MATH_SECOND_PART = "\\frac{4}{2}$$ 입니다. <img src=x onerror=alert(1)> **굵게** $\\href{javascript:alert(1)}{누르기}$ $\\frac{1}$";
+
+// SHAPE_MARK면 키 큰 문장 속 수식, 따로 한 줄 수식, 좁은 화면에서 넘치는 수식을 보낸다(이슈 308 리뷰: 줄 맞춤·빈 줄·가로 밀기).
+const SHAPE_MARK = "[수식 모양]";
+const WIDE = "\\underbrace{a+b+c+d+e+f+g+h+i+j+k+l}_{12}";
+const SHAPE_FIRST_PART = "분수 $\\dfrac{1}{2}$ 와 합 $\\displaystyle\\sum_{k=1}^{n}k$ 입니다.\n이어서\n$$x=1$$\n다음 글 ";
+const SHAPE_SECOND_PART = `$${WIDE}$ 그리고\n\n$$${WIDE}$$`;
+
+// COVER_MARK면 자리 없이 말풍선 밖을 덮는 수식(왼쪽·아래, 위·오른쪽)을 보낸다.
+const COVER_MARK = "[수식 덮기]";
+const COVER_FIRST_PART = "덮기 $\\kern-20em\\rule[-20em]{20em}{20em}$ ";
+const COVER_SECOND_PART = "그리고 $\\smash{\\rule{20em}{20em}}$ 끝";
+
 const received: unknown[] = [];
 const sse = (event: string, data: unknown) => `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -34,12 +50,16 @@ createServer((req, res) => {
   const chunks: Buffer[] = [];
   req.on("data", (chunk: Buffer) => chunks.push(chunk));
   req.on("end", async () => {
+    let marked = "";
     try {
-      received.push(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+      const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as { messages?: { content?: unknown }[] };
+      marked = JSON.stringify(body.messages?.at(-1)?.content ?? "");
+      received.push(body);
       if (received.length > 50) received.shift();
     } catch {
       // JSON이 아니어도 가짜 응답은 보낸다
     }
+    const [first, second] = marked.includes(MATH_MARK) ? [MATH_FIRST_PART, MATH_SECOND_PART] : marked.includes(SHAPE_MARK) ? [SHAPE_FIRST_PART, SHAPE_SECOND_PART] : marked.includes(COVER_MARK) ? [COVER_FIRST_PART, COVER_SECOND_PART] : [FIRST_PART, SECOND_PART];
     res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
     const write = (event: string, data: unknown) => res.write(sse(event, data));
     write("message_start", {
@@ -47,9 +67,9 @@ createServer((req, res) => {
       message: { id: "msg_fake", type: "message", role: "assistant", model: "claude-haiku-5-5", content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 800, output_tokens: 1, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 } },
     });
     write("content_block_start", { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } });
-    write("content_block_delta", { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: FIRST_PART } });
+    write("content_block_delta", { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: first } });
     await sleep(gap);
-    write("content_block_delta", { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: SECOND_PART } });
+    write("content_block_delta", { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: second } });
     write("content_block_stop", { type: "content_block_stop", index: 0 });
     write("message_delta", { type: "message_delta", delta: { stop_reason: "end_turn", stop_sequence: null }, usage: { output_tokens: 60 } });
     write("message_stop", { type: "message_stop" });

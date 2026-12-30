@@ -11,6 +11,7 @@ import remarkParse from "remark-parse";
 import remarkRehype from "remark-rehype";
 import { unified, type Processor } from "unified";
 import { formatNumber } from "../../lib/format-number.ts";
+import { definesMacro } from "../../lib/tex-macros.ts";
 
 // 마크다운 렌더러(ADR 0018 7절). 서버에서 렌더하고 정화한 HTML만 클라이언트에 준다.
 // 파이프라인: remark-parse(+표·취소선, 원시 HTML 구문 끔) → remark-math → remark-rehype → blob 그림 변환 → rehype-sanitize(허용 목록)
@@ -204,25 +205,6 @@ export type MarkdownViolation = {
   /** 필드 이름 앞에 붙여 교사에게 보여 줄 안내 */
   message: string;
 };
-
-/**
- * KaTeX가 매크로를 정의·재정의하는 명령. 정의가 있으면 2,000자 입력이 수십 MB 출력으로 펼쳐질 수 있어(글자 수 상한은 입력만 잰다) 수식에서는 쓸 수 없다.
- * \csname은 `\csname def\endcsname`으로 \def를 만들 수 있어 함께 막는다. 이름이 @로 시작하는 명령은 KaTeX 내부 매크로(\@newcommand 등)라 모두 막는다.
- */
-const MACRO_DEFINING_COMMANDS = new Set(["def", "gdef", "edef", "xdef", "let", "futurelet", "newcommand", "renewcommand", "providecommand", "global", "csname", "endcsname"]);
-
-// KaTeX의 낱말 나누기와 같은 규칙이다: %는 줄 끝까지 주석, 백슬래시 + [a-zA-Z@]+는 제어 낱말(가장 긴 글자열), 백슬래시 + 한 글자는 제어 기호(`\\` `\%` `\ ` …).
-// 그래서 주석 안의 \def, `\ def`(제어 공백 + 글자), `\\def`(줄바꿈 + 글자), `\%def`는 정의가 아니고 `\def%주석` `\def \a`처럼 낱말 사이에 끼운 것은 정의다.
-const TEX_TOKEN = /%[^\n]*\n?|\\[a-zA-Z@]+|\\[^]|[^\\%]+/gu;
-
-function definesMacro(math: string): boolean {
-  for (const [token] of math.matchAll(TEX_TOKEN)) {
-    if (token.length < 2 || token[0] !== "\\") continue;
-    const name = token.slice(1);
-    if (name.startsWith("@") || MACRO_DEFINING_COMMANDS.has(name)) return true;
-  }
-  return false;
-}
 
 const chars = (value: unknown) => (typeof value === "string" ? [...value].length : 0);
 
