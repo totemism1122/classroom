@@ -6,7 +6,7 @@ import { memo, useMemo, type RefObject } from "react";
 import type { RowData } from "@/modules/sheets/client/changes";
 import type { SheetColumn, SheetMode } from "@/modules/sheets/types";
 import { CellEditor } from "./cell-editors";
-import { moveByArrow } from "./grid-arrows";
+import { arrowKeyHandlers } from "./grid-arrows";
 
 // 학생 그리드(ADR 0002 유형 그리드, 이슈 108): TanStack Table로 열·행 모델을 만들고 셀은 유형별 입력기가 그린다.
 // 열 머리글은 위에, 행 번호 열은 왼쪽에 고정하고(sticky) 행은 그리드 안에서 스크롤한다. 행·터치 높이는 44px(디자인 토큰 row·touch), 머리글 글자는 head(13/600), 셀 글자는 cell(15).
@@ -145,7 +145,7 @@ export function SheetGrid({ scrollRef, mode, columns, rows, growable, atRowLimit
               </tr>
             ))}
           </thead>
-          <tbody onKeyDown={moveByArrow}>
+          <tbody {...arrowKeyHandlers}>
             {table.getRowModel().rows.map((row) => (
               <tr key={row.id} className="h-row">
                 {row.getVisibleCells().map((cell, i) => {
