@@ -10,6 +10,7 @@ import { isUnanswered, UNANSWERED_LABEL } from "@/modules/ai/constants";
 import { AiCourseTabs } from "./ai-course-tabs";
 import { PanelMessage, type PanelMessageValue } from "./panel-message";
 import { BTN, CARD, TD, TH } from "./ui";
+import { MathText } from "@/components/ai/math-text";
 
 // 내 강좌 학생의 AI 질문 기록(이슈 151, ADR 0024 6절): 읽기 전용. 서버가 내 강좌(`course: { teacherId }`)의 기록만 준다(owner도 남의 강좌는 403).
 // 학생 이름·번호는 이 화면(교사 전용)에만 보이고 AI에게는 보내지 않는다. 비용·토큰은 내려오지 않는다.
@@ -131,11 +132,11 @@ export function AiThreadsPanel({ course, initial }: Props) {
           )}
           <ol className="mt-3 flex flex-col gap-2">
             {open.messages.map((m, i) => (
-              <li key={m.id} data-role={m.role} className={`rounded px-3 py-2 ${m.role === "user" ? "bg-accent-soft" : "border border-line bg-bg-subtle"}`}>
+              <li key={m.id} data-role={m.role} className={`rounded px-3 py-2 ${m.role === "user" ? "bg-accent-soft" : "overflow-hidden border border-line bg-bg-subtle"}`}>
                 <span className="text-cell text-fg-muted">
                   {m.role === "user" ? "학생" : "AI"} · {formatSeoulDateTime(m.createdAt)}
                 </span>
-                <p className="whitespace-pre-wrap">{m.content}</p>
+                <p className="whitespace-pre-wrap">{m.role === "assistant" ? <MathText text={m.content} /> : m.content}</p>
                 {isUnanswered(open.messages, i) && <p className="mt-1 text-cell text-fg-muted">{UNANSWERED_LABEL}</p>}
               </li>
             ))}
