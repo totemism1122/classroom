@@ -78,7 +78,7 @@ async function loginBThenGoBack(page: Page, code: string, courseId: string) {
   await goBackAndLook(page);
 }
 
-/** A의 세션을 끝내고 화면 안 이동으로 로그인 화면에 온다. 메뉴를 누르면 서버가 돌려보내고, 안내는 학생이 누른다. */
+/** A의 세션을 끝내고 로그인 화면에 온다. 메뉴를 누르면 서버가 화면 안 이동으로 돌려보내고, 안내의 링크는 문서를 새로 읽는다. */
 async function endAndMoveToLogin(page: Page, studentId: string, way: "menu" | "link") {
   await endSessions(studentId);
   if (way === "menu") await page.getByRole("navigation", { name: "주 메뉴" }).getByRole("link", { name: "강좌 홈" }).click();

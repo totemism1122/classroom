@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { postJson, type ApiResult } from "@/lib/api-client";
 import { announceSessionChange } from "@/lib/session-channel";
+import { useDropScreenCache } from "@/lib/use-drop-screen-cache";
 import { useHydrated } from "@/lib/use-hydrated";
 import { studentLoginFailureMessage } from "@/lib/auth-messages";
 import { CODE_LENGTH } from "@/modules/auth/code-format";
@@ -19,6 +20,7 @@ type RememberResult = ApiResult<{ courseId: string }>;
 const enter = (courseId: string, notice: string) => window.location.replace(`/courses/${encodeURIComponent(courseId)}${notice}`);
 
 export function StudentLoginForm() {
+  useDropScreenCache();
   const [phase, setPhase] = useState<"checking" | "form">("checking");
   const [code, setCode] = useState("");
   const [remember, setRemember] = useState(false);
