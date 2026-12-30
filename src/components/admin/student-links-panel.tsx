@@ -138,7 +138,8 @@ export function StudentLinksPanel({ years, initial }: Props) {
                         <fieldset className="rounded border border-line p-3">
                           <legend className="px-1 font-semibold">
                             {c.name}
-                            {c.homonym && <span className="ml-2 rounded border border-warning px-2 font-normal">동명이인 있음</span>}
+                            {c.homonym && " "}
+                            {c.homonym && <span className="ml-1 rounded border border-warning px-2 font-normal">동명이인 있음</span>}
                           </legend>
                           {c.students.map((s) => (
                             <label key={s.id} className="flex min-h-touch items-center gap-2">
