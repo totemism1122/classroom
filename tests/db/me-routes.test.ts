@@ -33,6 +33,7 @@ describe("GET /api/me (학생)", () => {
     const body = (await res.json()) as unknown;
     expect(body).toEqual({
       student: { number: 1, name: "가학생", course: { id: w.courseA.id, subject: "수학", grade: 1, classNo: 1 } },
+      linked: [],
     });
     const text = JSON.stringify(body);
     expect(text).not.toContain(w.studentA1.codeHash);

@@ -1,7 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { createTestDb } from "../db/helpers";
 import { addStudentsTo, createCourseFor } from "./support/fixtures";
-import { expectSaved, loginStudent, openGrid, pendingKeys, seedSheetCourse, type SheetSeed } from "./support/sheets";
+import { expectSaved, loginStudent, openGrid, pendingKeys, saveState, seedSheetCourse, type SheetSeed } from "./support/sheets";
 
 // 이슈 299(ADR 0038 3·6절): 묶인 학생의 과목 바꾸기. iPad(1024×768)·크롬북(1366×768) 모두에서 돈다.
 const WIDTHS = [375, 768, 1024, 1366];
@@ -43,9 +43,11 @@ test("묶인 학생은 상단에서 과목을 바꾸고, 다른 탭도 옮겨 �
         [page.getByRole("heading", { level: 1 }), page.getByRole("button", { name: "제출" }), page.getByTestId("sheet-scroll")].map(async (l) => (await l.boundingBox())!.y),
       );
     const shown = await positions();
-    await picker(page).evaluate((el) => (el.style.display = "none"));
+    // 숨기면 역할로는 다시 못 찾으므로 선택자로 잡는다
+    const select = page.locator('select[aria-label="과목 바꾸기"]');
+    await select.evaluate((el) => (el.style.display = "none"));
     expect(await positions(), `자리, 폭 ${width}`).toEqual(shown);
-    await picker(page).evaluate((el) => (el.style.display = ""));
+    await select.evaluate((el) => (el.style.display = ""));
   }
 
   const other = await context.newPage();
@@ -70,9 +72,11 @@ test("보내지 못한 글이 있으면 묻고, 바꾼 뒤에도 기기에 남�
   const { seed, student, science } = await seedLinked();
   await loginStudent(page, student.code, seed.courseId);
   await openGrid(page, seed.courseId, "assessment", seed.assessmentId);
-  const writes = `**/api/courses/${seed.courseId}/entries**`;
+  const writes = (url: URL) => url.pathname.startsWith(`/api/courses/${seed.courseId}/entries`);
   await page.route(writes, (route) => (route.request().method() === "GET" ? route.continue() : route.abort("connectionrefused")));
   await page.getByLabel("1번째 행 이름", { exact: true }).fill("보내지 못한 글");
+  await page.getByLabel("1번째 행 점수", { exact: true }).focus();
+  await expect(saveState(page)).toHaveAttribute("data-state", "offline", { timeout: 20_000 });
 
   const messages: string[] = [];
   page.once("dialog", (dialog) => {

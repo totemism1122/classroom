@@ -94,7 +94,7 @@ describe("POST /api/me/course", () => {
 
     // 개인 삭제는 감사 기록의 대상 식별값도 지운다
     await db.student.update({ where: { id: b.id }, data: { status: "inactive" } });
-    await eraseByOperator(science.id, b.id);
+    await eraseByOperator(b.id, "12 한두리");
     expect((await db.auditLog.findUniqueOrThrow({ where: { id: log.id } })).target).toBeNull();
   });
 
@@ -114,7 +114,7 @@ describe("POST /api/me/course", () => {
     expect(await errorCode(await post(token, science.id, { headers: {} }))).toBe("student_id_required");
     expect(await errorCode(await post(token, science.id, { headers: { "x-student-id": b.id } }))).toBe("session_changed");
     expect((await post(token, science.id, { origin: "https://evil.example" })).status).toBe(403);
-    expect((await post("없는토큰", science.id)).status).toBe(401);
+    expect((await post("no-such-token", science.id)).status).toBe(401);
     expect(await liveSessions(b)).toBe(0);
   });
 
