@@ -9,8 +9,10 @@ import { useLeaveGuard } from "@/lib/use-leave-guard";
 import { GuardedLink } from "@/components/shell/guarded-link";
 import type { AccessTab } from "@/modules/access";
 import type { ClockWindow, TeacherAccess } from "@/modules/access/settings";
+import { overlapping, windowErrors } from "@/modules/access/window-rules";
 import { PanelMessage, type PanelMessageValue } from "./panel-message";
 import { BTN, BTN_PRIMARY, CARD, INPUT, LABEL, SELECT } from "./ui";
+import { WeekTimeline, WEEKDAYS } from "./week-timeline";
 import type { CourseHeader } from "./students-panel";
 
 // 강좌 시간표 화면(이슈 145, ADR 0024 6절): 탭별 요일·시간대, 날짜 예외, "지금 열기". 기존 admin/courses/:courseId/access API만 부른다.
@@ -27,8 +29,6 @@ const TAB_HINT: Record<AccessTab, string> = {
   assessment: "시간 밖에는 쓰기와 읽기가 모두 막힙니다(과제가 미리 보이지 않게).",
   ai: "시간 밖에는 AI 질문이 막힙니다(기록 읽기는 가능).",
 };
-// 학교 주 순서(월~일)로 고르되, 값은 서버와 같은 0=일…6=토다.
-const WEEKDAYS: { value: number; label: string }[] = [1, 2, 3, 4, 5, 6, 0].map((value) => ({ value, label: `${"일월화수목금토"[value]}요일` }));
 const MANUAL_MINUTES = [10, 30, 45, 60, 90, 120];
 const LEAVE_MESSAGE = "저장하지 않은 시간표 변경이 있습니다. 떠날까요?";
 
@@ -108,6 +108,7 @@ export function AccessPanel({ course, initial }: { course: CourseHeader; initial
           const manual = access.manualOpens.find((m) => m.tab === tab);
           const dirty = dirtyTabs.includes(tab);
           const next = status.open ? status.closesAt : status.opensAt;
+          const errors = windowErrors(drafts[tab]);
           return (
             <section key={tab} aria-labelledby={`tab-${tab}`} data-testid={`tab-${tab}`} className={CARD}>
               <div className="flex flex-wrap items-baseline justify-between gap-2">
@@ -164,6 +165,15 @@ export function AccessPanel({ course, initial }: { course: CourseHeader; initial
                 ))}
               </ul>
               {drafts[tab].length === 0 && <p className="mt-3 text-fg-muted">구간이 없습니다. 저장하면 이 탭은 항상 열립니다.</p>}
+              {errors.length > 0 && (
+                <ul data-testid={`window-errors-${tab}`} aria-live="polite" className="mt-2 text-danger">
+                  {errors.map((error) => (
+                    <li key={error}>{error}</li>
+                  ))}
+                </ul>
+              )}
+              {overlapping(drafts[tab]) && <p className="mt-2 text-warning">같은 요일에 겹치는 구간이 있습니다. 저장하면 합친 시간 동안 열립니다.</p>}
+              <WeekTimeline label={TAB_LABEL[tab]} windows={drafts[tab]} disabled={locked} onChange={(windows) => setDrafts((d) => ({ ...d, [tab]: windows }))} />
 
               <div className="mt-3 flex flex-wrap items-center gap-2">
                 <button type="button" disabled={locked} onClick={() => addWindow(tab)} aria-label={`${TAB_LABEL[tab]} 구간 추가`} className={BTN}>
