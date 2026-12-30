@@ -88,7 +88,8 @@ async function expectMidHydrationLocked(page: Page) {
 
 // ───────── 셸 ─────────
 test("사이드바가 DOM에 붙는 순간 보낸 [ 키가 사이드바를 접는다 (keydown 리스너는 커밋 단계에서 붙는다)", async ({ page }) => {
-  const student = await createStudent();
+  // 셸이 문서를 새로 읽지 않고 화면 안에서 붙는 길은 교사 로그인(router 이동)이다. 학생 로그인은 문서를 새로 읽는다(이슈 292).
+  const teacher = await createTeacherAccount("active");
   await page.addInitScript(() => {
     const w = window as unknown as { __kd: number };
     w.__kd = 0;
@@ -98,8 +99,9 @@ test("사이드바가 DOM에 붙는 순간 보낸 [ 키가 사이드바를 접�
       return add.call(this, type, listener, options);
     };
   });
-  await page.goto("/login");
-  await page.getByLabel("개별 코드").waitFor(); // 로그인 폼은 hydration과 remember 확인이 끝나야 나타난다
+  await page.goto("/admin/login");
+  await page.getByLabel("이메일").fill(teacher.email);
+  await page.getByLabel("비밀번호").fill(teacher.password);
   await page.evaluate(() => {
     const w = window as unknown as { __kd: number; __probe: { fired: boolean; listenersAtFire: number } };
     const probe = { fired: false, listenersAtFire: -1 };
@@ -113,8 +115,8 @@ test("사이드바가 DOM에 붙는 순간 보낸 [ 키가 사이드바를 접�
     });
     observer.observe(document, { childList: true, subtree: true });
   });
-  await page.getByLabel("개별 코드").fill(student.code);
-  await page.waitForURL(/\/courses\//);
+  await page.getByRole("button", { name: "로그인" }).click();
+  await page.waitForURL(/\/admin$/);
   const probe = await page.evaluate(() => (window as unknown as { __probe: { fired: boolean; listenersAtFire: number } }).__probe);
   expect(probe.fired).toBe(true);
   expect(probe.listenersAtFire, "사이드바가 붙는 순간 keydown 리스너가 이미 있어야 한다").toBeGreaterThan(0);

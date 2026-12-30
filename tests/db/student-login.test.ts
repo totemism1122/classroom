@@ -189,8 +189,8 @@ describe("실패 응답", () => {
 
 describe("남은 횟수 알림(이슈 287)", () => {
   const BASE = "코드를 다시 확인해 주세요.";
-  const left = (n: number) => `${BASE} ${n}번 더 틀리면 15분 동안 로그인할 수 없습니다.`;
-  const LOCKED = `${BASE} 이제 15분 동안 로그인할 수 없습니다.`;
+  const left = (n: number) => `${BASE} 이 기기에서 ${n}번 더 틀리면 15분 동안 로그인할 수 없습니다.`;
+  const LOCKED = `${BASE} 이제 이 기기에서 15분 동안 로그인할 수 없습니다.`;
   const body = async (res: Response) => ({ status: res.status, text: await res.text() });
   const messageOf = async (code: string, opts: Opts) => ((await (await attempt(code, opts)).json()) as { error: { message: string } }).error.message;
 

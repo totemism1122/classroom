@@ -14,7 +14,7 @@ function invalidCodeMessage(remaining: number | undefined): string {
   const base = "코드를 다시 확인해 주세요.";
   if (remaining === undefined) return base;
   const minutes = LOCK_MS / 60_000;
-  return remaining === 0 ? `${base} 이제 ${minutes}분 동안 로그인할 수 없습니다.` : `${base} ${remaining}번 더 틀리면 ${minutes}분 동안 로그인할 수 없습니다.`;
+  return remaining === 0 ? `${base} 이제 이 기기에서 ${minutes}분 동안 로그인할 수 없습니다.` : `${base} 이 기기에서 ${remaining}번 더 틀리면 ${minutes}분 동안 로그인할 수 없습니다.`;
 }
 
 // 세션이 생기기 전 단계라 가드 대신 rate limit을 건다(ADR 0010, 0012).

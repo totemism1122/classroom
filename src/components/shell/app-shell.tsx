@@ -25,6 +25,7 @@ import { postJson } from "@/lib/api-client";
 import { useHydrated } from "@/lib/use-hydrated";
 import { confirmLeave } from "@/lib/leave-guard";
 import { runBeforeLogout } from "@/lib/logout-hooks";
+import { markScreenCacheDropped, markSignedInScreen } from "@/lib/screen-cache";
 import { announceSessionChange } from "@/lib/session-channel";
 import { GuardedLink } from "./guarded-link";
 import { readSidebarPref, subscribeSidebarPref, writeSidebarPref } from "@/lib/sidebar-state";
@@ -51,7 +52,7 @@ const ICONS = {
 export type NavIcon = keyof typeof ICONS;
 /** href가 없으면 아직 없는 메뉴(자리표시)다. prefix면 href 아래의 모든 화면에서 선택 표시를 한다(예: 강좌 목록과 그 명단). */
 export type NavItem = { key: string; label: string; icon: NavIcon; href?: string; prefix?: boolean };
-/** shownInHeader면 상단에 같은 말이 있어 메뉴 아래의 것은 낭독기가 다시 읽지 않는다. */
+/** shownInHeader면 상단에 같은 말이 있어 메뉴 아래의 것은 낭독기가 다시 읽지 않는다. 서랍이 열려 상단이 inert일 때는 읽는다. */
 export type ShellAccount = { primary: string; secondary?: string; shownInHeader?: boolean };
 
 type Props = {
@@ -147,6 +148,8 @@ export function AppShell({ title, nav, account, logoutTo, headerEnd, children }:
     return () => window.removeEventListener("keydown", onKeyDown);
   }, []);
 
+  useEffect(markSignedInScreen, []);
+
   const logout = async () => {
     if (!confirmLeave()) return; // 사라지는 값(코드 쪽지 등)이 화면에 있으면 먼저 묻는다
     setLogoutPending(true);
@@ -163,6 +166,7 @@ export function AppShell({ title, nav, account, logoutTo, headerEnd, children }:
       return;
     }
     announceSessionChange();
+    markScreenCacheDropped();
     router.replace(logoutTo);
     router.refresh();
   };
@@ -263,7 +267,7 @@ export function AppShell({ title, nav, account, logoutTo, headerEnd, children }:
         </nav>
 
         <div className="shrink-0 border-t border-line p-2">
-          <p aria-hidden={account.shownInHeader || undefined} className={`px-3 py-1 ${labelHide}`}>
+          <p aria-hidden={(account.shownInHeader && !modal) || undefined} className={`px-3 py-1 ${labelHide}`}>
             <span className="block truncate text-cell font-semibold">{account.primary}</span>
             {account.secondary && <span className="block truncate text-head font-normal text-fg-muted">{account.secondary}</span>}
           </p>
