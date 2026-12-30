@@ -42,21 +42,30 @@ async function endSessions(studentId: string) {
   }
 }
 
+/** 같은 기기를 다음 시간에 쓰는 다른 반 학생. */
+async function otherClassStudent() {
+  const other = await seedSheetCourse(1);
+  return { courseId: other.courseId, code: other.students[0].code };
+}
+
 /** 지금 화면(로그인)에서 B가 들어간 뒤, 뒤로 갈 수 있는 만큼 가며 A의 것이 한 번이라도 보이는지 본다. */
 async function loginBThenGoBack(page: Page, code: string, courseId: string) {
   await page.getByLabel("개별 코드").fill(code);
   await page.waitForURL(`**/courses/${courseId}`);
   await hydrated(page);
+  const visited: string[] = [];
   for (let step = 1; step <= 6; step++) {
     const moved = await page.evaluate(() => history.length > 1);
     if (!moved) break;
     await page.goBack().catch(() => null);
     await page.waitForTimeout(1500); // 캐시에서 되살아난 화면과 뒤이은 새로 읽기까지
     if (page.url() === "about:blank") break;
+    visited.push(new URL(page.url()).pathname);
     const text = await shown(page);
     expect.soft(text, `뒤로 ${step}번, ${page.url()}: 전 학생 이름`).not.toContain(A);
     expect.soft(text, `뒤로 ${step}번, ${page.url()}: 전 학생 글`).not.toContain(WROTE);
   }
+  expect(visited.join(" "), "전 학생의 표 주소까지 뒤로 가 봤다").toContain("/assessment/");
 }
 
 test("세션이 끝나 화면 안에서 로그인 화면으로 옮긴 뒤 다른 학생이 들어가 뒤로 간다", async ({ page }) => {
@@ -86,3 +95,20 @@ test("주소창으로 로그인 화면을 새로 연 뒤 다른 학생이 들어
   await hydrated(page);
   await loginBThenGoBack(page, seed.students[1].code, seed.courseId);
 });
+
+// 반이 다르면 주소의 강좌가 달라, B가 새로 읽은 화면이 A의 화면 캐시를 덮어쓰지 않는다
+for (const way of ["menu", "link"] as const) {
+  test(`세션이 끝난 뒤 다른 반 학생이 들어가 뒤로 간다(${way === "menu" ? "메뉴로 옮김" : "안내를 눌러 옮김"})`, async ({ page }) => {
+    const seed = await prepare(page);
+    const next = await otherClassStudent();
+    await endSessions(seed.students[0].id);
+    if (way === "menu") await page.getByRole("navigation", { name: "주 메뉴" }).getByRole("link", { name: "강좌 홈" }).click();
+    else {
+      await page.evaluate(() => window.dispatchEvent(new Event("online")));
+      await page.getByTestId("login-ended").getByRole("link", { name: "로그인 화면으로" }).click();
+    }
+    await expect(page).toHaveURL(/\/login/);
+    await hydrated(page);
+    await loginBThenGoBack(page, next.code, next.courseId);
+  });
+}
