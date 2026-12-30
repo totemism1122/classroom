@@ -22,7 +22,8 @@ const POLL_CLOSED_UNKNOWN_MS = 15_000;
 export type AccessKey = AccessTab | "aiBlock";
 const statusOf = (data: StudentAccess, key: AccessKey) => (key === "aiBlock" ? data.aiBlock : data.tabs[key]);
 
-export type AccessPoll = { data: StudentAccess | null; receivedAtMs: number };
+/** failed는 마지막 확인이 실패해 data가 낡았을 수 있다는 뜻이다(모르면 보이지 않아야 하는 표시가 본다). */
+export type AccessPoll = { data: StudentAccess | null; receivedAtMs: number; failed?: boolean };
 
 /** 과제 마감을 "그 시각에 닫히는 탭"처럼 본 표본. 마감이 없으면 null. 판정은 서버가 하고 화면은 남은 시간만 어림한다. */
 export function deadlineSample(data: StudentAccess, templateId: string, receivedAtMs: number): TabSample | null {
@@ -49,6 +50,64 @@ export function delayFor(data: StudentAccess, tabs: readonly AccessKey[], receiv
   );
 }
 
+type Watcher = { tabs: readonly AccessKey[]; templateId?: string; onPoll: (poll: AccessPoll) => void };
+type Feed = { watchers: Set<Watcher>; poller: AccessPoller<AccessPoll>; stop: () => void };
+
+// 강좌마다 확인 요청은 하나다(이슈 307): 메뉴의 자물쇠·안내·표 화면이 함께 보고, 다음에 묻는 시각은 가장 가까운 것이 정한다.
+const feeds = new Map<string, Feed>();
+
+function openFeed(courseId: string): Feed {
+  const watchers = new Set<Watcher>();
+  let last: AccessPoll = { data: null, receivedAtMs: 0 };
+  const publish = (next: AccessPoll) => {
+    last = next;
+    watchers.forEach((watcher) => watcher.onPoll(next));
+  };
+  const poller = new AccessPoller<AccessPoll>({
+    load: async () => {
+      const result = await getJson<StudentAccess>(`/api/courses/${courseId}/access`);
+      if (result.ok) return { kind: "ok", data: { data: result.data, receivedAtMs: performance.now() } };
+      return result.status === 401 ? { kind: "unauthorized" } : { kind: "error" };
+    },
+    onData: publish,
+    onError: () => publish({ ...last, failed: true }),
+    onUnauthorized: () => {
+      publish({ ...last, failed: true }); // 더 확인하지 않으므로 낡은 표시를 거둔다
+      feed.stop(); // 다음에 붙는 화면은 새로 묻는다
+      announceLoginEnded(); // 세션이 끝났다: 더 묻지 않고 알린다(새로 고침으로 끼어들면 진행 중인 이동을 끊는다)
+    },
+    nextDelay: (next) => Math.min(...[...watchers].map((w) => delayFor(next.data!, w.tabs, next.receivedAtMs, w.templateId))),
+  });
+  const onVisible = () => document.visibilityState === "visible" && poller.refresh();
+  window.addEventListener("online", onVisible);
+  document.addEventListener("visibilitychange", onVisible);
+  const feed: Feed = {
+    watchers,
+    poller,
+    stop: () => {
+      poller.stop();
+      window.removeEventListener("online", onVisible);
+      document.removeEventListener("visibilitychange", onVisible);
+      if (feeds.get(courseId) === feed) feeds.delete(courseId);
+    },
+  };
+  feeds.set(courseId, feed);
+  poller.start();
+  return feed;
+}
+
+/** 이 강좌의 access 응답을 받는다. 붙을 때마다 바로 한 번 묻는다. 돌려주는 함수로 뗀다. */
+export function watchAccess(courseId: string, watcher: Watcher): () => void {
+  const shared = feeds.get(courseId);
+  const feed = shared ?? openFeed(courseId);
+  feed.watchers.add(watcher);
+  shared?.poller.refresh();
+  return () => {
+    feed.watchers.delete(watcher);
+    if (feed.watchers.size === 0) feed.stop();
+  };
+}
+
 /** 이 강좌의 access 응답을 따라간다. `tabs`(와 과제의 마감)는 경계 직후 다시 묻는 시점을 정한다(tabs가 비어 있으면 묻지 않는다). */
 export function useAccessPoll(courseId: string, tabs: readonly AccessKey[], templateId?: string): AccessPoll {
   const [poll, setPoll] = useState<AccessPoll>({ data: null, receivedAtMs: 0 });
@@ -56,26 +115,7 @@ export function useAccessPoll(courseId: string, tabs: readonly AccessKey[], temp
 
   useEffect(() => {
     if (tabKey === "") return;
-    const watched = tabKey.split(",") as AccessKey[];
-    const poller = new AccessPoller<AccessPoll>({
-      load: async () => {
-        const result = await getJson<StudentAccess>(`/api/courses/${courseId}/access`);
-        if (result.ok) return { kind: "ok", data: { data: result.data, receivedAtMs: performance.now() } };
-        return result.status === 401 ? { kind: "unauthorized" } : { kind: "error" };
-      },
-      onData: setPoll,
-      onUnauthorized: announceLoginEnded, // 세션이 끝났다: 더 묻지 않고 알린다(새로 고침으로 끼어들면 진행 중인 이동을 끊는다)
-      nextDelay: (next) => delayFor(next.data!, watched, next.receivedAtMs, templateId),
-    });
-    poller.start();
-    const onVisible = () => document.visibilityState === "visible" && poller.refresh();
-    window.addEventListener("online", onVisible);
-    document.addEventListener("visibilitychange", onVisible);
-    return () => {
-      poller.stop();
-      window.removeEventListener("online", onVisible);
-      document.removeEventListener("visibilitychange", onVisible);
-    };
+    return watchAccess(courseId, { tabs: tabKey.split(",") as AccessKey[], templateId, onPoll: setPoll });
   }, [courseId, tabKey, templateId]);
 
   return poll;
