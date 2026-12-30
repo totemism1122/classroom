@@ -8,11 +8,6 @@ import { createSession, hashSessionToken, type CreatedSession } from "./session"
 
 // 묶인 과목 목록과 과목 바꾸기(ADR 0038 3절). 절대 규칙 2의 예외(linkedMembers)를 쓰며, 다른 행에서는 강좌 id·학생 id·상태만 읽는다.
 
-/** 묶인 다른 과목의 강좌 id. 평가 중 AI 안내(7절)에 쓴다. */
-export async function linkedCourseIds(studentId: string): Promise<string[]> {
-  return (await linkedMembers(studentId)).map((m) => m.courseId);
-}
-
 export type LinkedCourse = { courseId: string; label: string };
 
 /** 바꿀 수 있는 과목(묶였고 그 행이 사용 중). 묶이지 않았으면 빈 목록이다. */
