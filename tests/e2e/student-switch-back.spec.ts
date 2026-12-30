@@ -53,17 +53,12 @@ async function otherClassStudent() {
   return { courseId: other.courseId, code: other.students[0].code };
 }
 
-/** 지금 화면(로그인)에서 B가 들어간 뒤, 뒤로 갈 수 있는 만큼 가며 A의 것이 한 번이라도 보이는지 본다. */
-async function loginBThenGoBack(page: Page, code: string, courseId: string) {
-  await page.getByLabel("개별 코드").fill(code);
-  await page.waitForURL(`**/courses/${courseId}`);
-  await hydrated(page);
+/** 뒤로 갈 수 있는 만큼 가며 A의 것이 한 번이라도 보이는지 본다. */
+async function goBackAndLook(page: Page) {
   // 전 학생의 화면들이 뒤로 갈 곳에 남아 있어야 이 시험이 뜻이 있다. 막힌 뒤에는 서버가 다른 곳으로 돌려보내 주소로는 알 수 없다.
   expect(await page.evaluate(() => history.length)).toBeGreaterThan(3);
   let visited = 0;
   for (let step = 1; step <= 6; step++) {
-    const moved = await page.evaluate(() => history.length > 1);
-    if (!moved) break;
     await page.goBack().catch(() => null);
     await page.waitForTimeout(1500); // 캐시에서 되살아난 화면과 뒤이은 새로 읽기까지
     if (page.url() === "about:blank") break;
@@ -75,47 +70,58 @@ async function loginBThenGoBack(page: Page, code: string, courseId: string) {
   expect(visited, "뒤로 간 화면을 하나 이상 봤다").toBeGreaterThan(0);
 }
 
-test("세션이 끝나 화면 안에서 로그인 화면으로 옮긴 뒤 다른 학생이 들어가 뒤로 간다", async ({ page }) => {
-  const seed = await prepare(page);
-  await endSessions(seed.students[0].id);
-  // 서버가 로그인 화면으로 돌려보낸다(문서를 새로 읽지 않는 이동)
-  await page.getByRole("navigation", { name: "주 메뉴" }).getByRole("link", { name: "강좌 홈" }).click();
+/** 지금 화면(로그인)에서 B가 들어간 뒤 뒤로 간다. */
+async function loginBThenGoBack(page: Page, code: string, courseId: string) {
+  await page.getByLabel("개별 코드").fill(code);
+  await page.waitForURL(`**/courses/${courseId}`);
+  await hydrated(page);
+  await goBackAndLook(page);
+}
+
+/** A의 세션을 끝내고 화면 안 이동으로 로그인 화면에 온다. 메뉴를 누르면 서버가 돌려보내고, 안내는 학생이 누른다. */
+async function endAndMoveToLogin(page: Page, studentId: string, way: "menu" | "link") {
+  await endSessions(studentId);
+  if (way === "menu") await page.getByRole("navigation", { name: "주 메뉴" }).getByRole("link", { name: "강좌 홈" }).click();
+  else {
+    await page.evaluate(() => window.dispatchEvent(new Event("online")));
+    await page.getByTestId("login-ended").getByRole("link", { name: "로그인 화면으로" }).click();
+  }
   await expect(page).toHaveURL(/\/login/);
   await hydrated(page);
-  await loginBThenGoBack(page, seed.students[1].code, seed.courseId);
-});
+}
 
-test("「로그인 화면으로」 안내를 눌러 옮긴 뒤 다른 학생이 들어가 뒤로 간다", async ({ page }) => {
-  const seed = await prepare(page);
-  await endSessions(seed.students[0].id);
-  await page.evaluate(() => window.dispatchEvent(new Event("online")));
-  await page.getByTestId("login-ended").getByRole("link", { name: "로그인 화면으로" }).click();
-  await expect(page).toHaveURL(/\/login/);
-  await hydrated(page);
-  await loginBThenGoBack(page, seed.students[1].code, seed.courseId);
-});
+const WAYS = [
+  ["menu", "메뉴로 옮김"],
+  ["link", "안내를 눌러 옮김"],
+] as const;
 
-test("주소창으로 로그인 화면을 새로 연 뒤 다른 학생이 들어가 뒤로 간다(bfcache)", async ({ page }) => {
+for (const [way, label] of WAYS) {
+  test(`세션이 끝난 뒤 아무도 들어가지 않고 뒤로 간다(${label})`, async ({ page }) => {
+    const seed = await prepare(page);
+    await endAndMoveToLogin(page, seed.students[0].id, way);
+    await goBackAndLook(page);
+  });
+
+  test(`세션이 끝난 뒤 같은 반 학생이 들어가 뒤로 간다(${label})`, async ({ page }) => {
+    const seed = await prepare(page);
+    await endAndMoveToLogin(page, seed.students[0].id, way);
+    await loginBThenGoBack(page, seed.students[1].code, seed.courseId);
+  });
+
+  // 반이 다르면 주소의 강좌가 달라, B가 새로 읽은 화면이 A의 화면 캐시를 덮어쓰지 않아 이름까지 남았다
+  test(`세션이 끝난 뒤 다른 반 학생이 들어가 뒤로 간다(${label})`, async ({ page }) => {
+    const seed = await prepare(page);
+    const next = await otherClassStudent();
+    await endAndMoveToLogin(page, seed.students[0].id, way);
+    await loginBThenGoBack(page, next.code, next.courseId);
+  });
+}
+
+// Playwright에서는 뒤로·앞으로 가기 캐시(bfcache)가 꺼져 있어 여기서는 보지 못한다. 문서를 새로 읽어 화면 캐시가 빈 뒤의 뒤로 가기만 본다.
+test("주소창으로 로그인 화면을 새로 연 뒤 다른 학생이 들어가 뒤로 간다", async ({ page }) => {
   const seed = await prepare(page);
   await endSessions(seed.students[0].id);
   await page.goto("/login");
   await hydrated(page);
   await loginBThenGoBack(page, seed.students[1].code, seed.courseId);
 });
-
-// 반이 다르면 주소의 강좌가 달라, B가 새로 읽은 화면이 A의 화면 캐시를 덮어쓰지 않는다
-for (const way of ["menu", "link"] as const) {
-  test(`세션이 끝난 뒤 다른 반 학생이 들어가 뒤로 간다(${way === "menu" ? "메뉴로 옮김" : "안내를 눌러 옮김"})`, async ({ page }) => {
-    const seed = await prepare(page);
-    const next = await otherClassStudent();
-    await endSessions(seed.students[0].id);
-    if (way === "menu") await page.getByRole("navigation", { name: "주 메뉴" }).getByRole("link", { name: "강좌 홈" }).click();
-    else {
-      await page.evaluate(() => window.dispatchEvent(new Event("online")));
-      await page.getByTestId("login-ended").getByRole("link", { name: "로그인 화면으로" }).click();
-    }
-    await expect(page).toHaveURL(/\/login/);
-    await hydrated(page);
-    await loginBThenGoBack(page, next.code, next.courseId);
-  });
-}
