@@ -119,24 +119,21 @@ test("교사 세션이 끝난 뒤 아무도 들어가지 않고 뒤로 간다", 
 test("새로 읽히는 동안에는 입력과 로그인이 잠긴다", async ({ page }) => {
   const a = await browseAsA(page);
   await revoke({ teacherId: a.teacher.id });
-  // 느린 망: 새로 읽는 문서의 응답을 붙잡는다(화면 안 이동의 요청은 그대로 간다)
-  let release = () => {};
-  const held = new Promise<void>((resolve) => (release = resolve));
-  let holding = false;
+  // 느린 망: 새로 읽는 문서가 오지 않는 동안을 204로 만든다(이전 문서가 그대로 남는다). 응답을 붙잡아 두면 Playwright가 그 이동이 끝나기를 기다려 화면을 볼 수 없다.
+  let requested = false;
   await page.route("**/admin/login", async (route) => {
     if (route.request().resourceType() !== "document") return route.continue();
-    holding = true;
-    await held;
-    await route.continue();
+    requested = true;
+    await route.fulfill({ status: 204 });
   });
-  await expectNewDocument(page, async () => {
-    await menu(page, "라이브러리").click();
-    await expect.poll(() => holding, { message: "로그인 화면을 새로 읽지 않았다" }).toBe(true);
-    await expect(page.getByLabel("이메일")).toBeDisabled();
-    await expect(page.getByLabel("비밀번호", { exact: true })).toBeDisabled();
-    await expect(page.getByRole("button", { name: "로그인" })).toBeDisabled();
-    release();
-  });
+  await menu(page, "라이브러리").click();
+  await expect.poll(() => requested, { message: "로그인 화면을 새로 읽지 않았다" }).toBe(true);
+  // Chromium의 Playwright는 204 뒤에도 그 이동이 끝나기를 기다려 locator 단언이 화면을 보지 못한다. 문서에서 바로 읽는다.
+  const locked = () => page.evaluate(() => ["#email", "#password", "button[type=submit]"].map((selector) => document.querySelector(selector)?.matches(":disabled")));
+  await expect.poll(locked, { message: "이메일·비밀번호·로그인이 잠긴다" }).toEqual([true, true, true]);
+  // 새 문서에서는 잠기지 않는다
+  await page.unroute("**/admin/login");
+  await page.reload();
   await expect(page.getByLabel("이메일")).toBeEnabled();
   await expect(page.getByLabel("비밀번호", { exact: true })).toBeEnabled();
 });
