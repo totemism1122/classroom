@@ -2,7 +2,6 @@
 
 import { LoaderCircle } from "lucide-react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { postJson, type ApiResult } from "@/lib/api-client";
 import { announceSessionChange } from "@/lib/session-channel";
@@ -14,9 +13,12 @@ import { codeEntryProblem, formatCodeInput, nextAutoSubmit } from "@/lib/code-in
 type RememberResult = ApiResult<{ courseId: string }>;
 
 // 학생 로그인 화면 (디자인 제안서 4.1). 화면이 열리면 먼저 이 기기의 remember로 자동 로그인을 시도한다(ADR 0013).
+// 들어갈 때는 문서를 새로 읽는다(enter): 앞서 쓰던 학생의 화면이 화면 캐시에 남아 뒤로 가기에 보이면 안 된다(이슈 292, 공용 기기).
 // 성공하면 강좌 홈으로 가서 "○번 학생으로 들어왔습니다 · 내가 아니에요"를 보여 준다. 실패하면(401) 코드 입력란을 연다.
+/** 강좌 홈으로 들어간다. router 이동은 화면 캐시(앞 학생의 이름·글)를 남기므로 문서를 바꾼다. */
+const enter = (courseId: string, notice: string) => window.location.replace(`/courses/${encodeURIComponent(courseId)}${notice}`);
+
 export function StudentLoginForm() {
-  const router = useRouter();
   const [phase, setPhase] = useState<"checking" | "form">("checking");
   const [code, setCode] = useState("");
   const [remember, setRemember] = useState(false);
@@ -39,14 +41,21 @@ export function StudentLoginForm() {
     attempt.current = request;
     void request.then((result) => {
       if (cancelled.current) return;
-      if (result.ok) router.replace(`/courses/${encodeURIComponent(result.data.courseId)}?notice=auto-login`);
+      if (result.ok) enter(result.data.courseId, "?notice=auto-login");
       else setPhase("form");
     });
     // 화면을 떠난 뒤(언마운트)에 늦게 온 성공 응답으로 이동하지 않는다. 개발 모드의 이중 실행은 위에서 cancelled를 되돌려 받는다.
     return () => {
       cancelled.current = true;
     };
-  }, [router]);
+  }, []);
+
+  // 이 문서가 뒤로·앞으로 가기 캐시에서 되살아나면 메모리에 앞 학생의 화면이 남아 있을 수 있어 새로 읽는다.
+  useEffect(() => {
+    const reload = (event: PageTransitionEvent) => event.persisted && window.location.reload();
+    window.addEventListener("pageshow", reload);
+    return () => window.removeEventListener("pageshow", reload);
+  }, []);
 
   // 입력란은 확인 중에 숨겨져 있어 autoFocus가 듣지 않는다. 폼으로 바뀌면 입력란에 포커스를 준다.
   useEffect(() => {
@@ -78,7 +87,7 @@ export function StudentLoginForm() {
     // 기기 기억을 요청했지만 이 강좌가 쓰지 않으면(응답 remember:false) 강좌 홈에서 알려 준다. 이동이 끝날 때까지 inFlight·pending을 유지한다.
     const notice = remember && !result.data.remember ? "?notice=remember-off" : "";
     announceSessionChange(); // 다른 탭의 옛 학생 화면을 새로 고치게 한다
-    router.replace(`/courses/${encodeURIComponent(result.data.courseId)}${notice}`);
+    enter(result.data.courseId, notice);
   };
 
   const submit = (event: React.FormEvent) => {
