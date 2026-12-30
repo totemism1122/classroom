@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowRightLeft, ArrowUpDown, KeyRound, Power, PowerOff, Trash2 } from "lucide-react";
+import { ArrowRightLeft, KeyRound, Power, PowerOff, Trash2 } from "lucide-react";
 import { useCallback, useMemo, useRef, useState } from "react";
 import { getJson, patchJson, postEmpty, postJson } from "@/lib/api-client";
 import { courseLabel, formatSeoulDateTime, studentLabel } from "@/lib/format";
@@ -29,6 +29,15 @@ export type CourseHeader = { id: string; subject: string; grade: number; classNo
 
 type Props = { course: CourseHeader; initialStudents: RosterStudent[]; targets: TargetCourse[] };
 type Pending = { kind: "reissue" | "deactivate"; student: StudentView } | null;
+
+/** 좁아지면 낱말(날짜·시각) 사이에서만 줄을 바꾼다. */
+const Unbroken = ({ parts }: { parts: string[] }) =>
+  parts.map((part, index) => (
+    <span key={index}>
+      {index > 0 && " "}
+      <span className="whitespace-nowrap">{part}</span>
+    </span>
+  ));
 
 const LEAVE_MESSAGE = "발급한 코드 쪽지가 사라집니다. 인쇄하지 않았다면 이 화면에 머물러 주세요. 떠날까요?";
 
@@ -227,7 +236,7 @@ export function StudentsPanel({ course, initialStudents, targets }: Props) {
           </div>
         )}
 
-        <div className="mt-6 grid gap-4 lg:grid-cols-2">
+        <div className="mt-6 grid grid-cols-1 gap-4 lg:grid-cols-2">
           <section aria-labelledby="slots-heading" className={CARD}>
             <h2 id="slots-heading" className="text-xl font-semibold">
               인원 수로 번호 발급
@@ -259,18 +268,18 @@ export function StudentsPanel({ course, initialStudents, targets }: Props) {
         </div>
 
         <div className="mt-6 overflow-x-auto">
-          <table className="w-full border-collapse text-cell">
+          <table className="w-full min-w-[720px] border-collapse text-cell">
             <caption className="sr-only">{label} 명단</caption>
             <thead>
               <tr>
-                <th scope="col" className={TH}>번호</th>
+                <th scope="col" className={`${TH} whitespace-nowrap`}>번호</th>
                 <th scope="col" className={TH}>이름</th>
                 <th scope="col" className={TH}>상태</th>
                 <th scope="col" className={TH}>코드 발급 일시</th>
                 <th scope="col" className={TH} aria-sort={bySeen ? "ascending" : undefined}>
-                  <button type="button" disabled={!hydrated} aria-pressed={bySeen} onClick={() => setBySeen((on) => !on)} className="inline-flex min-h-touch items-center gap-1 font-semibold">
+                  <button type="button" disabled={!hydrated} onClick={() => setBySeen((on) => !on)} className="inline-flex min-h-touch items-center gap-1 whitespace-nowrap">
                     마지막 접속
-                    <ArrowUpDown aria-hidden className="size-4" />
+                    <span aria-hidden>{bySeen ? "▲" : ""}</span>
                   </button>
                 </th>
                 <th scope="col" className={TH}>작업</th>
@@ -287,12 +296,25 @@ export function StudentsPanel({ course, initialStudents, targets }: Props) {
               {rows.map((student) => (
                 <tr key={student.id} data-testid="student-row">
                   <td className={`${TD} font-mono`}>{student.number}</td>
-                  <td className={TD}>{student.name ?? <span className="text-fg-muted">(이름 없음)</span>}</td>
-                  <td className={TD}>{student.status === "active" ? "활성" : "비활성"}</td>
-                  <td className={TD}>{formatSeoulDateTime(student.codeIssuedAt)}</td>
-                  <td className={TD}>{student.lastSeenAt ? `약 ${formatSeoulDateTime(student.lastSeenAt)}` : <span className="text-fg-muted">최근 접속 기록 없음</span>}</td>
+                  <td className={`${TD} whitespace-nowrap`}>{student.name ?? <span className="text-fg-muted">(이름 없음)</span>}</td>
+                  <td className={`${TD} whitespace-nowrap`}>{student.status === "active" ? "활성" : "비활성"}</td>
                   <td className={TD}>
-                    <div className="flex flex-wrap gap-2">
+                    <Unbroken parts={formatSeoulDateTime(student.codeIssuedAt).split(" ")} />
+                  </td>
+                  {/* 세션은 끝난 지 30일 뒤 지워지므로 연도 없이 보여도 지난해와 헷갈리지 않는다 */}
+                  <td className={TD}>
+                    {student.lastSeenAt ? (
+                      <Unbroken parts={`약\u00a0${formatSeoulDateTime(student.lastSeenAt).slice(5)}`.split(" ")} />
+                    ) : (
+                      <span className="text-fg-muted">
+                        <span className="sr-only">최근 접속 </span>
+                        <Unbroken parts={["기록", "없음"]} />
+                      </span>
+                    )}
+                  </td>
+                  <td className={TD}>
+                    {/* 활성 줄의 단추 셋은 한 줄에 둔다(다른 열이 두 줄이 되어도 줄 높이는 같다) */}
+                    <div className={`flex gap-2 ${student.status === "active" ? "flex-nowrap" : "flex-wrap"}`}>
                       <button type="button" disabled={busy || !hydrated} onClick={() => void openReissue(student)} className={BTN} aria-label={`${student.number}번 재발급`}>
                         <KeyRound aria-hidden className="size-5" />
                         재발급

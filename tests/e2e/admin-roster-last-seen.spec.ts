@@ -11,9 +11,11 @@ test("명단에 마지막 접속 시각이나 기록 없음을 보이고, 오래
   const db = createTestDb();
   try {
     for (const [number, lastSeenAt] of [[1, "2026-12-03T01:00:00Z"], [2, null], [3, "2026-12-01T01:00:00Z"]] as const) {
-      const student = await db.student.create({ data: { courseId: course.id, number, codeHash: `e2e-seen-${crypto.randomUUID()}`, codeIssuedAt: new Date() } });
+      const student = await db.student.create({ data: { courseId: course.id, number, name: "홍길동", codeHash: `e2e-seen-${crypto.randomUUID()}`, codeIssuedAt: new Date() } });
       if (lastSeenAt) await db.session.create({ data: { studentId: student.id, tokenHash: `e2e-seen-${crypto.randomUUID()}`, lastSeenAt: new Date(lastSeenAt), expiresAt: new Date(lastSeenAt) } });
     }
+    // 비활성 줄은 단추가 넷이다
+    await db.student.create({ data: { courseId: course.id, number: 4, name: "홍길동", status: "inactive", codeHash: `e2e-seen-${crypto.randomUUID()}`, codeIssuedAt: new Date() } });
   } finally {
     await db.$disconnect();
   }
@@ -21,15 +23,28 @@ test("명단에 마지막 접속 시각이나 기록 없음을 보이고, 오래
   await page.goto(`/admin/courses/${course.id}/students`);
 
   const rows = page.getByTestId("student-row");
-  await expect(rows.nth(0)).toContainText("약 2026");
+  await expect(rows.nth(0)).toContainText("약 12-03 10:00");
   await expect(rows.nth(1)).toContainText("최근 접속 기록 없음");
 
   const sort = page.getByRole("button", { name: "마지막 접속" });
+  const header = page.getByRole("columnheader", { name: "마지막 접속" });
   await sort.click();
-  await expect(rows.locator("td:first-child")).toHaveText(["2", "3", "1"]);
+  await expect(header).toHaveAttribute("aria-sort", "ascending");
+  await expect(sort).toContainText("▲");
+  await expect(rows.locator("td:first-child")).toHaveText(["2", "4", "3", "1"]);
   await sort.click();
-  await expect(rows.locator("td:first-child")).toHaveText(["1", "2", "3"]);
+  await expect(rows.locator("td:first-child")).toHaveText(["1", "2", "3", "4"]);
 
-  // 열이 늘어도 화면이 가로로 넘치지 않는다
-  expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
+  // 열이 늘어도 줄이 높아지지 않고(단추 한 줄·글자 꺾임 없음) 화면이 가로로 넘치지 않는다. 좁은 화면에서는 표만 가로로 민다.
+  const rowHeights = () => rows.evaluateAll((list) => list.map((row) => Math.round(row.getBoundingClientRect().height)));
+  const overflow = () => page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+  for (const width of [1024, 375]) {
+    await page.setViewportSize({ width, height: 768 });
+    // 활성 줄은 단추 한 줄 높이다(비활성 줄은 단추가 넷이라 따로 본다)
+    for (const height of (await rowHeights()).slice(0, 3)) expect(height, `폭 ${width}`).toBeLessThanOrEqual(64);
+    expect(await overflow(), `폭 ${width}`).toBeLessThanOrEqual(0);
+    await page.locator("table").first().screenshot({ path: `/private/tmp/claude-501/s/047722623846/scratchpad/a5541-manual/roster-${test.info().project.name}-${width}.png` });
+  }
+  await page.setViewportSize({ width: 1024, height: 768 });
+  expect(await page.locator("table").first().evaluate((table) => table.getBoundingClientRect().width - table.parentElement!.clientWidth)).toBeLessThanOrEqual(0);
 });
