@@ -5,7 +5,7 @@ import { record } from "@/modules/audit";
 import { assertWritable, loadOwnCourse, lockCourse } from "@/modules/courses/scope";
 import { studentDeadlines } from "./deadlines";
 import { ACCESS_TABS, accessStatuses, aiBlockStatus, type AccessStatuses, type AccessTab, type AiBlockStatus } from "./index";
-import type { WindowInput } from "./input";
+import type { WindowInput } from "./window-rules";
 import type { OverrideMode } from "./rules";
 
 // 시간표 설정(ADR 0024 6절). 읽기는 학생(가드의 courseId)·교사(소유 검사)가 같은 모양의 자료를 쓰고, 쓰기는 교사만이다.

@@ -1,16 +1,13 @@
 import { HttpError } from "@/lib/errors";
-import { parseClock } from "@/lib/time";
 import { dateField, invalid, onlyKeys } from "@/modules/courses/input";
 import { ACCESS_TABS, type AccessTab } from "./index";
 import type { OverrideMode } from "./rules";
+import { checkWindow, MAX_WINDOWS_PER_TAB, TOO_MANY_WINDOWS, type WindowInput } from "./window-rules";
 
 // 시간표 API의 요청 검사. 오류는 HttpError라 apiRoute가 응답으로 바꾼다.
 
-export const MAX_WINDOWS_PER_TAB = 50;
 /** 수동 열기 길이(분). 하루를 넘기지 않는다. */
 export const MANUAL_OPEN_MINUTES_MAX = 24 * 60;
-
-export type WindowInput = { weekday: number; startSec: number; endSec: number };
 
 const isTab = (value: unknown): value is AccessTab => typeof value === "string" && (ACCESS_TABS as readonly string[]).includes(value);
 
@@ -31,22 +28,15 @@ export function parseWindows(body: Record<string, unknown>): WindowInput[] {
   onlyKeys(body, ["windows"]);
   const list = body.windows;
   if (!Array.isArray(list)) throw invalid("windows는 배열이어야 합니다.");
-  if (list.length > MAX_WINDOWS_PER_TAB) throw invalid(`구간은 탭마다 ${MAX_WINDOWS_PER_TAB}개까지입니다.`);
+  if (list.length > MAX_WINDOWS_PER_TAB) throw invalid(TOO_MANY_WINDOWS);
   const seen = new Set<string>();
   return list.map((item, index) => {
     if (typeof item !== "object" || item === null || Array.isArray(item)) throw invalid(`${index + 1}번째 구간이 올바르지 않습니다.`);
     const row = item as Record<string, unknown>;
     onlyKeys(row, ["weekday", "start", "end"]);
-    const weekday = row.weekday;
-    if (typeof weekday !== "number" || !Number.isInteger(weekday) || weekday < 0 || weekday > 6) throw invalid(`${index + 1}번째 구간의 요일은 0(일)~6(토)이어야 합니다.`);
-    const startSec = typeof row.start === "string" ? parseClock(row.start) : null;
-    const endSec = typeof row.end === "string" ? parseClock(row.end) : null;
-    if (startSec === null || endSec === null) throw invalid(`${index + 1}번째 구간의 시각은 00:00~23:59 형식(HH:MM)이어야 합니다.`);
-    if (startSec >= endSec) throw invalid(`${index + 1}번째 구간은 시작이 끝보다 빨라야 합니다(자정을 넘는 구간은 없습니다).`);
-    const key = `${weekday}/${startSec}`;
-    if (seen.has(key)) throw invalid(`${index + 1}번째 구간의 요일·시작이 앞의 구간과 같습니다.`);
-    seen.add(key);
-    return { weekday, startSec, endSec };
+    const window = checkWindow({ weekday: row.weekday, start: row.start, end: row.end }, index, seen);
+    if (typeof window === "string") throw invalid(window);
+    return window;
   });
 }
 
