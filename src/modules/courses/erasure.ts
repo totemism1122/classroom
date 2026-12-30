@@ -7,6 +7,7 @@ import { record } from "@/modules/audit";
 import { studentLimitKeys } from "@/modules/auth/rate-limit";
 import { removeStored } from "@/modules/files/storage";
 import { conflict, guardConflict } from "@/modules/problems/units";
+import { dropIfSingle, lockLinkGroup } from "./link-members";
 
 // 학생 개인 삭제(ADR 0028 2~6절). 화면(교사)과 scripts/reapply-erasures.ts(운영자)가 같은 삭제를 쓴다.
 
@@ -19,6 +20,7 @@ export const ERASE_TABLES = [
   "sheet_entry_versions",
   "sheet_due_extensions",
   "sheet_entries",
+  "student_link_members",
   "notifications",
   "remember_tokens",
   "sessions",
@@ -65,6 +67,7 @@ function conditions(scope: EraseScope, studentId: string): Record<EraseTable, Pr
     sheet_entry_versions: inEntries,
     sheet_due_extensions: Prisma.sql`${mine} AND template_id IN (SELECT id FROM sheet_templates WHERE course_id IN (${courses}))`,
     sheet_entries: Prisma.sql`${mine} AND id IN (${entries})`,
+    student_link_members: inCourses,
     notifications: scope ? Prisma.sql`${mine} AND teacher_id = ${scope.teacherId}::uuid` : mine,
     remember_tokens: mine,
     sessions: mine,
@@ -142,7 +145,11 @@ async function erase({ scope, studentId, check, notify }: EraseOptions): Promise
   let storageKeys: string[] = [];
   const counts = await guardRawConflict(() =>
     db.$transaction(async (tx) => {
-      // 첫 문장이 학생 행을 잠근다. 이 학생을 가리키는 INSERT(외래 키 검사)는 커밋까지 기다렸다가 실패한다.
+      const teacherId = scope?.teacherId ?? null;
+      // 묶인 학생이면 묶음의 학생 행을 먼저 NO KEY UPDATE로 잠근 뒤 지울 학생만 FOR UPDATE로 올린다(ADR 0038 4절).
+      const link = await tx.studentLinkMember.findFirst({ where: { studentId, ...(teacherId ? { course: { teacherId } } : {}) }, select: { linkId: true } });
+      if (link && !(await lockLinkGroup(tx, teacherId, [studentId], []))) throw conflict();
+      // 아래가 학생 행을 잠근다. 이 학생을 가리키는 INSERT(외래 키 검사)는 커밋까지 기다렸다가 실패한다.
       const student = await findTarget(tx, scope, studentId, true);
       check(student);
       await anonymizeAudit(tx, studentId);
@@ -165,6 +172,7 @@ async function erase({ scope, studentId, check, notify }: EraseOptions): Promise
           done[table] = await tx.$executeRaw`DELETE FROM ${Prisma.raw(table)} WHERE ${where[table]}`;
         }
       }
+      if (link) await dropIfSingle(tx, { teacherId }, link.linkId);
       done.login_attempts = (await tx.loginAttempt.deleteMany({ where: { key: { in: studentLimitKeys(studentId) } } })).count;
       if (notify) await notifyOwners(tx, studentId, erasedOn);
       await record(

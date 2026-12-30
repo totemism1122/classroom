@@ -31,6 +31,8 @@ export const AUDIT_ACTIONS: Record<string, { label: string; at: Place; also?: st
   "student.slots_issue": { label: "인원 수로 번호 발급", at: "course" },
   "student.code_reissue": { label: "코드 재발급", at: "course" },
   "student.move": { label: "반 이동", at: "course" },
+  "student.link": { label: "두 과목 묶기", at: "course" },
+  "student.unlink": { label: "두 과목 묶기 풀기", at: "course" },
   "student.erase": { label: "학생 영구 삭제", at: "course" },
   "student.self_export": { label: "학생이 작성 자료 내려받기", at: "course" },
   "roster.apply": { label: "명단 올리기", at: "course" },

@@ -192,7 +192,10 @@ model Course {
   aiSettings      AiSettings?
   aiThreads       AiThread[]
   aiMessages      AiMessage[]
+  linkMembers     StudentLinkMember[]
 
+  /// ADR 0038: 묶음 구성원의 복합 FK 대상(강좌의 교사·학년도가 묶음의 것과 같음을 DB가 보장한다).
+  @@unique([id, teacherId, schoolYearId])
   /// ADR 0014: 두 교사가 같은 반에 같은 과목명 강좌를 열 수 있도록 교사를 포함한다.
   @@unique([schoolYearId, teacherId, subject, grade, classNo], map: "courses_year_teacher_subject_grade_class_key")
   @@index([teacherId])
@@ -222,9 +225,41 @@ model Student {
   aiThreads      AiThread[]
   aiMessages     AiMessage[]
   dueExtensions  SheetDueExtension[]
+  linkMembers    StudentLinkMember[]
 
   @@unique([courseId, number])
+  /// ADR 0038: 묶음 구성원의 복합 FK 대상(course_id가 학생의 지금 강좌임을 보장한다).
+  @@unique([id, courseId])
   @@map("students")
+}
+
+// ADR 0038: 교사가 같은 학생으로 묶은 행들. 같은 교사·같은 학년도의 강좌만, 강좌마다 한 명이다(복합 FK와 유일 제약).
+// 구성원이 둘 미만인 묶음은 코드가 지운다(modules/courses/links.ts).
+model StudentLink {
+  id           String              @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  teacherId    String              @map("teacher_id") @db.Uuid
+  schoolYearId String              @map("school_year_id") @db.Uuid
+  createdAt    DateTime            @default(now()) @map("created_at") @db.Timestamptz(3)
+  members      StudentLinkMember[]
+
+  @@unique([id, teacherId, schoolYearId])
+  @@index([teacherId])
+  @@map("student_links")
+}
+
+model StudentLinkMember {
+  studentId    String @id @map("student_id") @db.Uuid
+  linkId       String @map("link_id") @db.Uuid
+  courseId     String @map("course_id") @db.Uuid
+  teacherId    String @map("teacher_id") @db.Uuid
+  schoolYearId String @map("school_year_id") @db.Uuid
+
+  link    StudentLink @relation(fields: [linkId, teacherId, schoolYearId], references: [id, teacherId, schoolYearId], onDelete: Cascade, onUpdate: NoAction)
+  course  Course      @relation(fields: [courseId, teacherId, schoolYearId], references: [id, teacherId, schoolYearId], onDelete: Restrict, onUpdate: NoAction)
+  student Student     @relation(fields: [studentId, courseId], references: [id, courseId], onDelete: Restrict, onUpdate: NoAction)
+
+  @@unique([linkId, courseId])
+  @@map("student_link_members")
 }
 
 // student_id·teacher_id 중 정확히 하나만 값을 가진다(CHECK sessions_owner_exactly_one).

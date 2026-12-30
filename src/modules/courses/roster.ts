@@ -7,9 +7,10 @@ import { readAuthJson } from "@/modules/auth/auth-request";
 import { assertSameSiteRequest } from "@/modules/auth/request-info";
 import { withNewCodes } from "./codes";
 import { invalid } from "./input";
+import { leaveLink, lockCourseLinks } from "./link-members";
 import { ROSTER_MAX_BYTES, parseRosterLines, parseRosterText, type ParsedRoster, type RosterIssue, type RosterRow } from "./roster-parse";
 import { readXlsxLines } from "./roster-xlsx";
-import { assertWritable, loadOwnCourse, lockCourse } from "./scope";
+import { assertWritable, loadOwnCourse } from "./scope";
 import { staleRoster } from "./students";
 
 // 명단 반영(ADR 0007): 번호 기준으로 이름을 붙인다.
@@ -67,6 +68,8 @@ export type RosterResult = {
   added: { number: number; name: string; code: string }[];
   unchanged: number;
   missing: RosterPlan["missing"];
+  /** 이름이 바뀌어 두 과목 묶음에서 빠진 학생 수(ADR 0038) */
+  unlinked: number;
 };
 
 export async function applyRoster(teacherId: string, courseId: string, parsed: ParsedRoster, at: Date): Promise<RosterResult> {
@@ -81,13 +84,16 @@ export async function applyRoster(teacherId: string, courseId: string, parsed: P
   const planned = planRoster(await current(), parsed.rows).added.length;
   return withNewCodes(planned, (codes) =>
     db.$transaction(async (tx) => {
-      await lockCourse(tx, courseId);
+      // 강좌 잠금. 묶인 학생이 있으면 묶음의 강좌·학생까지(ADR 0038 4절).
+      if (!(await lockCourseLinks(tx, teacherId, courseId))) throw staleRoster();
       const existing = await tx.student.findMany({ where: { courseId }, select: { id: true, number: true, name: true, status: true } });
       const plan = planRoster(existing, parsed.rows);
       if (plan.added.length > codes.length) throw staleRoster();
 
       const idOf = new Map(existing.map((s) => [s.number, s.id]));
+      let unlinked = 0;
       for (const change of plan.renamed) {
+        if (await leaveLink(tx, { teacherId }, idOf.get(change.number)!)) unlinked++;
         await tx.student.updateMany({ where: { id: idOf.get(change.number), courseId }, data: { name: change.to } });
       }
       if (plan.added.length > 0) {
@@ -115,6 +121,7 @@ export async function applyRoster(teacherId: string, courseId: string, parsed: P
         added: plan.added.map((row, i) => ({ number: row.number, name: row.name, code: codes[i].code })),
         unchanged: plan.unchanged,
         missing: plan.missing,
+        unlinked,
       };
     }),
   );

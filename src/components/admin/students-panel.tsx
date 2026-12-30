@@ -100,7 +100,8 @@ export function StudentsPanel({ course, initialStudents, targets }: Props) {
     const changed = result.renamed.filter((r) => r.from !== null).length;
     const text =
       `명단을 반영했습니다. 새 번호 ${result.added.length}명, 이름 붙임 ${result.renamed.length - changed}명 · 이름 변경 ${changed}명, 변경 없음 ${result.unchanged}명.` +
-      (result.missing.length > 0 ? ` 명단에 없는 번호 ${result.missing.length}개는 그대로 두었습니다.` : "");
+      (result.missing.length > 0 ? ` 명단에 없는 번호 ${result.missing.length}개는 그대로 두었습니다.` : "") +
+      (result.unlinked > 0 ? ` 이름이 바뀐 ${result.unlinked}명은 두 과목 묶음에서 빠졌습니다. 같은 학생이면 「두 과목 학생 묶기」에서 다시 묶어 주세요.` : "");
     if (unseen.length === 0) ok(text);
     else fail(`${text} 미리보기에 없던 이름 변경이 있습니다: ${unseen.map((r) => `${r.number}번(이전 이름 ${r.from})`).join(", ")}. 기록과 코드는 이전 학생의 것이 그대로 남으니 확인해 주세요.`);
   };
