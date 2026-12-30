@@ -1,8 +1,10 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import { toTimeColumn } from "../../src/lib/time";
 import { createTestDb } from "../db/helpers";
+import { loginAsTeacher } from "./support/admin";
 import { currentSchoolYear, exclusiveAiGlobal } from "./support/ai-e2e";
 import { exclusiveClock, setServerClock } from "./support/clock";
+import { watchViolations } from "./support/csp-watch";
 import { traceInputs } from "./support/input-trace";
 import { addStudentsTo, createCourseFor, createTeacherAccount, createUnitFor, ensureSchoolYear } from "./support/fixtures";
 
@@ -27,7 +29,7 @@ const SCHOOL_YEAR = currentSchoolYear(WEEKDAY.date);
 
 test.beforeEach(async ({}, info) => setServerClock(info, WEEKDAY));
 
-type Seed = { courseId: string; code: string };
+type Seed = { courseId: string; code: string; teacher: Awaited<ReturnType<typeof createTeacherAccount>> };
 
 async function seed(aiEnabled: boolean): Promise<Seed> {
   const teacher = await createTeacherAccount("active");
@@ -41,7 +43,7 @@ async function seed(aiEnabled: boolean): Promise<Seed> {
   } finally {
     await db.$disconnect();
   }
-  return { courseId: course.id, code: student.code };
+  return { courseId: course.id, code: student.code, teacher };
 }
 
 const hydrated = (page: Page) => page.waitForFunction(() => Object.keys(document).some((k) => k.startsWith("__reactContainer")));
@@ -85,6 +87,55 @@ test("질문하면 답이 조각조각 나타나고, 다시 열어도 기록이 
   await hydrated(page);
   await expect(page.getByTestId("ai-panel").locator('[data-role="assistant"]')).toContainText(SECOND);
   await expect(page.getByTestId("ai-panel").locator('[data-role="user"]')).toContainText("어디서 시작해요?");
+});
+
+test("답의 수식만 그리고 금액·HTML·마크다운·잘못된 수식·금지 명령은 글자 그대로다(교사 화면도)", async ({ page, browser, baseURL }) => {
+  const s = await seed(true);
+  const violations = await watchViolations(page);
+  let dialogs = 0;
+  page.on("dialog", (dialog) => {
+    dialogs += 1;
+    void dialog.dismiss();
+  });
+  await openProblems(page, s);
+  const panel = page.getByTestId("ai-panel");
+  await panel.getByLabel("질문", { exact: true }).fill("[수식 시험] $y$는 뭐예요?");
+  await panel.getByRole("button", { name: "질문하기" }).click();
+
+  const reply = panel.locator('[data-role="assistant"]');
+  const formulas = reply.getByTestId("ai-math");
+  // 첫 조각: 닫힌 수식은 그리고, 닫히지 않은 것은 글자 그대로다.
+  await expect(formulas.locator(".katex")).toHaveCount(1);
+  await expect(reply).toContainText("$5에서 $10 사이이고 $$x=");
+  await formulas.first().evaluate((element) => element.firstElementChild!.setAttribute("data-first", ""));
+
+  const check = async (bubble: Locator) => {
+    await expect(bubble.locator(".katex-display")).toHaveCount(1);
+    await expect(bubble.getByTestId("ai-math").locator(".katex")).toHaveCount(2); // 셋째는 잘못된 수식
+    await expect(bubble).toContainText("$5에서 $10 사이");
+    await expect(bubble).toContainText("<img src=x onerror=alert(1)> **굵게** $\\href{javascript:alert(1)}{누르기}$ $\\frac{1}$");
+    await expect(bubble.locator("img, a, strong")).toHaveCount(0);
+  };
+  await check(reply);
+  await expect(reply.locator("[data-first]"), "이어지는 조각이 이미 그린 수식을 다시 그리지 않는다").toHaveCount(1);
+  // 학생의 질문은 수식으로 그리지 않는다
+  await expect(panel.locator('[data-role="user"]')).toContainText("$y$");
+  await expect(panel.locator('[data-role="user"] .katex')).toHaveCount(0);
+  // 폭 375에서도 말풍선이 화면을 넓히지 않는다
+  await page.setViewportSize({ width: 375, height: 700 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375);
+
+  const teacher = await (await browser.newContext({ baseURL })).newPage();
+  try {
+    await loginAsTeacher(teacher, s.teacher);
+    await teacher.goto(`/admin/courses/${s.courseId}/ai/threads`);
+    await teacher.getByRole("button", { name: /대화 보기/ }).click();
+    await check(teacher.getByTestId("thread-detail").locator('[data-role="assistant"]'));
+  } finally {
+    await teacher.context().close();
+  }
+  expect(await violations()).toEqual([]);
+  expect(dialogs).toBe(0);
 });
 
 test("AI가 꺼진 강좌에는 질문 창이 없다", async ({ page }) => {

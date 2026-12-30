@@ -12,6 +12,11 @@ const gap = Number(process.env.FAKE_ANTHROPIC_GAP_MS ?? 1500);
 const FIRST_PART = "맞는 부분은 양변에 같은 수를 더한 것입니다. ";
 const SECOND_PART = "이제 x만 남기려면 어떻게 하면 좋을까요?";
 
+// 마지막 질문에 MATH_MARK가 있으면 수식·금액·HTML·금지 명령이 섞인 답을 보낸다(이슈 308). 첫 조각은 둘째 수식이 닫히기 전에 끊는다.
+const MATH_MARK = "[수식 시험]";
+const MATH_FIRST_PART = "먼저 $x+1=3$을 봅니다. 값은 $5에서 $10 사이이고 $$x=";
+const MATH_SECOND_PART = "\\frac{4}{2}$$ 입니다. <img src=x onerror=alert(1)> **굵게** $\\href{javascript:alert(1)}{누르기}$ $\\frac{1}$";
+
 const received: unknown[] = [];
 const sse = (event: string, data: unknown) => `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -34,8 +39,11 @@ createServer((req, res) => {
   const chunks: Buffer[] = [];
   req.on("data", (chunk: Buffer) => chunks.push(chunk));
   req.on("end", async () => {
+    let math = false;
     try {
-      received.push(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+      const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as { messages?: { content?: unknown }[] };
+      math = JSON.stringify(body.messages?.at(-1)?.content ?? "").includes(MATH_MARK);
+      received.push(body);
       if (received.length > 50) received.shift();
     } catch {
       // JSON이 아니어도 가짜 응답은 보낸다
@@ -47,9 +55,9 @@ createServer((req, res) => {
       message: { id: "msg_fake", type: "message", role: "assistant", model: "claude-haiku-5-5", content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 800, output_tokens: 1, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 } },
     });
     write("content_block_start", { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } });
-    write("content_block_delta", { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: FIRST_PART } });
+    write("content_block_delta", { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: math ? MATH_FIRST_PART : FIRST_PART } });
     await sleep(gap);
-    write("content_block_delta", { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: SECOND_PART } });
+    write("content_block_delta", { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: math ? MATH_SECOND_PART : SECOND_PART } });
     write("content_block_stop", { type: "content_block_stop", index: 0 });
     write("message_delta", { type: "message_delta", delta: { stop_reason: "end_turn", stop_sequence: null }, usage: { output_tokens: 60 } });
     write("message_stop", { type: "message_stop" });

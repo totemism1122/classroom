@@ -6,6 +6,7 @@ import { getJson, type ApiResult } from "@/lib/api-client";
 import { registerBeforeLogout } from "@/lib/logout-hooks";
 import type { AiQuota } from "@/modules/ai/limits";
 import { AI_ASSESSMENT_BLOCK_MESSAGE, AI_OTHER_ASSESSMENT_MESSAGE, isUnanswered, UNANSWERED_LABEL } from "@/modules/ai/constants";
+import { MathText } from "./math-text";
 import { createSseParser, quotaText, savedNotice, threadIdOf } from "./sse";
 
 // 문항 옆 AI 질문 창(이슈 149). 문항을 바꾸면 key로 새로 만든다(문항마다 따로 이어 가는 질답).
@@ -238,7 +239,7 @@ export function AiAskPanel({ courseId, problemId }: { courseId: string; problemI
           {messages.map((m, i) => (
             <li key={m.id} data-role={m.role} className={`rounded px-3 py-2 ${m.role === "user" ? "bg-accent-soft" : "border border-line bg-bg-subtle"}`}>
               <span className="text-cell text-fg-muted">{m.role === "user" ? "나" : "AI"}</span>
-              <p className="whitespace-pre-wrap">{m.content === "" ? "답을 쓰는 중…" : m.content}</p>
+              <p className="whitespace-pre-wrap">{m.content === "" ? "답을 쓰는 중…" : m.role === "assistant" ? <MathText text={m.content} /> : m.content}</p>
               {!m.failed && isUnanswered(messages, i) && <p className="mt-1 text-cell text-fg-muted">{UNANSWERED_LABEL}</p>}
               {m.failed && (
                 <div className="mt-1 flex flex-wrap items-center gap-2">
