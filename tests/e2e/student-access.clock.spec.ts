@@ -388,3 +388,18 @@ test("시간 안내가 나타나고 사라져도 표가 움직이지 않고, 쓰
     await db.$disconnect();
   }
 });
+
+test("종료 시각이 지나면 새로 고치지 않아도 메뉴에 자물쇠가 생긴다", async ({ page }, info) => {
+  const at = () => serverClockNow(info);
+  const seed = await seedSheetCourse(1, YEAR);
+  await giveClosedTimetable(seed.courseId, "assessment", at());
+  await openTabForSeconds(seed.courseId, "assessment", 300, at());
+  await loginStudent(page, seed.students[0].code, seed.courseId);
+  await expect(page.getByTestId("access-assessment")).toHaveAttribute("data-open", "true");
+  await openTabForSeconds(seed.courseId, "assessment", 20, at());
+  await page.reload();
+  const lock = page.getByRole("navigation", { name: "주 메뉴" }).getByTestId("tab-lock");
+  await expect(page.getByTestId("access-assessment")).toHaveAttribute("data-open", "true");
+  await expect(lock).toHaveCount(0);
+  await expect(lock).toHaveCount(1, { timeout: 40_000 });
+});

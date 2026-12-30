@@ -57,7 +57,7 @@ describe("열 목록과 열거형", () => {
     expect(await columnsOf("manual_opens")).toEqual(["course_id", "created_at", "id", "tab", "until_at"]);
     expect(await columnsOf("school_closures")).toEqual(["ends_on", "id", "school_year_id", "starts_on", "title"]);
     expect(await columnsOf("ai_settings")).toEqual(["course_id", "created_at", "enabled", "extra_prompt", "id", "updated_at"]);
-    expect(await columnsOf("ai_global")).toEqual(["budget_stopped_month", "budget_warned_month", "enabled", "id", "updated_at"]);
+    expect(await columnsOf("ai_global")).toEqual(["budget_stopped_month", "budget_warned_month", "enabled", "id", "monthly_budget_usd", "student_daily_limit", "updated_at"]);
     expect(await columnsOf("ai_threads")).toEqual(["course_id", "created_at", "entry_id", "id", "problem_id", "student_id"]);
     expect(await columnsOf("ai_messages")).toEqual(
       ["content", "cost_usd", "course_id", "created_at", "id", "input_tokens", "output_tokens", "role", "student_id", "thread_id"],
@@ -215,6 +215,12 @@ describe("ai_settings · ai_global", () => {
     await expect(
       db.aiGlobal.create({ data: { id: 1, budgetWarnedMonth: day("2026-12-01"), budgetStoppedMonth: day("2026-12-01") } }),
     ).resolves.toBeTruthy();
+  });
+
+  it("CHECK: 화면에서 바꾸는 한도는 범위 안이어야 한다(월 예산 1~90, 하루 횟수 1~100, ADR 0039)", async () => {
+    for (const monthlyBudgetUsd of [0, 91]) await expect(db.aiGlobal.create({ data: { id: 1, monthlyBudgetUsd } })).rejects.toThrow(/ai_global_monthly_budget_range/);
+    for (const studentDailyLimit of [0, 101]) await expect(db.aiGlobal.create({ data: { id: 1, studentDailyLimit } })).rejects.toThrow(/ai_global_daily_limit_range/);
+    await expect(db.aiGlobal.create({ data: { id: 1, monthlyBudgetUsd: 90, studentDailyLimit: 100 } })).resolves.toBeTruthy();
   });
 
   it("80% 알림은 조건부 UPDATE의 갱신 행 수가 1일 때만 한 번 (달마다)", async () => {

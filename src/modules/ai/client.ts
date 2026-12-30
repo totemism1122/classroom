@@ -24,7 +24,7 @@ export interface AiClient {
 
 /**
  * 청구될 수 없게 실패했다: 연결 자체가 안 됐거나 API가 오류 상태로 거절했다(ADR 0024 3절).
- * stream이 던지는 그 밖의 오류는 모두 "요청이 도착했을 수 있다"로 본다(30회·예산에 넣는다).
+ * stream이 던지는 그 밖의 오류는 모두 "요청이 도착했을 수 있다"로 본다(하루 횟수·예산에 넣는다).
  */
 export class AiNotBilledError extends Error {}
 

@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { expect, test, type Page, type Route } from "@playwright/test";
 import { createTestDb } from "../db/helpers";
 import { addStudentsTo, createCourseFor } from "./support/fixtures";
-import { expectSaved, loginStudent, openGrid, pendingKeys, saveState, seedSheetCourse, type SheetSeed } from "./support/sheets";
+import { closeTabToday, expectSaved, loginStudent, openGrid, pendingKeys, saveState, seedSheetCourse, type SheetSeed } from "./support/sheets";
 
 // 이슈 299(ADR 0038 3·6절): 묶인 학생의 과목 바꾸기. iPad(1024×768)·크롬북(1366×768) 모두에서 돈다.
 const WIDTHS = [375, 768, 1024, 1366];
@@ -67,8 +67,10 @@ async function seedLinked(extraSubject?: string) {
 
 test("묶인 학생은 상단에서 과목을 바꾸고, 다른 탭도 옮겨 가며, 뒤로 가도 앞 과목 화면이 없다", async ({ page, context }) => {
   const { seed, student, math, science } = await seedLinked();
+  await closeTabToday(seed.courseId, "portfolio"); // 앞 과목에만 닫힘 표시가 있게 한다
   await loginStudent(page, student.code, seed.courseId);
   await openGrid(page, seed.courseId, "assessment", seed.assessmentId);
+  await expect(page.getByTestId("tab-lock")).toHaveCount(1);
 
   for (const width of WIDTHS) {
     await page.setViewportSize({ width, height: 700 });
@@ -102,6 +104,7 @@ test("묶인 학생은 상단에서 과목을 바꾸고, 다른 탭도 옮겨 �
   await page.waitForURL(`**/courses/${science.id}?notice=switched`);
   await expect(page.getByText("과목을 바꿨습니다.")).toBeVisible();
   await expect(title(page, science.subject)).toBeVisible();
+  await expect(page.getByTestId("tab-lock"), "앞 과목의 표시가 남지 않는다").toHaveCount(0);
   await other.waitForURL(`**/courses/${science.id}?notice=switched`);
 
   await page.goBack();
