@@ -72,12 +72,15 @@ type SubmitNote =
   /** 저장이 끝나지 않아 제출하지 않았다: 저장되면 거둔다. */
   | { kind: "unsaved" }
   /** 제출됐는지 모른다: 제출됨을 읽거나 그 뒤의 저장이 앞서면(제출되지 않았다) 결과를 알린다. connected는 그 뒤에 서버의 답을 받았는가. */
-  | { kind: "doubt"; version: number; connected: boolean };
+  | { kind: "doubt"; version: number; connected: boolean }
+  /** 제출되지 않았다고 알렸다: 나중에 다른 곳에서 제출되면 바꾼다. */
+  | { kind: "unsubmitted" };
 
-const noteText = (note: SubmitNote) =>
-  note.kind === "unsaved"
-    ? "저장하지 못한 내용이 있어 아직 제출하지 않았습니다. 저장 상태를 확인한 뒤 다시 눌러 주세요."
-    : `제출됐는지 확인하지 못했습니다. 이미 제출됐다면 지금부터 쓰는 글은 저장되지 않습니다. ${note.connected ? "새로 고쳐" : "인터넷이 연결되면"} 확인한 뒤 이어 써 주세요.`;
+function noteText(note: SubmitNote): string {
+  if (note.kind === "unsaved") return "저장하지 못한 내용이 있어 아직 제출하지 않았습니다. 저장 상태를 확인한 뒤 다시 눌러 주세요.";
+  if (note.kind === "unsubmitted") return "제출되지 않았습니다. 「제출」을 다시 눌러 주세요.";
+  return `제출됐는지 확인하지 못했습니다. 이미 제출됐다면 지금부터 쓰는 글은 저장되지 않습니다. ${note.connected ? "새로 고쳐" : "인터넷이 연결되면"} 확인한 뒤 이어 써 주세요.`;
+}
 
 export function StudentSheet({ courseId, studentId, student, template: initialTemplate, entry, dueAt, duePassed }: Props) {
   const hydrated = useHydrated();
@@ -246,6 +249,8 @@ export function StudentSheet({ courseId, studentId, student, template: initialTe
   const disabled = !hydrated || !saver || !ready || snapshot.readOnly || timeLocked || submitting !== null;
   const submitRef = useRef<HTMLButtonElement>(null);
   const wasSubmitting = useRef(false);
+  // 「제출」을 누른 횟수. 앞선 확인이 늦게 끝나면 그 뒤에 누른 제출의 안내를 건드리지 않는다.
+  const submitCountRef = useRef(0);
   useEffect(() => {
     // 잠그며 초점이 문서로 빠졌으면, 다시 누를 수 있게 「제출」에 돌려준다(제출됐으면 버튼이 꺼져 옮기지 않는다).
     if (wasSubmitting.current && submitting === null && document.activeElement === document.body) submitRef.current?.focus();
@@ -345,6 +350,7 @@ export function StudentSheet({ courseId, studentId, student, template: initialTe
     if (!saver || submitting) return;
     // 잠그기 전에 쓰던 칸을 떠난다: 조합 중인 글자까지 저장기에 들어간다.
     if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+    submitCountRef.current++;
     setSubmitting("저장하는 중…");
     setSubmitMessage(null);
     setSubmitNote(null);
@@ -399,16 +405,17 @@ export function StudentSheet({ courseId, studentId, student, template: initialTe
     await saver.settled();
     return restoreBlocked(saver.getSnapshot(), uploadingRef.current > 0);
   };
-  const onRestored = (view: EntryView) => {
+  const onRestored = (view: EntryView, keepNotices = false) => {
     // 답이 늦는 사이 더 새 내용을 읽었으면(다른 탭의 「담기」) 이 답은 옛것이다.
     if (saver && view.version < saver.getSnapshot().entry.version) return;
     saver?.setConfirmed(confirmedOf(view));
     setNotes(view.notes);
+    if (keepNotices) return;
     setMissing(new Set());
     setSubmitMessage(null);
   };
   // 지금 내용을 읽어 화면을 맞춘다. 읽지 못했으면 까닭을 돌려준다.
-  const reread = async (signal?: AbortSignal) => {
+  const reread = async (signal?: AbortSignal, submitCount = submitCountRef.current) => {
     const fetched = await fetchMyEntries(courseId, studentId, signal);
     if (fetched.kind === "session_changed") {
       saver?.stopForSessionChange();
@@ -421,25 +428,30 @@ export function StudentSheet({ courseId, studentId, student, template: initialTe
     // 읽는 사이 저장이 떠났으면 그 답을 먼저 받는다. 이미 잠겼는데 다시 확정하면 저장기가 버린 변경의 안내를 0개로 덮어 지운다.
     await (signal ? Promise.race([saver?.settled(), whenAborted(signal)]) : saver?.settled());
     if (signal?.aborted) return UNREADABLE;
-    if (saver?.getSnapshot().state !== "locked") onRestored(found.entry);
+    if (saver?.getSnapshot().state !== "locked") onRestored(found.entry, submitCountRef.current !== submitCount);
     return null;
   };
 
   // 결과가 분명해진 안내는 바꾼다. 어느 길(자동 저장·다시 읽기)로든 잠겼으면 제출된 것이고, 잠기지 않은 채 버전이 앞섰으면 제출되지 않은 것이다.
   const locked = snapshot.state === "locked";
-  if (submitNote && (locked || (submitNote.kind === "unsaved" ? snapshot.state === "saved" && !snapshot.unsaved : snapshot.entry.version > submitNote.version))) {
+  if (submitNote && locked) {
     setSubmitNote(null);
-    if (submitNote.kind === "doubt") setSubmitMessage(locked ? "제출했습니다." : "제출되지 않았습니다. 「제출」을 다시 눌러 주세요.");
+    if (submitNote.kind !== "unsaved") setSubmitMessage("제출했습니다.");
+  } else if (submitNote?.kind === "unsaved" && snapshot.state === "saved" && !snapshot.unsaved) {
+    setSubmitNote(null);
+  } else if (submitNote?.kind === "doubt" && snapshot.entry.version > submitNote.version) {
+    setSubmitNote({ kind: "unsubmitted" });
   }
   const submitAlert = submitMessage ?? (submitNote && noteText(submitNote));
   // 확인하지 못한 채 연결이 돌아오면 한 번 확인한다. 쓴 글을 먼저 보내고(제출됐으면 저장기가 잠기며 버린 수를 알린다), 잠기지 않았을 때만 읽는다:
   // 둘이 겹치면 버린 변경의 안내가 지워진다. 다시 끊겨 끝나지 않으면 다음 online에서 다시 한다.
   const recheck = useEffectEvent(async () => {
     if (!saver) return;
+    const submitCount = submitCountRef.current;
     const saving = abortAfter(SUBMIT_WAIT_MS);
     await Promise.race([saver.retry(saving).then(() => saver.settled()), whenAborted(saving)]);
     if (saving.aborted || saver.getSnapshot().state === "locked") return;
-    if ((await reread(abortAfter(RECHECK_WAIT_MS))) === UNREADABLE) return;
+    if ((await reread(abortAfter(RECHECK_WAIT_MS), submitCount)) === UNREADABLE || submitCountRef.current !== submitCount) return;
     setSubmitNote((note) => (note?.kind === "doubt" ? { ...note, connected: true } : note));
   });
   // 리스너는 확인할 것이 있는 동안 하나를 그대로 둔다: 그리기마다 바꿔 끼우면 online을 처리하는 중의 다시 그리기가 이 리스너를 건너뛴다.

@@ -378,35 +378,23 @@ test("고르는 칸은 Space·Alt+↓나 누르기로 열면 원래 동작이고
     if (opened) await expectOriginal(grade, key);
   }
 
-  // 고른 뒤: 떠 있는 목록이 키를 가져가면 실제 키로 골라지고, 아니면 selectOption으로 고른다
+  // 고른 뒤: 떠 있는 목록이 키를 가져가면 실제 키로 골라지고, 아니면 selectOption으로 고른다.
+  // 목록을 띄우지 않는 브라우저에서는 위의 Alt+↓가 값을 바꾸므로, 비우고 시작해 여기서 고른 것만 본다
+  await grade.selectOption("");
+  await expectSaved(page);
   await enterByArrow();
   await page.keyboard.press(" ");
-  if (await listOpen(grade)) {
+  const opened = await listOpen(grade);
+  if (opened) {
     await page.keyboard.press("ArrowDown");
     await page.keyboard.press("Enter");
   }
-  const picked = (await grade.inputValue()) === "상";
+  const picked = opened && (await grade.inputValue()) === "상";
   note(`고르기: ${picked ? "실제 키" : "selectOption"}`);
   if (!picked) await grade.selectOption("상");
   await expect(grade).toHaveValue("상");
-  // 진단(임시): CI의 WebKit에서 고른 뒤 ↓가 어디로 가는지 본다
-  const state = () =>
-    grade.evaluate((el: HTMLSelectElement) => {
-      const active = document.activeElement;
-      return `active=${active?.tagName}:${active?.getAttribute("aria-label")} arrow=${el.dataset.arrow} open=${el.matches(":open")} disabled=${el.disabled} value=${el.value}`;
-    });
-  await page.evaluate(() => {
-    for (const type of ["keydown", "keyup", "change", "focusin", "focusout", "pointerdown"])
-      window.addEventListener(type, (event) => {
-        const el = event.target as HTMLElement;
-        console.log(`${type} ${(event as KeyboardEvent).key ?? ""} ${el.getAttribute?.("aria-label") ?? el.tagName} arrow=${el.dataset?.arrow} prevented=${event.defaultPrevented}`);
-      });
-  });
-  page.on("console", (message) => note(`진단 콘솔: ${message.text()}`));
-  note(`진단 누르기 전: ${await state()}`);
+  await expect(grade).toHaveAttribute("data-arrow", "nav");
   await page.keyboard.press("ArrowDown");
-  await page.waitForTimeout(1000);
-  note(`진단 누른 뒤: ${await state()}`);
   await expect(below).toBeFocused();
   await expect(grade).toHaveValue("상");
   await expectSaved(page);

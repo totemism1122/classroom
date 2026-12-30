@@ -291,3 +291,57 @@ test("저장하지 못해 제출하지 않았다는 안내는 저장되면 사�
   await expectSaved(page);
   await expect(page.getByTestId("submit-message")).toHaveCount(0);
 });
+
+test("제출되지 않았다고 알린 뒤 다른 곳에서 제출되면 제출됨으로 바꾼다", async ({ page }) => {
+  const { entry } = await openFilled(page);
+  await expectSaved(page);
+  const { id } = (await entry())!;
+  await page.route("**/submit", cut);
+  await submit(page).click();
+  await expect(page.getByTestId("submit-message")).toHaveText(DOUBT);
+  await nameOf(page, 1).fill("저장되는 글");
+  await expect(page.getByTestId("submit-message")).toHaveText(NOT_SUBMITTED);
+  await expectSaved(page);
+  const db = createTestDb();
+  try {
+    await db.sheetEntry.update({ where: { id }, data: { status: "submitted", submittedAt: new Date(), version: { increment: 1 } } });
+  } finally {
+    await db.$disconnect();
+  }
+  await nameOf(page, 1).fill("다른 곳에서 제출된 뒤 쓴 글");
+  await expect(page.getByTestId("sheet-locked")).toBeVisible();
+  await expect(page.getByTestId("submit-message")).toHaveText("제출했습니다.");
+});
+
+test("연결 뒤 늦은 읽기는 그 사이 새로 누른 「제출」의 안내와 빨간 표시를 지우지 않는다", async ({ page }) => {
+  await openFilled(page);
+  await expectSaved(page);
+  await page.route("**/submit", cut);
+  await page.route("**/entries/mine", cut);
+  await submit(page).click();
+  await expect(page.getByTestId("submit-message")).toHaveText(DOUBT_OFFLINE);
+  await page.unroute("**/submit");
+  await page.unroute("**/entries/mine");
+
+  let arrived = () => {};
+  let release = () => {};
+  const held = new Promise<void>((resolve) => (arrived = resolve));
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  await page.route("**/entries/mine", async (route) => {
+    arrived();
+    await gate;
+    await route.continue();
+  });
+  await goOnline(page);
+  await held;
+  await nameOf(page, 2).fill(""); // 필수 칸을 비우고 새로 누른다
+  await submit(page).click();
+  const message = page.getByTestId("submit-message");
+  await expect(message).toContainText("빨간 표시가 된 칸을 채운 뒤");
+  const answered = page.waitForResponse("**/entries/mine");
+  release();
+  await (await answered).finished();
+  await page.waitForTimeout(1_000); // 늦게 온 답이 지우지 않는지 본다
+  await expect(message).toContainText("빨간 표시가 된 칸을 채운 뒤");
+  await expect(nameOf(page, 2)).toHaveAttribute("aria-invalid", "true");
+});
