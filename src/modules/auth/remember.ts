@@ -1,12 +1,15 @@
 import { randomBytes } from "node:crypto";
 import type { Prisma } from "@/generated/prisma/client";
 import { db } from "@/lib/db";
+import { HttpError } from "@/lib/errors";
 import { studentLabel } from "@/lib/format";
 import { now } from "@/lib/time";
 import { record } from "@/modules/audit";
+import { lockCourse, lockStudents } from "@/modules/courses/scope";
 import { clearedCookieHeader, cookieHeader } from "./cookie";
 import { constantTimeEqual, sha256Hex } from "./crypto";
 import { noteDuplicateSessions, type NoticeStudent } from "./duplicate-session";
+import { linkedMembers } from "./linked";
 import { createSession, revokeAllForStudent, revokeSession, type CreatedSession } from "./session";
 
 // "이 기기 기억" 토큰 (ADR 0006, 0013). 학생 전용이다: 모든 함수가 studentId만 받으므로 교사 세션에는 발급할 수 없다.
@@ -50,9 +53,15 @@ const newValidator = () => randomBytes(32).toString("base64url");
 
 export type IssueInput = { studentId: string; deviceLabel: string; at: Date };
 
+/** 묶인 과목이 있으면 그 강좌가 모두 자동 로그인을 허용해야 한다(ADR 0038 5절). 본인 강좌의 허용 여부는 부르는 쪽이 본다. */
+async function linkedCoursesAllowRemember(studentId: string, client: Pick<Prisma.TransactionClient, "studentLinkMember" | "course"> = db): Promise<boolean> {
+  const others = await linkedMembers(studentId, client);
+  return others.length === 0 || (await client.course.count({ where: { id: { in: others.map((m) => m.courseId) }, rememberEnabled: false } })) === 0;
+}
+
 /**
  * 학생에게 새 토큰을 발급한다. 호출한 쪽의 트랜잭션 안에서 쓴다(로그인 성공과 함께 커밋되거나 되돌려진다).
- * 강좌가 remember_enabled=false면 null. 유효 토큰이 이미 3개면 가장 오래 쓰지 않은 것을 폐기한다
+ * 강좌(묶인 강좌 하나라도)가 remember_enabled=false면 null. 유효 토큰이 이미 3개면 가장 오래 쓰지 않은 것을 폐기한다
  * (last_used_at, 없으면 발급 시각 = hard_expires_at − 90일).
  */
 export async function issueRemember(tx: Prisma.TransactionClient, input: IssueInput): Promise<RememberCookie | null> {
@@ -62,7 +71,7 @@ export async function issueRemember(tx: Prisma.TransactionClient, input: IssueIn
   // 같은 학생의 동시 로그인에서 교착(40P01)이 나지 않는다 (ADR 0013 '잠금').
   await tx.$queryRaw`SELECT id FROM students WHERE id = ${studentId}::uuid FOR NO KEY UPDATE`;
   const student = await tx.student.findUnique({ where: { id: studentId }, select: { course: { select: { rememberEnabled: true } } } });
-  if (!student?.course.rememberEnabled) return null;
+  if (!student?.course.rememberEnabled || !(await linkedCoursesAllowRemember(studentId, tx))) return null;
 
   const live = await tx.rememberToken.findMany({
     where: { studentId, revokedAt: null, expiresAt: { gt: at }, hardExpiresAt: { gt: at } },
@@ -91,13 +100,13 @@ export async function issueRemember(tx: Prisma.TransactionClient, input: IssueIn
   return cookieFor(selector, validator, expiresAt, at);
 }
 
-/** 학생의 유효한 remember 토큰을 모두 폐기한다 (도난 감지, 코드 재발급 #7). 폐기한 수를 돌려준다. */
+/** 학생(들)의 유효한 remember 토큰을 모두 폐기한다 (도난 감지, 코드 재발급 #7). 폐기한 수를 돌려준다. */
 export async function revokeAllRememberForStudent(
-  studentId: string,
+  studentId: string | string[],
   at: Date = now(),
   client: Pick<Prisma.TransactionClient, "rememberToken"> = db,
 ): Promise<number> {
-  const { count } = await client.rememberToken.updateMany({ where: { studentId, revokedAt: null }, data: { revokedAt: at } });
+  const { count } = await client.rememberToken.updateMany({ where: { studentId: { in: [studentId].flat() }, revokedAt: null }, data: { revokedAt: at } });
   return count;
 }
 
@@ -257,19 +266,29 @@ async function graceSession(row: TokenRow, input: RememberLoginInput): Promise<R
   });
 }
 
+// ADR 0038 4절의 잠금 순서(강좌 → 묶음의 학생 전부 → 구성원 다시 읽기 → 토큰 → 세션). 묶음이 그 사이 바뀌었으면 null.
+async function lockOwnGroup(tx: Prisma.TransactionClient, row: TokenRow): Promise<string[] | null> {
+  const before = await linkedMembers(row.studentId, tx);
+  await lockCourse(tx, row.student.courseId, ...before.map((m) => m.courseId));
+  const ids = [row.studentId, ...before.map((m) => m.studentId)];
+  await lockStudents(tx, ids);
+  return JSON.stringify(await linkedMembers(row.studentId, tx)) === JSON.stringify(before) ? ids : null;
+}
+
+// 도난 처리. 코드 하나로 묶인 과목이 모두 열리므로 묶음 전체의 remember·세션을 끊는다.
 async function theft(row: TokenRow, input: RememberLoginInput): Promise<RememberLoginResult> {
   const { at } = input;
-  await db.$transaction(async (tx) => {
+  const revoke = async (tx: Prisma.TransactionClient, ids: string[], note = "") => {
     // 동시에 들어온 다른 재사용 요청이 먼저 처리했다면 폐기한 수가 0이다. 알림·감사는 한 번만 남긴다.
-    if ((await revokeAllRememberForStudent(row.studentId, at, tx)) === 0) return;
-    await revokeAllForStudent(row.studentId, at, tx);
+    if ((await revokeAllRememberForStudent(ids, at, tx)) === 0) return;
+    await revokeAllForStudent(ids, at, tx);
     await tx.notification.create({
       data: {
         teacherId: row.student.course.teacherId,
         courseId: row.student.courseId,
         studentId: row.studentId,
         kind: "remember_reuse",
-        body: `${studentLabel(row.student)} 학생의 '이 기기 기억' 쿠키가 폐기되었거나 이미 바뀐 값으로 다시 쓰였습니다. 쿠키 도난이 의심되어 이 학생의 기억된 기기와 로그인을 모두 해제했습니다.`,
+        body: `${studentLabel(row.student)} 학생의 '이 기기 기억' 쿠키가 폐기되었거나 이미 바뀐 값으로 다시 쓰였습니다. 쿠키 도난이 의심되어 이 학생의 기억된 기기와 로그인을 모두 해제했습니다.${ids.length > 1 ? " 묶인 다른 과목의 것도 해제했습니다." : note}`,
       },
     });
     await record(
@@ -282,8 +301,22 @@ async function theft(row: TokenRow, input: RememberLoginInput): Promise<Remember
       },
       tx,
     );
+  };
+  // 잠그는 사이 묶음이 바뀌는 드문 경우는 처음부터 다시 한다.
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const done = await db.$transaction(async (tx) => {
+      const ids = await lockOwnGroup(tx, row);
+      if (ids) await revoke(tx, ids);
+      return ids !== null;
+    });
+    if (done) return rejected();
+  }
+  // 끝내 묶음을 잠그지 못해도 도난당한 학생의 것은 남기지 않는다. 409와 별도의 트랜잭션이라 되돌려지지 않는다.
+  await db.$transaction(async (tx) => {
+    await lockStudents(tx, [row.studentId]);
+    await revoke(tx, [row.studentId], " 묶음이 바뀌는 중이라 묶인 다른 과목은 해제하지 못했습니다. 묶인 과목의 코드도 함께 다시 발급해 주세요.");
   });
-  return rejected();
+  throw new HttpError(409, "잠시 후 다시 시도해 주세요.");
 }
 
 /**
@@ -303,7 +336,7 @@ export async function loginWithRemember(input: RememberLoginInput): Promise<Reme
     if (row.expiresAt <= input.at || row.hardExpiresAt <= input.at) return rejected();
     if (row.student.status !== "active") return rejected();
     // 강좌 OFF면 401이고 라우트가 쿠키도 지운다(의도). 토큰은 폐기하지 않지만, 강좌를 다시 켜도 지워진 쿠키는 브라우저에 돌아오지 않는다.
-    if (!row.student.course.rememberEnabled) return rejected();
+    if (!row.student.course.rememberEnabled || !(await linkedCoursesAllowRemember(row.studentId))) return rejected();
 
     const isCurrent = constantTimeEqual(presented, row.validatorHash);
     const isPrev = row.prevValidatorHash !== null && constantTimeEqual(presented, row.prevValidatorHash);

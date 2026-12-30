@@ -103,13 +103,13 @@ export async function revokeSession(
   return count;
 }
 
-/** 학생의 모든 세션을 폐기한다 (코드 재발급 등) */
+/** 학생(들)의 모든 세션을 폐기한다 (코드 재발급 등). 묶인 학생은 여러 행을 한 문장으로 끊는다(ADR 0038). */
 export async function revokeAllForStudent(
-  studentId: string,
+  studentId: string | string[],
   at: Date = now(),
   client: Pick<Prisma.TransactionClient, "session"> = db,
 ): Promise<number> {
-  const { count } = await client.session.updateMany({ where: { studentId, revokedAt: null }, data: { revokedAt: at } });
+  const { count } = await client.session.updateMany({ where: { studentId: { in: [studentId].flat() }, revokedAt: null }, data: { revokedAt: at } });
   return count;
 }
 

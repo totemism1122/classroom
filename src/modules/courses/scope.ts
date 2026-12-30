@@ -45,6 +45,11 @@ export async function lockCourse(tx: Prisma.TransactionClient, ...courseIds: str
   }
 }
 
+/** 학생 행 여럿을 한 문장으로 id 순서로 잠근다(묶음 전체, ADR 0038 4절). 트랜잭션 안에서 강좌 잠금 다음에 부른다. */
+export async function lockStudents(tx: Prisma.TransactionClient, studentIds: string[]): Promise<void> {
+  await tx.$queryRaw`SELECT id FROM students WHERE id = ANY(${studentIds}::uuid[]) ORDER BY id FOR NO KEY UPDATE`;
+}
+
 /**
  * 강좌의 모든 학생 행을 id 순으로 잠근다. 트랜잭션 안에서 lockCourse 다음에 부른다.
  * 강좌 단위 토큰 폐기(자동 로그인 끄기)가 진행 중인 로그인 트랜잭션(학생 행을 잠근 채 remember 토큰을 INSERT)이 끝난 뒤의 스냅숏으로 폐기하게 한다.

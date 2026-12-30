@@ -1,6 +1,8 @@
 import type { Prisma } from "@/generated/prisma/client";
 import { record } from "@/modules/audit";
-import { lockCourse } from "./scope";
+import { revokeAllRememberForStudent } from "@/modules/auth/remember";
+import { revokeAllForStudent } from "@/modules/auth/session";
+import { lockCourse, lockStudents } from "./scope";
 
 // 묶음(ADR 0038)의 잠금과 구성원 빼기. 묶기·풀기·이동·이름 바꿈·개인 삭제가 함께 쓴다.
 // 구성원 조회에는 교사 소유 조건을 건다(절대 규칙 2). teacherId가 null인 것은 운영자 스크립트의 개인 삭제뿐이다.
@@ -28,17 +30,24 @@ export async function lockLinkGroup(tx: Tx, teacherId: string | null, studentIds
   const before = await linkGroupOf(tx, teacherId, studentIds);
   await lockCourse(tx, ...courseIds, ...before.map((m) => m.courseId));
   const students = [...new Set([...studentIds, ...before.map((m) => m.studentId)])];
-  await tx.$queryRaw`SELECT id FROM students WHERE id = ANY(${students}::uuid[]) ORDER BY id FOR NO KEY UPDATE`;
+  await lockStudents(tx, students);
   const locked = await linkGroupOf(tx, teacherId, studentIds);
   return JSON.stringify(locked) === JSON.stringify(before) ? locked : null;
 }
 
-/** 강좌 안의 묶인 학생들까지 위 순서로 잠근다(명단 반영). 그 사이 묶인 학생이 달라졌으면 false. */
-export async function lockCourseLinks(tx: Tx, teacherId: string, courseId: string): Promise<boolean> {
+/** 학생들의 remember 토큰과 세션을 모두 끊는다(위 순서의 마지막 걸음: 토큰 → 세션). 묶인 학생은 묶음 전체를 넘긴다(ADR 0038 4절). */
+export async function revokeLogins(tx: Tx, studentIds: string[], at: Date): Promise<void> {
+  if (studentIds.length === 0) return;
+  await revokeAllRememberForStudent(studentIds, at, tx);
+  await revokeAllForStudent(studentIds, at, tx);
+}
+
+/** 강좌 안의 묶인 학생들까지 위 순서로 잠근다(명단 반영). 잠근 뒤의 구성원을 돌려주고, 그 사이 묶인 학생이 달라졌으면 null. */
+export async function lockCourseLinks(tx: Tx, teacherId: string, courseId: string) {
   const linked = () => tx.studentLinkMember.findMany({ where: { courseId, ...scope(teacherId) }, select: { studentId: true }, orderBy: { studentId: "asc" } });
   const before = await linked();
-  if (!(await lockLinkGroup(tx, teacherId, before.map((m) => m.studentId), [courseId]))) return false;
-  return JSON.stringify(await linked()) === JSON.stringify(before);
+  const locked = await lockLinkGroup(tx, teacherId, before.map((m) => m.studentId), [courseId]);
+  return locked && JSON.stringify(await linked()) === JSON.stringify(before) ? locked : null;
 }
 
 export async function recordUnlink(tx: Tx, actor: LinkActor, member: { studentId: string; courseId: string }): Promise<void> {

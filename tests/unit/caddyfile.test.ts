@@ -104,7 +104,7 @@ describe("Caddyfile 전역 설정", () => {
     // h·v·dnt·enablejsapi·playsinline·rel은 YouTube·Vimeo 주소의 것이다.
     const kept = [
       "action", "archived", "check", "column", "courseId", "date", "difficulty", "dnt", "enablejsapi", "from", "h", "hidden", "kind",
-      "layout", "limit", "mode", "notice", "playsinline", "rel", "schoolYearId", "scope", "tab", "teacherColumns", "to", "unread", "v", "variant",
+      "layout", "limit", "linked", "mode", "notice", "playsinline", "rel", "schoolYearId", "scope", "tab", "teacherColumns", "to", "unread", "v", "variant",
     ];
     // 서버가 읽는 이름(.get("x"), one("x"), flag(url, "x"))과 화면이 주소에 붙이는 이름(?x= &x= URLSearchParams({ x }))
     const reads = /(?:\b(?:searchParams|params|query)\.(?:get|getAll|has)|\bone|\bflag)\((?:url, )?"(\w+)"/g;

@@ -7,7 +7,7 @@ import { readAuthJson } from "@/modules/auth/auth-request";
 import { assertSameSiteRequest } from "@/modules/auth/request-info";
 import { withNewCodes } from "./codes";
 import { invalid } from "./input";
-import { leaveLink, lockCourseLinks } from "./link-members";
+import { leaveLink, lockCourseLinks, revokeLogins } from "./link-members";
 import { ROSTER_MAX_BYTES, parseRosterLines, parseRosterText, type ParsedRoster, type RosterIssue, type RosterRow } from "./roster-parse";
 import { readXlsxLines } from "./roster-xlsx";
 import { assertWritable, loadOwnCourse } from "./scope";
@@ -85,12 +85,17 @@ export async function applyRoster(teacherId: string, courseId: string, parsed: P
   return withNewCodes(planned, (codes) =>
     db.$transaction(async (tx) => {
       // 강좌 잠금. 묶인 학생이 있으면 묶음의 강좌·학생까지(ADR 0038 4절).
-      if (!(await lockCourseLinks(tx, teacherId, courseId))) throw staleRoster();
+      const linked = await lockCourseLinks(tx, teacherId, courseId);
+      if (!linked) throw staleRoster();
       const existing = await tx.student.findMany({ where: { courseId }, select: { id: true, number: true, name: true, status: true } });
       const plan = planRoster(existing, parsed.rows);
       if (plan.added.length > codes.length) throw staleRoster();
 
       const idOf = new Map(existing.map((s) => [s.number, s.id]));
+      // 이름이 바뀌는 묶인 학생은 묶음 전체의 로그인을 끊는다(ADR 0038 4절).
+      const renamed = new Set(plan.renamed.map((change) => idOf.get(change.number)!));
+      const links = new Set(linked.filter((m) => renamed.has(m.studentId)).map((m) => m.linkId));
+      await revokeLogins(tx, linked.filter((m) => links.has(m.linkId)).map((m) => m.studentId), at);
       let unlinked = 0;
       for (const change of plan.renamed) {
         if (await leaveLink(tx, { teacherId }, idOf.get(change.number)!)) unlinked++;
