@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowRightLeft, KeyRound, Power, PowerOff, Trash2 } from "lucide-react";
+import { ArrowRightLeft, ArrowUpDown, KeyRound, Power, PowerOff, Trash2 } from "lucide-react";
 import { useCallback, useMemo, useRef, useState } from "react";
 import { getJson, patchJson, postEmpty, postJson } from "@/lib/api-client";
 import { courseLabel, formatSeoulDateTime, studentLabel } from "@/lib/format";
@@ -9,7 +9,7 @@ import { useClearOnRestore, useLeaveGuard } from "@/lib/use-leave-guard";
 import type { ErasurePreview, ErasureResult } from "@/modules/courses/erasure";
 import { GuardedLink } from "@/components/shell/guarded-link";
 import type { RosterResult } from "@/modules/courses/roster";
-import type { LinkedRow, StudentView } from "@/modules/courses/students";
+import type { LinkedRow, RosterStudent, StudentView } from "@/modules/courses/students";
 import { CodeSlips, type Slip } from "./code-slips";
 import { ConfirmDialog } from "./confirm-dialog";
 import { EraseStudentDialog } from "./erase-student-dialog";
@@ -27,13 +27,15 @@ import { BTN, BTN_PRIMARY, CARD, INPUT, LABEL, TD, TH } from "./ui";
 export type TargetCourse = { id: string; label: string };
 export type CourseHeader = { id: string; subject: string; grade: number; classNo: number; year: number; readOnly: boolean };
 
-type Props = { course: CourseHeader; initialStudents: StudentView[]; targets: TargetCourse[] };
+type Props = { course: CourseHeader; initialStudents: RosterStudent[]; targets: TargetCourse[] };
 type Pending = { kind: "reissue" | "deactivate"; student: StudentView } | null;
 
 const LEAVE_MESSAGE = "발급한 코드 쪽지가 사라집니다. 인쇄하지 않았다면 이 화면에 머물러 주세요. 떠날까요?";
 
 export function StudentsPanel({ course, initialStudents, targets }: Props) {
   const [students, setStudents] = useState(initialStudents);
+  // 켜면 접속 기록이 없는 학생부터, 그다음 오래 접속하지 않은 순서
+  const [bySeen, setBySeen] = useState(false);
   const [codes, setCodes] = useState<Record<number, string>>({});
   const [message, setMessage] = useState<PanelMessageValue>(null);
   const [slotCount, setSlotCount] = useState("25");
@@ -53,6 +55,7 @@ export function StudentsPanel({ course, initialStudents, targets }: Props) {
   const base = `/api/admin/courses/${course.id}/students`;
   const label = courseLabel(course);
   const readOnly = course.readOnly;
+  const rows = bySeen ? [...students].sort((a, b) => (a.lastSeenAt ?? "").localeCompare(b.lastSeenAt ?? "") || a.number - b.number) : students;
   useLeaveGuard(Object.keys(codes).length > 0 || linkedSlips.length > 0 ? LEAVE_MESSAGE : null);
   // 뒤로 가기 캐시에서 되살아나면 메모리의 코드도 비운다
   useClearOnRestore(
@@ -76,7 +79,7 @@ export function StudentsPanel({ course, initialStudents, targets }: Props) {
     setCodes((current) => ({ ...current, ...Object.fromEntries(issued.map((i) => [i.number, i.code])) }));
 
   const reload = async () => {
-    const result = await getJson<{ students: StudentView[] }>(base);
+    const result = await getJson<{ students: RosterStudent[] }>(base);
     if (result.ok) setStudents(result.data.students);
     else fail("명단을 다시 불러오지 못했습니다. 화면을 새로고침하면 발급한 코드 쪽지가 사라지니, 먼저 인쇄해 주세요.");
   };
@@ -141,14 +144,14 @@ export function StudentsPanel({ course, initialStudents, targets }: Props) {
         addCodes([{ number: result.data.student.number, code: result.data.code }]);
         const others = result.data.linked.map(({ courseLabel: other, number, name, code }) => ({ courseLabel: other, number, name, code }));
         setLinkedSlips((current) => [...current.filter((c) => !others.some((o) => o.courseLabel === c.courseLabel && o.number === c.number)), ...others]);
-        setStudents((rows) => rows.map((s) => (s.id === student.id ? result.data.student : s)));
+        setStudents((rows) => rows.map((s) => (s.id === student.id ? { ...s, ...result.data.student } : s)));
         const linkedNote = others.length > 0 ? ` 묶인 과목(${others.map((o) => o.courseLabel).join(", ")})의 코드도 바꿨습니다.` : linkedRows?.length ? " 묶인 과목의 코드는 바꾸지 않았습니다." : "";
         ok(`${student.number}번의 코드를 재발급했습니다. 이전 코드는 쓸 수 없고 로그인된 기기는 로그아웃됩니다.${linkedNote}`);
       } else fail(result.message ?? "재발급하지 못했습니다. 다시 시도해 주세요.");
     } else {
       const result = await patchJson<{ student: StudentView }>(`${base}/${student.id}`, { status: "inactive" });
       if (result.ok) {
-        setStudents((rows) => rows.map((s) => (s.id === student.id ? result.data.student : s)));
+        setStudents((rows) => rows.map((s) => (s.id === student.id ? { ...s, ...result.data.student } : s)));
         ok(`${student.number}번을 비활성화했습니다. 로그인된 기기는 로그아웃됩니다.`);
       } else fail(result.message ?? "비활성화하지 못했습니다. 다시 시도해 주세요.");
     }
@@ -169,7 +172,7 @@ export function StudentsPanel({ course, initialStudents, targets }: Props) {
     const result = await patchJson<{ student: StudentView }>(`${base}/${student.id}`, { status: "active" });
     setBusy(false);
     if (result.ok) {
-      setStudents((rows) => rows.map((s) => (s.id === student.id ? result.data.student : s)));
+      setStudents((rows) => rows.map((s) => (s.id === student.id ? { ...s, ...result.data.student } : s)));
       ok(`${student.number}번을 다시 활성화했습니다.`);
     } else fail(result.message ?? "활성화하지 못했습니다. 다시 시도해 주세요.");
   };
@@ -264,23 +267,30 @@ export function StudentsPanel({ course, initialStudents, targets }: Props) {
                 <th scope="col" className={TH}>이름</th>
                 <th scope="col" className={TH}>상태</th>
                 <th scope="col" className={TH}>코드 발급 일시</th>
+                <th scope="col" className={TH} aria-sort={bySeen ? "ascending" : undefined}>
+                  <button type="button" disabled={!hydrated} aria-pressed={bySeen} onClick={() => setBySeen((on) => !on)} className="inline-flex min-h-touch items-center gap-1 font-semibold">
+                    마지막 접속
+                    <ArrowUpDown aria-hidden className="size-4" />
+                  </button>
+                </th>
                 <th scope="col" className={TH}>작업</th>
               </tr>
             </thead>
             <tbody>
               {students.length === 0 && (
                 <tr>
-                  <td colSpan={5} className={`${TD} text-fg-muted`}>
+                  <td colSpan={6} className={`${TD} text-fg-muted`}>
                     아직 학생이 없습니다. 인원 수로 번호를 발급하거나 명단을 올려 주세요.
                   </td>
                 </tr>
               )}
-              {students.map((student) => (
+              {rows.map((student) => (
                 <tr key={student.id} data-testid="student-row">
                   <td className={`${TD} font-mono`}>{student.number}</td>
                   <td className={TD}>{student.name ?? <span className="text-fg-muted">(이름 없음)</span>}</td>
                   <td className={TD}>{student.status === "active" ? "활성" : "비활성"}</td>
                   <td className={TD}>{formatSeoulDateTime(student.codeIssuedAt)}</td>
+                  <td className={TD}>{student.lastSeenAt ? `약 ${formatSeoulDateTime(student.lastSeenAt)}` : <span className="text-fg-muted">최근 접속 기록 없음</span>}</td>
                   <td className={TD}>
                     <div className="flex flex-wrap gap-2">
                       <button type="button" disabled={busy || !hydrated} onClick={() => void openReissue(student)} className={BTN} aria-label={`${student.number}번 재발급`}>
