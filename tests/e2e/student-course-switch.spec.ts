@@ -263,7 +263,7 @@ for (const [name, breakStore] of [
 }
 
 test("세 과목이고 이름이 길어도 목록의 항목은 표 머리글에 가리지 않는다", async ({ page }) => {
-  const long = `힣아주긴과목이름의사회문화탐구${crypto.randomUUID().slice(0, 4)}`; // 이름 순 맨 뒤
+  const long = "힣아주긴과목이름의사회문화탐구"; // 이름 순 맨 뒤. 시험마다 교사가 새로라 고정해도 겹치지 않고, 폭이 늘 같다
   const { seed, student } = await seedLinked(long);
   await loginStudent(page, student.code, seed.courseId);
   await openGrid(page, seed.courseId, "assessment", seed.assessmentId);
@@ -272,6 +272,12 @@ test("세 과목이고 이름이 길어도 목록의 항목은 표 머리글에 
     const box = (await items.nth(i).boundingBox())!;
     return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
   };
+  /** 항목 높이의 여러 지점이 모두 그 항목에 닿는다(가운데 한 점은 머리글 사이로 빠질 수 있다). */
+  const uncovered = (i: number) =>
+    items.nth(i).evaluate((el) => {
+      const box = el.getBoundingClientRect();
+      return [0.1, 0.3, 0.5, 0.7, 0.9].every((at) => el.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height * at)));
+    });
   const sheet = page.getByTestId("sheet-scroll");
   /** 표 머리글이 상단 바로 아래(목록이 펼쳐지는 자리)에 오게 민다. */
   const headerUnderMenu = async (width: number) => {
@@ -283,8 +289,7 @@ test("세 과목이고 이름이 길어도 목록의 항목은 표 머리글에 
     await picker(page).click();
     await expect(items).toHaveCount(3);
     for (let i = 0; i < 3; i++) {
-      const hit = await items.nth(i).evaluate((el, p) => el.contains(document.elementFromPoint(p.x, p.y)), await center(i));
-      expect(hit, `항목 ${i + 1}의 가운데, 폭 ${width}`).toBe(true);
+      expect(await uncovered(i), `항목 ${i + 1}, 폭 ${width}`).toBe(true);
     }
     const table = (await sheet.boundingBox())!;
     if (width >= 768) expect((await center(2)).y, `셋째 항목이 표 위에 겹친다(시험이 비지 않게), 폭 ${width}`).toBeGreaterThan(table.y);

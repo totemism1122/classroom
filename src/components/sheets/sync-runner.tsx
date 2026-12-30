@@ -52,7 +52,7 @@ const SWITCH_KEPT = "이 과목으로 돌아오면 보냅니다. 마감이 지�
 
 function unsentSwitchWarning(outcome: Flushed): string | null {
   if (isUnstored(outcome)) return UNSTORED_WARNING;
-  if (typeof outcome === "string" || outcome.unknown) return `남은 변경을 확인하지 못했습니다. 이 기기에 보관된 내용이 있을 수 있으니 먼저 복사해 두세요. ${SWITCH_KEPT}`;
+  if (typeof outcome === "string" || outcome.unknown) return `남은 변경을 확인하지 못했습니다. 먼저 복사해 두세요. 이 기기에 보관된 내용은 ${SWITCH_KEPT}`;
   return outcome.remaining > 0 ? `아직 서버에 보내지 못한 내용이 이 기기에 있습니다. ${SWITCH_KEPT}` : null;
 }
 
