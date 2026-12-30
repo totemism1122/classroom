@@ -14,6 +14,8 @@ type Options<T> = {
   load: () => Promise<PollOutcome<T>>;
   onData: (data: T) => void;
   onUnauthorized: () => void;
+  /** 네트워크 실패·5xx. 다시 묻는 것은 poller가 한다. */
+  onError?: () => void;
   /** 성공한 응답 뒤 다음에 묻기까지의 시간 */
   nextDelay: (data: T) => number;
 };
@@ -70,6 +72,7 @@ export class AccessPoller<T> {
     }
     if (outcome.kind === "error") {
       this.failures++;
+      this.o.onError?.();
       this.schedule(queued ? 0 : backoffMs(this.failures));
       return;
     }

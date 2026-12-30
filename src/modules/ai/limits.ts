@@ -2,12 +2,12 @@ import { randomUUID } from "node:crypto";
 import { db } from "@/lib/db";
 import { HttpError } from "@/lib/errors";
 import { seoulInstant, today } from "@/lib/time";
-import { getBudgetSnapshot, studentDailyLimit, type BudgetSnapshot } from "./budget";
+import { getBudgetSnapshot, readAiLimits, type BudgetSnapshot } from "./budget";
 import { estimateRequestCostUsd } from "./pricing";
 import { AI_BLOCKED_TEXT, type AiBlocked } from "./constants";
 import { buildMessages, buildSystem } from "./prompt";
 
-// 호출 전 한도 검사와 예약(ADR 0024 3절, 절대 규칙 6): 학생 일일 30회 → 일일 전체 상한.
+// 호출 전 한도 검사와 예약(ADR 0024 3절, 절대 규칙 6): 학생 일일 한도(기본 30회, ADR 0039) → 일일 전체 상한.
 // 검사만 하고 기록은 스트림이 끝난 뒤라 동시 요청이 한도를 넘을 수 있으므로, 통과한 호출은 "예약"을 잡고 응답 뒤(성공이든 실패든) 풀어 실제 비용으로 정산한다(정산은 service.ts의 기록).
 // 예약은 서버 프로세스 메모리에 둔다(스키마 없이). 앱 서버는 한 프로세스다(Docker Compose 한 컨테이너). 검사~예약은 프로세스 안에서 한 줄로 세운다.
 // 서버가 죽으면 예약은 함께 사라지고(기록되지 않은 호출은 한도를 먹지 않는다), 풀지 못한 예약은 만료 시각이 지나면 다음 검사가 버린다.
@@ -53,7 +53,7 @@ const reservedCost = () => heldNow().reduce((sum, held) => sum + held.costUsd, 0
 
 export const reserveAiCall: AiLimitCheck = ({ studentId, now, estimatedCostUsd }) =>
   serialized(async () => {
-    const limit = studentDailyLimit();
+    const limit = (await readAiLimits()).effective.studentDailyLimit;
     if ((await studentUsed(studentId, now)) >= limit) throw new HttpError(429, `오늘 이 과목에서 AI에게 질문할 수 있는 횟수(${limit}회)를 모두 썼습니다. 내일 다시 질문해 주세요.`, "ai_student_limit");
 
     // 오늘 쓴 금액 + 진행 중인 호출의 최악 비용 + 이 호출의 최악 비용이 오늘 상한을 넘으면 거부한다.
@@ -82,9 +82,9 @@ export async function getAiQuota(student: { studentId: string; courseId: string 
   const settings = await db.aiSettings.findUnique({ where: { courseId: student.courseId }, select: { extraPrompt: true } });
   const smallest = { system: buildSystem(settings?.extraPrompt ?? ""), messages: buildMessages([], { problemMd: null, work: null, question: "" }) };
   const reserved = reservedCost(); // 조회 전에 읽는다(reserveAiCall과 같은 까닭)
-  const [used, snapshot] = await Promise.all([studentUsed(student.studentId, now), getBudgetSnapshot(now)]);
+  const [used, snapshot, { effective }] = await Promise.all([studentUsed(student.studentId, now), getBudgetSnapshot(now), readAiLimits()]);
   return {
-    remaining: Math.max(0, studentDailyLimit() - used),
+    remaining: Math.max(0, effective.studentDailyLimit - used),
     blocked: blockedBy(snapshot, reserved, estimateRequestCostUsd(smallest)),
     resetInMs: seoulInstant(today(now), 86_400).getTime() - now.getTime(),
   };
