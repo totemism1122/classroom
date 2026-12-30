@@ -25,7 +25,7 @@ import { postJson } from "@/lib/api-client";
 import { useHydrated } from "@/lib/use-hydrated";
 import { confirmLeave } from "@/lib/leave-guard";
 import { runBeforeLogout } from "@/lib/logout-hooks";
-import { markSignedInScreen } from "@/lib/screen-cache";
+import { markScreenCacheDropped, markSignedInScreen } from "@/lib/screen-cache";
 import { announceSessionChange } from "@/lib/session-channel";
 import { GuardedLink } from "./guarded-link";
 import { readSidebarPref, subscribeSidebarPref, writeSidebarPref } from "@/lib/sidebar-state";
@@ -166,6 +166,7 @@ export function AppShell({ title, nav, account, logoutTo, headerEnd, children }:
       return;
     }
     announceSessionChange();
+    markScreenCacheDropped();
     router.replace(logoutTo);
     router.refresh();
   };

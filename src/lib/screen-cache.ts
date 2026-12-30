@@ -8,6 +8,11 @@ export function markSignedInScreen(): void {
   shown = true;
 }
 
+/** 로그아웃처럼 router.refresh()로 캐시를 버리는 이동 앞에서 부른다. 로그인 화면을 또 새로 읽으면 그 사이의 이동과 부딪친다. */
+export function markScreenCacheDropped(): void {
+  shown = false;
+}
+
 /** 로그인한 화면이 캐시에 있으면 새로 읽고 true. 부른 쪽은 새로 읽기에 끊길 요청을 보내지 않는다. */
 export function reloadIfSignedInScreenCached(): boolean {
   if (shown) window.location.reload();

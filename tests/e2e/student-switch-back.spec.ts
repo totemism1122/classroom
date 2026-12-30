@@ -117,6 +117,14 @@ for (const [way, label] of WAYS) {
   });
 }
 
+test("로그아웃한 뒤 아무도 들어가지 않고 뒤로 간다", async ({ page }) => {
+  await prepare(page);
+  await page.getByRole("button", { name: "로그아웃" }).click();
+  await expect(page).toHaveURL(/\/login/);
+  await hydrated(page);
+  await goBackAndLook(page);
+});
+
 // Playwright에서는 뒤로·앞으로 가기 캐시(bfcache)가 꺼져 있어 여기서는 보지 못한다. 문서를 새로 읽어 화면 캐시가 빈 뒤의 뒤로 가기만 본다.
 test("주소창으로 로그인 화면을 새로 연 뒤 다른 학생이 들어가 뒤로 간다", async ({ page }) => {
   const seed = await prepare(page);
