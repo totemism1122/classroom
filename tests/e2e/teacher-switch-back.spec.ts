@@ -28,15 +28,21 @@ async function seed(): Promise<SheetSeed> {
   return seeded;
 }
 
+/** 강좌 목록을 연다. 화면이 바뀌기 전에 누르면 관리자 홈의 「… 명단」 링크가 먼저 잡혀, 목록의 제목을 기다린다. */
+async function openCourses(page: Page) {
+  await menu(page, "강좌").click();
+  await expect(page.getByRole("heading", { level: 1, name: "강좌", exact: true })).toBeVisible();
+}
+
 /** 교사 A가 메뉴·링크로 옮겨 다니며 명단과 학생 글을 본다(브라우저의 화면 캐시에 쌓인다). */
 async function browseAsA(page: Page): Promise<SheetSeed> {
   const a = await seed();
   await loginAsTeacher(page, a.teacher);
   await hydrated(page);
-  await menu(page, "강좌").click();
+  await openCourses(page);
   await page.getByRole("link", { name: / 명단$/ }).click();
   await expect(page.getByText(NAME).first()).toBeVisible();
-  await menu(page, "강좌").click();
+  await openCourses(page);
   await page.getByRole("link", { name: /템플릿$/ }).click();
   await page.getByRole("link", { name: `${ASSESSMENT_TITLE} 학생 기록` }).click();
   await page.getByRole("link", { name: /기록 열기$/ }).click();
