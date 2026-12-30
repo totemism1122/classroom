@@ -15,11 +15,11 @@ const lock = createFileLock(join(tmpdir(), `classroom-e2e-ai-global-${process.en
 /** 시험이 더하는 휴업일 이름의 머리말. 잠금 직후·직전에 이 머리말의 휴업일을 지운다. */
 export const TEST_CLOSURE_PREFIX = "시험휴업";
 
-/** 공유 상태를 처음 모습으로: 학교 전체 AI 켜짐·예산 차단 없음, 시험이 더한 휴업일 없음, 시계 앱이 남긴 다른 날짜의 일일 사용량 없음. */
+/** 공유 상태를 처음 모습으로: 학교 전체 AI 켜짐·예산 차단 없음·한도는 기본값, 시험이 더한 휴업일 없음, 시계 앱이 남긴 다른 날짜의 일일 사용량 없음. */
 async function resetSharedState(): Promise<void> {
   const db = createTestDb();
   try {
-    await db.aiGlobal.upsert({ where: { id: 1 }, create: { id: 1, enabled: true }, update: { enabled: true, budgetStoppedMonth: null } });
+    await db.aiGlobal.upsert({ where: { id: 1 }, create: { id: 1, enabled: true }, update: { enabled: true, budgetStoppedMonth: null, budgetWarnedMonth: null, monthlyBudgetUsd: null, studentDailyLimit: null } });
     await db.schoolClosure.deleteMany({ where: { title: { startsWith: TEST_CLOSURE_PREFIX } } });
     // 시계 앱(ADR 0025)이 다른 날짜로 쓴 일일 사용량. AI 잠금 안이라 다른 시험이 쓰는 중인 행이 아니다. 실제 오늘 행은 기본 앱의 것이라 둔다.
     await db.aiUsageDaily.deleteMany({ where: { onDate: { not: toDateColumn(today()) } } });

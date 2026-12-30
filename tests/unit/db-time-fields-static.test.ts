@@ -42,7 +42,7 @@ const FIELDS: Record<string, Kind> = {
 // raw SQL의 실제 시각 사용 허용 목록: 파일 → 개수와 사유
 const RAW_NOW_ALLOWED: Record<string, { count: number; reason: string }> = {
   "worker/src/maintenance.ts": { count: 1, reason: "worker의 고아 파일 청소(file_blobs.created_at이 24시간 지남). worker는 실제 시각을 쓰고 시험 시계 대상이 아니다(ADR 0025 6절)" },
-  "src/modules/ai/budget.ts": { count: 4, reason: "ai_usage_daily·ai_global의 updated_at(표시용) 갱신뿐이다. 날짜 판정은 앱이 now()로 계산해 넘긴다" },
+  "src/modules/ai/budget.ts": { count: 6, reason: "ai_usage_daily·ai_global의 updated_at(표시용) 갱신뿐이다. 날짜 판정은 앱이 now()로 계산해 넘긴다" },
 };
 
 const root = process.cwd();

@@ -11,7 +11,7 @@ import { PanelMessage, type PanelMessageValue } from "./panel-message";
 import { AiCourseTabs } from "./ai-course-tabs";
 import { BTN_PRIMARY, CARD, LABEL } from "./ui";
 
-// 강좌 AI 설정(이슈 151, ADR 0024): 켜기와 교사 추가 지침만 바꾼다. 학생 일일 한도는 학교 설정(환경변수)이라 읽기 전용으로만 보인다.
+// 강좌 AI 설정(이슈 151, ADR 0024): 켜기와 교사 추가 지침만 바꾼다. 학생 일일 한도는 학교 설정(ADR 0039)이라 읽기 전용으로만 보인다.
 // 추가 지침은 고정 지침 뒤에 "교사 추가 지침"으로만 붙고 고정 지침을 바꾸지 못한다(서버 prompt.ts). 저장하지 않은 변경은 이동 전에 묻는다.
 
 type Props = {
