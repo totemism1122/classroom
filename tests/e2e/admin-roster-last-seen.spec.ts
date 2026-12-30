@@ -43,7 +43,6 @@ test("명단에 마지막 접속 시각이나 기록 없음을 보이고, 오래
     // 활성 줄은 단추 한 줄 높이다(비활성 줄은 단추가 넷이라 따로 본다)
     for (const height of (await rowHeights()).slice(0, 3)) expect(height, `폭 ${width}`).toBeLessThanOrEqual(64);
     expect(await overflow(), `폭 ${width}`).toBeLessThanOrEqual(0);
-    await page.locator("table").first().screenshot({ path: `/private/tmp/claude-501/s/047722623846/scratchpad/a5541-manual/roster-${test.info().project.name}-${width}.png` });
   }
   await page.setViewportSize({ width: 1024, height: 768 });
   expect(await page.locator("table").first().evaluate((table) => table.getBoundingClientRect().width - table.parentElement!.clientWidth)).toBeLessThanOrEqual(0);
