@@ -2,10 +2,9 @@ import { Prisma } from "@/generated/prisma/client";
 import type { StudentStatus } from "@/generated/prisma/enums";
 import { db } from "@/lib/db";
 import { HttpError } from "@/lib/errors";
+import { courseLabel } from "@/lib/format";
 import { record } from "@/modules/audit";
-import { revokeAllRememberForStudent } from "@/modules/auth/remember";
-import { revokeAllForStudent } from "@/modules/auth/session";
-import { leaveLink, lockLinkGroup } from "./link-members";
+import { leaveLink, linkGroupOf, lockLinkGroup, revokeLogins } from "./link-members";
 import { isCodeHashConflict, withNewCodes } from "./codes";
 import { assertWritable, loadOwnCourse, lockCourse, lockStudent } from "./scope";
 
@@ -74,17 +73,19 @@ export async function updateStudent(teacherId: string, courseId: string, student
   if (!isDeactivationOnly(patch)) assertWritable(course);
   try {
     return await db.$transaction(async (tx) => {
-      // 이름을 바꾸면 묶음에서 빠지므로(번호에 다른 학생이 왔을 수 있다, ADR 0038) 묶음 전체를 잠근다.
-      if (patch.name !== undefined) {
-        if (!(await lockLinkGroup(tx, teacherId, [studentId], [courseId]))) throw staleRoster();
+      // 이름 바꿈·비활성화는 묶음 전체의 로그인을 끊으므로(ADR 0038 4절) 묶음 전체를 잠근다. 묶이지 않았으면 빈 목록이다.
+      let linked: { studentId: string }[] = [];
+      if (patch.name !== undefined || patch.status === "inactive") {
+        const locked = await lockLinkGroup(tx, teacherId, [studentId], [courseId]);
+        if (!locked) throw staleRoster();
+        linked = locked;
       } else if (patch.number !== undefined) await lockCourse(tx, courseId);
       if (!(await lockStudent(tx, courseId, studentId))) throw notFound();
       const before = await tx.student.findFirstOrThrow({ where: { id: studentId, courseId }, select: { number: true, name: true } });
-      if (patch.name !== undefined && patch.name !== before.name) await leaveLink(tx, { teacherId }, studentId);
-      if (patch.status === "inactive") {
-        await revokeAllRememberForStudent(studentId, at, tx);
-        await revokeAllForStudent(studentId, at, tx);
-      }
+      const renamed = patch.name !== undefined && patch.name !== before.name;
+      // 묶이지 않은 학생의 이름을 바꾸는 것(빈 자리에 이름 붙이기 등)은 로그인을 끊지 않는다.
+      if (patch.status === "inactive" || (renamed && linked.length > 0)) await revokeLogins(tx, [studentId, ...linked.map((m) => m.studentId)], at);
+      if (renamed) await leaveLink(tx, { teacherId }, studentId);
       await tx.student.updateMany({ where: { id: studentId, courseId }, data: patch });
       const row = await tx.student.findFirstOrThrow({ where: { id: studentId, courseId }, select: VIEW });
       await record(
@@ -146,24 +147,62 @@ export async function issueSlots(teacherId: string, courseId: string, count: num
   );
 }
 
+export type LinkedRow = { id: string; courseId: string; courseLabel: string; number: number; name: string | null };
+
+const linkedRows = async (teacherId: string, studentIds: string[]): Promise<LinkedRow[]> =>
+  (
+    await db.student.findMany({
+      where: { id: { in: studentIds }, course: { teacherId } },
+      select: { id: true, courseId: true, number: true, name: true, course: { select: { subject: true, grade: true, classNo: true } } },
+      orderBy: [{ course: { subject: "asc" } }, { id: "asc" }],
+    })
+  ).map(({ course, ...s }) => ({ ...s, courseLabel: courseLabel(course) }));
+
+/** 이 학생과 묶인 다른 과목의 행(재발급 화면, ADR 0038 4절). */
+export async function linkedOthers(teacherId: string, courseId: string, studentId: string): Promise<LinkedRow[]> {
+  await loadOwnCourse(teacherId, courseId);
+  if (!(await db.student.findFirst({ where: { id: studentId, courseId, course: { teacherId } }, select: { id: true } }))) throw notFound();
+  const ids = (await linkGroupOf(db, teacherId, [studentId])).map((m) => m.studentId).filter((id) => id !== studentId);
+  return linkedRows(teacherId, ids);
+}
+
+export type ReissueResult = IssuedStudent & { linked: (LinkedRow & { code: string })[] };
+
 /**
- * 코드 재발급: 새 코드 + 그 학생의 세션·remember 전부 폐기 + audit를 한 트랜잭션으로 처리한다.
+ * 코드 재발급: 새 코드 + 그 학생(묶였으면 묶음 전체, ADR 0038)의 세션·remember 전부 폐기 + audit를 한 트랜잭션으로 처리한다.
+ * withLinked면 묶인 과목의 코드도 함께 새로 만든다. 평문 코드는 반환값에만 있다.
  * 구 코드는 즉시 로그인할 수 없고(code_hash 교체), 구 세션은 401, remember는 401이 된다.
  * 읽기 전용 학년도에서도 된다(코드가 유출됐을 때 끊을 수단).
- * 잠금 순서: 학생 행 → remember 토큰 → 세션 → 학생 UPDATE(ADR 0013의 "토큰 먼저"). 학생 행을 가장 먼저 잠가야, 구 코드로 조회한 뒤 트랜잭션을 여는
- * 로그인이 폐기 뒤에 새 세션·remember를 만들 수 없다(로그인도 첫 문장에서 같은 행을 잠그고 code_hash를 다시 확인한다).
+ * 잠금 순서: 강좌 → 학생 행(묶음 전체) → remember 토큰 → 세션 → 학생 UPDATE(ADR 0013의 "토큰 먼저"). 학생 행을 먼저 잠가야, 구 코드로 조회한 뒤
+ * 트랜잭션을 여는 로그인이 폐기 뒤에 새 세션·remember를 만들 수 없다(로그인도 첫 문장에서 같은 행을 잠그고 code_hash를 다시 확인한다).
  */
-export async function reissueCode(teacherId: string, courseId: string, studentId: string, at: Date): Promise<IssuedStudent> {
+export async function reissueCode(teacherId: string, courseId: string, studentId: string, at: Date, withLinked = false): Promise<ReissueResult> {
   await loadOwnCourse(teacherId, courseId);
-  return withNewCodes(1, ([issued]) =>
+  const expected = withLinked ? (await linkedOthers(teacherId, courseId, studentId)).length : 0;
+  return withNewCodes(1 + expected, ([issued, ...extra]) =>
     db.$transaction(async (tx) => {
+      const locked = await lockLinkGroup(tx, teacherId, [studentId], [courseId]);
+      if (!locked) throw staleRoster();
       if (!(await lockStudent(tx, courseId, studentId))) throw notFound();
-      await revokeAllRememberForStudent(studentId, at, tx);
-      await revokeAllForStudent(studentId, at, tx);
-      await tx.student.updateMany({ where: { id: studentId, courseId }, data: { codeHash: issued.codeHash, codeIssuedAt: at } });
-      const row = await tx.student.findFirstOrThrow({ where: { id: studentId, courseId }, select: VIEW });
-      await record({ actorType: "teacher", actorId: teacherId, courseId, action: "student.code_reissue", target: studentId, meta: { number: row.number } }, tx);
-      return { student: toStudentView(row), code: issued.code };
+      const others = locked.filter((m) => m.studentId !== studentId);
+      if (withLinked && others.length !== extra.length) throw staleRoster();
+      await revokeLogins(tx, [studentId, ...others.map((m) => m.studentId)], at);
+      const replace = async (member: { studentId: string; courseId: string }, code: { code: string; codeHash: string }) => {
+        await tx.student.updateMany({ where: { id: member.studentId, courseId: member.courseId, course: { teacherId } }, data: { codeHash: code.codeHash, codeIssuedAt: at } });
+        const row = await tx.student.findFirstOrThrow({ where: { id: member.studentId, courseId: member.courseId }, select: VIEW });
+        await record({ actorType: "teacher", actorId: teacherId, courseId: member.courseId, action: "student.code_reissue", target: member.studentId, meta: { number: row.number } }, tx);
+        return row;
+      };
+      const row = await replace({ studentId, courseId }, issued);
+      const linked: ReissueResult["linked"] = [];
+      if (withLinked) {
+        for (const [i, member] of others.entries()) {
+          const other = await replace(member, extra[i]);
+          const course = await tx.course.findFirstOrThrow({ where: { id: member.courseId, teacherId }, select: { subject: true, grade: true, classNo: true } });
+          linked.push({ id: member.studentId, courseId: member.courseId, courseLabel: courseLabel(course), number: other.number, name: other.name, code: extra[i].code });
+        }
+      }
+      return { student: toStudentView(row), code: issued.code, linked };
     }),
   );
 }
@@ -184,11 +223,11 @@ export async function moveStudent(teacherId: string, courseId: string, studentId
   try {
     return await db.$transaction(async (tx) => {
       // 묶인 학생이면 묶음의 학생 행까지 함께 잠근다(ADR 0038 4절).
-      if (!(await lockLinkGroup(tx, teacherId, [studentId], [courseId, targetCourseId]))) throw staleRoster();
+      const linked = await lockLinkGroup(tx, teacherId, [studentId], [courseId, targetCourseId]);
+      if (!linked) throw staleRoster();
       if (!(await lockStudent(tx, courseId, studentId))) throw notFound();
       const before = await tx.student.findFirstOrThrow({ where: { id: studentId, courseId }, select: { number: true } });
-      await revokeAllRememberForStudent(studentId, at, tx);
-      await revokeAllForStudent(studentId, at, tx);
+      await revokeLogins(tx, [studentId, ...linked.map((m) => m.studentId)], at);
       const unlinked = await leaveLink(tx, { teacherId }, studentId); // 학생 UPDATE 전에: 구성원의 외래 키가 강좌를 가리킨다
       await tx.student.updateMany({ where: { id: studentId, courseId }, data: { courseId: targetCourseId, number } });
       const row = await tx.student.findFirstOrThrow({ where: { id: studentId, courseId: targetCourseId }, select: VIEW });

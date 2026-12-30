@@ -48,6 +48,18 @@ test("이름이 같은 후보를 골라 확인창을 거쳐 묶고 푼다. 동�
   await expect(page.getByTestId("link-list").getByRole("listitem")).toHaveCount(1);
   await expect(page.getByRole("heading", { name: "묶은 학생 1명" })).toBeVisible();
 
+  // 코드 재발급: 묶인 과목을 보이고 함께 재발급을 고르면 두 과목의 쪽지가 나온다
+  await page.goto(`/admin/courses/${math.id}/students`);
+  await page.getByRole("button", { name: "11번 재발급" }).click();
+  const reissue = page.getByRole("dialog", { name: "11번 코드를 재발급할까요?" });
+  await expect(reissue).toContainText(`과학${mark}`);
+  await reissue.getByRole("checkbox", { name: "묶인 과목의 코드도 함께 다시 발급" }).check();
+  await reissue.getByRole("button", { name: "재발급" }).click();
+  await expect(page.getByTestId("code-slip")).toHaveCount(2);
+  await expect(page.getByTestId("code-slip").filter({ hasText: `과학${mark}` })).toHaveCount(1);
+  page.on("dialog", (dialog) => void dialog.accept()); // 코드를 두고 떠날 때의 확인
+  await page.goto("/admin/courses/links");
+
   await page.getByRole("button", { name: /묶음 풀기$/ }).click();
   await page.getByRole("dialog", { name: "묶음을 풀까요?" }).getByRole("button", { name: "풀기" }).click();
   await expect(page.getByTestId("panel-message")).toHaveText("묶음을 풀었습니다.");

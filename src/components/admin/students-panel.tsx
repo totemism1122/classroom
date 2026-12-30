@@ -3,13 +3,13 @@
 import { ArrowRightLeft, KeyRound, Power, PowerOff, Trash2 } from "lucide-react";
 import { useCallback, useMemo, useState } from "react";
 import { getJson, patchJson, postEmpty, postJson } from "@/lib/api-client";
-import { courseLabel, formatSeoulDateTime } from "@/lib/format";
+import { courseLabel, formatSeoulDateTime, studentLabel } from "@/lib/format";
 import { useHydrated } from "@/lib/use-hydrated";
 import { useClearOnRestore, useLeaveGuard } from "@/lib/use-leave-guard";
 import type { ErasurePreview, ErasureResult } from "@/modules/courses/erasure";
 import { GuardedLink } from "@/components/shell/guarded-link";
 import type { RosterResult } from "@/modules/courses/roster";
-import type { StudentView } from "@/modules/courses/students";
+import type { LinkedRow, StudentView } from "@/modules/courses/students";
 import { CodeSlips, type Slip } from "./code-slips";
 import { ConfirmDialog } from "./confirm-dialog";
 import { EraseStudentDialog } from "./erase-student-dialog";
@@ -40,6 +40,10 @@ export function StudentsPanel({ course, initialStudents, targets }: Props) {
   const [busy, setBusy] = useState(false);
   const hydrated = useHydrated(); // 인원 수 폼은 하이드레이션이 끝나야 입력·제출할 수 있다(이슈 #24)
   const [pending, setPending] = useState<Pending>(null);
+  // 재발급 확인창: 묶인 과목(null이면 아직 읽는 중)과 함께 재발급 선택, 그 과목의 쪽지(ADR 0038)
+  const [linkedRows, setLinkedRows] = useState<LinkedRow[] | null>(null);
+  const [withLinked, setWithLinked] = useState(false);
+  const [linkedSlips, setLinkedSlips] = useState<Slip[]>([]);
   const [moving, setMoving] = useState<StudentView | null>(null);
   const [erasing, setErasing] = useState<ErasurePreview | null>(null);
   const [erased, setErased] = useState<ErasureResult[]>([]);
@@ -47,9 +51,14 @@ export function StudentsPanel({ course, initialStudents, targets }: Props) {
   const base = `/api/admin/courses/${course.id}/students`;
   const label = courseLabel(course);
   const readOnly = course.readOnly;
-  useLeaveGuard(Object.keys(codes).length > 0 ? LEAVE_MESSAGE : null);
+  useLeaveGuard(Object.keys(codes).length > 0 || linkedSlips.length > 0 ? LEAVE_MESSAGE : null);
   // 뒤로 가기 캐시에서 되살아나면 메모리의 코드도 비운다
-  useClearOnRestore(useCallback(() => setCodes({}), []));
+  useClearOnRestore(
+    useCallback(() => {
+      setCodes({});
+      setLinkedSlips([]);
+    }, []),
+  );
 
   const slips: Slip[] = useMemo(
     () =>
@@ -106,14 +115,28 @@ export function StudentsPanel({ course, initialStudents, targets }: Props) {
     else fail(`${text} 미리보기에 없던 이름 변경이 있습니다: ${unseen.map((r) => `${r.number}번(이전 이름 ${r.from})`).join(", ")}. 기록과 코드는 이전 학생의 것이 그대로 남으니 확인해 주세요.`);
   };
 
+  const openReissue = async (student: StudentView) => {
+    setPending({ kind: "reissue", student });
+    setLinkedRows(null);
+    setWithLinked(false);
+    const result = await getJson<{ linked: LinkedRow[] }>(`${base}/${student.id}/reissue`);
+    if (result.ok) setLinkedRows(result.data.linked);
+    else {
+      setPending(null);
+      fail(result.message ?? "묶인 과목을 확인하지 못했습니다. 다시 시도해 주세요.");
+    }
+  };
+
   const confirmPending = async () => {
     if (!pending) return;
     const { kind, student } = pending;
     setBusy(true);
     if (kind === "reissue") {
-      const result = await postEmpty<{ student: StudentView; code: string }>(`${base}/${student.id}/reissue`);
+      const result = await postEmpty<{ student: StudentView; code: string; linked: (LinkedRow & { code: string })[] }>(`${base}/${student.id}/reissue${withLinked ? "?linked=1" : ""}`);
       if (result.ok) {
         addCodes([{ number: result.data.student.number, code: result.data.code }]);
+        const others = result.data.linked.map(({ courseLabel: other, number, name, code }) => ({ courseLabel: other, number, name, code }));
+        setLinkedSlips((current) => [...current.filter((c) => !others.some((o) => o.courseLabel === c.courseLabel && o.number === c.number)), ...others]);
         setStudents((rows) => rows.map((s) => (s.id === student.id ? result.data.student : s)));
         ok(`${student.number}번의 코드를 재발급했습니다. 이전 코드는 쓸 수 없고 로그인된 기기는 로그아웃됩니다.`);
       } else fail(result.message ?? "재발급하지 못했습니다. 다시 시도해 주세요.");
@@ -255,7 +278,7 @@ export function StudentsPanel({ course, initialStudents, targets }: Props) {
                   <td className={TD}>{formatSeoulDateTime(student.codeIssuedAt)}</td>
                   <td className={TD}>
                     <div className="flex flex-wrap gap-2">
-                      <button type="button" disabled={busy || !hydrated} onClick={() => setPending({ kind: "reissue", student })} className={BTN} aria-label={`${student.number}번 재발급`}>
+                      <button type="button" disabled={busy || !hydrated} onClick={() => void openReissue(student)} className={BTN} aria-label={`${student.number}번 재발급`}>
                         <KeyRound aria-hidden className="size-5" />
                         재발급
                       </button>
@@ -301,7 +324,14 @@ export function StudentsPanel({ course, initialStudents, targets }: Props) {
         </div>
       </div>
 
-      <CodeSlips courseLabel={label} slips={slips} onClear={() => setCodes({})} />
+      <CodeSlips
+        courseLabel={label}
+        slips={[...slips, ...linkedSlips]}
+        onClear={() => {
+          setCodes({});
+          setLinkedSlips([]);
+        }}
+      />
 
       <EraseStudentDialog
         url={erasing ? `${base}/${erasing.student.id}/erase` : ""}
@@ -320,10 +350,20 @@ export function StudentsPanel({ course, initialStudents, targets }: Props) {
         confirmLabel="재발급"
         danger
         pending={busy}
+        confirmDisabled={linkedRows === null}
         onConfirm={confirmPending}
         onCancel={() => setPending(null)}
       >
         <p>이전 코드는 바로 쓸 수 없게 되고, 이 학생이 로그인한 기기는 모두 로그아웃됩니다.</p>
+        {linkedRows && linkedRows.length > 0 && (
+          <div className="rounded border border-warning bg-bg-subtle p-3">
+            <p>다른 과목의 코드로도 이 과목에 들어올 수 있습니다. 묶인 과목: {linkedRows.map((r) => `${r.courseLabel} ${studentLabel(r)}`).join(", ")}</p>
+            <label className="mt-2 flex min-h-touch items-center gap-2">
+              <input type="checkbox" className="size-5" checked={withLinked} onChange={(event) => setWithLinked(event.target.checked)} disabled={busy} />
+              <span>묶인 과목의 코드도 함께 다시 발급</span>
+            </label>
+          </div>
+        )}
         <p>새 코드는 이 화면에만 표시됩니다. 인쇄하기 전에 새로고침하거나 떠나지 마세요.</p>
       </ConfirmDialog>
 

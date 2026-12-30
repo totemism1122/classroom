@@ -4,6 +4,7 @@ import { eraseByOperator } from "@/modules/courses/erasure";
 import { linkStudents, unlinkStudents } from "@/modules/courses/links";
 import { moveStudent } from "@/modules/courses/students";
 import { makeCourse, makeStudent, makeWorld, type World } from "./support/builders";
+import { expectWaiting, hold } from "./support/locks";
 import { resetDb } from "./support/reset";
 import { TEST_SESSION_SECRET } from "../support/test-secrets";
 
@@ -47,43 +48,6 @@ const teacher = () => world.teacherA.id;
 const pick = (...rows: { id: string }[]) => rows.map((r) => ({ id: r.id, name: "한두리" }));
 const members = async () => (await db.studentLinkMember.findMany()).map((m) => m.studentId).sort();
 
-/** `work`가 잠금을 기다리기 시작할 때까지 본다. 기다리지 않고 끝나 버리면 실패한다. */
-async function expectWaiting(work: Promise<unknown>): Promise<void> {
-  let settled = false;
-  void work.then(
-    () => (settled = true),
-    () => (settled = true),
-  );
-  await expect
-    .poll(async () => {
-      if (settled) throw new Error("잠금을 기다리지 않고 끝났습니다.");
-      const [{ n }] = await db.$queryRaw<{ n: number }[]>`SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`;
-      return n;
-    })
-    .toBeGreaterThan(0);
-}
-
-/** 트랜잭션을 연 채로 `held`를 하고, 놓으라고 할 때 커밋한다. */
-async function hold(held: (tx: Parameters<Parameters<typeof db.$transaction>[0]>[0]) => Promise<unknown>) {
-  let release = () => {};
-  let ready = () => {};
-  const isReady = new Promise<void>((resolve) => (ready = resolve));
-  const gate = new Promise<void>((resolve) => (release = resolve));
-  const done = db.$transaction(
-    async (tx) => {
-      await held(tx);
-      ready();
-      await gate;
-    },
-    { timeout: 30_000 },
-  );
-  await Promise.race([isReady, done]);
-  return async () => {
-    release();
-    await done;
-  };
-}
-
 /** 묶기가 하는 일(강좌·학생 잠금 뒤 구성원 INSERT)을 커밋 전 상태로 붙잡는다. */
 const holdLinking = (a: { id: string }, b: { id: string }) =>
   hold(async (tx) => {
@@ -116,8 +80,11 @@ describe("겹침", () => {
       () => "done",
       (e: { status?: number }) => e.status,
     );
-    await expectWaiting(erasing);
-    await commit();
+    try {
+      await expectWaiting(erasing);
+    } finally {
+      await commit();
+    }
     expect(await settled).toBe(409);
     expect(await members()).toEqual([a.id, b.id].sort());
     await eraseByOperator(a.id, "11 한두리");
@@ -134,8 +101,11 @@ describe("겹침", () => {
       () => "done",
       (e: { status?: number }) => e.status,
     );
-    await expectWaiting(moving);
-    await commit();
+    try {
+      await expectWaiting(moving);
+    } finally {
+      await commit();
+    }
     expect(await settled).toBe(409);
     expect(await members()).toEqual([a.id, b.id].sort());
     expect((await db.student.findUniqueOrThrow({ where: { id: a.id } })).courseId).toBe(math.id);

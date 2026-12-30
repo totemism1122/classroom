@@ -7,7 +7,7 @@ import { record } from "@/modules/audit";
 import { studentLimitKeys } from "@/modules/auth/rate-limit";
 import { removeStored } from "@/modules/files/storage";
 import { conflict, guardConflict } from "@/modules/problems/units";
-import { dropIfSingle, lockLinkGroup } from "./link-members";
+import { dropIfSingle, lockLinkGroup, revokeLogins } from "./link-members";
 
 // 학생 개인 삭제(ADR 0028 2~6절). 화면(교사)과 scripts/reapply-erasures.ts(운영자)가 같은 삭제를 쓴다.
 
@@ -149,12 +149,15 @@ async function erase({ scope, studentId, check, notify }: EraseOptions): Promise
       // 묶인 학생이면 묶음의 학생 행을 먼저 NO KEY UPDATE로 잠근 뒤 지울 학생만 FOR UPDATE로 올린다(ADR 0038 4절).
       const membership = () => tx.studentLinkMember.findFirst({ where: { studentId, ...(teacherId ? { course: { teacherId } } : {}) }, select: { linkId: true } });
       const link = await membership();
-      if (link && !(await lockLinkGroup(tx, teacherId, [studentId], []))) throw conflict();
+      const group = link ? await lockLinkGroup(tx, teacherId, [studentId], []) : [];
+      if (!group) throw conflict();
       // 아래가 학생 행을 잠근다. 이 학생을 가리키는 INSERT(외래 키 검사)는 커밋까지 기다렸다가 실패한다.
       const student = await findTarget(tx, scope, studentId, true);
       // 잠금을 기다리는 사이에 묶였거나 풀렸으면 다시 한다(한 명짜리 묶음이 남지 않게).
       if ((await membership())?.linkId !== link?.linkId) throw conflict();
       check(student);
+      // 묶였으면 다른 과목의 로그인도 끊는다. 이 학생의 것은 아래에서 행째 지운다.
+      await revokeLogins(tx, group.map((m) => m.studentId), now());
       await anonymizeAudit(tx, studentId);
       const where = conditions(scope, studentId);
       const done = {} as EraseCounts;

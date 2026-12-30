@@ -3,7 +3,9 @@ import { db } from "@/lib/db";
 import { HttpError } from "@/lib/errors";
 import { now } from "@/lib/time";
 import { record } from "@/modules/audit";
-import { revokeAllRememberForCourse } from "@/modules/auth/remember";
+import { revokeAllRememberForCourse, revokeAllRememberForStudent } from "@/modules/auth/remember";
+import { lockLinkGroup } from "./link-members";
+import { staleRoster } from "./students";
 import { assertWritable, loadOwnCourse, lockCourse, lockCourseStudents } from "./scope";
 
 // 강좌. 모든 조회·쓰기에 teacherId 조건이 붙는다: 내 강좌만 보이고, 만들면 teacher_id는 항상 본인이다(ADR 0014).
@@ -85,7 +87,14 @@ export async function updateCourse(teacherId: string, courseId: string, patch: C
   try {
     return await db.$transaction(async (tx) => {
       // 강좌 행을 먼저 잠그고 그 안에서 현재 값을 읽는다: 읽기 전용 판정과 "실제로 바뀐 필드" 계산이 같은 스냅숏을 본다.
-      await lockCourse(tx, courseId);
+      // 자동 로그인 끄기는 묶인 과목의 강좌·학생까지 ADR 0038 4절의 순서(강좌 id 순 → 학생 전부)로 한 번에 잠근다.
+      let linked: { studentId: string }[] = [];
+      if (patch.rememberEnabled === false) {
+        const students = await tx.student.findMany({ where: { courseId, course: { teacherId } }, select: { id: true } });
+        const locked = await lockLinkGroup(tx, teacherId, students.map((s) => s.id), [courseId]);
+        if (!locked) throw staleRoster();
+        linked = locked;
+      } else await lockCourse(tx, courseId);
       const before = await loadOwnCourse(teacherId, courseId, tx);
       if (!onlyTurnsRememberOff(patch)) assertWritable(before);
       // 끄기는 이 강좌 학생들의 remember 토큰을 같은 트랜잭션에서 폐기한다: 쿠키를 내밀 때만 거부하면 나중에 다시 켰을 때 옛 쿠키가 되살아난다.
@@ -96,6 +105,7 @@ export async function updateCourse(teacherId: string, courseId: string, patch: C
       if (patch.rememberEnabled === false) {
         await lockCourseStudents(tx, courseId);
         await revokeAllRememberForCourse(courseId, now(), tx);
+        if (linked.length > 0) await revokeAllRememberForStudent(linked.map((m) => m.studentId), now(), tx);
       }
       const changed = (Object.keys(patch) as (keyof CoursePatch)[]).filter((key) => patch[key] !== undefined && patch[key] !== before[key]);
       if (changed.length > 0) {

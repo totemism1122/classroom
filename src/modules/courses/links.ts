@@ -2,8 +2,10 @@ import { Prisma } from "@/generated/prisma/client";
 import { db } from "@/lib/db";
 import { HttpError } from "@/lib/errors";
 import { courseLabel, studentLabel } from "@/lib/format";
+import { now } from "@/lib/time";
 import { record } from "@/modules/audit";
-import { lockLinkGroup, recordUnlink } from "./link-members";
+import { revokeAllRememberForStudent } from "@/modules/auth/remember";
+import { lockLinkGroup, recordUnlink, revokeLogins } from "./link-members";
 import { assertWritable } from "./scope";
 
 // 두 과목 학생 묶기(ADR 0038, 이슈 297). 교사가 확인해 묶고 풀며, 저절로 묶지 않는다. 묶는 것만으로는 아무 권한도 생기지 않는다.
@@ -25,7 +27,7 @@ const STUDENT = {
   name: true,
   status: true,
   courseId: true,
-  course: { select: { subject: true, grade: true, classNo: true, schoolYear: { select: { id: true, readOnly: true } } } },
+  course: { select: { subject: true, grade: true, classNo: true, rememberEnabled: true, schoolYear: { select: { id: true, readOnly: true } } } },
   linkMembers: { select: { linkId: true } },
 } satisfies Prisma.StudentSelect;
 type Row = Prisma.StudentGetPayload<{ select: typeof STUDENT }>;
@@ -134,6 +136,9 @@ export async function linkStudents(teacherId: string, groups: LinkPick[][]): Pro
         const linkId = linkIds[0] ?? (await tx.studentLink.create({ data: { teacherId, schoolYearId: year }, select: { id: true } })).id;
         await tx.studentLinkMember.createMany({ data: added.map((r) => ({ linkId, studentId: r.id, courseId: r.courseId, teacherId, schoolYearId: year })) });
         for (const row of added) await record({ actorType: "teacher", actorId: teacherId, courseId: row.courseId, action: "student.link", target: row.id }, tx);
+        // 자동 로그인 허용이 다른 과목끼리 묶이면, 허용한 과목의 remember로 허용하지 않은 과목에 가지 못하게 묶음 전체의 것을 폐기한다.
+        const linked = [...inCourse.values()];
+        if (linked.some((r) => !r.course.rememberEnabled)) await revokeAllRememberForStudent(linked.map((r) => r.id), now(), tx);
       }
     });
   } catch (error) {
@@ -142,7 +147,7 @@ export async function linkStudents(teacherId: string, groups: LinkPick[][]): Pro
   }
 }
 
-/** 묶음을 푼다. 읽기 전용 학년도에서도 된다(접근을 줄이는 일). */
+/** 묶음을 푼다. 읽기 전용 학년도에서도 된다(접근을 줄이는 일). 구성원의 로그인은 모두 끊는다(바꿔 들어간 세션이 남지 않게). */
 export async function unlinkStudents(teacherId: string, linkId: string): Promise<void> {
   await db.$transaction(async (tx) => {
     const link = await tx.studentLink.findFirst({ where: { id: linkId, teacherId }, select: { members: { where: { course: { teacherId } }, select: { studentId: true, courseId: true } } } });
@@ -152,6 +157,7 @@ export async function unlinkStudents(teacherId: string, linkId: string): Promise
     // 잠그기 전에 읽은 구성원은 그 사이 빠졌을 수 있다. 잠근 뒤의 것만 쓴다.
     const members = locked.filter((m) => m.linkId === linkId);
     if (members.length === 0) throw new HttpError(404, "묶음을 찾을 수 없습니다.");
+    await revokeLogins(tx, members.map((m) => m.studentId), now());
     for (const member of members) await recordUnlink(tx, { teacherId }, member);
     await tx.studentLink.deleteMany({ where: { id: linkId, teacherId } });
   });

@@ -8,7 +8,8 @@ import { BTN, BTN_PRIMARY } from "./ui";
 // 인쇄는 브라우저 인쇄(@media print)로만 한다. A4에 2열 × 5행(쪽지 95mm × 54mm), 자르기 선은 점선 테두리다.
 // 인쇄할 때는 셸(사이드바·상단 바)과 이 구역 밖의 모든 것이 print:hidden으로 빠진다.
 
-export type Slip = { number: number; name: string | null; code: string };
+/** courseLabel: 함께 재발급한 묶인 과목의 쪽지만 채운다(ADR 0038). 없으면 이 화면의 강좌다. */
+export type Slip = { number: number; name: string | null; code: string; courseLabel?: string };
 
 type Props = { courseLabel: string; slips: Slip[]; onClear: () => void };
 
@@ -37,12 +38,12 @@ export function CodeSlips({ courseLabel, slips, onClear }: Props) {
       <ol className="mt-4 grid grid-cols-1 md:grid-cols-2 print:mt-0 print:grid-cols-2">
         {slips.map((slip) => (
           <li
-            key={slip.number}
+            key={`${slip.courseLabel ?? ""}-${slip.number}`}
             data-testid="code-slip"
             data-number={slip.number}
             className="flex h-[54mm] break-inside-avoid flex-col justify-between border border-dashed border-line-strong p-4 print:p-[4mm]"
           >
-            <p className="text-head font-normal text-fg-muted">{courseLabel}</p>
+            <p className="text-head font-normal text-fg-muted">{slip.courseLabel ?? courseLabel}</p>
             <p className="text-cell font-semibold">
               <span data-testid="slip-number">{slip.number}번</span>
               {slip.name ? ` ${slip.name}` : ""}
