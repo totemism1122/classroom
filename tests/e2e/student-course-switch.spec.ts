@@ -39,7 +39,7 @@ async function expectAsksBeforeLeaving(page: Page, subject: string, expected: st
 const title = (page: Page, subject: string) => page.getByRole("banner").locator("p").filter({ hasText: new RegExp(`${subject} .*반`) }); // 과목 선택의 항목은 빼고 제목만
 
 /** 수학(표가 있는 강좌)과 과학을 만들고 두 과목의 학생 1번을 묶는다. */
-async function seedLinked() {
+async function seedLinked(extraSubject?: string) {
   const seed: SheetSeed = await seedSheetCourse(1);
   const student = seed.students[0];
   const db = createTestDb();
@@ -50,7 +50,13 @@ async function seedLinked() {
     const other = await db.student.findFirstOrThrow({ where: { courseId: science.id } });
     const owner = { teacherId: math.teacherId, schoolYearId: math.schoolYearId };
     const link = await db.studentLink.create({ data: owner });
-    for (const [studentId, courseId] of [[student.id, math.id], [other.id, science.id]]) {
+    const members = [[student.id, math.id], [other.id, science.id]];
+    if (extraSubject) {
+      const extra = await createCourseFor(math.teacherId, math.schoolYearId, { subject: extraSubject, classNo: 3 });
+      await addStudentsTo(extra.id, [student.number]);
+      members.push([(await db.student.findFirstOrThrow({ where: { courseId: extra.id } })).id, extra.id]);
+    }
+    for (const [studentId, courseId] of members) {
       await db.studentLinkMember.create({ data: { ...owner, linkId: link.id, studentId, courseId } });
     }
     return { seed, student, math: math.subject, science };
@@ -231,6 +237,65 @@ test("기기에 쓰지 못한 글은 「이 기기에 있다」고 하지 않고
   await page.getByLabel("1번째 행 점수", { exact: true }).focus();
   await expect(saveState(page)).toHaveAttribute("data-state", "offline", { timeout: 20_000 });
   await expectAsksBeforeLeaving(page, science.subject, "이 기기에 보관하지 못했을 수 있습니다");
+});
+
+/** 표의 저장 요청(첫 저장은 templates/:id/entry) */
+const entryWrites = (courseId: string) => (url: URL) => url.pathname.startsWith(`/api/courses/${courseId}/`) && /\/entr(y|ies)(\/|$)/.test(url.pathname);
+
+// 응답 없이 멈춘 요청: 마지막 전송이 시간 안에 끝나지 않는다. 기기에도 두지 못했으면 그렇게 말해야 한다.
+for (const [name, breakStore] of [
+  ["기기에 쓰지 못하고", () => void (IDBObjectStore.prototype.put = () => { throw new DOMException("full", "QuotaExceededError"); })],
+  ["기기 보관소가 열리지 않고 멈추고", () => void (IDBFactory.prototype.open = () => ({}) as IDBOpenDBRequest)],
+] as const) {
+  test(`${name} 저장 요청도 멈추면, 「돌아오면 보낸다」고 하지 않고 바꾸기·로그아웃 앞에서 묻는다`, async ({ page }) => {
+    test.setTimeout(90_000);
+    const { seed, student, science } = await seedLinked();
+    await page.addInitScript(breakStore);
+    await loginStudent(page, student.code, seed.courseId);
+    await openGrid(page, seed.courseId, "assessment", seed.assessmentId);
+    let held = 0;
+    await page.route(entryWrites(seed.courseId), (route) => (route.request().method() === "GET" ? route.continue() : void held++));
+    await page.getByLabel("1번째 행 이름", { exact: true }).fill("멈춘 저장의 글");
+    await page.getByLabel("1번째 행 점수", { exact: true }).focus();
+    await expect.poll(() => held, { timeout: 20_000 }).toBeGreaterThan(0); // 자동 저장이 나갔고, 기기 쓰기는 이미 실패했다
+    await expectAsksBeforeLeaving(page, science.subject, "이 기기에 보관하지 못했을 수 있습니다");
+  });
+}
+
+test("세 과목이고 이름이 길어도 목록의 항목은 표 머리글에 가리지 않는다", async ({ page }) => {
+  const long = `힣아주긴과목이름의사회문화탐구${crypto.randomUUID().slice(0, 4)}`; // 이름 순 맨 뒤
+  const { seed, student } = await seedLinked(long);
+  await loginStudent(page, student.code, seed.courseId);
+  await openGrid(page, seed.courseId, "assessment", seed.assessmentId);
+  const items = menu(page).getByRole("menuitem");
+  const center = async (i: number) => {
+    const box = (await items.nth(i).boundingBox())!;
+    return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+  };
+  const sheet = page.getByTestId("sheet-scroll");
+  /** 표 머리글이 상단 바로 아래(목록이 펼쳐지는 자리)에 오게 민다. */
+  const headerUnderMenu = async (width: number) => {
+    await page.setViewportSize({ width, height: 420 });
+    await sheet.evaluate((el) => window.scrollBy(0, el.getBoundingClientRect().top - 90));
+  };
+  for (const width of [...WIDTHS].reverse()) {
+    await headerUnderMenu(width);
+    await picker(page).click();
+    await expect(items).toHaveCount(3);
+    for (let i = 0; i < 3; i++) {
+      const hit = await items.nth(i).evaluate((el, p) => el.contains(document.elementFromPoint(p.x, p.y)), await center(i));
+      expect(hit, `항목 ${i + 1}의 가운데, 폭 ${width}`).toBe(true);
+    }
+    const table = (await sheet.boundingBox())!;
+    if (width >= 768) expect((await center(2)).y, `셋째 항목이 표 위에 겹친다(시험이 비지 않게), 폭 ${width}`).toBeGreaterThan(table.y);
+    await page.keyboard.press("Escape");
+  }
+  await headerUnderMenu(768);
+  await picker(page).click();
+  const last = await center(2);
+  await page.mouse.click(last.x, last.y);
+  await page.waitForURL(/notice=switched/);
+  await expect(title(page, long)).toBeVisible();
 });
 
 test("올리는 중인 사진이 있으면 바꾸기·로그아웃 앞에서 묻는다", async ({ page }) => {

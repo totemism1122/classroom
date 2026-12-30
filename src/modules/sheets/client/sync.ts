@@ -48,6 +48,11 @@ export class PendingSync {
 
   constructor(private readonly deps: SyncDeps) {}
 
+  /** 열린 저장기에 지금 기기에 두지 못한 미전송 글이 있는가. 전송이 끝나기를 기다릴 수 없을 때 본다. */
+  hasUnstored(studentId: string): boolean {
+    return [...this.savers.values()].some((e) => e.studentId === studentId && e.saver.getSnapshot().unstored);
+  }
+
   /** 이 학생·템플릿의 저장기를 빌린다(키는 학생 id를 포함한다: 같은 탭에서 학생이 바뀌어도 남의 저장기를 받지 않는다). 이미 있으면 그것을, 없으면 create로 만든다. release로 돌려주면 빌린 곳이 없을 때 정리한다. */
   acquire(studentId: string, templateId: string, create: (owner: Owner) => Autosaver): { saver: Autosaver; release: () => void } {
     const key = pendingKey(studentId, templateId);

@@ -121,7 +121,8 @@ export function SheetGrid({ scrollRef, mode, columns, rows, growable, atRowLimit
 
   return (
     <div className="flex flex-col gap-3">
-      <div ref={scrollRef} data-testid="sheet-scroll" tabIndex={-1} className="overflow-auto rounded border border-line bg-bg" style={{ maxHeight: "70dvh" }}>
+      {/* isolate: 고정 머리글의 z값이 표 밖(상단의 과목 목록)을 덮지 않게 */}
+      <div ref={scrollRef} data-testid="sheet-scroll" tabIndex={-1} className="isolate overflow-auto rounded border border-line bg-bg" style={{ maxHeight: "70dvh" }}>
         <table aria-label="표" className="border-collapse text-cell" style={{ width: widths.reduce((a, b) => a + b, 0), tableLayout: "fixed" }}>
           <colgroup>
             {widths.map((w, i) => (

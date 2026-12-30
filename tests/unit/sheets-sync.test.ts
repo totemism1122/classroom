@@ -209,3 +209,14 @@ describe("기기에 두지 못한 미전송 글(이슈 299)", () => {
     }
   });
 });
+
+describe("마지막 전송이 시간 안에 끝나지 않을 때(이슈 299)", () => {
+  it("기기에 두지 못한 저장기가 있으면 그렇게 말하고, 없으면 복사를 권한다", () => {
+    for (const warning of [switchWarningFor("unstored"), warningFor("unstored")]) {
+      expect(warning).toContain("이 기기에 보관하지 못했을 수 있습니다. 먼저 복사해 두세요.");
+      expect(warning).not.toContain("돌아오면");
+      expect(warning).not.toContain("반을 옮기면");
+    }
+    expect(switchWarningFor("timeout")).toContain("먼저 복사해 두세요");
+  });
+});

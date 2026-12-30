@@ -22,15 +22,20 @@ const UNSTORED_WARNING = "아직 서버에 보내지 못한 내용이 있고, �
 
 const RESEND_NOTE = "이 기기에서 같은 반에 다시 로그인하면 다시 보냅니다. 반을 옮기면 보내지 않으니 먼저 복사해 두세요.";
 
-function unsentWarning(outcome: FlushOutcome | "timeout"): string | null {
-  if (outcome !== "timeout" && outcome.unstored) return UNSTORED_WARNING;
-  if (outcome === "timeout" || outcome.unknown) return `남은 변경을 확인하지 못했습니다. 이 기기에 보관된 내용이 있을 수 있습니다. ${RESEND_NOTE} ${DEADLINE_NOTE}`;
+/** 마지막 전송의 결과. 시간 안에 끝나지 않았으면 "timeout", 그때 열린 저장기에 기기에 두지 못한 글이 있으면 "unstored". */
+type Flushed = FlushOutcome | "timeout" | "unstored";
+
+const isUnstored = (outcome: Flushed) => outcome === "unstored" || (outcome !== "timeout" && outcome.unstored);
+
+function unsentWarning(outcome: Flushed): string | null {
+  if (isUnstored(outcome)) return UNSTORED_WARNING;
+  if (typeof outcome === "string" || outcome.unknown) return `남은 변경을 확인하지 못했습니다. 이 기기에 보관된 내용이 있을 수 있습니다. ${RESEND_NOTE} ${DEADLINE_NOTE}`;
   if (outcome.remaining > 0) return `아직 서버에 보내지 못한 내용이 이 기기에 보관되어 있습니다. ${RESEND_NOTE} ${DEADLINE_NOTE}`;
   return null;
 }
 
-function lostNotes(outcome: FlushOutcome | "timeout", leaving: "로그아웃하면" | "과목을 바꾸면"): (string | null)[] {
-  if (outcome === "timeout") return [];
+function lostNotes(outcome: Flushed, leaving: "로그아웃하면" | "과목을 바꾸면"): (string | null)[] {
+  if (typeof outcome === "string") return [];
   return [
     outcome.lost > 0 ? `표에서 빠진 글 ${outcome.lost}개는 이 기기에만 있고 오래되면 지워지니 먼저 복사하세요.` : null,
     outcome.lostUnsaved ? `이 기기에도 저장하지 못한 빠진 글은 ${leaving} 사라지니 먼저 복사하세요.` : null,
@@ -38,21 +43,21 @@ function lostNotes(outcome: FlushOutcome | "timeout", leaving: "로그아웃하�
 }
 
 /** 로그아웃 전의 안내. 묻는 말은 부르는 쪽이 붙인다. */
-export function warningFor(outcome: FlushOutcome | "timeout"): string | null {
+export function warningFor(outcome: Flushed): string | null {
   const parts = [unsentWarning(outcome), ...lostNotes(outcome, "로그아웃하면")].filter((part) => part !== null);
   return parts.length > 0 ? parts.join(" ") : null;
 }
 
 const SWITCH_KEPT = "이 과목으로 돌아오면 보냅니다. 마감이 지나면 보낼 수 없습니다.";
 
-function unsentSwitchWarning(outcome: FlushOutcome | "timeout"): string | null {
-  if (outcome !== "timeout" && outcome.unstored) return UNSTORED_WARNING;
-  if (outcome === "timeout" || outcome.unknown) return `남은 변경을 확인하지 못했습니다. 이 기기에 보관된 내용이 있을 수 있습니다. ${SWITCH_KEPT}`;
+function unsentSwitchWarning(outcome: Flushed): string | null {
+  if (isUnstored(outcome)) return UNSTORED_WARNING;
+  if (typeof outcome === "string" || outcome.unknown) return `남은 변경을 확인하지 못했습니다. 이 기기에 보관된 내용이 있을 수 있으니 먼저 복사해 두세요. ${SWITCH_KEPT}`;
   return outcome.remaining > 0 ? `아직 서버에 보내지 못한 내용이 이 기기에 있습니다. ${SWITCH_KEPT}` : null;
 }
 
 /** 과목을 바꾸기 전의 안내(ADR 0038 6절). 묻는 말은 부르는 쪽이 붙인다. */
-export function switchWarningFor(outcome: FlushOutcome | "timeout"): string | null {
+export function switchWarningFor(outcome: Flushed): string | null {
   const parts = [unsentSwitchWarning(outcome), ...lostNotes(outcome, "과목을 바꾸면")].filter((part) => part !== null);
   return parts.length > 0 ? parts.join(" ") : null;
 }
@@ -91,7 +96,8 @@ export function PendingSyncRunner({ studentId, courseId }: { studentId: string; 
             timeout = setTimeout(() => resolve("timeout"), LOGOUT_FLUSH_MS + 1000); // 응답 없이 멈춘 요청에도 로그아웃이 끝없이 기다리지 않는다
           }),
         ]);
-        return reason === "switch" ? switchWarningFor(outcome) : warningFor(outcome);
+        const flushed: Flushed = outcome === "timeout" && sync.hasUnstored(studentId) ? "unstored" : outcome;
+        return reason === "switch" ? switchWarningFor(flushed) : warningFor(flushed);
       } finally {
         clearTimeout(timer);
         clearTimeout(timeout);
