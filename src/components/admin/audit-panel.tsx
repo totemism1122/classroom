@@ -172,7 +172,7 @@ export function AuditPanel({ courses, isOwner, initial }: { courses: { id: strin
                   <td className={TD}>{item.actorLabel ?? "-"}</td>
                   {scope === "courses" && <td className={TD}>{(item.courseId && courseNames.get(item.courseId)) || "-"}</td>}
                   <td className={TD}>{actionLabel(item.action)}</td>
-                  <td className={`${TD} break-all text-fg-muted`}>{metaText(item) || "-"}</td>
+                  <td className={`${TD} break-all text-fg-muted`}>{item.detail ?? (metaText(item) || "-")}</td>
                 </tr>
               ))}
             </tbody>

@@ -5,6 +5,7 @@ import { MyWorkDownload } from "@/components/access/my-work-download";
 import { LoginNotice } from "@/components/auth/login-notice";
 import { PrivacyLink } from "@/components/shell/privacy-link";
 import { parseNotice } from "@/lib/notice-kinds";
+import { listLinkedCourses } from "@/modules/auth/course-switch";
 import { getStudentContext } from "./student-context";
 
 export const metadata: Metadata = { title: "강좌 홈" };
@@ -29,9 +30,13 @@ export default async function CourseHomePage({
   const { notice } = await searchParams;
   const kind = parseNotice(notice);
 
+  // 과목마다 번호가 달라, 묶인 학생에게는 과목 이름을 함께 보인다(남의 계정으로 오해하지 않게).
+  const linked = kind && (await listLinkedCourses(me.studentId)).length > 0;
+  const who = linked ? `${me.courseLabel} ${me.number}번` : `${me.number}번`;
+
   return (
     <>
-      {kind && <LoginNotice kind={kind} studentNumber={me.number} />}
+      {kind && <LoginNotice kind={kind} who={who} />}
       <h1 className="text-2xl font-semibold">{me.courseLabel}</h1>
       <ul className="mt-6 grid gap-2 md:grid-cols-2" aria-label="바로가기">
         {ENTRY_POINTS.map(({ path, label, hint }) => (

@@ -2,7 +2,7 @@ import type { Prisma } from "@/generated/prisma/client";
 import type { TeacherRole } from "@/generated/prisma/enums";
 import { db } from "@/lib/db";
 import { HttpError } from "@/lib/errors";
-import { studentLabel } from "@/lib/format";
+import { courseLabel, studentLabel } from "@/lib/format";
 
 // 감사 기록 조회 범위(ADR 0023 1·2절). audit_log에는 강좌·교사 FK가 없으므로 "지금 내 강좌 id 집합"으로 범위를 푼다.
 // 조회 자체는 감사 기록으로 남기지 않는다.
@@ -28,6 +28,8 @@ export type AuditItem = {
   action: string;
   target: string | null;
   meta: unknown;
+  /** 과목 바꾸기의 "어느 과목의 누구로"(ADR 0038 7절). 지금 내 강좌·학생일 때만 채우고, 아니면 null. */
+  detail: string | null;
 };
 export type AuditPage = { items: AuditItem[]; nextCursor: string | null };
 
@@ -138,13 +140,22 @@ export async function queryAuditLogs(teacher: { teacherId: string; role: Teacher
   const page = rows.slice(0, query.limit);
 
   // actorLabel은 범위 안에서만 채운다: 학생은 지금 내 강좌의 학생일 때만(course.teacherId 조건), 교사는 본인 "나", 시스템 범위(owner)에서는 이메일.
-  const studentIds = [...new Set(page.filter((r) => r.actorType === "student" && r.actorId).map((r) => r.actorId!))];
+  const switches = page.filter((r) => r.action === "student.course_switch");
+  const enteredCourse = (r: (typeof page)[number]) => (r.meta as { courseId?: string } | null)?.courseId;
+  const studentIds = [...new Set([...page.filter((r) => r.actorType === "student").map((r) => r.actorId), ...switches.map((r) => r.target)].filter((id) => id !== null))];
+  const courseIds = [...new Set(switches.map(enteredCourse).filter((id) => id !== undefined))];
   const teacherIds = query.scope === "system" ? [...new Set(page.filter((r) => r.actorType === "teacher" && r.actorId && r.actorId !== teacher.teacherId).map((r) => r.actorId!))] : [];
-  const [students, teachers] = await Promise.all([
+  const [students, courses, teachers] = await Promise.all([
     studentIds.length ? db.student.findMany({ where: { id: { in: studentIds }, course: { teacherId: teacher.teacherId } }, select: { id: true, number: true, name: true } }) : [],
+    courseIds.length ? db.course.findMany({ where: { id: { in: courseIds }, teacherId: teacher.teacherId }, select: { id: true, subject: true, grade: true, classNo: true } }) : [],
     teacherIds.length ? db.teacher.findMany({ where: { id: { in: teacherIds } }, select: { id: true, email: true } }) : [],
   ]);
   const studentLabels = new Map(students.map((s) => [s.id, studentLabel(s)]));
+  const courseLabels = new Map(courses.map((c) => [c.id, courseLabel(c)]));
+  const detailOf = (r: (typeof page)[number]): string | null => {
+    if (r.action !== "student.course_switch") return null;
+    return [courseLabels.get(enteredCourse(r) ?? ""), studentLabels.get(r.target ?? "")].filter(Boolean).join(" ") || null;
+  };
   const emails = new Map(teachers.map((t) => [t.id, t.email]));
   const labelOf = (r: (typeof page)[number]): string | null => {
     if (r.actorType === "system") return "시스템";
@@ -163,6 +174,7 @@ export async function queryAuditLogs(teacher: { teacherId: string; role: Teacher
       action: r.action,
       target: r.target,
       meta: r.meta,
+      detail: detailOf(r),
     })),
     nextCursor: rows.length > query.limit ? encodeCursor(page[page.length - 1]) : null,
   };

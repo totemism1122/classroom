@@ -4,6 +4,7 @@ import { emptyChanges, setCell } from "@/modules/sheets/client/changes";
 import type { MyEntriesResult } from "@/modules/sheets/client/http";
 import { PENDING_TTL_MS, createMemoryStore, type PendingStore } from "@/modules/sheets/client/offline-store";
 import { PendingSync } from "@/modules/sheets/client/sync";
+import { switchWarningFor, warningFor } from "@/components/sheets/sync-runner";
 import type { MyEntry } from "@/modules/sheets/entries";
 
 const C = "course-1";
@@ -36,7 +37,7 @@ describe("보관분 전송(재방문·로그아웃)", () => {
     const { store, sync, calls } = setup([myEntry("t1", { version: 4 })]);
     await put(store, "s1", "t1", "내 것");
     await put(store, "s2", "t1", "남의 것");
-    expect(await sync.flushAll("s1", C)).toEqual({ remaining: 0, lost: 0, lostUnsaved: false, unknown: false, discarded: 0, sessionChanged: false });
+    expect(await sync.flushAll("s1", C)).toEqual({ remaining: 0, lost: 0, lostUnsaved: false, unknown: false, unstored: false, discarded: 0, sessionChanged: false });
     expect(calls).toEqual([{ entryId: "e-t1", version: 4, body: { cells: [{ rowId: "r1", key: "a", value: "내 것" }] } }]);
     expect(await store.get("s1", "t1")).toBeNull();
     expect((await store.get("s2", "t1"))!.changes.cells.r1.a).toBe("남의 것");
@@ -60,7 +61,7 @@ describe("보관분 전송(재방문·로그아웃)", () => {
     const { store, sync, calls } = setup([myEntry("t2", { status: "submitted" }), myEntry("t3", { status: "graded" })]);
     await put(store, "s1", "t2", "제출됨");
     await store.put({ studentId: "s1", courseId: C, templateId: "t3", changes: setCell(setCell(emptyChanges(), "r1", "a", "x"), "r2", "a", "y"), updatedAt: 10 * PENDING_TTL_MS });
-    expect(await sync.flushAll("s1", C)).toEqual({ remaining: 0, lost: 0, lostUnsaved: false, unknown: false, discarded: 3, sessionChanged: false });
+    expect(await sync.flushAll("s1", C)).toEqual({ remaining: 0, lost: 0, lostUnsaved: false, unknown: false, unstored: false, discarded: 3, sessionChanged: false });
     expect(calls).toEqual([]);
     expect(await store.listForStudent("s1")).toEqual([]);
   });
@@ -183,5 +184,28 @@ describe("키마다 저장기 하나, flushAll 단일 실행", () => {
     release();
     await Promise.all([first, second, third]);
     expect(peak).toBe(1);
+  });
+});
+
+describe("기기에 두지 못한 미전송 글(이슈 299)", () => {
+  const full = () => Promise.reject(new Error("QuotaExceededError"));
+  const cases: [string, Partial<PendingStore>][] = [
+    ["쓰기만 실패(용량 초과)", { put: full, transact: full }],
+    ["보관소를 열 수 없음", { get: full, put: full, remove: full, transact: full, listForStudent: full, purgeOlderThan: full }],
+  ];
+
+  it.each(cases)("%s: 남은 것으로 세고, 기기에 있다고 말하지 않는다", async (_, broken) => {
+    const store = { ...createMemoryStore(), ...broken };
+    const { sync, transport } = setup([myEntry("t1")], async () => ({ kind: "offline", message: "연결 없음" }), store);
+    const { saver, release } = sync.acquire("s1", "t1", (owner) => new Autosaver({ ...owner, studentId: "s1", courseId: C, templateId: "t1", confirmed: { entryId: "e-t1", version: 1, status: "draft", rows: [] } as unknown as Confirmed, transport, store }));
+    saver.edit((pending) => setCell(pending, "r1", "a", "화면에만 있는 글"));
+    const outcome = await sync.flushAll("s1", C);
+    release();
+    expect(outcome).toMatchObject({ unstored: true });
+    expect(outcome.remaining > 0 || outcome.unknown).toBe(true);
+    for (const warning of [switchWarningFor(outcome), warningFor(outcome)]) {
+      expect(warning).toContain("이 기기에 보관하지 못했을 수 있습니다. 먼저 복사해 두세요.");
+      expect(warning).not.toMatch(/이 기기에 (보관되어 )?있습니다\. |보관되어 있습니다/);
+    }
   });
 });

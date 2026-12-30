@@ -3,6 +3,9 @@ import * as accessRoute from "@/app/api/courses/[courseId]/access/route";
 import * as switchRoute from "@/app/api/me/course/route";
 import * as meRoute from "@/app/api/me/route";
 import { db } from "@/lib/db";
+import { toDateColumn, today } from "@/lib/time";
+import { queryAuditLogs } from "@/modules/audit/read";
+import { switchCourse } from "@/modules/auth/course-switch";
 import { generateCode, hashCode } from "@/modules/auth/code";
 import { createSession, findActiveSession } from "@/modules/auth/session";
 import { eraseByOperator } from "@/modules/courses/erasure";
@@ -125,6 +128,28 @@ describe("POST /api/me/course", () => {
     expect(await liveSessions(a, b)).toBe(1);
   });
 
+  it("가드를 지난 뒤 만료된 세션으로는 새 세션이 생기지 않는다", async () => {
+    await tokenOf(a);
+    const { id: sessionId } = await db.session.findFirstOrThrow({ where: { studentId: a.id } });
+    await db.session.update({ where: { id: sessionId }, data: { expiresAt: new Date(Date.now() - 1000) } });
+    await expect(switchCourse({ studentId: a.id, courseId: math.id, sessionId }, science.id, new Date())).rejects.toMatchObject({ status: 401 });
+    expect(await liveSessions(b)).toBe(0);
+  });
+
+  it("감사 화면에는 어느 과목의 누구로 들어갔는지 이름으로 보인다. 내 강좌 밖의 id는 풀지 않고, 기록에는 id만 있다", async () => {
+    await post(await tokenOf(a), science.id);
+    const outsider = await makeStudent({ course: world.courseB, number: 7, name: "남의학생", codeHash: await hashCode(generateCode()) });
+    await db.auditLog.create({ data: { actorType: "student", actorId: a.id, courseId: math.id, action: "student.course_switch", target: outsider.id, meta: { courseId: world.courseB.id } } });
+    const { items } = await queryAuditLogs({ teacherId: world.teacherA.id, role: "teacher" }, new URLSearchParams({ action: "student.course_switch" }));
+    expect(items.map((i) => [i.target, i.detail]).sort()).toEqual(
+      [
+        [b.id, expect.stringMatching(/^과학 1학년 .*반 12번 한두리$/)],
+        [outsider.id, null],
+      ].sort(),
+    );
+    expect(JSON.stringify(items.map((i) => i.meta))).not.toMatch(/한두리|과학/);
+  });
+
   it("가드를 지난 뒤 재발급이 커밋되면 새 세션이 생기지 않는다(강좌 잠금을 기다린다)", async () => {
     const token = await tokenOf(a);
     const commit = await hold(async (tx) => {
@@ -148,7 +173,7 @@ describe("POST /api/me/course", () => {
 
 describe("다른 과목이 평가 중일 때의 AI 안내 (access의 aiBlock)", () => {
   const block = async (s: Row) =>
-    (await json<{ aiBlock: { open: boolean; other: boolean } }>(await call(accessRoute.GET, "GET", "/a", { as: await tokenOf(s), params: { courseId: s.courseId } }))).aiBlock;
+    (await json<{ aiBlock: { open: boolean; other: boolean; opensAt: string | null } }>(await call(accessRoute.GET, "GET", "/a", { as: await tokenOf(s), params: { courseId: s.courseId } }))).aiBlock;
   const openAssessment = (courseId: string) => db.manualOpen.create({ data: { courseId, tab: "assessment", untilAt: new Date(Date.now() + 3600_000) } });
 
   it("묶인 다른 과목이 평가 중이면 other로 열리고, 묶이지 않은 학생에게는 영향이 없다", async () => {
@@ -158,5 +183,12 @@ describe("다른 과목이 평가 중일 때의 AI 안내 (access의 aiBlock)", 
     expect(await block(other)).toMatchObject({ open: false, other: false });
     await openAssessment(math.id); // 내 과목이 평가 중이면 내 안내가 먼저다
     expect(await block(a)).toMatchObject({ open: true, other: false });
+  });
+
+  it("진행 중이 아니면 다음 시작은 묶인 과목의 것도 본다", async () => {
+    const tomorrow = toDateColumn(today(new Date(Date.now() + 86_400_000)));
+    await db.accessOverride.create({ data: { courseId: science.id, tab: "assessment", onDate: tomorrow, mode: "open" } });
+    expect(await block(a)).toMatchObject({ open: false, opensAt: expect.any(String) });
+    expect(await block(other)).toMatchObject({ open: false, opensAt: null });
   });
 });

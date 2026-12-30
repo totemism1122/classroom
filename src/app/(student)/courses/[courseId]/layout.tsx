@@ -19,7 +19,7 @@ export default async function CourseLayout({ children, params }: { children: Rea
     { key: "assessment", label: "수행평가", icon: "assessment", href: `/courses/${courseId}/assessment`, prefix: true },
   ];
   return (
-    <AppShell title={me.courseLabel} nav={nav} account={{ primary: `${me.number}번`, secondary: me.name ?? undefined, shownInHeader: true }} logoutTo="/login" headerEnd={linked.length > 0 ? <><CourseSwitcher studentId={me.studentId} courses={linked} />{badge}</> : badge}>
+    <AppShell title={me.courseLabel} nav={nav} account={{ primary: `${me.number}번`, secondary: me.name ?? undefined, shownInHeader: true }} logoutTo="/login" headerEnd={linked.length > 0 ? <><CourseSwitcher studentId={me.studentId} current={{ courseId, label: me.courseLabel }} courses={linked} />{badge}</> : badge}>
       <PendingSyncRunner studentId={me.studentId} courseId={courseId} />
       {children}
       <PageLoginEnded />

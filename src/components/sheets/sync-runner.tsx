@@ -18,10 +18,12 @@ import { MOVED_CLOSE_CONFIRM, movedNotice } from "./moved-values";
 const LOGOUT_FLUSH_MS = 5000;
 // 마감에 거부된 내용은 다시 로그인해도 마감 뒤에는 보내지 않는다(ADR 0027 6절).
 const DEADLINE_NOTE = "마감이 지난 과제는 선생님이 연장해야 올릴 수 있습니다.";
+const UNSTORED_WARNING = "아직 서버에 보내지 못한 내용이 있고, 이 기기에 보관하지 못했을 수 있습니다. 먼저 복사해 두세요.";
 
 const RESEND_NOTE = "이 기기에서 같은 반에 다시 로그인하면 다시 보냅니다. 반을 옮기면 보내지 않으니 먼저 복사해 두세요.";
 
 function unsentWarning(outcome: FlushOutcome | "timeout"): string | null {
+  if (outcome !== "timeout" && outcome.unstored) return UNSTORED_WARNING;
   if (outcome === "timeout" || outcome.unknown) return `남은 변경을 확인하지 못했습니다. 이 기기에 보관된 내용이 있을 수 있습니다. ${RESEND_NOTE} ${DEADLINE_NOTE}`;
   if (outcome.remaining > 0) return `아직 서버에 보내지 못한 내용이 이 기기에 보관되어 있습니다. ${RESEND_NOTE} ${DEADLINE_NOTE}`;
   return null;
@@ -35,18 +37,23 @@ function lostNotes(outcome: FlushOutcome | "timeout", leaving: "로그아웃하�
   ];
 }
 
+/** 로그아웃 전의 안내. 묻는 말은 부르는 쪽이 붙인다. */
 export function warningFor(outcome: FlushOutcome | "timeout"): string | null {
   const parts = [unsentWarning(outcome), ...lostNotes(outcome, "로그아웃하면")].filter((part) => part !== null);
-  return parts.length > 0 ? `${parts.join(" ")} 로그아웃할까요?` : null;
+  return parts.length > 0 ? parts.join(" ") : null;
 }
 
-/** 과목을 바꾸기 전의 안내(ADR 0038 6절). 묻는 말은 부르는 쪽이 붙인다. 빠진 글의 안내는 로그아웃과 같다. */
+const SWITCH_KEPT = "이 과목으로 돌아오면 보냅니다. 마감이 지나면 보낼 수 없습니다.";
+
+function unsentSwitchWarning(outcome: FlushOutcome | "timeout"): string | null {
+  if (outcome !== "timeout" && outcome.unstored) return UNSTORED_WARNING;
+  if (outcome === "timeout" || outcome.unknown) return `남은 변경을 확인하지 못했습니다. 이 기기에 보관된 내용이 있을 수 있습니다. ${SWITCH_KEPT}`;
+  return outcome.remaining > 0 ? `아직 서버에 보내지 못한 내용이 이 기기에 있습니다. ${SWITCH_KEPT}` : null;
+}
+
+/** 과목을 바꾸기 전의 안내(ADR 0038 6절). 묻는 말은 부르는 쪽이 붙인다. */
 export function switchWarningFor(outcome: FlushOutcome | "timeout"): string | null {
-  const unsent = outcome === "timeout" || outcome.unknown || outcome.remaining > 0;
-  const parts = [
-    unsent ? "아직 서버에 보내지 못한 내용이 이 기기에 있습니다. 이 과목으로 돌아오면 보냅니다. 마감이 지나면 보낼 수 없습니다." : null,
-    ...lostNotes(outcome, "과목을 바꾸면"),
-  ].filter((part) => part !== null);
+  const parts = [unsentSwitchWarning(outcome), ...lostNotes(outcome, "과목을 바꾸면")].filter((part) => part !== null);
   return parts.length > 0 ? parts.join(" ") : null;
 }
 

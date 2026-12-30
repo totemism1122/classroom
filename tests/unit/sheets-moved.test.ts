@@ -87,7 +87,7 @@ describe("옛 강좌의 보관분", () => {
 
 describe("로그아웃 경고", () => {
   it("다시 보내는 것은 같은 반일 때뿐이라고 알린다", () => {
-    for (const outcome of ["timeout", { remaining: 1, lost: 0, lostUnsaved: false, unknown: false, discarded: 0, sessionChanged: false }] as const) {
+    for (const outcome of ["timeout", { remaining: 1, lost: 0, lostUnsaved: false, unstored: false, unknown: false, discarded: 0, sessionChanged: false }] as const) {
       expect(warningFor(outcome)).toContain("같은 반에 다시 로그인하면 다시 보냅니다. 반을 옮기면 보내지 않으니 먼저 복사해 두세요.");
       expect(warningFor(outcome)).not.toContain("같은 번호로");
     }
