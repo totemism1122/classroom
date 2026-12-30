@@ -125,7 +125,8 @@ test("실패한 뒤 같은 값으로 자동 반복 제출하지 않고, 고쳐�
   await codeInput(page).press("Backspace"); // 실패한 값이 선택돼 있어 전체가 지워진다 -> 8자 미만 -> 오류도 치워진다
   await expect(loginError(page)).toHaveText("");
   await codeInput(page).fill("ZZZZ2223"); // 다시 8자: 한 번 더
-  await expect(loginError(page)).toHaveText("코드를 다시 확인해 주세요.");
+  // 첫 응답이 기기 키를 내려줬으므로 여기부터 세고 남은 횟수를 말한다(이슈 287).
+  await expect(loginError(page)).toHaveText("코드를 다시 확인해 주세요. 4번 더 틀리면 15분 동안 로그인할 수 없습니다.");
   expect(requests.count()).toBe(2);
 });
 
@@ -139,16 +140,22 @@ test("실패가 쌓이면 429 안내에 기다릴 시간이 나온다", async ({
   // 같은 값은 자동으로 다시 제출되지 않으므로 매번 비웠다가 다시 입력한다.
   let locked = false;
   let failures = 0;
+  const shown: string[] = [];
   for (let attempt = 0; attempt < 8 && !locked; attempt++) {
     await codeInput(page).fill("");
     await codeInput(page).fill("ZZZZ2222");
     await expect(loginError(page)).toContainText(/코드를 다시 확인해 주세요|시도 횟수가 많습니다/);
     locked = ((await loginError(page).textContent()) ?? "").includes("시도 횟수가 많습니다");
-    if (!locked) failures++;
+    if (!locked) {
+      failures++;
+      shown.push((await loginError(page).textContent()) ?? "");
+    }
     await expect(submitButton(page)).toBeEnabled();
   }
   expect(locked).toBe(true);
   expect(failures).toBe(6);
+  expect(shown.at(-2)).toContain("1번 더 틀리면");
+  expect(shown.at(-1)).toContain("이제 15분 동안");
   await expect(loginError(page)).toHaveText(/시도 횟수가 많습니다\. \d+(분|초) 뒤에 다시 시도해 주세요\./);
 
   // 429 뒤에도 같은 값을 자동으로 다시 보내지 않는다

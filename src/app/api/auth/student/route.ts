@@ -2,11 +2,20 @@ import { HttpError, apiRoute, errorResponse } from "@/lib/errors";
 import { now, seoulEpochDay } from "@/lib/time";
 import { readAuthJson } from "@/modules/auth/auth-request";
 import { DID_COOKIE, didCookie, nextDidCookie, parseDeviceCookie } from "@/modules/auth/device";
+import { LOCK_MS } from "@/modules/auth/rate-limit";
 import { clientIp, summarizeUserAgent } from "@/modules/auth/request-info";
 import { parseCookieHeader, sessionTokenFrom } from "@/modules/auth/request-session";
 import { REMEMBER_COOKIE, clearedRememberCookie, rememberCookieHeader } from "@/modules/auth/remember";
 import { sessionCookie } from "@/modules/auth/session";
 import { loginStudent } from "@/modules/auth/student-login";
+
+/** 틀린 원인(없는 코드·형식·비활성)은 구분하지 않고, 이 기기에 남은 횟수만 덧붙인다(ADR 0012, 이슈 287). */
+function invalidCodeMessage(remaining: number | undefined): string {
+  const base = "코드를 다시 확인해 주세요.";
+  if (remaining === undefined) return base;
+  const minutes = LOCK_MS / 60_000;
+  return remaining === 0 ? `${base} 이제 ${minutes}분 동안 로그인할 수 없습니다.` : `${base} ${remaining}번 더 틀리면 ${minutes}분 동안 로그인할 수 없습니다.`;
+}
 
 // 세션이 생기기 전 단계라 가드 대신 rate limit을 건다(ADR 0010, 0012).
 export const POST = apiRoute(async (req: Request) => {
@@ -47,7 +56,7 @@ export const POST = apiRoute(async (req: Request) => {
       "Retry-After": String(result.retryAfterSeconds),
     });
   } else {
-    res = errorResponse(401, "invalid_code", "코드를 다시 확인해 주세요.");
+    res = errorResponse(401, "invalid_code", invalidCodeMessage(result.remaining));
   }
   // 기기 키는 없으면 새로 준다. 로그인에 성공한 기기는 (발급 한도 안에서) 신뢰 기기가 된다.
   res.headers.append("Set-Cookie", didCookie(nextDidCookie(device, result, today)));
