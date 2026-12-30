@@ -25,6 +25,7 @@ import { postJson } from "@/lib/api-client";
 import { useHydrated } from "@/lib/use-hydrated";
 import { confirmLeave } from "@/lib/leave-guard";
 import { runBeforeLogout } from "@/lib/logout-hooks";
+import { markSignedInScreen } from "@/lib/screen-cache";
 import { announceSessionChange } from "@/lib/session-channel";
 import { GuardedLink } from "./guarded-link";
 import { readSidebarPref, subscribeSidebarPref, writeSidebarPref } from "@/lib/sidebar-state";
@@ -146,6 +147,8 @@ export function AppShell({ title, nav, account, logoutTo, headerEnd, children }:
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, []);
+
+  useEffect(markSignedInScreen, []);
 
   const logout = async () => {
     if (!confirmLeave()) return; // 사라지는 값(코드 쪽지 등)이 화면에 있으면 먼저 묻는다

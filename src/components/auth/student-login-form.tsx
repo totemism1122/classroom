@@ -5,7 +5,7 @@ import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { postJson, type ApiResult } from "@/lib/api-client";
 import { announceSessionChange } from "@/lib/session-channel";
-import { useDropScreenCache } from "@/lib/use-drop-screen-cache";
+import { reloadIfSignedInScreenCached } from "@/lib/screen-cache";
 import { useHydrated } from "@/lib/use-hydrated";
 import { studentLoginFailureMessage } from "@/lib/auth-messages";
 import { CODE_LENGTH } from "@/modules/auth/code-format";
@@ -20,7 +20,6 @@ type RememberResult = ApiResult<{ courseId: string }>;
 const enter = (courseId: string, notice: string) => window.location.replace(`/courses/${encodeURIComponent(courseId)}${notice}`);
 
 export function StudentLoginForm() {
-  useDropScreenCache();
   const [phase, setPhase] = useState<"checking" | "form">("checking");
   const [code, setCode] = useState("");
   const [remember, setRemember] = useState(false);
@@ -38,6 +37,8 @@ export function StudentLoginForm() {
   useEffect(() => {
     cancelled.current = false;
     if (started.current) return; // 개발 모드의 이중 실행에서 remember를 두 번 부르지 않는다(회전 경쟁, ADR 0013)
+    // remember보다 먼저: 새로 읽기에 끊긴 remember 요청은 토큰만 바꾸고 새 쿠키를 잃을 수 있다(ADR 0013)
+    if (reloadIfSignedInScreenCached()) return;
     started.current = true;
     const request = postJson<{ courseId: string }>("/api/auth/remember");
     attempt.current = request;

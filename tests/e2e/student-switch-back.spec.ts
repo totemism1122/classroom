@@ -125,3 +125,23 @@ test("주소창으로 로그인 화면을 새로 연 뒤 다른 학생이 들어
   await hydrated(page);
   await loginBThenGoBack(page, seed.students[1].code, seed.courseId);
 });
+
+// 로그인 화면이 캐시를 버리려 새로 읽혀도 이 기기 기억의 자동 로그인은 그대로다
+test("세션이 끝나 메뉴로 로그인 화면에 오면 기억한 기기는 다시 들어간다", async ({ page }) => {
+  const seed = await seedSheetCourse(1);
+  const db = createTestDb();
+  try {
+    await db.course.update({ where: { id: seed.courseId }, data: { rememberEnabled: true } });
+  } finally {
+    await db.$disconnect();
+  }
+  await page.goto("/login");
+  await page.getByLabel("이 기기 기억").check();
+  await page.getByLabel("개별 코드").fill(seed.students[0].code);
+  await page.waitForURL(`**/courses/${seed.courseId}`);
+  await hydrated(page);
+  await endSessions(seed.students[0].id);
+  await page.getByRole("navigation", { name: "주 메뉴" }).getByRole("link", { name: "수행평가" }).click();
+  await expect(page).toHaveURL(`/courses/${seed.courseId}?notice=auto-login`);
+  await expect(page.getByRole("button", { name: "내가 아니에요" })).toBeVisible();
+});
