@@ -11,7 +11,7 @@ pnpm dev · pnpm test · pnpm e2e · pnpm db:migrate · pnpm lint · docker comp
 
 ## 절대 규칙
 1. 모든 API 라우트의 첫 줄은 가드(`requireStudent(courseId)` · `requireTeacher(courseId)` · `requireOwner()` · `requirePasswordChange()`). 가드 없는 라우트는 ADR 0010의 예외 목록(세션 이전 라우트)뿐이고, 정적 테스트가 강제한다.
-2. 학생 데이터(`students` · `sheet_entries` · `entry_attachments` · `cell_notes` · `sheet_due_extensions` · `ai_threads` · `ai_messages` · `access_*` · `audit_log`) 조회는 반드시 `where: { student_id: session.studentId }`(학생) 또는 `course.teacher_id = session.teacherId`(교사: `requireTeacher(courseId)`, 목록 조회는 `course: { teacherId }` 조건)를 포함. 교사 간 예외 없음, owner도 마찬가지. 템플릿·소단원·문항·자료만 공유 라이브러리로 모든 교사가 읽고 복사할 수 있고, 수정·삭제는 `requireTeacher(courseId)`로 소유 교사만(ADR 0014).
+2. 학생 데이터(`students` · `sheet_entries` · `entry_attachments` · `cell_notes` · `sheet_due_extensions` · `ai_threads` · `ai_messages` · `access_*` · `audit_log`) 조회는 반드시 `where: { student_id: session.studentId }`(학생) 또는 `course.teacher_id = session.teacherId`(교사: `requireTeacher(courseId)`, 목록 조회는 `course: { teacherId }` 조건)를 포함. 교사 간 예외 없음, owner도 마찬가지. 템플릿·소단원·문항·자료만 공유 라이브러리로 모든 교사가 읽고 복사할 수 있고, 수정·삭제는 `requireTeacher(courseId)`로 소유 교사만(ADR 0014). 예외(ADR 0038): 교사가 묶은 같은 학생의 다른 행은 auth 모듈의 `linkedMembers(studentId)`로만 읽는다. 인자는 `session.studentId` 또는 확인을 마친 코드·remember 토큰의 학생 id다. 용도는 과목 목록·과목 바꾸기·평가 중 AI 막기·중복 세션 수·remember 발급·받기·도난 처리뿐이고, 다른 행의 학생이 쓴 내용은 읽지 않는다. 부를 수 있는 파일은 정적 시험이 고정한다.
 3. 시간대와 마감 검사는 access 모듈의 판정 함수만 사용(ADR 0027). 직접 시각 비교 금지. 서버 시각 Asia/Seoul.
 4. 교사는 학생 입력 셀을 수정할 수 없다(서버 403). 교사가 쓰는 것은 `teacherOnly` 열과 `cell_notes`뿐.
 5. 개별코드 평문은 발급 직후 응답에만 존재. DB에는 Argon2id 해시만. remember 토큰은 selector+validator(해시) 방식, 코드 자체는 어디에도 저장 안 함.
