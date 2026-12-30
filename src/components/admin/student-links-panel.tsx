@@ -15,7 +15,7 @@ import { BTN, BTN_PRIMARY, CARD, LABEL, SELECT } from "./ui";
 type Year = { id: string; year: number; readOnly: boolean };
 type Props = { years: Year[]; initial: LinkOverview | null };
 
-const describe = (s: LinkStudent) => `${courseLabel(s)} ${studentLabel(s)}`;
+const describe = (s: LinkStudent) => `${courseLabel(s)} ${studentLabel(s)}${s.inactive ? " (비활성)" : ""}`;
 
 /** 학년·반·번호까지 같은 후보(동명이인 제외). "모두 선택"이 고르는 대상이다. */
 const sameSeat = (c: Candidate) => !c.homonym && new Set(c.students.map((s) => `${s.grade}-${s.classNo}-${s.number}`)).size === 1;

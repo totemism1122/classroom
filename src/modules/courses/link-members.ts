@@ -21,14 +21,16 @@ export const linkGroupOf = (tx: Tx, teacherId: string | null, studentIds: string
 
 /**
  * ADR 0038 4절의 잠금 순서: 관련 강좌(id 순) → 학생 행 전부를 한 문장으로 id 순 → 구성원 다시 읽기.
- * `studentIds`(작업 대상)와 그들의 묶음에 든 학생이 모두 대상이다. 다시 읽은 구성원이 다르면 false(호출한 쪽이 되돌린다).
+ * `studentIds`(작업 대상)와 그들의 묶음에 든 학생이 모두 대상이다. 다시 읽은 구성원이 다르면 null(호출한 쪽이 409로 되돌린다).
+ * 돌려주는 것은 **잠근 뒤에 읽은** 구성원이다. 호출한 쪽은 잠그기 전에 읽은 것을 쓰지 말고 이것만 쓴다.
  */
-export async function lockLinkGroup(tx: Tx, teacherId: string | null, studentIds: string[], courseIds: string[]): Promise<boolean> {
+export async function lockLinkGroup(tx: Tx, teacherId: string | null, studentIds: string[], courseIds: string[]) {
   const before = await linkGroupOf(tx, teacherId, studentIds);
   await lockCourse(tx, ...courseIds, ...before.map((m) => m.courseId));
   const students = [...new Set([...studentIds, ...before.map((m) => m.studentId)])];
   await tx.$queryRaw`SELECT id FROM students WHERE id = ANY(${students}::uuid[]) ORDER BY id FOR NO KEY UPDATE`;
-  return JSON.stringify(await linkGroupOf(tx, teacherId, studentIds)) === JSON.stringify(before);
+  const locked = await linkGroupOf(tx, teacherId, studentIds);
+  return JSON.stringify(locked) === JSON.stringify(before) ? locked : null;
 }
 
 /** 강좌 안의 묶인 학생들까지 위 순서로 잠근다(명단 반영). 그 사이 묶인 학생이 달라졌으면 false. */

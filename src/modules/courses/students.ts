@@ -176,7 +176,8 @@ export async function reissueCode(teacherId: string, courseId: string, studentId
  * 묶음에서는 빠진다(교사가 다시 묶는다, ADR 0038).
  * 잠금 순서: 두 강좌와 묶인 강좌(id 순서) → 학생 행(묶인 학생 포함) → remember 토큰 → 세션 → 학생 UPDATE.
  */
-export async function moveStudent(teacherId: string, courseId: string, studentId: string, targetCourseId: string, at: Date, number?: number): Promise<StudentView> {
+/** unlinked: 두 과목 묶음에서 빠졌는지(화면이 알린다, ADR 0038). */
+export async function moveStudent(teacherId: string, courseId: string, studentId: string, targetCourseId: string, at: Date, number?: number): Promise<{ student: StudentView; unlinked: boolean }> {
   assertWritable(await loadOwnCourse(teacherId, courseId));
   if (targetCourseId === courseId) throw new HttpError(400, "같은 강좌로는 이동할 수 없습니다.", "invalid_request");
   assertWritable(await loadOwnCourse(teacherId, targetCourseId));
@@ -188,14 +189,14 @@ export async function moveStudent(teacherId: string, courseId: string, studentId
       const before = await tx.student.findFirstOrThrow({ where: { id: studentId, courseId }, select: { number: true } });
       await revokeAllRememberForStudent(studentId, at, tx);
       await revokeAllForStudent(studentId, at, tx);
-      await leaveLink(tx, { teacherId }, studentId); // 학생 UPDATE 전에: 구성원의 외래 키가 강좌를 가리킨다
+      const unlinked = await leaveLink(tx, { teacherId }, studentId); // 학생 UPDATE 전에: 구성원의 외래 키가 강좌를 가리킨다
       await tx.student.updateMany({ where: { id: studentId, courseId }, data: { courseId: targetCourseId, number } });
       const row = await tx.student.findFirstOrThrow({ where: { id: studentId, courseId: targetCourseId }, select: VIEW });
       await record(
         { actorType: "teacher", actorId: teacherId, courseId, action: "student.move", target: studentId, meta: { number: row.number, previousNumber: before.number, fromCourseId: courseId, toCourseId: targetCourseId } },
         tx,
       );
-      return toStudentView(row);
+      return { student: toStudentView(row), unlinked };
     });
   } catch (error) {
     if (isNumberConflict(error)) throw new HttpError(409, "대상 강좌에 같은 번호의 학생이 이미 있습니다.", "number_taken");

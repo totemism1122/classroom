@@ -132,6 +132,8 @@ async function main() {
     await tx.material.deleteMany({ where: { courseId: { in: previousIds } } });
     const released: ReleasedBlob[] = [];
     for (const blobId of blobIds) released.push(...(await releaseBlob(tx, blobId)));
+    // 두 과목 묶음(ADR 0038)의 구성원은 학생을 RESTRICT로 가리킨다. 묶음을 지우면 구성원이 따라 지워진다.
+    await tx.studentLink.deleteMany({ where: { members: { some: { courseId: { in: previousIds } } } } });
     // students → courses는 RESTRICT이므로 학생을 먼저 지운다.
     await tx.student.deleteMany({ where: { courseId: { in: previousIds } } });
     await tx.course.deleteMany({ where: { id: { in: previousIds } } });

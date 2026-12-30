@@ -35,7 +35,7 @@ const COVERED: Record<string, string[]> = {
   EntryAttachment: ["entryId", "studentId", "columnKey", "rowId", "storageKey", "originalName", "mime", "size", "sha256"],
   CellNote: ["entryId", "studentId", "teacherId", "rowId", "columnKey", "body"],
   SheetDueExtension: ["templateId", "studentId", "untilAt"],
-  // 두 과목 묶음(ADR 0038). 안내 문구는 8절의 제안을 사용자가 승인한 뒤 구현 3/3에서 고친다.
+  // 두 과목 묶음(ADR 0038). 8절의 안내 문구(2026-12-30 승인)는 구현 3/3에서 페이지에 넣는다.
   StudentLinkMember: ["studentId", "linkId", "courseId", "teacherId", "schoolYearId"],
   AiThread: ["courseId", "studentId", "entryId", "problemId"],
   AiMessage: ["threadId", "courseId", "studentId", "role", "content", "inputTokens", "outputTokens", "costUsd"],

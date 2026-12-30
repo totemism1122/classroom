@@ -147,10 +147,13 @@ async function erase({ scope, studentId, check, notify }: EraseOptions): Promise
     db.$transaction(async (tx) => {
       const teacherId = scope?.teacherId ?? null;
       // 묶인 학생이면 묶음의 학생 행을 먼저 NO KEY UPDATE로 잠근 뒤 지울 학생만 FOR UPDATE로 올린다(ADR 0038 4절).
-      const link = await tx.studentLinkMember.findFirst({ where: { studentId, ...(teacherId ? { course: { teacherId } } : {}) }, select: { linkId: true } });
+      const membership = () => tx.studentLinkMember.findFirst({ where: { studentId, ...(teacherId ? { course: { teacherId } } : {}) }, select: { linkId: true } });
+      const link = await membership();
       if (link && !(await lockLinkGroup(tx, teacherId, [studentId], []))) throw conflict();
       // 아래가 학생 행을 잠근다. 이 학생을 가리키는 INSERT(외래 키 검사)는 커밋까지 기다렸다가 실패한다.
       const student = await findTarget(tx, scope, studentId, true);
+      // 잠금을 기다리는 사이에 묶였거나 풀렸으면 다시 한다(한 명짜리 묶음이 남지 않게).
+      if ((await membership())?.linkId !== link?.linkId) throw conflict();
       check(student);
       await anonymizeAudit(tx, studentId);
       const where = conditions(scope, studentId);

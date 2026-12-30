@@ -47,7 +47,7 @@ afterAll(async () => {
 });
 
 const PATH = "/api/admin/student-links";
-type Overview = { candidates: { name: string; homonym: boolean; students: { id: string; grade: number; classNo: number }[] }[]; links: { members: { id: string }[] }[] };
+type Overview = { candidates: { name: string; homonym: boolean; students: { id: string; grade: number; classNo: number }[] }[]; links: { members: { id: string; inactive: boolean }[] }[] };
 const overview = async (res: Response) => json<Overview>(res);
 const list = (as = sA, yearId = world.year.id) => call(linksRoute.GET, "GET", PATH, { as, query: `?schoolYearId=${yearId}` });
 /** 화면이 보내는 것처럼 지금 DB의 이름을 함께 보낸다(names로 덮으면 화면이 본 옛 이름). */
@@ -119,6 +119,26 @@ describe("후보와 묶기", () => {
     const body = await overview(await list());
     expect(body.candidates[0].homonym).toBe(true);
     expect(body.candidates[0].students).toHaveLength(3);
+  });
+
+  it("같은 과목의 두 반에 같은 이름이 있어도 동명이인이다", async () => {
+    const seventh = await makeCourse({ teacher: world.teacherA, year: world.year, subject: (await db.course.findUniqueOrThrow({ where: { id: math.id } })).subject, classNo: 7 });
+    await student(math, 11);
+    await student(seventh, 11);
+    expect((await overview(await list())).candidates[0].homonym).toBe(true);
+  });
+
+  it("409 문구는 어느 학생 때문인지와, 비활성 학생이 자리를 차지하면 할 일을 알린다", async () => {
+    const a = await student(math, 11);
+    const b = await student(science, 11);
+    await link([[a.id, b.id]]);
+    await db.student.update({ where: { id: a.id }, data: { status: "inactive" } });
+    const other = await student(math, 12);
+    const res = await link([[b.id, other.id]]);
+    expect(res.status).toBe(409);
+    const { error } = await json<{ error: { message: string } }>(res);
+    expect(error.message).toMatch(/1학년 1반 11번 한두리\(비활성\).*1학년 1반 12번 한두리.*풀고 다시 묶어/);
+    expect((await overview(await list())).links[0].members.find((m) => m.id === a.id)).toMatchObject({ inactive: true });
   });
 
   it("묶으면 구성원과 학생마다 한 줄의 감사 기록이 남고, 후보에서 빠진다", async () => {
@@ -236,6 +256,7 @@ describe("이동·이름 바꿈·개인 삭제 때 구성원", () => {
       as: sA, params: { courseId: math.id, id: a.id }, body: { targetCourseId: target.id },
     });
     expect(res.status).toBe(200);
+    expect(await json(res)).toMatchObject({ unlinked: true });
     expect(await members()).toEqual([]);
     expect(await db.studentLink.count()).toBe(0);
     expect((await actions("student.unlink")).map((x) => x.target).sort()).toEqual([a.id, b.id].sort());

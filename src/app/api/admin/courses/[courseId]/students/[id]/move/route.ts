@@ -17,5 +17,5 @@ export const POST = apiRoute(async (req: Request, { params }: Context) => {
   const targetCourseId = bodyId(body.targetCourseId, "대상 강좌");
   const number = optionalIntField(body, "number", "번호", MIN_STUDENT_NUMBER, MAX_STUDENT_NUMBER);
   const { courseId, id } = await params;
-  return jsonNoStore({ student: await moveStudent(teacherId, courseId, pathId(id, "학생"), targetCourseId, now(), number) });
+  return jsonNoStore(await moveStudent(teacherId, courseId, pathId(id, "학생"), targetCourseId, now(), number));
 });

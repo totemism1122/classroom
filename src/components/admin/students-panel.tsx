@@ -128,12 +128,12 @@ export function StudentsPanel({ course, initialStudents, targets }: Props) {
     setPending(null);
   };
 
-  const moved = (student: StudentView, to: TargetCourse, newNumber: number) => {
+  const moved = (student: StudentView, to: TargetCourse, newNumber: number, unlinked: boolean) => {
     setMoving(null);
     setStudents((rows) => rows.filter((s) => s.id !== student.id));
     setCodes((current) => Object.fromEntries(Object.entries(current).filter(([number]) => Number(number) !== student.number)));
     const renumbered = newNumber === student.number ? "" : ` 새 번호는 ${newNumber}번입니다.`;
-    ok(`${student.number}번을 ${to.label}로 옮겼습니다.${renumbered} 코드는 그대로이고, 새 강좌에서 다시 로그인해야 합니다.`);
+    ok(`${student.number}번을 ${to.label}로 옮겼습니다.${renumbered} 코드는 그대로이고, 새 강좌에서 다시 로그인해야 합니다.` + (unlinked ? " 두 과목 묶음에서 빠졌습니다. 같은 학생이면 「두 과목 학생 묶기」에서 다시 묶어 주세요." : ""));
   };
 
   const activate = async (student: StudentView) => {

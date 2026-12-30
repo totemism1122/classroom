@@ -453,6 +453,13 @@ describe("시드", () => {
     const before = await counts();
     expect(before).toEqual({ teachers: 2, years: 1, courses: 4, students: 100, materials: 8, materialFiles: 13, units: 4, problems: 18, blobs: 10, sheetTemplates: 4, sheetEntries: 35, entryAttachments: 31, accessWindows: 4, accessOverrides: 2, schoolClosures: 2, aiSettings: 1, aiThreads: 2, aiMessages: 4, notifications: 4, seedAudit: 6 });
     const filesBefore = storedFiles();
+    // 시드 학생을 묶어 둔 상태(ADR 0038)에서도 다시 만들 수 있어야 한다.
+    const [first] = await db.course.findMany({ where: { teacher: { email: "teacher@example.test" }, schoolYear: { year: 2027 } }, include: { students: { take: 1 } } });
+    const second = await db.course.create({ data: { schoolYearId: first.schoolYearId, teacherId: first.teacherId, subject: "과학", grade: 1, classNo: 1 } });
+    const other = await db.student.create({ data: { courseId: second.id, number: 1, codeHash: "seed-link-test", codeIssuedAt: new Date() } });
+    const scope = { teacherId: first.teacherId, schoolYearId: first.schoolYearId };
+    const { id: linkId } = await db.studentLink.create({ data: scope });
+    await db.studentLinkMember.createMany({ data: [first.students[0], other].map((s) => ({ ...scope, linkId, studentId: s.id, courseId: s.courseId })) });
     const secondFile = join(workDir, "second.json");
     const result = runSeed({ NODE_ENV: "development" }, secondFile);
     expect(result.status).toBe(0);
