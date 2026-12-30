@@ -24,7 +24,8 @@ function common(f: Failure): string | null {
 }
 
 export function studentLoginFailureMessage(f: Failure): string {
-  if (f.status === 401) return "코드를 다시 확인해 주세요.";
+  // 서버 문구에는 남은 횟수가 붙는다(이슈 287).
+  if (f.status === 401) return (f.code === "invalid_code" && f.message) || "코드를 다시 확인해 주세요.";
   return common(f) ?? GENERIC;
 }
 

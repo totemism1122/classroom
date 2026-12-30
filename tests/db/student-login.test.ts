@@ -187,6 +187,54 @@ describe("실패 응답", () => {
   });
 });
 
+describe("남은 횟수 알림(이슈 287)", () => {
+  const BASE = "코드를 다시 확인해 주세요.";
+  const left = (n: number) => `${BASE} ${n}번 더 틀리면 15분 동안 로그인할 수 없습니다.`;
+  const LOCKED = `${BASE} 이제 15분 동안 로그인할 수 없습니다.`;
+  const body = async (res: Response) => ({ status: res.status, text: await res.text() });
+  const messageOf = async (code: string, opts: Opts) => ((await (await attempt(code, opts)).json()) as { error: { message: string } }).error.message;
+
+  it("기기 키로 센 횟수만 말하고, 잠금을 건 실패는 잠겼다고 바로 말한다", async () => {
+    const did = generateDid();
+    const messages = [];
+    for (let i = 0; i < DEVICE_MAX_FAILURES; i++) messages.push(await messageOf(WRONG, { did, ip: IP }));
+    expect(messages).toEqual([left(4), left(3), left(2), left(1), LOCKED]);
+    expect((await attempt(CODE_A1, { did, ip: IP })).status).toBe(429);
+  });
+
+  it("기기 쿠키가 없던 시도는 횟수를 싣지 않는다", async () => {
+    await seedIpFailures(IP, IP_MAX_FAILURES - 2);
+    expect(await messageOf(WRONG, { ip: IP })).toBe(BASE);
+  });
+
+  it("없는 코드·형식 오류·비활성 학생의 응답은 같은 기기 상태에서 글자까지 같다", async () => {
+    for (const prior of [0, 1, DEVICE_MAX_FAILURES - 1]) {
+      const bodies = [];
+      for (const code of [WRONG, "0OIL1234", "짧음", CODE_INACTIVE]) {
+        const did = generateDid();
+        await failTimes(prior, { did, ip: IP });
+        bodies.push(await body(await attempt(code, { did, ip: IP })));
+      }
+      expect(new Set(bodies.map((b) => JSON.stringify(b))).size, String(prior)).toBe(1);
+      expect(bodies[0].status).toBe(401);
+    }
+  });
+
+  it("같은 기기의 동시 실패는 서로 다른 남은 횟수를 받고, 넘친 것은 잠겼다고 말한다", async () => {
+    const did = generateDid();
+    const messages = await Promise.all(Array.from({ length: DEVICE_MAX_FAILURES + 2 }, () => messageOf(WRONG, { did, ip: IP })));
+    expect(messages.sort()).toEqual([left(1), left(2), left(3), left(4), LOCKED, LOCKED, LOCKED].sort());
+  });
+
+  it("IP가 잠긴 신뢰 기기 경로는 면제 한도가 따로 있어 횟수를 말하지 않는다. 기기가 잠기는 실패는 말한다", async () => {
+    await seedIpFailures(IP, IP_MAX_FAILURES, new Date(Date.now() + LOCK_MS));
+    const did = generateDid();
+    const messages = [];
+    for (let i = 0; i < DEVICE_MAX_FAILURES; i++) messages.push(await messageOf(WRONG, { did: trust(did), ip: IP }));
+    expect(messages).toEqual([BASE, BASE, BASE, BASE, LOCKED]);
+  });
+});
+
 describe("기기 키 rate limit (5회 / 15분)", () => {
   it("5회 실패 후 6회째부터 429 + Retry-After, 올바른 코드도 막힌다", async () => {
     const did = generateDid();

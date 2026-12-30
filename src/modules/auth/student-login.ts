@@ -5,6 +5,7 @@ import { hashCode, isWellFormedCode, normalizeCode } from "./code";
 import { noteDuplicateSessions } from "./duplicate-session";
 import { hashGate } from "./hash-gate";
 import {
+  DEVICE_MAX_FAILURES,
   DEVICE_RULE,
   TRUSTED_BYPASS_MAX,
   TRUSTED_BYPASS_RULE,
@@ -55,11 +56,12 @@ export type StudentLoginResult =
       /** 발급한 remember 쿠키. 요청하지 않았거나 강좌가 OFF면 null (로그인은 성공한다). */
       remember: RememberCookie | null;
     }
-  | { kind: "invalid" }
+  /** remaining: 이 기기에서 몇 번 더 틀리면 잠기는지. 0이면 이 실패로 잠겼다. 말할 수 없으면 없다(이슈 287). */
+  | { kind: "invalid"; remaining?: number }
   | { kind: "locked"; retryAfterSeconds: number };
 
 /**
- * IP 잠금 확인. 잠겨 있으면 그 잠금을 돌려준다(호출한 쪽이 locked로 응답한다). 잠기지 않았거나 면제를 받으면 null.
+ * IP 잠금 확인. 잠겨 있으면 그 잠금을 돌려준다(호출한 쪽이 locked로 응답한다). 잠기지 않았으면 null, 면제를 써서 지나가면 "bypassed".
  * 서명이 유효한 신뢰 기기(did 있음)는 IP가 잠겨 있어도 시도할 수 있다. 면제를 실제로 쓰는 시도는 해시를 계산하기 전에 원자적으로 먼저 센다(동시 요청으로 앞지를 수 없다).
  * 하루 10회를 넘으면 해시 없이 거부한다. 성공해도 지우지 않는다. IP가 잠기지 않았을 때는 이 카운터를 건드리지 않는다.
  */
@@ -67,7 +69,7 @@ async function checkIpLock(
   ipTarget: LimitTarget,
   device: { did: string | undefined; trusted: boolean },
   at: Date,
-): Promise<Lock | null> {
+): Promise<Lock | "bypassed" | null> {
   const ipLock = await checkLocked([ipTarget], at);
   if (!ipLock) return null;
   if (!device.trusted || !device.did) return ipLock;
@@ -80,7 +82,7 @@ async function checkIpLock(
     const exhausted = await checkLocked([bypass], at);
     return { retryAfterSeconds: exhausted?.retryAfterSeconds ?? ipLock.retryAfterSeconds };
   }
-  return null;
+  return "bypassed";
 }
 
 /**
@@ -108,15 +110,19 @@ export async function loginStudent(input: StudentLoginInput): Promise<StudentLog
   if (deviceLock) return { kind: "locked", retryAfterSeconds: deviceLock.retryAfterSeconds };
 
   const ipLock = await checkIpLock(ipTarget, { did: input.did, trusted: input.trusted }, at);
-  if (ipLock) return { kind: "locked", retryAfterSeconds: ipLock.retryAfterSeconds };
+  if (ipLock && ipLock !== "bypassed") return { kind: "locked", retryAfterSeconds: ipLock.retryAfterSeconds };
 
   const fail = async (): Promise<StudentLoginResult> => {
     // 실패는 하나씩 audit에 남기지 않는다. 잠금이 걸리는 순간만 남기고 입력값은 싣지 않는다.
-    for (const failure of await bump(targets, at)) {
+    const failures = await bump(targets, at);
+    for (const failure of failures) {
       if (!failure.newlyLocked) continue;
       await record({ actorType: "system", actorId: null, action: "student.login.locked", meta: { scope: failure.scope } });
     }
-    return { kind: "invalid" };
+    // 남은 횟수는 기기 키의 횟수로만 만든다(IP의 숫자는 싣지 않는다). 면제를 쓰는 시도는 면제 한도가 먼저 닿을 수 있어, 잠금이 걸린 때만 말한다.
+    const counted = failures.find((failure) => failure.scope === "device");
+    const remaining = counted ? Math.max(0, DEVICE_MAX_FAILURES - counted.failCount) : undefined;
+    return { kind: "invalid", remaining: ipLock === "bypassed" && remaining !== 0 ? undefined : remaining };
   };
 
   const code = normalizeCode(input.code);
