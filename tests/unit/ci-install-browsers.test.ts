@@ -1,32 +1,31 @@
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { parse } from "yaml";
 
 // CI의 브라우저 설치가 느린 미러에 묶이면 시도를 끊고 한 번만 다시 한다(#274 후속, scripts/ci-install-browsers.sh).
 
 const root = join(import.meta.dirname, "..", "..");
-const dirs: string[] = [];
-afterEach(() => dirs.splice(0).forEach((dir) => rmSync(dir, { recursive: true, force: true })));
 
-// timeout·pnpm·sudo·sleep을 가짜로 바꿔 돌린다. 가짜 pnpm은 처음 `failures`번, 가짜 dpkg는 처음 `locked`번 실패한다.
+// timeout·pnpm·sudo·sleep을 가짜로 바꿔 돌린다. 가짜 pnpm은 처음 $FAILURES번, 가짜 dpkg는 처음 $LOCKED번 실패한다.
+// macOS는 새로 쓴 실행 파일을 처음 돌릴 때 0.2~0.5초를 검사에 쓴다. 가짜 넷을 파일 하나의 링크로 두고 모든 시험이 함께 써서 검사를 한 번만 받는다.
+const STUB = `#!/bin/sh
+case "\${0##*/}" in
+  timeout) echo "timeout $1 $2" >> "$CALLS"; shift 2; exec "$@" ;;
+  pnpm) echo "pnpm $*" >> "$CALLS"; [ "$(grep -c '^pnpm' "$CALLS")" -gt "$FAILURES" ] ;;
+  sudo) echo "sudo $*" >> "$CALLS"; [ "$1" != dpkg ] || [ "$(grep -c '^sudo dpkg' "$CALLS")" -gt "$LOCKED" ] ;;
+  sleep) echo "sleep $*" >> "$CALLS" ;;
+esac
+`;
+let dir: string;
+let runs = 0;
+
 function run(failures: number, locked = 0) {
-  const dir = mkdtempSync(join(tmpdir(), "install-browsers-"));
-  dirs.push(dir);
-  const log = join(dir, "calls");
-  const stubs: Record<string, string> = {
-    timeout: `echo "timeout $1 $2" >> '${log}'; shift 2; exec "$@"`,
-    pnpm: `echo "pnpm $*" >> '${log}'; [ "$(grep -c '^pnpm' '${log}')" -gt ${failures} ]`,
-    sudo: `echo "sudo $*" >> '${log}'; [ "$1" != dpkg ] || [ "$(grep -c '^sudo dpkg' '${log}')" -gt ${locked} ]`,
-    sleep: `echo "sleep $*" >> '${log}'`,
-  };
-  for (const [name, body] of Object.entries(stubs)) {
-    writeFileSync(join(dir, name), `#!/bin/sh\n${body}\n`);
-    chmodSync(join(dir, name), 0o755);
-  }
-  const { status } = spawnSync("bash", [join(root, "scripts/ci-install-browsers.sh"), "chromium", "webkit"], { env: { ...process.env, PATH: `${dir}:${process.env.PATH}` } });
+  const log = join(dir, `calls-${runs++}`);
+  const env = { ...process.env, PATH: `${dir}:${process.env.PATH}`, CALLS: log, FAILURES: String(failures), LOCKED: String(locked) };
+  const { status } = spawnSync("bash", [join(root, "scripts/ci-install-browsers.sh"), "chromium", "webkit"], { env });
   return { status, calls: readFileSync(log, "utf8").trim().split("\n") };
 }
 
@@ -35,6 +34,15 @@ const KILL = "sudo pkill -KILL -x apt-get|dpkg";
 const CONFIGURE = "sudo dpkg --configure -a";
 
 describe.skipIf(process.platform === "win32")("ci-install-browsers.sh", () => {
+  beforeAll(() => {
+    dir = mkdtempSync(join(tmpdir(), "install-browsers-"));
+    const stub = join(dir, "stub");
+    writeFileSync(stub, STUB);
+    chmodSync(stub, 0o755);
+    for (const name of ["timeout", "pnpm", "sudo", "sleep"]) symlinkSync(stub, join(dir, name));
+  });
+  afterAll(() => rmSync(dir, { recursive: true, force: true }));
+
   it("성공하면 6분 제한 안에서 한 번만 설치한다", () => {
     expect(run(0)).toEqual({ status: 0, calls: INSTALL });
   });
