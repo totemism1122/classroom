@@ -6,7 +6,7 @@ import { expectSaved, loginStudent, openGrid, pendingKeys, saveState, seedSheetC
 // 이슈 299(ADR 0038 3·6절): 묶인 학생의 과목 바꾸기. iPad(1024×768)·크롬북(1366×768) 모두에서 돈다.
 const WIDTHS = [375, 768, 1024, 1366];
 const picker = (page: Page) => page.getByRole("combobox", { name: "과목 바꾸기" });
-const title = (page: Page, subject: string) => page.getByRole("banner").getByText(new RegExp(`${subject} .*반`));
+const title = (page: Page, subject: string) => page.getByRole("banner").locator("p").filter({ hasText: new RegExp(`${subject} .*반`) }); // 과목 선택의 항목은 빼고 제목만
 
 /** 수학(표가 있는 강좌)과 과학을 만들고 두 과목의 학생 1번을 묶는다. */
 async function seedLinked() {
@@ -72,7 +72,7 @@ test("보내지 못한 글이 있으면 묻고, 바꾼 뒤에도 기기에 남�
   const { seed, student, science } = await seedLinked();
   await loginStudent(page, student.code, seed.courseId);
   await openGrid(page, seed.courseId, "assessment", seed.assessmentId);
-  const writes = (url: URL) => url.pathname.startsWith(`/api/courses/${seed.courseId}/entries`);
+  const writes = (url: URL) => url.pathname.startsWith(`/api/courses/${seed.courseId}/`) && /\/entr(y|ies)(\/|$)/.test(url.pathname); // 첫 저장은 templates/:id/entry
   await page.route(writes, (route) => (route.request().method() === "GET" ? route.continue() : route.abort("connectionrefused")));
   await page.getByLabel("1번째 행 이름", { exact: true }).fill("보내지 못한 글");
   await page.getByLabel("1번째 행 점수", { exact: true }).focus();
