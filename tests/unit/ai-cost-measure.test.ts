@@ -3,7 +3,7 @@ import type Anthropic from "@anthropic-ai/sdk";
 import { describe, expect, it } from "vitest";
 import { AI_DEFAULT_MONTHLY_BUDGET_USD, AI_DEFAULT_STUDENT_DAILY_LIMIT, AI_MAX_OUTPUT_TOKENS, AI_MODEL, AI_PRICES } from "@/modules/ai/constants";
 import { createAnthropicClient } from "@/modules/ai/client";
-import { studentDailyLimit } from "@/modules/ai/budget";
+import { serverAiLimits } from "@/modules/ai/budget";
 import { buildMessages, buildSystem } from "@/modules/ai/prompt";
 import {
   assertRealEndpoint,
@@ -91,7 +91,7 @@ describe("보고서 판정과 한도 상수", () => {
   it("lib의 한도 상수는 constants.ts의 값을 쓴다", () => {
     expect(STUDENT_DAILY_LIMIT).toBe(AI_DEFAULT_STUDENT_DAILY_LIMIT);
     expect(MONTHLY_BUDGET_USD).toBe(AI_DEFAULT_MONTHLY_BUDGET_USD);
-    expect(studentDailyLimit({})).toBe(AI_DEFAULT_STUDENT_DAILY_LIMIT);
+    expect(serverAiLimits({}).studentDailyLimit).toBe(AI_DEFAULT_STUDENT_DAILY_LIMIT);
   });
 
   it("실제 호출 응답 검사: usage 없음·토큰 전부 0·답 없음은 실패, 정상은 통과", () => {

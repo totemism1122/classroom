@@ -7,7 +7,7 @@ import { jsonNoStore } from "@/modules/courses/http";
 
 type Context = { params: Promise<{ courseId: string }> };
 
-// 내 강좌의 AI 설정(ADR 0024 6절): 켜기와 교사 추가 지침. 학생 일일 한도는 환경변수라 응답에 읽기 전용 값으로만 실린다.
+// 내 강좌의 AI 설정(ADR 0024 6절): 켜기와 교사 추가 지침. 학생 일일 한도는 학교 전체 값(ADR 0039)이라 응답에 읽기 전용으로만 실린다.
 export const GET = apiRoute(async (_req: Request, { params }: Context) => {
   const { teacherId } = await requireTeacher((await params).courseId);
   return jsonNoStore(await getCourseAiSettings(teacherId, (await params).courseId));

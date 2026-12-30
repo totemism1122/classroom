@@ -4,7 +4,7 @@ import { requireOwner } from "@/modules/auth/guards";
 import { getGlobalAi, parseGlobalAi, setGlobalAiEnabled } from "@/modules/ai/admin";
 import { jsonNoStore } from "@/modules/courses/http";
 
-// 학교 전체 AI(owner만, ADR 0024 3·6절): 켜기·끄기 스위치와 이번 달 사용액·예산 소진 차단·남은 수업일·오늘 상한. 월 예산·학생 한도는 환경변수라 바꿀 수 없다.
+// 학교 전체 AI(owner만, ADR 0024 3·6절): 켜기·끄기 스위치와 이번 달 사용액·예산 소진 차단·남은 수업일·오늘 상한. 월 예산·학생 한도는 ai/limits가 바꾼다(ADR 0039).
 export const GET = apiRoute(async () => {
   await requireOwner();
   return jsonNoStore(await getGlobalAi());
