@@ -72,3 +72,5 @@ export type AiBlocked = keyof typeof AI_BLOCKED_TEXT;
 
 /** 수행평가가 진행 중일 때(ADR 0024 2절) 서버의 423 안내이자 학생 질문 창의 안내. */
 export const AI_ASSESSMENT_BLOCK_MESSAGE = "수행평가 시간에는 AI에게 질문할 수 없습니다.";
+/** 묶인 다른 과목이 평가 중일 때 학생 질문 창의 안내(ADR 0038 7절). */
+export const AI_OTHER_ASSESSMENT_MESSAGE = "다른 과목의 수행평가 시간이라 질문할 수 없습니다.";

@@ -18,9 +18,9 @@ const POLL_OPEN_MS = 30_000;
 const POLL_CLOSED_KNOWN_MS = 30_000;
 const POLL_CLOSED_UNKNOWN_MS = 15_000;
 
-/** 화면이 따라갈 수 있는 것: 탭 다섯 개와 수행평가 진행 상태(ADR 0024 2절) */
-export type AccessKey = AccessTab | "assessmentSession";
-const statusOf = (data: StudentAccess, key: AccessKey) => (key === "assessmentSession" ? data.assessmentSession : data.tabs[key]);
+/** 화면이 따라갈 수 있는 것: 탭 다섯 개와 AI를 막는 수행평가(ADR 0024 2절, 묶인 과목은 ADR 0038 7절) */
+export type AccessKey = AccessTab | "aiBlock";
+const statusOf = (data: StudentAccess, key: AccessKey) => (key === "aiBlock" ? data.aiBlock : data.tabs[key]);
 
 export type AccessPoll = { data: StudentAccess | null; receivedAtMs: number };
 
@@ -41,7 +41,7 @@ export function delayFor(data: StudentAccess, tabs: readonly AccessKey[], receiv
     ...tabs.map((tab) => {
       const sample = toSample(data.now, statusOf(data, tab), receivedAtMs);
       // 수행평가 진행 상태는 "진행 아님"이 평상시라 시작을 몰라도 느리게 묻는다(늦게 알아도 서버의 423이 막는다).
-      const unknownPoll = tab === "assessmentSession" ? POLL_CLOSED_KNOWN_MS : POLL_CLOSED_UNKNOWN_MS;
+      const unknownPoll = tab === "aiBlock" ? POLL_CLOSED_KNOWN_MS : POLL_CLOSED_UNKNOWN_MS;
       if (!sample) return unknownPoll;
       const poll = sample.open ? POLL_OPEN_MS : sample.opensAtMs !== null ? POLL_CLOSED_KNOWN_MS : unknownPoll;
       return nextCheckDelayMs(sample, receivedAtMs, poll);
@@ -114,7 +114,7 @@ function usePhase(sample: TabSample | null): TabView | null {
   return sample ? view : null;
 }
 
-/** 한 탭(또는 수행평가 진행 상태)의 서버 기준 상태. tab이 null이면 묻지 않고 unknown이다. templateId를 주면 그 과제의 마감도 따라간다. 표 화면은 phase가 바뀔 때만 다시 그려진다. */
+/** 한 탭(또는 AI를 막는 수행평가)의 서버 기준 상태. tab이 null이면 묻지 않고 unknown이다. templateId를 주면 그 과제의 마감도 따라간다. 표 화면은 phase가 바뀔 때만 다시 그려진다. */
 export function useTabAccess(courseId: string, tab: AccessKey | null, templateId?: string): TabAccess & { deadline: DeadlineAccess | null; poll: AccessPoll } {
   const tabs = useMemo(() => (tab === null ? [] : [tab]), [tab]);
   const poll = useAccessPoll(courseId, tabs, templateId);

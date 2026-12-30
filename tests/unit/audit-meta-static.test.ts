@@ -9,7 +9,7 @@ import { IDENTIFYING_META_KEYS } from "@/modules/courses/erasure";
 // student.erase(표별 건수)·audit.prune(대상별 건수)·가져오기 건수처럼 리터럴이 아닌 것은 DYNAMIC에 적는다.
 // 값으로 중첩한 객체 리터럴의 키는 `status.studentName`처럼 잡는다. 삭제 SQL(meta - 키)은 최상위 키만 지우므로 중첩 키에는 식별값을 넣지 않는다.
 // 한계(이 시험이 못 잡는다): meta 객체를 만든 뒤에 속성을 더하는 것, action이 펼침(...) 안에 있어 사건 리터럴로 보이지 않는 것.
-const KEPT = [
+const KEPT = ["courseId", 
   "added", "classNo", "created", "date", "enabled", "endsOn", "ended", "extraPromptLength", "fields", "files", "fromCourseId",
   "grade", "hidden", "kind", "layout", "minutes", "missing", "mode", "month", "pinned", "problems", "public", "published",
   "readOnly", "recipients", "rememberEnabled", "renamed", "requested", "scope", "sourceId", "startsOn", "status", "tab",

@@ -6,23 +6,32 @@ const NAME = "classroom-session";
 // 같은 탭의 다른 채널 객체도 메시지를 받으므로 보낸 탭을 구분한다(자기 탭은 새로 고치지 않는다).
 const TAB_ID = Math.random().toString(36).slice(2);
 
-export function announceSessionChange(): void {
+type Message = { type: "session-changed"; from: string } | { type: "course-switched"; courseId: string; from: string };
+
+function post(message: { type: "session-changed" } | { type: "course-switched"; courseId: string }): void {
   if (typeof BroadcastChannel === "undefined") return;
   try {
     const channel = new BroadcastChannel(NAME);
-    channel.postMessage({ type: "session-changed", from: TAB_ID });
+    channel.postMessage({ ...message, from: TAB_ID });
     channel.close();
   } catch {
     /* 알리지 못해도 서버 검사가 막는다 */
   }
 }
 
-/** 다른 탭에서 로그인·로그아웃이 있으면 부른다. 해제 함수를 돌려준다. */
-export function onSessionChange(listener: () => void): () => void {
+export const announceSessionChange = (): void => post({ type: "session-changed" });
+/** 같은 학생이 묶인 다른 과목으로 바꿨다(ADR 0038 6절). */
+export const announceCourseSwitch = (courseId: string): void => post({ type: "course-switched", courseId });
+
+/** 다른 탭에서 로그인·로그아웃이 있으면 `onChanged`, 과목을 바꿨으면 `onSwitched`를 부른다. 해제 함수를 돌려준다. */
+export function onSessionChange(onChanged: () => void, onSwitched: (courseId: string) => void): () => void {
   if (typeof BroadcastChannel === "undefined") return () => {};
   const channel = new BroadcastChannel(NAME);
-  channel.onmessage = (event: MessageEvent<{ from?: string }>) => {
-    if (event.data?.from !== TAB_ID) listener();
+  channel.onmessage = (event: MessageEvent<Message>) => {
+    const message = event.data;
+    if (message?.from === TAB_ID) return;
+    if (message?.type === "course-switched") onSwitched(message.courseId);
+    else onChanged();
   };
   return () => channel.close();
 }

@@ -14,6 +14,7 @@ const MESSAGES: Record<NoticeKind, (studentNumber: number) => string> = {
   "auto-login": (n) => `${n}번 학생으로 들어왔습니다.`,
   "signed-in": (n) => `${n}번 학생으로 로그인되어 있습니다.`,
   "remember-off": () => "이 강좌는 기기 기억을 쓰지 않습니다. 다음에 들어올 때 코드를 다시 입력해 주세요.",
+  switched: () => "과목을 바꿨습니다.",
 };
 
 export function LoginNotice({ kind, studentNumber }: { kind: NoticeKind; studentNumber: number }) {
@@ -25,6 +26,8 @@ export function LoginNotice({ kind, studentNumber }: { kind: NoticeKind; student
   const hydrated = useHydrated(); // 서버 렌더된 버튼은 하이드레이션이 끝나야 누를 수 있다(이슈 #42)
 
   if (!visible) return null;
+
+  const askIdentity = kind === "auto-login" || kind === "signed-in"; // 누구 계정인지 확인이 필요한 안내
 
   // 안내를 닫으면 주소의 ?notice도 지운다(새로고침해도 다시 뜨지 않게).
   const dismiss = () => {
@@ -56,7 +59,7 @@ export function LoginNotice({ kind, studentNumber }: { kind: NoticeKind; student
         </p>
       </div>
       <div className="flex flex-wrap items-center gap-2">
-        {kind !== "remember-off" && (
+        {askIdentity && (
           <button
             type="button"
             onClick={notMe}
@@ -67,7 +70,7 @@ export function LoginNotice({ kind, studentNumber }: { kind: NoticeKind; student
           </button>
         )}
         <button type="button" onClick={dismiss} disabled={!hydrated} className="min-h-touch rounded px-4 text-fg hover:bg-bg disabled:text-fg-muted">
-          {kind === "remember-off" ? "확인" : "맞아요"}
+          {askIdentity ? "맞아요" : "확인"}
         </button>
       </div>
       <p role="alert" className={error ? "text-danger" : "sr-only"}>
