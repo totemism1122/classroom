@@ -58,19 +58,21 @@ async function loginBThenGoBack(page: Page, code: string, courseId: string) {
   await page.getByLabel("개별 코드").fill(code);
   await page.waitForURL(`**/courses/${courseId}`);
   await hydrated(page);
-  const visited: string[] = [];
+  // 전 학생의 화면들이 뒤로 갈 곳에 남아 있어야 이 시험이 뜻이 있다. 막힌 뒤에는 서버가 다른 곳으로 돌려보내 주소로는 알 수 없다.
+  expect(await page.evaluate(() => history.length)).toBeGreaterThan(3);
+  let visited = 0;
   for (let step = 1; step <= 6; step++) {
     const moved = await page.evaluate(() => history.length > 1);
     if (!moved) break;
     await page.goBack().catch(() => null);
     await page.waitForTimeout(1500); // 캐시에서 되살아난 화면과 뒤이은 새로 읽기까지
     if (page.url() === "about:blank") break;
-    visited.push(new URL(page.url()).pathname);
+    visited += 1;
     const text = await shown(page);
     expect.soft(text, `뒤로 ${step}번, ${page.url()}: 전 학생 이름`).not.toContain(A);
     expect.soft(text, `뒤로 ${step}번, ${page.url()}: 전 학생 글`).not.toContain(WROTE);
   }
-  expect(visited.join(" "), "전 학생의 표 주소까지 뒤로 가 봤다").toContain("/assessment/");
+  expect(visited, "뒤로 간 화면을 하나 이상 봤다").toBeGreaterThan(0);
 }
 
 test("세션이 끝나 화면 안에서 로그인 화면으로 옮긴 뒤 다른 학생이 들어가 뒤로 간다", async ({ page }) => {
