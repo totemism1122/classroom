@@ -55,6 +55,16 @@ function displayRows(template: StudentTemplate, rows: RowData[]): RowData[] {
 
 const newRowId = () => crypto.randomUUID();
 
+// 「제출」은 표를 잠그고 진행하므로 응답이 없어도 풀려야 한다(이슈 319). 저장·제출 요청을 각각 이만큼 기다린다.
+const SUBMIT_WAIT_MS = 30_000;
+const RECHECK_WAIT_MS = 10_000;
+function abortAfter(ms: number): AbortSignal {
+  const controller = new AbortController();
+  setTimeout(() => controller.abort(), ms);
+  return controller.signal;
+}
+const whenAborted = (signal: AbortSignal) => new Promise<void>((resolve) => signal.addEventListener("abort", () => resolve(), { once: true }));
+
 export function StudentSheet({ courseId, studentId, student, template: initialTemplate, entry, dueAt, duePassed }: Props) {
   const hydrated = useHydrated();
   const [template, setTemplate] = useState(initialTemplate);
@@ -217,7 +227,15 @@ export function StudentSheet({ courseId, studentId, student, template: initialTe
 
   const rows = useMemo(() => displayRows(template, snapshot.rows), [template, snapshot.rows]);
   const growable = template.rowMode === "growable";
-  const disabled = !hydrated || !saver || !ready || snapshot.readOnly || timeLocked;
+  // 「제출」이 끝날 때까지 잠근다: 그 사이에 쓴 글은 제출에 빠져 버려지거나, 먼저 저장되면 제출이 충돌로 거부된다(이슈 319).
+  const disabled = !hydrated || !saver || !ready || snapshot.readOnly || timeLocked || submitting !== null;
+  const submitRef = useRef<HTMLButtonElement>(null);
+  const wasSubmitting = useRef(false);
+  useEffect(() => {
+    // 잠그며 초점이 문서로 빠졌으면, 다시 누를 수 있게 「제출」에 돌려준다(제출됐으면 버튼이 꺼져 옮기지 않는다).
+    if (wasSubmitting.current && submitting === null && document.activeElement === document.body) submitRef.current?.focus();
+    wasSubmitting.current = submitting !== null;
+  }, [submitting]);
 
   const onCellChange = useCallback(
     (rowId: string, key: string, value: unknown) => {
@@ -310,19 +328,23 @@ export function StudentSheet({ courseId, studentId, student, template: initialTe
 
   const submit = async () => {
     if (!saver || submitting) return;
+    // 잠그기 전에 쓰던 칸을 떠난다: 조합 중인 글자까지 저장기에 들어간다.
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
     setSubmitting("저장하는 중…");
     setSubmitMessage(null);
     setMissing(new Set());
     try {
-      await saver.retry(); // 아직 보내지 못한 변경을 먼저 저장한다(제출은 서버에 저장된 내용을 확정한다)
-      await saver.settled();
+      const saving = abortAfter(SUBMIT_WAIT_MS);
+      // 아직 보내지 못한 변경을 먼저 저장한다(제출은 서버에 저장된 내용을 확정한다)
+      await Promise.race([saver.retry(saving).then(() => saver.settled()), whenAborted(saving)]);
       const now = saver.getSnapshot();
       if (now.unsaved || now.state === "offline") return setSubmitMessage("저장하지 못한 내용이 있어 아직 제출하지 않았습니다. 저장 상태를 확인한 뒤 다시 눌러 주세요.");
       if (now.entry.id === null) return setSubmitMessage("아직 입력한 내용이 없어 제출할 수 없습니다.");
       // 저장을 마친 뒤에 한 번만 묻는다. 다른 탭의 글은 막지 않는다: 찾지 못하는 멈춘 탭이 있어도 제출할 수 있어야 한다.
       if (!window.confirm(submitQuestion({ message: template.submitMessage, uploading: uploadingRef.current > 0, elsewhere: now.state === "elsewhere" }))) return;
       setSubmitting("제출하는 중…");
-      const result = await submitEntry(courseId, studentId, now.entry.id, now.entry.version);
+      const sending = abortAfter(SUBMIT_WAIT_MS);
+      const result = await submitEntry(courseId, studentId, now.entry.id, now.entry.version, sending);
       if (result.kind === "session_changed") {
         saver.stopForSessionChange();
         return;
@@ -342,6 +364,12 @@ export function StudentSheet({ courseId, studentId, student, template: initialTe
         const noRows = result.missing.some((m) => m.rowId === null);
         setSubmitMessage(noRows ? "행을 1개 이상 입력한 뒤 제출해 주세요." : `${result.message} 빨간 표시가 된 칸을 채운 뒤 다시 제출해 주세요.`);
         return;
+      }
+      if (sending.aborted) {
+        // 답이 없어도 서버는 처리했을 수 있다: 지금 상태를 읽어 확인한다.
+        await reread(abortAfter(RECHECK_WAIT_MS));
+        const { status } = saver.getSnapshot().entry;
+        return setSubmitMessage(status === "submitted" || status === "graded" ? "제출했습니다." : "응답이 없어 제출했는지 확인하지 못했습니다. 잠시 뒤 새로 고쳐 확인해 주세요.");
       }
       setSubmitMessage(result.message);
     } finally {
@@ -365,8 +393,8 @@ export function StudentSheet({ courseId, studentId, student, template: initialTe
     setSubmitMessage(null);
   };
   // 지금 내용을 읽어 화면을 맞춘다. 읽지 못했으면 까닭을 돌려준다.
-  const reread = async () => {
-    const fetched = await fetchMyEntries(courseId, studentId);
+  const reread = async (signal?: AbortSignal) => {
+    const fetched = await fetchMyEntries(courseId, studentId, signal);
     if (fetched.kind === "session_changed") {
       saver?.stopForSessionChange();
       return null;
@@ -425,7 +453,7 @@ export function StudentSheet({ courseId, studentId, student, template: initialTe
         </div>
         <SaveStatus snapshot={snapshot} onRetry={() => void saver?.retry()} />
         {submittable && (
-          <button type="button" onClick={() => void submit()} disabled={disabled || submitting !== null} className={`${BTN_PRIMARY} shrink-0`}>
+          <button ref={submitRef} type="button" onClick={() => void submit()} disabled={disabled} className={`${BTN_PRIMARY} shrink-0`}>
             <Send aria-hidden className="size-4" />
             {submitting ?? "제출"}
           </button>
@@ -434,6 +462,11 @@ export function StudentSheet({ courseId, studentId, student, template: initialTe
 
       <DeadlineText templateId={templateId} initialDueAt={dueAt} initialPassed={duePassed} data={access.poll.data} receivedAtMs={access.poll.receivedAtMs} />
       <BottomNotices>
+        {submitting && (
+          <p role="status" className="rounded border border-line-strong bg-bg p-3">
+            제출하는 중입니다.
+          </p>
+        )}
         {access.deadline?.phase === "closing" && advice && (
           <p role="alert" data-testid="deadline-warning" className="rounded border border-warning bg-bg p-3 text-warning">
             곧 마감입니다. {advice}

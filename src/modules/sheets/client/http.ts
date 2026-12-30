@@ -79,8 +79,8 @@ export type SubmitResult =
   | { kind: "error"; message: string };
 
 /** 제출(assessment만). 저장되지 않은 변경이 없을 때(자동 저장이 끝난 뒤) 부른다. `version`은 화면이 확인한 버전(If-Match)이다. */
-export async function submitEntry(courseId: string, studentId: string, entryId: string, version: number): Promise<SubmitResult> {
-  const result = await postEmpty<{ entry: EntryView }>(`/api/courses/${courseId}/entries/${entryId}/submit`, { headers: { ...studentHeader(studentId), "If-Match": `"${version}"` } });
+export async function submitEntry(courseId: string, studentId: string, entryId: string, version: number, signal?: AbortSignal): Promise<SubmitResult> {
+  const result = await postEmpty<{ entry: EntryView }>(`/api/courses/${courseId}/entries/${entryId}/submit`, { headers: { ...studentHeader(studentId), "If-Match": `"${version}"` }, signal });
   if (result.ok) return { kind: "ok", entry: confirmedOf(result.data.entry) };
   if (result.code === "session_changed") return { kind: "session_changed" };
   if (result.code === "required_missing" && Array.isArray(result.extra?.missing)) {
