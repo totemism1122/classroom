@@ -68,6 +68,8 @@ export type SaveSnapshot = {
   dropped: DroppedValue[];
   /** 떼어 낸 글을 기기에 두지 못했다(화면을 벗어나면 사라진다) */
   lostUnsaved: boolean;
+  /** 서버가 확인하지 않은 글이 있는데 이 기기에 두었다고 말할 수 없다(보관소 없음·마지막 쓰기 실패) */
+  unstored: boolean;
   /** 떼어 낸 글 중 가장 먼저 떼어 낸 시각(ms) */
   lostSince?: number;
   /** 마감에 거부됐던 보관분과 서버 내용이 달라 학생이 올리기·버리기를 골라야 한다 */
@@ -167,6 +169,7 @@ export class Autosaver {
   /** 떼어 낸 글·값: 닫을 때까지 화면과 기기에 남는다. stored가 아니면 아직 기기에 못 두었다. */
   private lost: Lost[] = [];
   private lostFailed = false;
+  private writeFailed = false;
   /** 보관 행에 함께 두는 과제·열 이름 */
   private about: PendingRecord["about"];
   /** 닫은 행: 지우기 전에 읽은 것이 다시 보이지 않게 */
@@ -222,6 +225,7 @@ export class Autosaver {
       dropped: [...this.lost.map((l) => l.value), ...this.dropped],
       lostUnsaved: this.lost.some((l) => !l.stored) && (this.lostFailed || !this.o.store),
       lostSince: this.lost.length > 0 ? Math.min(...this.lost.map((l) => l.at)) : undefined,
+      unstored: !isEmptyChanges(this.unconfirmed()) && (this.writeFailed || !this.o.store),
       choice: this.choice,
     };
   }
@@ -470,12 +474,16 @@ export class Autosaver {
         });
         for (const l of added) l.stored = true;
       })
+      .then(() => {
+        if (!this.writeFailed) return;
+        this.writeFailed = false;
+        this.emit();
+      })
       .catch(() => {
         this.persistQueued = false; // IndexedDB를 쓸 수 없어도 저장은 계속된다
-        if (this.lost.some((l) => !l.stored)) {
-          this.lostFailed = true;
-          this.emit();
-        }
+        this.writeFailed = true;
+        if (this.lost.some((l) => !l.stored)) this.lostFailed = true;
+        this.emit();
       });
   }
 

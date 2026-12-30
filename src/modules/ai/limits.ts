@@ -54,7 +54,7 @@ const reservedCost = () => heldNow().reduce((sum, held) => sum + held.costUsd, 0
 export const reserveAiCall: AiLimitCheck = ({ studentId, now, estimatedCostUsd }) =>
   serialized(async () => {
     const limit = studentDailyLimit();
-    if ((await studentUsed(studentId, now)) >= limit) throw new HttpError(429, `오늘 AI에게 질문할 수 있는 횟수(${limit}회)를 모두 썼습니다. 내일 다시 질문해 주세요.`, "ai_student_limit");
+    if ((await studentUsed(studentId, now)) >= limit) throw new HttpError(429, `오늘 이 과목에서 AI에게 질문할 수 있는 횟수(${limit}회)를 모두 썼습니다. 내일 다시 질문해 주세요.`, "ai_student_limit");
 
     // 오늘 쓴 금액 + 진행 중인 호출의 최악 비용 + 이 호출의 최악 비용이 오늘 상한을 넘으면 거부한다.
     // 예약(과 횟수의 예약분)은 DB를 읽기 전에 읽는다: 조회 중에 기록되고 풀린 호출이 양쪽에서 빠지지 않게(겹쳐 세는 쪽은 괜찮다).

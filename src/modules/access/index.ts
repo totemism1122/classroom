@@ -55,6 +55,25 @@ export async function accessStatuses(courseId: string, now: Date): Promise<Acces
   return { tabs, assessmentSession: statusOf(all.get("assessment")!, now, isScheduledOpenAt) };
 }
 
+/** 학생의 AI 질문을 막는 수행평가: 내 과목(other=false) 또는 묶인 다른 과목(other=true, ADR 0038 7절). */
+export type AiBlockStatus = TabStatus & { other: boolean };
+
+/** `own`은 내 과목의 수행평가 진행 상태다. 내 과목이 진행 중이면 그것이 먼저이고, 아니면 묶인 과목 중 진행 중인 것, 그것도 없으면 가장 이른 다음 시작이다. */
+export async function aiBlockStatus(own: TabStatus, linkedCourseIds: string[], now: Date): Promise<AiBlockStatus> {
+  if (own.open) return { ...own, other: false };
+  const others = await Promise.all(
+    linkedCourseIds.map(async (id) => statusOf((await loadAccessData(id, ["assessment"], now, BOUNDARY_HORIZON_DAYS)).get("assessment")!, now, isScheduledOpenAt)),
+  );
+  const running = others.filter((s) => s.open);
+  // ISO 문자열은 글자 순서가 시각 순서다. 끝나는 때를 모르는 과목이 있으면 모른다.
+  if (running.length > 0) {
+    const closesAt = running.some((s) => s.closesAt === null) ? null : running.map((s) => s.closesAt!).sort().at(-1)!;
+    return { open: true, closesAt, opensAt: null, other: true };
+  }
+  const next = [own, ...others].flatMap((s) => (s.opensAt === null ? [] : [s.opensAt])).sort()[0];
+  return { open: false, closesAt: null, opensAt: next ?? null, other: false };
+}
+
 /**
  * 강좌의 탭별 판정 자료를 한 번에 읽는다. `overrideDays`는 오늘부터 며칠 뒤까지의 날짜 예외를 읽을지(isOpen은 오늘만 0).
  * 강좌 설정이라 학생 열이 없다: 학생 경로는 가드의 courseId, 교사 경로는 loadOwnCourse가 소유를 검사한 courseId로만 부른다.

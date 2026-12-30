@@ -24,7 +24,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExter
 import { postJson } from "@/lib/api-client";
 import { useHydrated } from "@/lib/use-hydrated";
 import { confirmLeave } from "@/lib/leave-guard";
-import { runBeforeLogout } from "@/lib/logout-hooks";
+import { beginLeave, endLeave, readLeaving, runBeforeLogout, subscribeLeaving } from "@/lib/logout-hooks";
 import { markScreenCacheDropped, markSignedInScreen } from "@/lib/screen-cache";
 import { announceSessionChange } from "@/lib/session-channel";
 import { GuardedLink } from "./guarded-link";
@@ -98,7 +98,7 @@ export function AppShell({ title, nav, account, logoutTo, headerEnd, children }:
   const [drawerOpen, setDrawerOpen] = useState(false);
   // 전환 애니메이션은 사용자가 직접 접기·펼치기·서랍을 조작한 뒤에만 켠다. 저장된 선택이 첫 화면에서 적용될 때 펼친 모양에서 접히며 번쩍이지 않게 한다.
   const [animate, setAnimate] = useState(false);
-  const [logoutPending, setLogoutPending] = useState(false);
+  const leaving = useSyncExternalStore(subscribeLeaving, readLeaving, () => null); // 로그아웃·과목 바꾸기 진행 중
   const [logoutError, setLogoutError] = useState(false);
   const hydrated = useHydrated(); // 서버 렌더된 접기·메뉴·로그아웃 버튼은 하이드레이션이 끝나야 누를 수 있다(이슈 #42)
   const hamburgerRef = useRef<HTMLButtonElement>(null);
@@ -149,19 +149,17 @@ export function AppShell({ title, nav, account, logoutTo, headerEnd, children }:
   }, []);
 
   useEffect(markSignedInScreen, []);
+  useEffect(() => endLeave, []); // 화면 안 이동으로 나간 뒤에 잠금이 남지 않게
 
   const logout = async () => {
     if (!confirmLeave()) return; // 사라지는 값(코드 쪽지 등)이 화면에 있으면 먼저 묻는다
-    setLogoutPending(true);
+    if (!beginLeave("logout")) return;
     setLogoutError(false);
     const warning = await runBeforeLogout(); // 기기에 보관한 변경의 마지막 전송. 못 보낸 것이 있으면 남기고 나갈지 묻는다.
-    if (warning && !window.confirm(warning)) {
-      setLogoutPending(false);
-      return;
-    }
+    if (warning && !window.confirm(`${warning}\n로그아웃할까요?`)) return endLeave();
     const result = await postJson("/api/auth/logout");
     if (!result.ok) {
-      setLogoutPending(false);
+      endLeave();
       setLogoutError(true);
       return;
     }
@@ -274,7 +272,7 @@ export function AppShell({ title, nav, account, logoutTo, headerEnd, children }:
           <button
             type="button"
             onClick={logout}
-            disabled={logoutPending || !hydrated}
+            disabled={leaving !== null || !hydrated}
             title="로그아웃"
             className={`flex min-h-touch w-full items-center gap-3 rounded border-l-4 border-transparent px-3 text-fg hover:bg-accent-soft disabled:text-fg-muted ${railCenter}`}
           >
@@ -299,7 +297,7 @@ export function AppShell({ title, nav, account, logoutTo, headerEnd, children }:
             disabled={!hydrated}
             aria-controls="app-sidebar"
             aria-expanded={drawerOpen}
-            className="-ml-3 inline-flex min-h-touch items-center gap-2 rounded px-3 text-fg hover:bg-accent-soft md:hidden"
+            className="-ml-3 inline-flex min-h-touch shrink-0 items-center gap-2 whitespace-nowrap rounded px-3 text-fg hover:bg-accent-soft md:hidden"
           >
             <Menu aria-hidden className="size-5" />
             메뉴

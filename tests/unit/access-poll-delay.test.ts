@@ -5,9 +5,9 @@ import type { StudentAccess } from "@/modules/access/settings";
 // 다음에 서버에 묻기까지의 시간(이슈 145·193). 수행평가 진행 상태는 "진행 아님"이 평상시라, 연습문제 화면이 닫힌 탭처럼 15초마다 묻지 않는다.
 
 const NOW = "2027-03-02T01:00:00.000Z";
-const closed = { open: false, closesAt: null, opensAt: null };
-const access = (over: Partial<Pick<StudentAccess, "assessmentSession">> & { now?: string } = {}) =>
-  ({ now: NOW, tabs: { assessment: closed }, assessmentSession: closed, windows: {}, ...over }) as unknown as StudentAccess;
+const closed = { open: false, closesAt: null, opensAt: null, other: false };
+const access = (over: Partial<Pick<StudentAccess, "aiBlock">> & { now?: string } = {}) =>
+  ({ now: NOW, tabs: { assessment: closed }, aiBlock: closed, windows: {}, ...over }) as unknown as StudentAccess;
 
 describe("delayFor", () => {
   it("닫힌 탭은 다음 열림을 모르면 15초", () => {
@@ -15,13 +15,13 @@ describe("delayFor", () => {
   });
 
   it("수행평가 진행 상태는 진행이 아니어도 30초 간격(다음 시작을 몰라도, 서버 now를 못 읽어도)", () => {
-    expect(delayFor(access(), ["assessmentSession"], 0)).toBe(30_000);
-    expect(delayFor(access({ now: "엉터리" }), ["assessmentSession"], 0)).toBe(30_000);
+    expect(delayFor(access(), ["aiBlock"], 0)).toBe(30_000);
+    expect(delayFor(access({ now: "엉터리" }), ["aiBlock"], 0)).toBe(30_000);
   });
 
   it("다음 시작·끝이 가까우면 그 경계 직후로 당긴다", () => {
-    expect(delayFor(access({ assessmentSession: { ...closed, opensAt: "2027-03-02T01:00:05.000Z" } }), ["assessmentSession"], 0)).toBe(5_300);
-    expect(delayFor(access({ assessmentSession: { open: true, closesAt: "2027-03-02T01:00:05.000Z", opensAt: null } }), ["assessmentSession"], 0)).toBe(5_300);
+    expect(delayFor(access({ aiBlock: { ...closed, opensAt: "2027-03-02T01:00:05.000Z" } }), ["aiBlock"], 0)).toBe(5_300);
+    expect(delayFor(access({ aiBlock: { open: true, closesAt: "2027-03-02T01:00:05.000Z", opensAt: null, other: false } }), ["aiBlock"], 0)).toBe(5_300);
   });
 });
 

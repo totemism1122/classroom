@@ -78,11 +78,11 @@ const courseGuardFor = (route: string) => (isAdminRoute(route) ? "requireTeacher
 // 강좌 밖([courseId]가 없는) 경로의 가드 종류 표. 위에서부터 처음 맞는 줄이 적용되고, 어느 줄에도 안 맞으면 위반이다.
 //  - api/admin/** 와 admin/** : 교사 전용(requireTeacher/requireOwner). requireStudent가 오면 위반이다.
 //  - api/auth/teacher/** : 임시 비밀번호 교체 전 교사용 requirePasswordChange만.
-//  - 학생 경로는 강좌 아래([courseId])가 원칙이다. 강좌 밖에 두는 학생 경로는 이 표의 정확한 일치(api/me)뿐이며, 늘리려면 ADR을 먼저 고친다.
+//  - 학생 경로는 강좌 아래([courseId])가 원칙이다. 강좌 밖에 두는 학생 경로는 이 표의 정확한 일치(api/me, 과목 바꾸기 api/me/course는 ADR 0038)뿐이며, 늘리려면 ADR을 먼저 고친다.
 const OUTSIDE_COURSE_GUARDS: { name: string; matches: (route: string) => boolean; guards: string[] }[] = [
   { name: "관리자 경로", matches: isAdminRoute, guards: ["requireTeacher", "requireOwner"] },
   { name: "교사 로그인 단계 경로", matches: (route) => urlSegments(route).join("/").startsWith(PASSWORD_ROUTE_PREFIX), guards: [PASSWORD_GUARD] },
-  { name: "강좌 밖 학생 경로(api/me)", matches: (route) => urlSegments(route).join("/") === "api/me", guards: ["requireStudent"] },
+  { name: "강좌 밖 학생 경로(api/me, api/me/course)", matches: (route) => ["api/me", "api/me/course"].includes(urlSegments(route).join("/")), guards: ["requireStudent"] },
 ];
 
 function outsideCourseViolation(route: string, guard: string): string | undefined {
@@ -298,11 +298,11 @@ describe("라우트 첫 문장 가드 (정적 검사, ADR 0010)", () => {
     for (const dir of ["src/pages", "pages", "app"]) expect(existsSync(join(root, dir)), dir).toBe(false);
   });
 
-  it("실제 라우트 중 강좌 밖 학생 경로는 api/me뿐이다 (표가 빈 집합이 아니다)", () => {
+  it("실제 라우트 중 강좌 밖 학생 경로는 api/me와 api/me/course뿐이다 (표가 빈 집합이 아니다)", () => {
     const studentOutside = files
       .filter((f) => !ALLOWED_ROUTES.includes(f.route) && !isCourseRoute(f.route) && !isAdminRoute(f.route) && !f.route.startsWith(PASSWORD_ROUTE_PREFIX))
       .map((f) => f.route);
-    expect(studentOutside).toEqual(["api/me"]);
+    expect(studentOutside.sort()).toEqual(["api/me", "api/me/course"]);
   });
 
   it("허용 목록은 정확한 일치다 (auth/ 아래 임의 경로는 예외가 아니다)", () => {

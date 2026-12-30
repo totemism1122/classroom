@@ -24,7 +24,7 @@ export function savedNotice(messages: { role: "user" | "assistant" }[]): string 
 /** 질문 창의 남은 횟수 줄(이슈 270). 학교 쪽 까닭으로 막혔으면 횟수가 남아도 그 까닭을 말한다. */
 export function quotaText({ remaining, blocked }: { remaining: number; blocked: AiBlocked | null }): string {
   if (blocked) return AI_BLOCKED_TEXT[blocked];
-  return remaining > 0 ? `오늘 ${remaining}번 남음` : "오늘 질문 횟수를 모두 썼어요. 내일 다시 질문해 주세요.";
+  return remaining > 0 ? `오늘 ${remaining}번 남음` : "오늘 이 과목에서 질문 횟수를 모두 썼어요. 내일 다시 질문해 주세요.";
 }
 
 export function createSseParser(): (chunk: string) => AskStreamEvent[] {

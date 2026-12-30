@@ -2,6 +2,7 @@
 
 import { Send } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { registerBeforeLogout } from "@/lib/logout-hooks";
 import { closingAdvice, TabAccessBanner } from "@/components/access/tab-access-banner";
 import { useTabAccess } from "@/components/access/use-tab-access";
 import { EndingSoon } from "@/components/access/ending-soon";
@@ -82,7 +83,7 @@ export function StudentSheet({ courseId, studentId, student, template: initialTe
   const templateId = initialTemplate.id;
   const initial = useMemo(() => confirmedOf(entry), [entry]);
   const fallback = useMemo<SaveSnapshot>(
-    () => ({ state: "saved", message: null, entry: { id: initial.id, version: initial.version, status: initial.status, submittedAt: initial.submittedAt }, rows: initial.rows, unsaved: false, readOnly: false, notice: null, dropped: [], lostUnsaved: false, choice: false }),
+    () => ({ state: "saved", message: null, entry: { id: initial.id, version: initial.version, status: initial.status, submittedAt: initial.submittedAt }, rows: initial.rows, unsaved: false, readOnly: false, notice: null, dropped: [], lostUnsaved: false, unstored: false, choice: false }),
     [initial],
   );
   const snapshot = useSyncExternalStore(saver?.subscribe ?? noopSubscribe, saver?.getSnapshot ?? (() => fallback), () => fallback);
@@ -294,6 +295,14 @@ export function StudentSheet({ courseId, studentId, student, template: initialTe
       if (uploaded && failure && order > failure.startedBefore) setSubmitMessage((current) => (current === failure.message ? null : current));
     };
   }, []);
+  // 올리는 중에 문서를 떠나면 그 사진은 올라가지 않는다.
+  useEffect(
+    () =>
+      registerBeforeLogout(async (reason) =>
+        uploadingRef.current > 0 ? `사진을 올리는 중입니다. ${reason === "switch" ? "과목을 바꾸면" : "로그아웃하면"} 올라가지 않을 수 있습니다.` : null,
+      ),
+    [],
+  );
   const onPhotoFailed = useCallback((message: string) => {
     photoFailureRef.current = { message, startedBefore: startedRef.current };
     setSubmitMessage(message);

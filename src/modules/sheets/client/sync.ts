@@ -29,6 +29,8 @@ export type FlushOutcome = {
   lost: number;
   /** 떼어 낸 글 중 이 기기에도 두지 못한 것이 있다 */
   lostUnsaved: boolean;
+  /** 보내지 못한 글 가운데 이 기기에 두었다고 확인하지 못한 것이 있다(보관소 없음·쓰기 실패) */
+  unstored: boolean;
   /** 보관소를 읽지 못해 남은 것을 확인하지 못했다 */
   unknown: boolean;
   /** 이미 제출·채점된 엔트리라 버린 변경 수(사용자 결정 O) */
@@ -45,6 +47,11 @@ export class PendingSync {
   private next: Promise<FlushOutcome> | null = null;
 
   constructor(private readonly deps: SyncDeps) {}
+
+  /** 열린 저장기에 지금 기기에 두지 못한 미전송 글이 있는가. 전송이 끝나기를 기다릴 수 없을 때 본다. */
+  hasUnstored(studentId: string): boolean {
+    return [...this.savers.values()].some((e) => e.studentId === studentId && e.saver.getSnapshot().unstored);
+  }
 
   /** 이 학생·템플릿의 저장기를 빌린다(키는 학생 id를 포함한다: 같은 탭에서 학생이 바뀌어도 남의 저장기를 받지 않는다). 이미 있으면 그것을, 없으면 create로 만든다. release로 돌려주면 빌린 곳이 없을 때 정리한다. */
   acquire(studentId: string, templateId: string, create: (owner: Owner) => Autosaver): { saver: Autosaver; release: () => void } {
@@ -125,8 +132,9 @@ export class PendingSync {
 
   private async run(studentId: string, courseId: string, signal?: AbortSignal): Promise<FlushOutcome> {
     const { store } = this.deps;
-    const out: FlushOutcome = { remaining: 0, lost: 0, lostUnsaved: false, unknown: false, discarded: 0, sessionChanged: false };
-    const live = [...this.savers.values()].filter((e) => e.studentId === studentId).map((e) => e.saver);
+    const out: FlushOutcome = { remaining: 0, lost: 0, lostUnsaved: false, unstored: false, unknown: false, discarded: 0, sessionChanged: false };
+    const held = [...this.savers].filter(([, e]) => e.studentId === studentId);
+    const live = held.map(([, e]) => e.saver);
     await Promise.all(
       live.map(async (saver) => {
         await saver.retry(signal);
@@ -135,8 +143,10 @@ export class PendingSync {
     );
     if (live.some((saver) => saver.getSnapshot().state === "session_changed")) out.sessionChanged = true;
     out.lostUnsaved = live.some((saver) => saver.getSnapshot().lostUnsaved);
-    const liveUnsaved = live.filter((saver) => saver.getSnapshot().unsaved).length;
-    if (!store) return { ...out, remaining: liveUnsaved };
+    out.unstored = live.some((saver) => saver.getSnapshot().unstored);
+    // 저장기에만 있는 글도 남은 것으로 센다(기기에 못 쓰면 보관 행이 없다).
+    const unsent = held.filter(([, e]) => e.saver.getSnapshot().unsaved).map(([key]) => key.split("/")[1]);
+    if (!store) return { ...out, remaining: unsent.length };
 
     try {
       const rows = async () => (await store.listForStudent(studentId)).filter((r) => r.courseId === courseId);
@@ -150,7 +160,7 @@ export class PendingSync {
           const found: MyEntry | undefined = entries?.find((e) => e.template.id === templateId);
           // 템플릿이 내려갔으면(게시 취소·보관) 보관을 유지하고 다시 열리기를 기다린다(사용자 결정 O). 이미 제출·채점된 기록이면 저장기가 버린다.
           if (!found) continue;
-          const held = this.acquire(
+          const temp = this.acquire(
             studentId,
             templateId,
             (owner) =>
@@ -167,15 +177,16 @@ export class PendingSync {
                 now: this.deps.now,
               }),
           );
-          await held.saver.retry(signal);
-          await held.saver.settled();
-          out.discarded += held.saver.discarded;
-          out.lostUnsaved ||= held.saver.getSnapshot().lostUnsaved;
-          if (held.saver.getSnapshot().state === "session_changed") out.sessionChanged = true;
-          held.release();
+          await temp.saver.retry(signal);
+          await temp.saver.settled();
+          out.discarded += temp.saver.discarded;
+          out.lostUnsaved ||= temp.saver.getSnapshot().lostUnsaved;
+          out.unstored ||= temp.saver.getSnapshot().unstored;
+          if (temp.saver.getSnapshot().state === "session_changed") out.sessionChanged = true;
+          temp.release();
         }
       }
-      return { ...out, remaining: (await mine()).length, lost: (await rows()).filter((r) => r.lost).length };
+      return { ...out, remaining: new Set([...(await mine()), ...unsent]).size, lost: (await rows()).filter((r) => r.lost).length };
     } catch {
       return { ...out, unknown: true }; // 보관소를 읽지 못하면 남은 것을 알 수 없다
     }

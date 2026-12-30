@@ -98,7 +98,8 @@ export function TeacherGrid({ columns, rows, teacherValue, notes, rejected, disa
   const widthOf = (c: SheetColumn) => (c.width ?? DEFAULT_WIDTH) + (c.teacherOnly ? 0 : NOTE_WIDTH);
   const total = INDEX_WIDTH + columns.reduce((sum, c) => sum + widthOf(c), 0);
   return (
-    <div data-testid="teacher-scroll" tabIndex={-1} className="overflow-auto rounded border border-line bg-bg" style={{ maxHeight: "70dvh" }}>
+    // isolate: 고정 머리글의 z값이 표 밖(머리글의 알림 목록)을 덮지 않게
+    <div data-testid="teacher-scroll" tabIndex={-1} className="isolate overflow-auto rounded border border-line bg-bg" style={{ maxHeight: "70dvh" }}>
       <table aria-label="학생이 쓴 표" className="border-collapse text-cell" style={{ width: total, tableLayout: "fixed" }}>
         <colgroup>
           <col style={{ width: INDEX_WIDTH }} />

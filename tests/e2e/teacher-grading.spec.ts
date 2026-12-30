@@ -174,3 +174,32 @@ test("엔트리가 없는 학생은 '기록하기'로 만들어 열고, 이전·
   await expect.poll(() => asked).toContain("저장하지 않은");
   await expect(page.getByTestId("entry-title")).toContainText("1번");
 });
+
+test("알림이 많아도 알림 목록은 학생 표의 고정 머리글에 가리지 않는다", async ({ page }) => {
+  const s = await seed();
+  const db = createTestDb();
+  try {
+    // 표가 화면 오른쪽(알림 목록 자리)까지 닿게 열을 늘린다
+    const columns = [...schema.columns, ...Array.from({ length: 8 }, (_, i) => ({ key: `x${i}`, label: `덧붙인 열 ${i + 1}`, type: "text", teacherOnly: true }))];
+    await db.sheetTemplate.update({ where: { id: s.templateId }, data: { schemaJson: { ...schema, columns } } });
+    await db.notification.createMany({ data: Array.from({ length: 8 }, (_, i) => ({ teacherId: s.teacher.id, courseId: s.course.id, kind: "remember_reuse", body: `알림 ${i + 1}` })) });
+  } finally {
+    await db.$disconnect();
+  }
+  await loginAsTeacher(page, s.teacher);
+  await page.goto(`/admin/courses/${s.course.id}/templates/${s.templateId}/entries/${s.entryId}`);
+  await hydrated(page);
+  const table = page.getByTestId("teacher-scroll");
+  await table.evaluate((el) => window.scrollBy(0, el.getBoundingClientRect().top - 250)); // 머리글이 목록 아래쪽 자리에 온다
+  await page.getByRole("button", { name: /^알림/ }).click();
+  await expect(page.getByTestId("notification-item")).toHaveCount(8);
+  const panel = page.locator("#notification-panel");
+  const [box, head] = [(await panel.boundingBox())!, (await table.getByRole("columnheader").first().boundingBox())!];
+  expect(head.y > box.y && head.y < box.y + box.height, "머리글이 목록과 겹치는 높이다(시험이 비지 않게)").toBe(true);
+  const covered = await panel.evaluate((el) => {
+    const r = el.getBoundingClientRect();
+    const points = [0.05, 0.25, 0.5, 0.75, 0.95].flatMap((x) => Array.from({ length: 40 }, (_, i) => [r.x + r.width * x, r.y + (r.height * (i + 0.5)) / 40]));
+    return points.filter(([x, y]) => y < window.innerHeight && !el.contains(document.elementFromPoint(x, y))).length;
+  });
+  expect(covered, "목록을 덮은 지점 수").toBe(0);
+});

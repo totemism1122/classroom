@@ -4,7 +4,7 @@ import { formatClock, fromDateColumn, fromTimeColumn, seoulParts, toDateColumn, 
 import { record } from "@/modules/audit";
 import { assertWritable, loadOwnCourse, lockCourse } from "@/modules/courses/scope";
 import { studentDeadlines } from "./deadlines";
-import { ACCESS_TABS, accessStatuses, type AccessStatuses, type AccessTab } from "./index";
+import { ACCESS_TABS, accessStatuses, aiBlockStatus, type AccessStatuses, type AccessTab, type AiBlockStatus } from "./index";
 import type { WindowInput } from "./input";
 import type { OverrideMode } from "./rules";
 
@@ -31,12 +31,13 @@ async function windowsByTab(courseId: string): Promise<Record<AccessTab, ClockWi
 
 type CourseAccess = AccessStatuses & { now: string; windows: Record<AccessTab, ClockWindow[]> };
 /** deadlines: 게시·미보관 과제의 내 마감(연장 반영, templateId → ISO). 수행평가 탭이 닫혀 있으면 빈 객체(ADR 0027 6절). */
-export type StudentAccess = CourseAccess & { deadlines: Record<string, string> };
+/** aiBlock: AI 질문을 막는 수행평가(묶인 다른 과목 포함, ADR 0038 7절). */
+export type StudentAccess = CourseAccess & { deadlines: Record<string, string>; aiBlock: AiBlockStatus };
 
-/** 학생 `GET courses/:courseId/access`: 탭별 지금 열림 여부·다음 경계 시각, 수행평가 진행 상태와 시간표 요약. 호출부가 requireStudent(courseId)를 통과한 courseId만 넘긴다. */
-export async function studentAccess(courseId: string, studentId: string, now: Date): Promise<StudentAccess> {
+/** 학생 `GET courses/:courseId/access`: 탭별 지금 열림 여부·다음 경계 시각, 수행평가 진행 상태와 시간표 요약. 호출부가 requireStudent(courseId)를 통과한 courseId와 그 학생의 묶인 강좌 id만 넘긴다. */
+export async function studentAccess(courseId: string, studentId: string, linkedCourseIds: string[], now: Date): Promise<StudentAccess> {
   const data = await courseAccess(courseId, now);
-  return { ...data, deadlines: data.tabs.assessment.open ? await studentDeadlines(courseId, studentId) : {} };
+  return { ...data, aiBlock: await aiBlockStatus(data.assessmentSession, linkedCourseIds, now), deadlines: data.tabs.assessment.open ? await studentDeadlines(courseId, studentId) : {} };
 }
 
 /** 학생·교사 응답의 공통 부분(강좌 설정). */
