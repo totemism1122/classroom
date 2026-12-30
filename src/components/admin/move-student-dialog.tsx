@@ -17,7 +17,7 @@ type Props = {
   /** null이면 닫혀 있다 */
   student: StudentView | null;
   targets: TargetCourse[];
-  onMoved: (student: StudentView, to: TargetCourse, newNumber: number) => void;
+  onMoved: (student: StudentView, to: TargetCourse, newNumber: number, unlinked: boolean) => void;
   onError: (message: string) => void;
   onClose: () => void;
 };
@@ -76,11 +76,11 @@ export function MoveStudentDialog({ base, student, targets, onMoved, onError, on
   const move = async () => {
     if (!student || !target) return;
     setPending(true);
-    const result = await postJson<{ student: StudentView }>(`${base}/${student.id}/move`, { targetCourseId: target.id, number });
+    const result = await postJson<{ student: StudentView; unlinked: boolean }>(`${base}/${student.id}/move`, { targetCourseId: target.id, number });
     setPending(false);
     if (result.ok) {
       close();
-      onMoved(student, target, result.data.student.number);
+      onMoved(student, target, result.data.student.number, result.data.unlinked);
     } else if (result.code === "number_taken") {
       // 번호를 말없이 바꾸지 않는다: 보낸 번호를 두고 명단만 다시 읽어 교사가 고르게 한다.
       if (typed === null) setFilled(number);

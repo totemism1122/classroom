@@ -20,6 +20,7 @@ const COUNT_LABELS: [keyof ErasurePreview["counts"], string][] = [
   ["notifications", "알림"],
   ["sessions", "로그인 기록"],
   ["remember_tokens", "기억한 기기"],
+  ["student_link_members", "과목 묶음"],
 ];
 
 type Props = {

@@ -133,6 +133,11 @@ export function CoursesPanel({ initialCourses, initialYears, isOwner }: Props) {
     <>
       <h1 className="text-2xl font-semibold">강좌</h1>
       <p className="mt-1 text-fg-muted">내가 맡은 강좌만 보입니다.</p>
+      <p className="mt-2">
+        <Link href="/admin/courses/links" className={BTN}>
+          두 과목 학생 묶기
+        </Link>
+      </p>
 
       <PanelMessage message={message} />
 

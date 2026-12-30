@@ -5,6 +5,7 @@ import { HttpError } from "@/lib/errors";
 import { record } from "@/modules/audit";
 import { revokeAllRememberForStudent } from "@/modules/auth/remember";
 import { revokeAllForStudent } from "@/modules/auth/session";
+import { leaveLink, lockLinkGroup } from "./link-members";
 import { isCodeHashConflict, withNewCodes } from "./codes";
 import { assertWritable, loadOwnCourse, lockCourse, lockStudent } from "./scope";
 
@@ -73,9 +74,13 @@ export async function updateStudent(teacherId: string, courseId: string, student
   if (!isDeactivationOnly(patch)) assertWritable(course);
   try {
     return await db.$transaction(async (tx) => {
-      if (patch.number !== undefined) await lockCourse(tx, courseId);
+      // 이름을 바꾸면 묶음에서 빠지므로(번호에 다른 학생이 왔을 수 있다, ADR 0038) 묶음 전체를 잠근다.
+      if (patch.name !== undefined) {
+        if (!(await lockLinkGroup(tx, teacherId, [studentId], [courseId]))) throw staleRoster();
+      } else if (patch.number !== undefined) await lockCourse(tx, courseId);
       if (!(await lockStudent(tx, courseId, studentId))) throw notFound();
-      const before = await tx.student.findFirstOrThrow({ where: { id: studentId, courseId }, select: { number: true } });
+      const before = await tx.student.findFirstOrThrow({ where: { id: studentId, courseId }, select: { number: true, name: true } });
+      if (patch.name !== undefined && patch.name !== before.name) await leaveLink(tx, { teacherId }, studentId);
       if (patch.status === "inactive") {
         await revokeAllRememberForStudent(studentId, at, tx);
         await revokeAllForStudent(studentId, at, tx);
@@ -168,26 +173,30 @@ export async function reissueCode(teacherId: string, courseId: string, studentId
  * 이동하면 그 학생의 세션·remember를 모두 폐기한다: 세션은 학생 id에 묶여 있어 기술적으로는 계속 유효하지만,
  * 학생이 보던 강좌가 바뀌었고 remember는 강좌별 ON/OFF 설정(ADR 0013)이 다른 강좌로 옮겨 가면 의미가 달라지므로
  * 새 강좌의 조건으로 다시 로그인하게 하는 편이 안전하다.
- * 잠금 순서: 두 강좌(id 순서) → 학생 행 → remember 토큰 → 세션 → 학생 UPDATE.
+ * 묶음에서는 빠진다(교사가 다시 묶는다, ADR 0038).
+ * 잠금 순서: 두 강좌와 묶인 강좌(id 순서) → 학생 행(묶인 학생 포함) → remember 토큰 → 세션 → 학생 UPDATE.
  */
-export async function moveStudent(teacherId: string, courseId: string, studentId: string, targetCourseId: string, at: Date, number?: number): Promise<StudentView> {
+/** unlinked: 두 과목 묶음에서 빠졌는지(화면이 알린다, ADR 0038). */
+export async function moveStudent(teacherId: string, courseId: string, studentId: string, targetCourseId: string, at: Date, number?: number): Promise<{ student: StudentView; unlinked: boolean }> {
   assertWritable(await loadOwnCourse(teacherId, courseId));
   if (targetCourseId === courseId) throw new HttpError(400, "같은 강좌로는 이동할 수 없습니다.", "invalid_request");
   assertWritable(await loadOwnCourse(teacherId, targetCourseId));
   try {
     return await db.$transaction(async (tx) => {
-      await lockCourse(tx, courseId, targetCourseId);
+      // 묶인 학생이면 묶음의 학생 행까지 함께 잠근다(ADR 0038 4절).
+      if (!(await lockLinkGroup(tx, teacherId, [studentId], [courseId, targetCourseId]))) throw staleRoster();
       if (!(await lockStudent(tx, courseId, studentId))) throw notFound();
       const before = await tx.student.findFirstOrThrow({ where: { id: studentId, courseId }, select: { number: true } });
       await revokeAllRememberForStudent(studentId, at, tx);
       await revokeAllForStudent(studentId, at, tx);
+      const unlinked = await leaveLink(tx, { teacherId }, studentId); // 학생 UPDATE 전에: 구성원의 외래 키가 강좌를 가리킨다
       await tx.student.updateMany({ where: { id: studentId, courseId }, data: { courseId: targetCourseId, number } });
       const row = await tx.student.findFirstOrThrow({ where: { id: studentId, courseId: targetCourseId }, select: VIEW });
       await record(
         { actorType: "teacher", actorId: teacherId, courseId, action: "student.move", target: studentId, meta: { number: row.number, previousNumber: before.number, fromCourseId: courseId, toCourseId: targetCourseId } },
         tx,
       );
-      return toStudentView(row);
+      return { student: toStudentView(row), unlinked };
     });
   } catch (error) {
     if (isNumberConflict(error)) throw new HttpError(409, "대상 강좌에 같은 번호의 학생이 이미 있습니다.", "number_taken");

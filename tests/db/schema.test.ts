@@ -40,6 +40,8 @@ const APP_TABLES = [
   "ai_threads",
   "ai_messages",
   "ai_usage_daily",
+  "student_links",
+  "student_link_members",
 ];
 
 // ARCHITECTURE 7절 "개인정보 컬럼 최소": 번호·이름 외 개인정보 열을 두지 않는다. 열이 늘면 이 목록을 보고 판단하게 한다.
@@ -63,7 +65,7 @@ async function columnsOf(table: string): Promise<string[]> {
 }
 
 describe("마이그레이션 결과", () => {
-  it("1·2·3·4단계 테이블 31개가 모두 있다", async () => {
+  it("1·2·3·4단계 테이블 33개가 모두 있다", async () => {
     const rows = await db.$queryRaw<{ table_name: string }[]>`
       SELECT table_name FROM information_schema.tables
       WHERE table_schema = 'public' AND table_name <> '_prisma_migrations' ORDER BY table_name`;
