@@ -69,6 +69,16 @@ async function goBackAndLook(page: Page, secrets: string[]) {
   expect(visited, "뒤로 간 화면을 하나 이상 봤다").toBeGreaterThan(0);
 }
 
+/** 메뉴를 눌러 서버가 돌려보낸 로그인 화면은 앞 화면이 캐시에 있어 문서를 한 번 새로 읽는다. 그 뒤에 입력한다. */
+async function moveToLogin(page: Page, teacherId: string) {
+  await revoke({ teacherId });
+  await page.evaluate(() => ((window as unknown as { __before?: boolean }).__before = true));
+  await menu(page, "라이브러리").click();
+  await expect(page).toHaveURL(/\/admin\/login/);
+  await page.waitForFunction(() => !(window as unknown as { __before?: boolean }).__before);
+  await hydrated(page);
+}
+
 /** 지금 화면(교사 로그인)에서 교사 B가 들어간다. 임시 비밀번호인 교사는 새 비밀번호까지 정한다. */
 async function loginAsB(page: Page, b: TestTeacher, invited = false) {
   await hydrated(page);
@@ -88,13 +98,17 @@ for (const invited of [false, true]) {
   test(`교사 세션이 끝난 뒤 다른 교사가 ${invited ? "비밀번호를 바꾸고" : ""} 들어가 뒤로 간다`, async ({ page }) => {
     const a = await browseAsA(page);
     const b = await createTeacherAccount(invited ? "invited" : "active");
-    await revoke({ teacherId: a.teacher.id });
-    await menu(page, "라이브러리").click(); // 서버가 로그인 화면으로 돌려보낸다
-    await expect(page).toHaveURL(/\/admin\/login/);
+    await moveToLogin(page, a.teacher.id);
     await loginAsB(page, b, invited);
     await goBackAndLook(page, [NAME, WROTE, a.teacher.email]);
   });
 }
+
+test("교사 세션이 끝난 뒤 아무도 들어가지 않고 뒤로 간다", async ({ page }) => {
+  const a = await browseAsA(page);
+  await moveToLogin(page, a.teacher.id);
+  await goBackAndLook(page, [NAME, WROTE, a.teacher.email]);
+});
 
 test("교사가 로그아웃한 뒤 뒤로 간다", async ({ page }) => {
   const a = await browseAsA(page);
