@@ -254,10 +254,10 @@ test("창이 낮아 페이지까지 내려가 있어도 옮긴 칸은 앱 상단
 
   // 표 맨 위에 20행이 오게 하고 페이지를 끝까지 내린다
   await cell(page, 20, "이름").evaluate((el) => {
+    el.focus({ preventScroll: true });
     const scroll = el.closest<HTMLElement>('[data-testid="sheet-scroll"]')!;
     scroll.scrollTop += el.closest("td")!.getBoundingClientRect().top - scroll.querySelector("thead th")!.getBoundingClientRect().bottom;
     window.scrollTo(0, document.documentElement.scrollHeight);
-    el.focus({ preventScroll: true });
   });
   const barBottom = async () => {
     const box = (await bar.boundingBox())!;
@@ -342,6 +342,12 @@ test("방향키로 들어온 고르는 칸은 네 방향이 칸 옮기기라 값
 /** 브라우저가 이 칸의 목록이 열려 있다고 하는가. */
 const listOpen = (target: Locator) => target.evaluate((el) => el.matches(":open"));
 
+/** 플랫폼에 따라 갈리는 시험이 어느 갈래를 탔는지 남긴다. 목록 리포터는 annotations를 보이지 않아 CI 로그에도 적는다. */
+function note(description: string) {
+  test.info().annotations.push({ type: "갈래", description });
+  console.log(`[갈래] ${test.info().project.name}: ${description}`);
+}
+
 /** 방향키로만 1행 등급 칸에 들어간다. */
 async function enterGradeByArrow(page: Page) {
   await cell(page, 1, "확인").focus();
@@ -367,7 +373,9 @@ test("고르는 칸은 Space·Alt+↓나 누르기로 열면 원래 동작이고
   for (const key of [" ", "Alt+ArrowDown"]) {
     await enterByArrow();
     await page.keyboard.press(key);
-    if (await listOpen(grade)) await expectOriginal(grade, key);
+    const opened = await listOpen(grade);
+    note(`${key === " " ? "Space" : key}: 목록 ${opened ? "열림, 원래 동작 확인" : "안 열림, 건너뜀"}`);
+    if (opened) await expectOriginal(grade, key);
   }
 
   // 고른 뒤: 떠 있는 목록이 키를 가져가면 실제 키로 골라지고, 아니면 selectOption으로 고른다
@@ -377,7 +385,9 @@ test("고르는 칸은 Space·Alt+↓나 누르기로 열면 원래 동작이고
     await page.keyboard.press("ArrowDown");
     await page.keyboard.press("Enter");
   }
-  if ((await grade.inputValue()) !== "상") await grade.selectOption("상");
+  const picked = (await grade.inputValue()) === "상";
+  note(`고르기: ${picked ? "실제 키" : "selectOption"}`);
+  if (!picked) await grade.selectOption("상");
   await expect(grade).toHaveValue("상");
   await page.keyboard.press("ArrowDown");
   await expect(below).toBeFocused();
@@ -395,14 +405,17 @@ test("고르는 칸은 Space·Alt+↓나 누르기로 열면 원래 동작이고
   // 같은 값을 다시 고른 뒤(change가 없다): 목록이 Enter를 가져가 닫히는 브라우저에서만 볼 수 있다
   await enterByArrow();
   await page.keyboard.press(" ");
+  let repicked = false;
   if (await listOpen(grade)) {
     await page.keyboard.press("Enter");
-    if (!(await listOpen(grade))) {
+    repicked = !(await listOpen(grade));
+    if (repicked) {
       await page.keyboard.press("ArrowDown");
       await expect(below).toBeFocused();
       await expect(grade).toHaveValue("상");
     }
   }
+  note(`같은 값 다시 고르기: ${repicked ? "확인" : "건너뜀"}`);
   await page.keyboard.press("Escape");
 
   // 마우스·터치로 누르면 그때부터 원래 동작이다
@@ -449,9 +462,39 @@ test("`:open`의 답이 정상·모름·늘 참·늘 거짓이어도, 열렸다�
   expect(await prevented(grade, "ArrowDown")).toBe(true);
   await expect(cell(page, 2, "등급")).toBeFocused();
 
+  // Enter는 닫힌 칸을 열지 않는 브라우저가 있어, 다음 프레임에 열렸다고 할 때만 원래 동작이다
+  const enterThenDown = async (value: boolean | "unknown") => {
+    await enterGradeByArrow(page);
+    await answer(value);
+    expect(await prevented(grade, "Enter")).toBe(false);
+    await twoFrames();
+  };
+  await enterThenDown(true);
+  await expectOriginal(grade, "Enter로 열림");
+  for (const value of [false, "unknown"] as const) {
+    await enterThenDown(value);
+    await page.keyboard.press("ArrowDown");
+    await expect(cell(page, 2, "등급"), `Enter, ${value}`).toBeFocused();
+    await expect(grade).toHaveValue("");
+  }
+  // 다음 프레임 전에 온 ↓도 값을 바꾸지 않는다
+  await enterGradeByArrow(page);
+  await answer(true);
+  const early = await grade.evaluate((el) => {
+    const press = (key: string) => !el.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+    press("Enter");
+    return press("ArrowDown");
+  });
+  expect(early).toBe(true);
+  await expect(cell(page, 2, "등급")).toBeFocused();
+
   // 늘 참, 모름, 늘 거짓: 원래 동작으로 남아 키로 고를 수 있다
   for (const value of [true, "unknown", false] as const) {
     await pressOpen(value);
     await expectOriginal(grade, String(value));
+    // 연 뒤의 Enter는 고르기라 상태를 바꾸지 않는다
+    expect(await prevented(grade, "Enter")).toBe(false);
+    await twoFrames();
+    await expectOriginal(grade, `${value}, Enter`);
   }
 });

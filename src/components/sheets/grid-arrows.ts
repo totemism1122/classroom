@@ -3,7 +3,8 @@ import type { DOMAttributes, KeyboardEvent } from "react";
 // 학생 표의 방향키 이동(이슈 306). 쓰던 글을 건드리지 않는 것이 먼저다: 한글 조합 중이거나 보조키와 함께 누르면 아무것도 하지 않고,
 // 글 칸의 ←·→는 커서가 그쪽 끝에 있을 때만 옮긴다.
 // 고르는 칸은 방향키로 지나가다 값이 모르게 바뀌지 않게, 들어온 길을 data-arrow에 둔다.
-// nav(방향키로 들어옴): 네 방향 모두 칸 옮기기. open(Space·Enter·Alt+↓를 누름): 원래 동작. shown(그 뒤 브라우저가 목록이 열렸다고 함): 원래 동작이고, 닫혔다고 하면 nav다.
+// nav(방향키로 들어옴): 네 방향 모두 칸 옮기기. open(Space·Alt+↓를 누름): 원래 동작. shown(연 뒤 브라우저가 목록이 열렸다고 함): 원래 동작이고, 닫혔다고 하면 nav다.
+// Enter는 닫힌 칸을 열지 않는 브라우저가 있어 nav에서 눌러도 열렸다고 하기 전까지 nav이고, open·shown에서 누른 Enter는 고르기라 그대로 둔다.
 // 고르거나 Escape를 눌러도 nav로 돌아간다. 표시가 없으면(Tab·누르기) 원래 동작이다.
 // 긴 글은 표 밖의 창에서 쓰므로(표의 칸은 단추다) 그 안의 방향키는 여기에 오지 않는다. 초점이 옮겨 가면 앞 칸의 blur 저장이 그대로 일어난다.
 
@@ -65,11 +66,14 @@ function listOpen(select: HTMLSelectElement): boolean {
   }
 }
 
-/** 여는 키를 눌렀다. 다음 프레임에 열려 있을 때만 나중의 "닫힘"을 믿는다(:open이 늘 거짓인 브라우저에서도 키로 고를 수 있게). */
-function opening(select: HTMLSelectElement) {
-  select.dataset.arrow = "open";
+/**
+ * 여는 키를 눌렀다. 다음 프레임에도 상태가 그대로(until)이고 목록이 열려 있으면 shown이며, 그때만 나중의 "닫힘"을 믿는다(:open이 늘 거짓인 브라우저에서도 Space로 고를 수 있게).
+ * 그전까지 Space·Alt+↓는 원래 동작(open)이고, Enter는 값이 바뀌지 않는 nav다.
+ */
+function opening(select: HTMLSelectElement, until: "open" | "nav") {
+  select.dataset.arrow = until;
   requestAnimationFrame(() => {
-    if (select.dataset.arrow === "open" && listOpen(select)) select.dataset.arrow = "shown";
+    if (select.dataset.arrow === until && listOpen(select)) select.dataset.arrow = "shown";
   });
 }
 
@@ -86,8 +90,12 @@ function onKeyDown(event: KeyboardEvent<HTMLElement>) {
   const { key, target, nativeEvent } = event;
   const select = arrowSelect(target);
   if (select?.dataset.arrow === "shown" && !listOpen(select)) select.dataset.arrow = "nav";
-  if (select && (key === " " || key === "Enter" || (event.altKey && key === "ArrowDown"))) {
-    opening(select);
+  if (select && key === "Enter") {
+    if (select.dataset.arrow === "nav") opening(select, "nav");
+    return;
+  }
+  if (select && (key === " " || (event.altKey && key === "ArrowDown"))) {
+    opening(select, "open");
     return;
   }
   if (key === "Escape") return backToNav(target);
