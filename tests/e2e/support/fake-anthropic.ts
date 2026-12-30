@@ -23,6 +23,11 @@ const WIDE = "\\underbrace{a+b+c+d+e+f+g+h+i+j+k+l}_{12}";
 const SHAPE_FIRST_PART = "분수 $\\dfrac{1}{2}$ 와 합 $\\displaystyle\\sum_{k=1}^{n}k$ 입니다.\n이어서\n$$x=1$$\n다음 글 ";
 const SHAPE_SECOND_PART = `$${WIDE}$ 그리고\n\n$$${WIDE}$$`;
 
+// COVER_MARK면 자리 없이 말풍선 밖을 덮는 수식(왼쪽·아래, 위·오른쪽)을 보낸다.
+const COVER_MARK = "[수식 덮기]";
+const COVER_FIRST_PART = "덮기 $\\kern-20em\\rule[-20em]{20em}{20em}$ ";
+const COVER_SECOND_PART = "그리고 $\\smash{\\rule{20em}{20em}}$ 끝";
+
 const received: unknown[] = [];
 const sse = (event: string, data: unknown) => `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -54,7 +59,7 @@ createServer((req, res) => {
     } catch {
       // JSON이 아니어도 가짜 응답은 보낸다
     }
-    const [first, second] = marked.includes(MATH_MARK) ? [MATH_FIRST_PART, MATH_SECOND_PART] : marked.includes(SHAPE_MARK) ? [SHAPE_FIRST_PART, SHAPE_SECOND_PART] : [FIRST_PART, SECOND_PART];
+    const [first, second] = marked.includes(MATH_MARK) ? [MATH_FIRST_PART, MATH_SECOND_PART] : marked.includes(SHAPE_MARK) ? [SHAPE_FIRST_PART, SHAPE_SECOND_PART] : marked.includes(COVER_MARK) ? [COVER_FIRST_PART, COVER_SECOND_PART] : [FIRST_PART, SECOND_PART];
     res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
     const write = (event: string, data: unknown) => res.write(sse(event, data));
     write("message_start", {

@@ -132,7 +132,7 @@ export function AiThreadsPanel({ course, initial }: Props) {
           )}
           <ol className="mt-3 flex flex-col gap-2">
             {open.messages.map((m, i) => (
-              <li key={m.id} data-role={m.role} className={`rounded px-3 py-2 ${m.role === "user" ? "bg-accent-soft" : "border border-line bg-bg-subtle"}`}>
+              <li key={m.id} data-role={m.role} className={`rounded px-3 py-2 ${m.role === "user" ? "bg-accent-soft" : "overflow-hidden border border-line bg-bg-subtle"}`}>
                 <span className="text-cell text-fg-muted">
                   {m.role === "user" ? "학생" : "AI"} · {formatSeoulDateTime(m.createdAt)}
                 </span>

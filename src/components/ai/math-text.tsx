@@ -51,6 +51,7 @@ function draw(engine: Katex, element: HTMLElement, tex: string, raw: string, dis
   }
 }
 
+// 수식은 자리 없이 밖을 덮을 수 있다(\kern·\rule·\smash): 답 말풍선(두 화면)이 overflow-hidden으로 자른다.
 /** 조각이 늘어나도(스트리밍) 이미 그린 수식은 다시 그리지 않는다. 안쪽 DOM은 React가 아니라 여기서만 만진다. */
 const Formula = memo(function Formula({ tex, raw, display }: { tex: string; raw: string; display: boolean }) {
   const ref = useRef<HTMLSpanElement>(null);

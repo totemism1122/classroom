@@ -168,6 +168,12 @@ test("문장 속 수식은 글자 줄에 놓이고, 따로 한 줄 수식에 빈
   const wide = reply.getByRole("group", { name: "넓은 수식, 좌우로 밀어 보기" });
   await expect(wide).toHaveCount(2);
   for (const box of await wide.all()) {
+    // 말풍선이 밖을 자르므로 초점 테두리(약 3px)가 들어갈 자리가 있어야 한다
+    const inset = await box.evaluate((el) => {
+      const [own, bubble] = [el.getBoundingClientRect(), el.closest("li")!.getBoundingClientRect()];
+      return Math.min(own.left - bubble.left, bubble.right - own.right, bubble.bottom - own.bottom);
+    });
+    expect(inset).toBeGreaterThanOrEqual(4);
     await expect(box).toHaveAttribute("tabindex", "0");
     await expect(box).toHaveCSS("overflow-x", "auto");
   }
@@ -177,6 +183,54 @@ test("문장 속 수식은 글자 줄에 놓이고, 따로 한 줄 수식에 빈
   await page.setViewportSize({ width: 1024, height: 768 });
   await expect(wide).toHaveCount(0);
   await expect(formulas.nth(3)).toHaveCSS("display", "inline");
+});
+
+/** 답의 큰 사각형이 말풍선 밖의 무엇도 덮지 않고(자리가 없어도 잘린다) 페이지가 옆으로 넘치지 않는다. */
+async function expectClipped(bubble: Locator): Promise<void> {
+  await expect(bubble.locator(".katex .rule")).toHaveCount(2);
+  for (const rule of await bubble.locator(".katex .rule").all()) {
+    const seen = await rule.evaluate((element) => {
+      const li = element.closest("li")!;
+      li.scrollIntoView({ block: "center" });
+      const [own, box] = [element.getBoundingClientRect(), li.getBoundingClientRect()];
+      let outside = 0;
+      let covered = 0;
+      for (let x = Math.max(own.left, 0) + 2; x < Math.min(own.right, innerWidth); x += 8) {
+        for (let y = Math.max(own.top, 0) + 2; y < Math.min(own.bottom, innerHeight); y += 8) {
+          if (x >= box.left && x <= box.right && y >= box.top && y <= box.bottom) continue;
+          outside += 1;
+          if (li.contains(document.elementFromPoint(x, y))) covered += 1;
+        }
+      }
+      return { outside, covered };
+    });
+    expect(seen.outside, "사각형이 말풍선 밖까지 뻗는다(시험이 헛돌지 않게)").toBeGreaterThan(0);
+    expect(seen.covered).toBe(0);
+  }
+  expect(await bubble.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
+}
+
+test("자리 없이 밖을 덮는 수식은 답 말풍선에서 잘린다(교사 화면도, 폭 375)", async ({ page, browser, baseURL }) => {
+  const s = await seed(true);
+  await openProblems(page, s);
+  await page.setViewportSize({ width: 375, height: 700 });
+  const panel = page.getByTestId("ai-panel");
+  await panel.getByLabel("질문", { exact: true }).fill("[수식 덮기]");
+  await panel.getByRole("button", { name: "질문하기" }).click();
+  const reply = panel.locator('[data-role="assistant"]');
+  await expect(reply).toContainText("끝");
+  await expectClipped(reply);
+
+  const teacher = await (await browser.newContext({ baseURL })).newPage();
+  try {
+    await loginAsTeacher(teacher, s.teacher);
+    await teacher.setViewportSize({ width: 375, height: 700 });
+    await teacher.goto(`/admin/courses/${s.courseId}/ai/threads`);
+    await teacher.getByRole("button", { name: /대화 보기/ }).click();
+    await expectClipped(teacher.getByTestId("thread-detail").locator('[data-role="assistant"]'));
+  } finally {
+    await teacher.context().close();
+  }
 });
 
 test("AI가 꺼진 강좌에는 질문 창이 없다", async ({ page }) => {
