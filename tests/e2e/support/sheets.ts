@@ -74,6 +74,40 @@ export async function seedSheetCourse(count = 1, year = YEAR): Promise<SheetSeed
 /** React가 문서에 hydration을 끝냈다. */
 export const hydrated = (page: Page) => page.waitForFunction(() => Object.keys(document).some((k) => k.startsWith("__reactContainer")));
 
+/** `act`로 옮긴 화면이 문서를 새로 읽을 때까지 기다린다. 읽히기 전의 문서에 대고 다음 일을 하면 새로 읽기와 겹친다. */
+export async function expectNewDocument(page: Page, act: () => Promise<unknown>): Promise<void> {
+  await page.evaluate(() => ((window as unknown as { __before?: boolean }).__before = true));
+  await act();
+  await page.waitForFunction(() => !(window as unknown as { __before?: boolean }).__before).catch((cause: unknown) => {
+    throw new Error("로그인 화면을 새로 읽지 않았다", { cause });
+  });
+}
+
+/**
+ * 로그인 화면을 새로 읽는 문서 요청만 인터넷 끊김으로 실패시키고 `move`로 옮긴다(이슈 302).
+ * Chromium은 브라우저 오류 화면이 되어 앞 화면이 없다. WebKit은 앞 문서가 남으므로, 잠긴 채 안내가 뜨고 `online`에서 다시 읽는지 본다.
+ */
+export async function expectFailedReloadHandled(page: Page, browserName: string, path: string, move: () => Promise<unknown>, expectLocked: () => Promise<unknown>): Promise<void> {
+  let failed = false;
+  await page.route(`**${path}`, async (route) => {
+    if (route.request().resourceType() !== "document") return route.continue();
+    failed = true;
+    await route.abort("internetdisconnected");
+  });
+  await page.evaluate(() => ((window as unknown as { __before?: boolean }).__before = true));
+  await move();
+  await expect.poll(() => failed, { message: "로그인 화면을 새로 읽지 않았다" }).toBe(true);
+  if (browserName === "chromium") {
+    await expect.poll(() => page.url()).toContain("chrome-error:");
+    return;
+  }
+  await expect(page.getByText("화면을 새로 읽는 중입니다. 계속되면 새로 고침해 주세요.")).toBeVisible();
+  await expectLocked();
+  await page.unroute(`**${path}`);
+  await page.evaluate(() => window.dispatchEvent(new Event("online")));
+  await page.waitForFunction(() => !(window as unknown as { __before?: boolean }).__before);
+}
+
 /** 개별 코드로 로그인해 강좌 홈까지 간다. */
 export async function loginStudent(page: Page, code: string, courseId: string): Promise<void> {
   await page.goto("/login");

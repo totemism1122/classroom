@@ -3,9 +3,10 @@
 import { LoaderCircle } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
+import { ReloadPendingNotice } from "@/components/auth/reload-pending-notice";
 import { postJson, type ApiResult } from "@/lib/api-client";
 import { announceSessionChange } from "@/lib/session-channel";
-import { reloadIfSignedInScreenCached } from "@/lib/screen-cache";
+import { reloadIfSignedInScreenCached, useReloadPending } from "@/lib/screen-cache";
 import { useHydrated } from "@/lib/use-hydrated";
 import { studentLoginFailureMessage } from "@/lib/auth-messages";
 import { CODE_LENGTH } from "@/modules/auth/code-format";
@@ -25,6 +26,7 @@ export function StudentLoginForm() {
   const [remember, setRemember] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
+  const reloading = useReloadPending(); // 새로 읽히기 전에는 이 문서에서 아무것도 시작하지 않는다
   const hydrated = useHydrated(); // 서버 렌더된 "다른 학생으로 로그인" 버튼은 하이드레이션이 끝나야 누를 수 있다(이슈 #42)
   const inputRef = useRef<HTMLInputElement>(null);
   const started = useRef(false);
@@ -224,6 +226,7 @@ export function StudentLoginForm() {
             <p role="alert" className={error ? "font-semibold text-danger" : "sr-only"}>
               {error ?? ""}
             </p>
+            <ReloadPendingNotice />
           </div>
         )}
         {hydrated ? (
@@ -236,7 +239,7 @@ export function StudentLoginForm() {
       </div>
 
       <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line pt-3">
-        <SwitchButton onClick={switchStudent} disabled={pending || !hydrated} />
+        <SwitchButton onClick={switchStudent} disabled={pending || !hydrated || reloading} />
         <Link href="/admin/login" className={checking ? "invisible inline-flex min-h-touch items-center px-2 text-head font-normal text-fg-muted underline" : "inline-flex min-h-touch items-center px-2 text-head font-normal text-fg-muted underline"}>
           교사 로그인
         </Link>
