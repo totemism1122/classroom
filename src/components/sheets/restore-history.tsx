@@ -2,6 +2,7 @@
 
 import { History } from "lucide-react";
 import { useEffect, useState } from "react";
+import { LoginEndedNotice } from "@/components/access/login-ended-notice";
 import { formatSeoulDateTime } from "@/lib/format";
 import type { SaveSnapshot } from "@/modules/sheets/client/autosave";
 import type { RowData } from "@/modules/sheets/client/changes";
@@ -262,6 +263,7 @@ function RestoreDialog({ courseId, studentId, entryId, columns, rowsOf, editable
             </div>
           </>
         )}
+        <LoginEndedNotice inDialog />
       </section>
     </div>
   );

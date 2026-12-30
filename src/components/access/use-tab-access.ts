@@ -6,7 +6,7 @@ import { AccessPoller } from "@/lib/access-poller";
 import { getJson } from "@/lib/api-client";
 import type { AccessTab } from "@/modules/access";
 import type { StudentAccess } from "@/modules/access/settings";
-import { LOGIN_ENDED_EVENT } from "./login-ended-notice";
+import { announceLoginEnded } from "./login-ended-notice";
 
 // 학생 화면이 서버의 `GET courses/:courseId/access`를 기준으로 탭의 열림·닫힘을 따라가는 훅(이슈 145, ADR 0024 6절).
 // 판정은 서버가 한다: 화면은 서버가 준 now·경계 시각과 받은 순간의 단조 시계 차이로만 남은 시간을 어림하고(src/lib/access-clock.ts), 경계 직후와 주기마다 서버에 다시 묻는다.
@@ -64,7 +64,7 @@ export function useAccessPoll(courseId: string, tabs: readonly AccessKey[], temp
         return result.status === 401 ? { kind: "unauthorized" } : { kind: "error" };
       },
       onData: setPoll,
-      onUnauthorized: () => window.dispatchEvent(new Event(LOGIN_ENDED_EVENT)), // 세션이 끝났다: 더 묻지 않고 알린다(새로 고침으로 끼어들면 진행 중인 이동을 끊는다)
+      onUnauthorized: announceLoginEnded, // 세션이 끝났다: 더 묻지 않고 알린다(새로 고침으로 끼어들면 진행 중인 이동을 끊는다)
       nextDelay: (next) => delayFor(next.data!, watched, next.receivedAtMs, templateId),
     });
     poller.start();

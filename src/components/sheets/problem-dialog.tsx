@@ -1,5 +1,6 @@
 "use client";
 
+import { LoginEndedNotice } from "@/components/access/login-ended-notice";
 import { ProblemBrowser } from "@/components/problems/problem-browser";
 import type { WatermarkStudent } from "@/components/protect/watermark";
 import type { ProblemDifficulty } from "@/generated/prisma/enums";
@@ -32,6 +33,7 @@ export function ProblemDialog({ title, courseId, student, mode, onClose }: Props
           </button>
         </div>
         <ProblemBrowser courseId={courseId} student={student} only={only} onPick={mode.kind === "pick" ? mode.onPick : undefined} />
+        <LoginEndedNotice inDialog />
       </section>
     </div>
   );

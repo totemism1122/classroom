@@ -2,6 +2,7 @@
 
 import { Trash2 } from "lucide-react";
 import { useState } from "react";
+import { LoginEndedNotice } from "@/components/access/login-ended-notice";
 import { formatSeoulDateTime } from "@/lib/format";
 import { LIMITS } from "@/modules/sheets/types";
 import { useDialogFocus } from "./use-dialog-focus";
@@ -99,6 +100,7 @@ export function NoteDialog(props: Props) {
             </div>
           </>
         )}
+        <LoginEndedNotice inDialog />
       </section>
     </div>
   );
