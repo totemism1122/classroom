@@ -4,7 +4,6 @@ import { CourseAccessCard } from "@/components/access/course-access-card";
 import { MyWorkDownload } from "@/components/access/my-work-download";
 import { LoginNotice } from "@/components/auth/login-notice";
 import { PrivacyLink } from "@/components/shell/privacy-link";
-import { studentLabel } from "@/lib/format";
 import { parseNotice } from "@/lib/notice-kinds";
 import { getStudentContext } from "./student-context";
 
@@ -34,7 +33,6 @@ export default async function CourseHomePage({
     <>
       {kind && <LoginNotice kind={kind} studentNumber={me.number} />}
       <h1 className="text-2xl font-semibold">{me.courseLabel}</h1>
-      <p className="mt-2 text-fg-muted">{studentLabel(me)}</p>
       <ul className="mt-6 grid gap-2 md:grid-cols-2" aria-label="바로가기">
         {ENTRY_POINTS.map(({ path, label, hint }) => (
           <li key={path}>

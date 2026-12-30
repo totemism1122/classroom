@@ -4,6 +4,7 @@ import { Info } from "lucide-react";
 import { usePathname, useRouter } from "next/navigation";
 import { useState } from "react";
 import { postJson } from "@/lib/api-client";
+import { markScreenCacheDropped } from "@/lib/screen-cache";
 import { useHydrated } from "@/lib/use-hydrated";
 import type { NoticeKind } from "@/lib/notice-kinds";
 
@@ -41,6 +42,7 @@ export function LoginNotice({ kind, studentNumber }: { kind: NoticeKind; student
       setError(true);
       return;
     }
+    markScreenCacheDropped();
     router.replace("/login");
     router.refresh();
   };

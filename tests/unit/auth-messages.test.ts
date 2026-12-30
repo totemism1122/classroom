@@ -21,6 +21,9 @@ describe("studentLoginFailureMessage", () => {
   it("401은 원인을 구분하지 않는 일반 문구", () => {
     expect(studentLoginFailureMessage(fail(401, "invalid_code"))).toBe("코드를 다시 확인해 주세요.");
   });
+  it("401 invalid_code는 서버가 남은 횟수를 붙인 문구를 그대로 보인다(이슈 287)", () => {
+    expect(studentLoginFailureMessage(fail(401, "invalid_code", null, "코드를 다시 확인해 주세요. 3번 더 틀리면 15분 동안 로그인할 수 없습니다."))).toContain("3번 더");
+  });
   it("429는 Retry-After로 남은 시간을 알려 준다", () => {
     expect(studentLoginFailureMessage(fail(429, "too_many_attempts", 900))).toBe("시도 횟수가 많습니다. 15분 뒤에 다시 시도해 주세요.");
     expect(studentLoginFailureMessage(fail(429, "too_many_attempts", null))).toBe("시도 횟수가 많습니다. 잠시 뒤에 다시 시도해 주세요.");
