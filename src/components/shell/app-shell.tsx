@@ -51,7 +51,8 @@ const ICONS = {
 export type NavIcon = keyof typeof ICONS;
 /** href가 없으면 아직 없는 메뉴(자리표시)다. prefix면 href 아래의 모든 화면에서 선택 표시를 한다(예: 강좌 목록과 그 명단). */
 export type NavItem = { key: string; label: string; icon: NavIcon; href?: string; prefix?: boolean };
-export type ShellAccount = { primary: string; secondary?: string };
+/** shownInHeader면 상단에 같은 말이 있어 메뉴 아래의 것은 낭독기가 다시 읽지 않는다. */
+export type ShellAccount = { primary: string; secondary?: string; shownInHeader?: boolean };
 
 type Props = {
   /** 상단 바 제목 (강좌명 등) */
@@ -60,7 +61,7 @@ type Props = {
   account: ShellAccount;
   /** 로그아웃 뒤 이동할 로그인 화면 */
   logoutTo: string;
-  /** 상단 바 오른쪽 끝에 놓는 요소(교사 화면의 알림 배지). 없으면 비운다. */
+  /** 상단 바 오른쪽 끝에 놓는 요소(교사 화면의 알림, 학생 화면의 번호·이름). 없으면 비운다. */
   headerEnd?: React.ReactNode;
   children: React.ReactNode;
 };
@@ -262,7 +263,7 @@ export function AppShell({ title, nav, account, logoutTo, headerEnd, children }:
         </nav>
 
         <div className="shrink-0 border-t border-line p-2">
-          <p className={`px-3 py-1 ${labelHide}`}>
+          <p aria-hidden={account.shownInHeader || undefined} className={`px-3 py-1 ${labelHide}`}>
             <span className="block truncate text-cell font-semibold">{account.primary}</span>
             {account.secondary && <span className="block truncate text-head font-normal text-fg-muted">{account.secondary}</span>}
           </p>
@@ -299,7 +300,7 @@ export function AppShell({ title, nav, account, logoutTo, headerEnd, children }:
             <Menu aria-hidden className="size-5" />
             메뉴
           </button>
-          <p className="truncate font-semibold">{title}</p>
+          <p className="min-w-0 truncate font-semibold">{title}</p>
           {headerEnd}
         </header>
         <main id="main-content" tabIndex={-1} className="mx-auto w-full max-w-reading flex-1 px-4 py-6 outline-none md:px-6 lg:max-w-page print:max-w-none print:p-0">
