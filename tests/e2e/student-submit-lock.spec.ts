@@ -151,33 +151,132 @@ test("다른 곳에서 이미 제출된 기록이면 확인해서 잠근다", as
   await expect(nameOf(page, 1)).toBeDisabled();
 });
 
-test("끊긴 채 확인하지 못하면 새로 고치라고 하지 않고, 다시 연결되면 확인해 제출됨으로 바꾼다", async ({ page }) => {
-  await openFilled(page);
-  await expectSaved(page);
+const NOT_SUBMITTED = "제출되지 않았습니다. 「제출」을 다시 눌러 주세요.";
+const discarded = (page: Page) => page.getByTestId("discard-notice");
+const goOnline = (page: Page) => page.evaluate(() => window.dispatchEvent(new Event("online")));
+const isPatch = (route: Route) => route.request().method() === "PATCH";
+const cut = (route: Route) => route.abort("connectionreset");
+
+/** 서버는 제출을 처리했는데 답을 잃고, 저장도 확인도 끊긴 상태로 만든다. 돌려주는 함수로 다시 잇는다. */
+async function loseSubmitAndDisconnect(page: Page): Promise<() => Promise<void>> {
   await page.route("**/submit", async (route) => {
     await route.fetch();
-    await route.abort("connectionreset");
+    await cut(route);
   });
   const offline = ["**/entries/mine", "**/entries/*"];
-  for (const url of offline) await page.route(url, (route) => route.abort("connectionreset"));
+  for (const url of offline) await page.route(url, cut);
   await submit(page).click();
   await expect(page.getByTestId("submit-message")).toHaveText(DOUBT_OFFLINE);
-  await nameOf(page, 1).fill("끊긴 채 쓴 글"); // 안내를 읽고도 이어 쓰는 경우
-  for (const url of offline) await page.unroute(url);
-  await page.evaluate(() => window.dispatchEvent(new Event("online")));
+  return async () => {
+    for (const url of offline) await page.unroute(url);
+  };
+}
+
+async function writeTwoCells(page: Page) {
+  await nameOf(page, 1).fill("끊긴 채 쓴 글");
+  await nameOf(page, 2).fill("또 쓴 글"); // 안내를 읽고도 이어 쓰는 경우
+}
+
+/** 제출 안내와 버림 안내가 둘 다 남는다. */
+async function expectBothNotices(page: Page) {
+  await expect(page.getByTestId("submit-message")).toHaveText("제출했습니다.");
+  await expect(discarded(page)).toContainText("변경 2개를 버렸습니다");
+  await page.waitForTimeout(1_000); // 뒤늦게 온 답이 지우지 않는지 본다
+  await expect(discarded(page)).toContainText("변경 2개를 버렸습니다");
+  await expect(nameOf(page, 1)).toBeDisabled();
+}
+
+test("끊긴 채 확인하지 못하면 새로 고치라고 하지 않고, 다시 연결되면 제출됨과 버린 수를 둘 다 알린다", async ({ page }) => {
+  await openFilled(page);
+  await expectSaved(page);
+  const reconnect = await loseSubmitAndDisconnect(page);
+  await writeTwoCells(page);
+  await reconnect();
+  await goOnline(page);
+  await expectBothNotices(page);
+});
+
+test("저장이 가는 중에 연결돼 확인이 겹쳐도 버림 안내가 지워지지 않는다", async ({ page }) => {
+  await openFilled(page);
+  await expectSaved(page);
+  const reconnect = await loseSubmitAndDisconnect(page);
+  await writeTwoCells(page);
+  await reconnect();
+  let arrived = () => {};
+  let release = () => {};
+  const held = new Promise<void>((resolve) => (arrived = resolve));
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  await page.route("**/entries/*", async (route) => {
+    if (!isPatch(route)) return route.fallback();
+    arrived();
+    await gate;
+    await route.continue();
+  });
+  await goOnline(page);
+  await held;
+  await page.waitForTimeout(1_000); // 확인이 저장을 앞지를 틈을 준다
+  release();
+  await expectBothNotices(page);
+});
+
+test("연결이 돌아왔다가 곧 다시 끊겨도 다음 연결에서 다시 확인한다", async ({ page }) => {
+  await openFilled(page);
+  await expectSaved(page);
+  const reconnect = await loseSubmitAndDisconnect(page);
+  await goOnline(page); // 아직 끊겨 있다
+  await writeTwoCells(page);
+  await goOnline(page);
+  await expect(page.getByTestId("submit-message")).toHaveText(DOUBT_OFFLINE);
+  await reconnect();
+  await goOnline(page);
+  await expectBothNotices(page);
+});
+
+test("쓴 글이 없어도 다시 연결되면 읽어서 제출됨으로 바꾼다", async ({ page }) => {
+  await openFilled(page);
+  await expectSaved(page);
+  const reconnect = await loseSubmitAndDisconnect(page);
+  await reconnect();
+  await goOnline(page);
   await expect(page.getByTestId("submit-message")).toHaveText("제출했습니다.");
   await expect(nameOf(page, 1)).toBeDisabled();
 });
 
-test("확인하지 못한 안내는 다음 저장이 성공하면(제출되지 않았음) 사라진다", async ({ page }) => {
+test("확인하지 못한 뒤 저장이 성공하면 제출되지 않았다고 알린다", async ({ page }) => {
   await openFilled(page);
   await expectSaved(page);
-  await page.route("**/submit", (route) => route.abort("connectionreset")); // 서버에 닿지 않았다
+  await page.route("**/submit", cut); // 서버에 닿지 않았다
   await submit(page).click();
   await expect(page.getByTestId("submit-message")).toHaveText(DOUBT);
   await nameOf(page, 1).fill("이어 쓴 글");
   await expectSaved(page);
-  await expect(page.getByTestId("submit-message")).toHaveCount(0);
+  await expect(page.getByTestId("submit-message")).toHaveText(NOT_SUBMITTED);
+});
+
+test("다른 곳의 저장이 먼저 닿아 제출 답을 잃으면 제출되지 않았다고 알린다", async ({ page }) => {
+  const { entry } = await openFilled(page);
+  await expectSaved(page);
+  const { id } = (await entry())!;
+  await page.route("**/submit", async (route) => {
+    const db = createTestDb();
+    try {
+      await db.sheetEntry.update({ where: { id }, data: { version: { increment: 1 } } });
+    } finally {
+      await db.$disconnect();
+    }
+    await cut(route);
+  });
+  await submit(page).click();
+  await expect(page.getByTestId("submit-message")).toHaveText(NOT_SUBMITTED);
+});
+
+test("서버에는 닿는데 표를 읽지 못하면 새로 고치라고 한다", async ({ page }) => {
+  await openFilled(page);
+  await expectSaved(page);
+  await page.route("**/submit", cut);
+  await page.route("**/entries/mine", (route) => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ entries: [] }) })); // 탭이 닫혔다
+  await submit(page).click();
+  await expect(page.getByTestId("submit-message")).toHaveText(DOUBT);
 });
 
 test("저장하지 못해 제출하지 않았다는 안내는 저장되면 사라진다", async ({ page }) => {

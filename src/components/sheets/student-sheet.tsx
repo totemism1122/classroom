@@ -1,7 +1,7 @@
 "use client";
 
 import { Send } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { registerBeforeLogout } from "@/lib/logout-hooks";
 import { closingAdvice, TabAccessBanner } from "@/components/access/tab-access-banner";
 import { useTabAccess } from "@/components/access/use-tab-access";
@@ -65,11 +65,13 @@ function abortAfter(ms: number): AbortSignal {
 }
 const whenAborted = (signal: AbortSignal) => new Promise<void>((resolve) => signal.addEventListener("abort", () => resolve(), { once: true }));
 
+const UNREADABLE = "최신 내용을 불러오지 못했습니다. 연결을 확인하고 다시 불러와 주세요.";
+
 /** 「제출」 뒤의 안내 가운데 나중에 결과가 분명해지면 거두는 것(이슈 319). */
 type SubmitNote =
   /** 저장이 끝나지 않아 제출하지 않았다: 저장되면 거둔다. */
   | { kind: "unsaved" }
-  /** 제출됐는지 모른다: 제출됨을 읽거나, 그 뒤의 저장이 성공하면(제출되지 않았다) 거둔다. connected는 그 뒤에 서버를 읽을 수 있었는가. */
+  /** 제출됐는지 모른다: 제출됨을 읽거나 그 뒤의 저장이 앞서면(제출되지 않았다) 결과를 알린다. connected는 그 뒤에 서버의 답을 받았는가. */
   | { kind: "doubt"; version: number; connected: boolean };
 
 const noteText = (note: SubmitNote) =>
@@ -382,7 +384,7 @@ export function StudentSheet({ courseId, studentId, student, template: initialTe
         // 답이 없거나 유실돼도 서버는 처리했을 수 있다: 지금 상태를 읽어 확인한다.
         const problem = await reread(abortAfter(RECHECK_WAIT_MS));
         if (saver.getSnapshot().state === "locked") return setSubmitMessage("제출했습니다.");
-        return setSubmitNote({ kind: "doubt", version: now.entry.version, connected: problem === null });
+        return setSubmitNote({ kind: "doubt", version: now.entry.version, connected: problem !== UNREADABLE });
       }
       setSubmitMessage(result.message);
     } finally {
@@ -413,30 +415,41 @@ export function StudentSheet({ courseId, studentId, student, template: initialTe
       return null;
     }
     if (fetched.kind === "unauthorized") return "로그인이 끝났습니다. 화면을 새로 고쳐 다시 로그인해 주세요.";
-    if (fetched.kind !== "ok") return "최신 내용을 불러오지 못했습니다. 연결을 확인하고 다시 불러와 주세요.";
+    if (fetched.kind !== "ok") return UNREADABLE;
     const found = fetched.entries.find((e) => e.template.id === templateId);
     if (!found) return "표가 닫혀 있어 지금 내용을 읽지 못했습니다. 다시 열린 뒤 불러와 주세요. 다른 화면으로 가려면 새로 고쳐 주세요.";
-    onRestored(found.entry);
+    // 읽는 사이 저장이 떠났으면 그 답을 먼저 받는다. 이미 잠겼는데 다시 확정하면 저장기가 버린 변경의 안내를 0개로 덮어 지운다.
+    await (signal ? Promise.race([saver?.settled(), whenAborted(signal)]) : saver?.settled());
+    if (signal?.aborted) return UNREADABLE;
+    if (saver?.getSnapshot().state !== "locked") onRestored(found.entry);
     return null;
   };
 
-  // 결과가 분명해진 안내는 거둔다. 어느 길(자동 저장·다시 읽기)로든 잠겼으면 제출된 것이다.
+  // 결과가 분명해진 안내는 바꾼다. 어느 길(자동 저장·다시 읽기)로든 잠겼으면 제출된 것이고, 잠기지 않은 채 버전이 앞섰으면 제출되지 않은 것이다.
   const locked = snapshot.state === "locked";
   if (submitNote && (locked || (submitNote.kind === "unsaved" ? snapshot.state === "saved" && !snapshot.unsaved : snapshot.entry.version > submitNote.version))) {
     setSubmitNote(null);
-    if (locked && submitNote.kind === "doubt") setSubmitMessage("제출했습니다.");
+    if (submitNote.kind === "doubt") setSubmitMessage(locked ? "제출했습니다." : "제출되지 않았습니다. 「제출」을 다시 눌러 주세요.");
   }
   const submitAlert = submitMessage ?? (submitNote && noteText(submitNote));
-  // 확인하지 못한 채 연결이 돌아오면 한 번 읽는다. 쓸 글이 없으면 자동 저장이 서버에 가지 않아 결과를 알 길이 없다.
+  // 확인하지 못한 채 연결이 돌아오면 한 번 확인한다. 쓴 글을 먼저 보내고(제출됐으면 저장기가 잠기며 버린 수를 알린다), 잠기지 않았을 때만 읽는다:
+  // 둘이 겹치면 버린 변경의 안내가 지워진다. 다시 끊겨 끝나지 않으면 다음 online에서 다시 한다.
+  const recheck = useEffectEvent(async () => {
+    if (!saver) return;
+    const saving = abortAfter(SUBMIT_WAIT_MS);
+    await Promise.race([saver.retry(saving).then(() => saver.settled()), whenAborted(saving)]);
+    if (saving.aborted || saver.getSnapshot().state === "locked") return;
+    if ((await reread(abortAfter(RECHECK_WAIT_MS))) === UNREADABLE) return;
+    setSubmitNote((note) => (note?.kind === "doubt" ? { ...note, connected: true } : note));
+  });
+  // 리스너는 확인할 것이 있는 동안 하나를 그대로 둔다: 그리기마다 바꿔 끼우면 online을 처리하는 중의 다시 그리기가 이 리스너를 건너뛴다.
+  const doubting = submitNote?.kind === "doubt";
   useEffect(() => {
-    if (submitNote?.kind !== "doubt") return;
-    const check = () =>
-      void reread(abortAfter(RECHECK_WAIT_MS)).then((problem) => {
-        if (problem === null) setSubmitNote((note) => (note?.kind === "doubt" ? { ...note, connected: true } : note));
-      });
+    if (!doubting) return;
+    const check = () => void recheck();
     window.addEventListener("online", check);
     return () => window.removeEventListener("online", check);
-  });
+  }, [doubting]);
 
   const dialogRow = openLong ? rows.find((r) => r.id === openLong.rowId) : undefined;
   const dialogColumn = openLong ? template.columns.find((c) => c.key === openLong.key) : undefined;
