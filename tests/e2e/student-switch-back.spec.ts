@@ -29,6 +29,11 @@ async function prepare(page: Page) {
   await cell.fill(WROTE);
   await cell.blur();
   await expectSaved(page);
+  // 한 번 나갔다가 다시 들어와, 서버가 그 글을 담아 그린 화면도 캐시에 남긴다
+  await page.getByRole("navigation", { name: "주 메뉴" }).getByRole("link", { name: "강좌 홈" }).click();
+  await page.getByRole("navigation", { name: "주 메뉴" }).getByRole("link", { name: "수행평가" }).click();
+  await page.getByRole("link", { name: new RegExp(ASSESSMENT_TITLE) }).click();
+  await expect(cell).toHaveValue(WROTE);
   expect(await shown(page)).toContain(A);
   return seed;
 }
