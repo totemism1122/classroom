@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
+import { ReloadPendingNotice } from "@/components/auth/reload-pending-notice";
 import { postJson } from "@/lib/api-client";
 import { passwordChangeFailureMessage, teacherPasswordFailureMessage } from "@/lib/auth-messages";
 import { reloadIfSignedInScreenCached, useReloadPending } from "@/lib/screen-cache";
@@ -103,6 +104,7 @@ export function TeacherLoginForm() {
   if (step === "password") {
     return (
       <form ref={formRef} method="post" onSubmit={submitPassword} noValidate className="flex flex-col gap-5">
+        <ReloadPendingNotice />
         <fieldset disabled={reloading} className="contents">
           <div className="flex flex-col gap-2">
             <label htmlFor="email" className="font-semibold">

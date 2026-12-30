@@ -2,7 +2,7 @@ import { expect, test, type Page } from "@playwright/test";
 import { createTestDb } from "../db/helpers";
 import { loginAsTeacher } from "./support/admin";
 import { createTeacherAccount, type TestTeacher } from "./support/fixtures";
-import { ASSESSMENT_TITLE, expectNewDocument, hydrated, loginStudent, seedSheetCourse, type SheetSeed } from "./support/sheets";
+import { ASSESSMENT_TITLE, expectFailedReloadHandled, expectNewDocument, hydrated, loginStudent, seedSheetCourse, type SheetSeed } from "./support/sheets";
 
 // 이슈 294: 공용 PC에서 앞사람의 세션이 끝난 뒤(또는 로그아웃 뒤) 같은 탭에서 뒤로 가도, 앞 교사·학생의 화면은 보이지 않는다.
 const NAME = "가나다앞학생";
@@ -136,6 +136,16 @@ test("새로 읽히는 동안에는 입력과 로그인이 잠긴다", async ({ 
   await page.reload();
   await expect(page.getByLabel("이메일")).toBeEnabled();
   await expect(page.getByLabel("비밀번호", { exact: true })).toBeEnabled();
+});
+
+test("새로 읽기가 실패하면 잠긴 채 안내하고 다시 연결되면 읽는다", async ({ page, browserName }) => {
+  const a = await browseAsA(page);
+  await revoke({ teacherId: a.teacher.id });
+  await expectFailedReloadHandled(page, browserName, "/admin/login", () => menu(page, "라이브러리").click(), async () => {
+    await expect(page.getByLabel("이메일")).toBeDisabled();
+    await expect(page.getByRole("button", { name: "로그인" })).toBeDisabled();
+  });
+  if (browserName !== "chromium") await expect(page.getByLabel("이메일")).toBeEnabled();
 });
 
 test("교사가 로그아웃한 뒤 뒤로 간다", async ({ page }) => {

@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { createTestDb } from "../db/helpers";
-import { expectNewDocument, expectSaved, hydrated, loginStudent, seedSheetCourse, ASSESSMENT_TITLE } from "./support/sheets";
+import { expectFailedReloadHandled, expectNewDocument, expectSaved, hydrated, loginStudent, seedSheetCourse, ASSESSMENT_TITLE } from "./support/sheets";
 
 // 이슈 292: 로그아웃 없이 세션이 끝난 뒤 같은 탭에서 다른 학생이 로그인하고 뒤로 가도, 전 학생의 이름·글은 보이지 않는다(공용 기기).
 const A = "가나다전학생";
@@ -135,6 +135,17 @@ test("「내가 아니에요」를 누른 뒤 뒤로 간다", async ({ page }) =
   await expect(page).toHaveURL(/\/login/);
   await hydrated(page);
   await goBackAndLook(page);
+});
+
+test("새로 읽기가 실패하면 확인 중에 멈춘 채 안내하고 다시 연결되면 읽는다", async ({ page, browserName }) => {
+  const seed = await prepare(page);
+  await endSessions(seed.students[0].id);
+  const move = () => page.getByRole("navigation", { name: "주 메뉴" }).getByRole("link", { name: "강좌 홈" }).click();
+  await expectFailedReloadHandled(page, browserName, "/login", move, async () => {
+    await expect(page.getByLabel("개별 코드")).toBeHidden();
+    await expect(page.getByRole("button", { name: "다른 학생으로 로그인" })).toBeDisabled();
+  });
+  if (browserName !== "chromium") await expect(page.getByLabel("개별 코드")).toBeVisible();
 });
 
 // Playwright에서는 뒤로·앞으로 가기 캐시(bfcache)가 꺼져 있어 여기서는 보지 못한다. 문서를 새로 읽어 화면 캐시가 빈 뒤의 뒤로 가기만 본다.
