@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { createTestDb } from "../db/helpers";
-import { expectSaved, hydrated, loginStudent, seedSheetCourse, ASSESSMENT_TITLE } from "./support/sheets";
+import { expectFailedReloadHandled, expectNewDocument, expectSaved, hydrated, loginStudent, seedSheetCourse, ASSESSMENT_TITLE } from "./support/sheets";
 
 // 이슈 292: 로그아웃 없이 세션이 끝난 뒤 같은 탭에서 다른 학생이 로그인하고 뒤로 가도, 전 학생의 이름·글은 보이지 않는다(공용 기기).
 const A = "가나다전학생";
@@ -81,15 +81,14 @@ async function loginBThenGoBack(page: Page, code: string, courseId: string) {
 /** A의 세션을 끝내고 로그인 화면에 온다. 메뉴를 누르면 서버가 화면 안 이동으로 돌려보내고, 안내의 링크는 문서를 새로 읽는다. */
 async function endAndMoveToLogin(page: Page, studentId: string, way: "menu" | "link") {
   await endSessions(studentId);
-  // 새 문서를 기다린다. 메뉴로 온 로그인 화면은 캐시를 버리려 한 번 새로 읽혀, 그 전의 문서에 대고 다음 일을 하면 새로 읽기와 겹친다.
-  await page.evaluate(() => ((window as unknown as { __before?: boolean }).__before = true));
-  if (way === "menu") await page.getByRole("navigation", { name: "주 메뉴" }).getByRole("link", { name: "강좌 홈" }).click();
-  else {
-    await page.evaluate(() => window.dispatchEvent(new Event("online")));
-    await page.getByTestId("login-ended").getByRole("link", { name: "로그인 화면으로" }).click();
-  }
-  await expect(page).toHaveURL(/\/login/);
-  await page.waitForFunction(() => !(window as unknown as { __before?: boolean }).__before);
+  await expectNewDocument(page, async () => {
+    if (way === "menu") await page.getByRole("navigation", { name: "주 메뉴" }).getByRole("link", { name: "강좌 홈" }).click();
+    else {
+      await page.evaluate(() => window.dispatchEvent(new Event("online")));
+      await page.getByTestId("login-ended").getByRole("link", { name: "로그인 화면으로" }).click();
+    }
+    await expect(page).toHaveURL(/\/login/);
+  });
   await hydrated(page);
 }
 
@@ -126,6 +125,27 @@ test("로그아웃한 뒤 아무도 들어가지 않고 뒤로 간다", async ({
   await expect(page).toHaveURL(/\/login/);
   await hydrated(page);
   await goBackAndLook(page);
+});
+
+test("「내가 아니에요」를 누른 뒤 뒤로 간다", async ({ page }) => {
+  await prepare(page);
+  // 로그인한 채 화면 안 이동으로 로그인 화면에 가면 서버가 "로그인되어 있습니다" 안내가 있는 강좌 홈으로 돌려보낸다(화면 캐시는 남는다)
+  await page.evaluate(() => (window as unknown as { next: { router: { push(href: string): void } } }).next.router.push("/login"));
+  await page.getByRole("button", { name: "내가 아니에요" }).click();
+  await expect(page).toHaveURL(/\/login/);
+  await hydrated(page);
+  await goBackAndLook(page);
+});
+
+test("새로 읽기가 실패하면 확인 중에 멈춘 채 안내하고 다시 연결되면 읽는다", async ({ page, browserName }) => {
+  const seed = await prepare(page);
+  await endSessions(seed.students[0].id);
+  const move = () => page.getByRole("navigation", { name: "주 메뉴" }).getByRole("link", { name: "강좌 홈" }).click();
+  await expectFailedReloadHandled(page, browserName, "/login", move, async () => {
+    await expect(page.getByLabel("개별 코드")).toBeHidden();
+    await expect(page.getByRole("button", { name: "다른 학생으로 로그인" })).toBeDisabled();
+  });
+  if (browserName !== "chromium") await expect(page.getByLabel("개별 코드")).toBeVisible();
 });
 
 // Playwright에서는 뒤로·앞으로 가기 캐시(bfcache)가 꺼져 있어 여기서는 보지 못한다. 문서를 새로 읽어 화면 캐시가 빈 뒤의 뒤로 가기만 본다.

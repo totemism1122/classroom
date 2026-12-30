@@ -2,9 +2,10 @@
 
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
+import { ReloadPendingNotice } from "@/components/auth/reload-pending-notice";
 import { postJson } from "@/lib/api-client";
 import { passwordChangeFailureMessage, teacherPasswordFailureMessage } from "@/lib/auth-messages";
-import { reloadIfSignedInScreenCached } from "@/lib/screen-cache";
+import { reloadIfSignedInScreenCached, useReloadPending } from "@/lib/screen-cache";
 import { useHydrated } from "@/lib/use-hydrated";
 
 // 교사 로그인 (이슈 #8, ADR 0014, 0021): 이메일·비밀번호가 맞으면 곧바로 로그인된다(2차 인증 없음).
@@ -28,6 +29,7 @@ export function TeacherLoginForm() {
   // "이 기기 기억"(ADR 0017): 기본 해제. 켠 로그인에서만 서버가 이 기기에 신뢰 표시를 준다.
   const [trustDevice, setTrustDevice] = useState(false);
   const hydrated = useHydrated();
+  const reloading = useReloadPending(); // 새로 읽히면 사라질 입력을 받지 않는다
   const formRef = useRef<HTMLFormElement>(null);
   const tempPassword = useRef(""); // 임시 비밀번호로 들어온 교사: "임시 비밀번호와 달라야 한다"를 화면에서 먼저 확인하려고 이 컴포넌트 안에서만 쓴다
 
@@ -102,25 +104,28 @@ export function TeacherLoginForm() {
   if (step === "password") {
     return (
       <form ref={formRef} method="post" onSubmit={submitPassword} noValidate className="flex flex-col gap-5">
-        <div className="flex flex-col gap-2">
-          <label htmlFor="email" className="font-semibold">
-            이메일
-          </label>
-          <input id="email" name="email" type="email" autoComplete="username" autoCapitalize="none" spellCheck={false} autoFocus aria-invalid={error !== null} className={INPUT} />
-        </div>
-        <div className="flex flex-col gap-2">
-          <label htmlFor="password" className="font-semibold">
-            비밀번호
-          </label>
-          <input id="password" name="password" type="password" autoComplete="current-password" aria-describedby="login-error" aria-invalid={error !== null} data-focus-on-error className={INPUT} />
-          <p className={HINT}>처음 로그인하는 교사는 받은 임시 비밀번호를 입력하세요.</p>
-        </div>
-        <TrustDeviceField id="trust-device" checked={trustDevice} onChange={setTrustDevice} />
-        {errorLine}
-        <button type="submit" disabled={pending || !hydrated} className={PRIMARY}>
-          {pending ? "확인하는 중" : "로그인"}
-        </button>
-        <FooterLink />
+        <ReloadPendingNotice />
+        <fieldset disabled={reloading} className="contents">
+          <div className="flex flex-col gap-2">
+            <label htmlFor="email" className="font-semibold">
+              이메일
+            </label>
+            <input id="email" name="email" type="email" autoComplete="username" autoCapitalize="none" spellCheck={false} autoFocus aria-invalid={error !== null} className={INPUT} />
+          </div>
+          <div className="flex flex-col gap-2">
+            <label htmlFor="password" className="font-semibold">
+              비밀번호
+            </label>
+            <input id="password" name="password" type="password" autoComplete="current-password" aria-describedby="login-error" aria-invalid={error !== null} data-focus-on-error className={INPUT} />
+            <p className={HINT}>처음 로그인하는 교사는 받은 임시 비밀번호를 입력하세요.</p>
+          </div>
+          <TrustDeviceField id="trust-device" checked={trustDevice} onChange={setTrustDevice} />
+          {errorLine}
+          <button type="submit" disabled={pending || !hydrated} className={PRIMARY}>
+            {pending ? "확인하는 중" : "로그인"}
+          </button>
+          <FooterLink />
+        </fieldset>
       </form>
     );
   }
