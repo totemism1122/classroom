@@ -51,7 +51,8 @@ const ICONS = {
 
 export type NavIcon = keyof typeof ICONS;
 /** href가 없으면 아직 없는 메뉴(자리표시)다. prefix면 href 아래의 모든 화면에서 선택 표시를 한다(예: 강좌 목록과 그 명단). */
-export type NavItem = { key: string; label: string; icon: NavIcon; href?: string; prefix?: boolean };
+/** mark는 아이콘에 겹쳐 놓는 상태 표시(학생 메뉴의 자물쇠). 링크 이름에 들어가므로 낭독기용 말을 함께 담는다. */
+export type NavItem = { key: string; label: string; icon: NavIcon; href?: string; prefix?: boolean; mark?: React.ReactNode };
 /** shownInHeader면 상단에 같은 말이 있어 메뉴 아래의 것은 낭독기가 다시 읽지 않는다. 서랍이 열려 상단이 inert일 때는 읽는다. */
 export type ShellAccount = { primary: string; secondary?: string; shownInHeader?: boolean };
 
@@ -254,7 +255,10 @@ export function AppShell({ title, nav, account, logoutTo, headerEnd, children }:
                       onClick={() => setDrawerOpen(false)}
                       className={`${base} ${active ? "border-accent bg-accent-soft font-semibold text-accent" : "border-transparent text-fg hover:bg-accent-soft"}`}
                     >
-                      <Icon aria-hidden className="size-5 shrink-0" />
+                      <span className="relative shrink-0">
+                        <Icon aria-hidden className="size-5" />
+                        {item.mark}
+                      </span>
                       <span className={labelHide}>{item.label}</span>
                     </GuardedLink>
                   )}
