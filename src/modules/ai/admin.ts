@@ -265,8 +265,8 @@ export function parseAiLimits(body: Record<string, unknown>): AiLimitsInput {
 }
 
 /**
- * owner의 한도 바꾸기(ADR 0039). ai_global 행을 잠근 뒤 expected를 비교하고(다르면 409), 유효 예산이 달라지면
- * 같은 트랜잭션에서 80%·100% 표지를 맞춘다(올렸으면 다시 연다). 진행 중인 질문은 그대로이고 새 값은 다음 검사부터다.
+ * owner의 한도 바꾸기(ADR 0039). ai_global 행을 잠근 뒤 expected를 비교하고(다르면 409),
+ * 같은 트랜잭션에서 80%·100% 표지를 맞춘다(이번 달 합계가 유효 예산 아래면 차단을 지운다). 진행 중인 질문은 그대로이고 새 값은 다음 검사부터다.
  */
 export async function setAiLimits(ownerId: string, { expected, ...next }: AiLimitsInput, at: Date = currentTime()): Promise<void> {
   await db.$transaction(async (tx) => {
@@ -280,9 +280,8 @@ export async function setAiLimits(ownerId: string, { expected, ...next }: AiLimi
       throw invalid(`월 예산은 서버 설정($${server.monthlyBudgetUsd})보다 높일 수 없습니다.`);
     }
     await tx.aiGlobal.update({ where: { id: 1 }, data: next });
-    const old = resolveAiLimits(before, server).monthlyBudgetUsd;
-    const budget = resolveAiLimits(next, server).monthlyBudgetUsd;
-    if (budget !== old) await syncBudgetMarks(tx, at, budget, { reopen: budget > old });
+    // 값이 그대로여도 맞춘다: 서버 설정을 올린 뒤에는 저장해야 차단이 풀린다(ADR 0039 4절).
+    await syncBudgetMarks(tx, at, resolveAiLimits(next, server).monthlyBudgetUsd, { reopen: true });
     await record(
       {
         actorType: "teacher",

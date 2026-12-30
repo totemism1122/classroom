@@ -11,7 +11,6 @@ import { monthStartOf } from "./state";
 
 export const WARN_RATIO = 0.8;
 
-
 /** 서버 기본값: 환경변수 AI_MONTHLY_BUDGET_USD(없거나 음수·숫자가 아니면 90)와 AI_DAILY_LIMIT_PER_STUDENT(없거나 양의 정수가 아니면 30). */
 export function serverAiLimits(env: Record<string, string | undefined> = process.env): AiLimits {
   const budget = Number(env.AI_MONTHLY_BUDGET_USD ?? "");
@@ -119,8 +118,8 @@ export async function settleUsage(tx: Prisma.TransactionClient, at: Date, cost: 
 
 /**
  * 이번 달 합계와 예산을 견줘 표지와 알림을 맞춘다. 정산과 한도 바꾸기가 함께 쓴다. lockAiGlobal 뒤에 부른다.
- * 예산이 0 이하면(서버가 0으로 둔 경우) 아무것도 하지 않는다. reopen은 owner가 예산을 올린 경우뿐이다:
- * 합계가 새 예산 아래면 이번 달 차단 표지를, 80% 아래면 경고 표지도 지운다.
+ * 예산이 0 이하면(서버가 0으로 둔 경우) 아무것도 하지 않는다. reopen은 owner가 저장한 경우뿐이다(정산은 지우지 않는다):
+ * 합계가 예산 아래면 이번 달 차단 표지를, 80% 아래면 경고 표지도 지운다.
  */
 export async function syncBudgetMarks(tx: Prisma.TransactionClient, at: Date, budget: number, { reopen = false }: { reopen?: boolean } = {}): Promise<void> {
   if (budget <= 0) return;
@@ -151,7 +150,7 @@ export async function syncBudgetMarks(tx: Prisma.TransactionClient, at: Date, bu
 const usd = (value: number) => `$${value.toFixed(2)}`;
 
 const MESSAGES = {
-  warn: (budget: number, spent: number) => `이번 달 AI 사용액이 월 예산 ${usd(budget)}의 80%(${usd(spent)})에 도달했습니다. 100%가 되면 이번 달 AI 질문이 학교 전체에서 자동으로 꺼집니다.`,
+  warn: (budget: number, spent: number) => `이번 달 AI 사용액이 월 예산 ${usd(budget)}의 80%를 넘었습니다(사용액 ${usd(spent)}). 100%가 되면 이번 달 AI 질문이 학교 전체에서 자동으로 꺼집니다.`,
   stop: (budget: number) => `이번 달 AI 예산 ${usd(budget)}을 모두 사용해 학교 전체 AI 질문을 껐습니다. 다음 달 1일에 자동으로 다시 켜지고, 그 전에는 월 예산을 올릴 수 있으면 관리 교사가 올려 다시 켤 수 있습니다.`,
 };
 

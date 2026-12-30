@@ -11,6 +11,7 @@ import { getAiQuota, reserveAiCall } from "@/modules/ai/limits";
 import { createSession } from "@/modules/auth/session";
 import { errorCode, json, routeCaller } from "./support/auth-http";
 import { makeCourse, makeSchoolYear, makeStudent, makeTeacher } from "./support/builders";
+import { expectWaiting, hold } from "./support/locks";
 import { resetDb } from "./support/reset";
 
 // ADR 0039(이슈 311): 관리 교사가 학생당 하루 횟수·월 예산을 바꾼다. 실제 DB와 라우트 핸들러.
@@ -187,7 +188,26 @@ describe("바꾼 값의 판정", () => {
     await spend(40);
     await change({ monthlyBudgetUsd: 45, studentDailyLimit: null });
     expect(await marks()).toEqual([MONTH, null]);
-    expect((await notes())[0].body).toContain("80%");
+    // 실제 사용액이 80%와 섞여 읽히지 않는다
+    expect((await notes())[0].body).toContain("월 예산 $45.00의 80%를 넘었습니다(사용액 $40.00)");
+  });
+
+  it("서버 설정을 올린 뒤에는 저장값이 그대로여도 저장하면 차단이 풀린다", async () => {
+    vi.stubEnv("AI_MONTHLY_BUDGET_USD", "50");
+    await spend(60);
+    await settle(0);
+    expect(await marks()).toEqual([MONTH, MONTH]);
+    vi.stubEnv("AI_MONTHLY_BUDGET_USD", "90");
+    await change(nothing);
+    expect(await marks()).toEqual([null, null]);
+  });
+
+  it("합계가 유효 예산 이상이면 저장해도 차단은 그대로다", async () => {
+    await spend(90);
+    await settle(0);
+    await change(nothing);
+    expect(await marks()).toEqual([MONTH, MONTH]);
+    expect(await notes()).toHaveLength(1);
   });
 
   it("서버 예산이 0이면 바꿔도 '모두 사용' 알림이 나가지 않는다", async () => {
@@ -205,43 +225,50 @@ describe("바꾼 값의 판정", () => {
   });
 });
 
+// 잠금을 잡은 채로 붙들고 상대가 기다리는 것을 본 뒤 놓는다. lockAiGlobal의 FOR UPDATE가 없으면 첫 시험이 실패한다(행을 고치지 않는 정산은 그 잠금으로만 줄을 선다).
 describe("바꾸기와 정산이 겹칠 때(실제 DB 잠금)", () => {
-  const gate = () => {
-    let open!: () => void;
-    const closed = new Promise<void>((resolve) => (open = resolve));
-    return { closed, open };
-  };
-  const pause = () => new Promise((resolve) => setTimeout(resolve, 200));
-
-  it("정산이 먼저면 바꾸기는 그 비용까지 보고 차단한다", async () => {
+  beforeEach(async () => {
+    await db.aiGlobal.create({ data: { id: 1 } });
     await spend(25);
-    const { closed, open } = gate();
-    const settling = db.$transaction(async (tx) => {
-      await settleUsage(tx, NOW, 10); // 35 / 90: 아직 아무 선도 넘지 않는다
-      await closed;
-    });
-    await pause();
-    const changing = change({ monthlyBudgetUsd: 30, studentDailyLimit: null });
-    await pause();
-    open();
-    await Promise.all([settling, changing]);
+  });
+
+  it("정산이 먼저면 바꾸기는 기다렸다가 그 비용까지 보고 차단한다", async () => {
+    const release = await hold((tx) => settleUsage(tx, NOW, 10)); // 35 / 90: 아직 아무 선도 넘지 않는다
+    let changing: Promise<void> | undefined;
+    try {
+      changing = change({ monthlyBudgetUsd: 30, studentDailyLimit: null });
+      await expectWaiting(changing);
+    } finally {
+      await release();
+    }
+    await changing;
     expect(await marks()).toEqual([MONTH, MONTH]);
     expect(await notes()).toHaveLength(1);
   });
 
-  it("바꾸기가 먼저면 정산은 새 예산으로 센다", async () => {
-    await spend(25);
-    await db.aiGlobal.create({ data: { id: 1 } });
-    const { closed, open } = gate();
-    const changing = db.$transaction(async (tx) => {
-      await tx.aiGlobal.update({ where: { id: 1 }, data: { monthlyBudgetUsd: 40 } });
-      await closed;
-    });
-    await pause();
-    const settling = settle(10); // 35 / 40 = 80% 이상
-    await pause();
-    open();
-    await Promise.all([changing, settling]);
+  it("바꾸기가 먼저면 정산은 기다렸다가 새 예산으로 센다", async () => {
+    const release = await hold((tx) => tx.aiGlobal.update({ where: { id: 1 }, data: { monthlyBudgetUsd: 40 } }));
+    let settling: Promise<void> | undefined;
+    try {
+      settling = settle(10); // 35 / 40 = 80% 이상
+      await expectWaiting(settling);
+    } finally {
+      await release();
+    }
+    await settling;
     expect(await marks()).toEqual([MONTH, null]);
+  });
+
+  it("다른 바꾸기가 먼저면 기다렸다가 그 값을 보고 409다", async () => {
+    const release = await hold((tx) => tx.aiGlobal.update({ where: { id: 1 }, data: { monthlyBudgetUsd: 40 } }));
+    let changing: Promise<unknown> | undefined;
+    try {
+      changing = change({ monthlyBudgetUsd: 50, studentDailyLimit: null }).catch((error: unknown) => error);
+      await expectWaiting(changing);
+    } finally {
+      await release();
+    }
+    expect(await changing).toMatchObject({ status: 409 });
+    expect(await row()).toMatchObject({ monthlyBudgetUsd: 40 });
   });
 });

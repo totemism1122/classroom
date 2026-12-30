@@ -4,7 +4,7 @@ import { useState } from "react";
 import { getJson, putJson } from "@/lib/api-client";
 import { useHydrated } from "@/lib/use-hydrated";
 import type { GlobalAi } from "@/modules/ai/admin";
-import { dailyCap, maxSettableBudgetUsd, resolveAiLimits, type StoredAiLimits } from "@/modules/ai/budget-calc";
+import { maxSettableBudgetUsd, previewLimitChange, reopenHint, resolveAiLimits, type StoredAiLimits } from "@/modules/ai/budget-calc";
 import { AI_STUDENT_DAILY_LIMIT_MAX } from "@/modules/ai/constants";
 import { ConfirmDialog } from "./confirm-dialog";
 import { PanelMessage, type PanelMessageValue } from "./panel-message";
@@ -70,6 +70,24 @@ export function AiGlobalPanel({ initial }: { initial: GlobalAi }) {
   const changed = (next: StoredAiLimits) => next.monthlyBudgetUsd !== stored.monthlyBudgetUsd || next.studentDailyLimit !== stored.studentDailyLimit;
   const next = nextBudget !== undefined && nextDaily !== undefined ? { monthlyBudgetUsd: nextBudget, studentDailyLimit: nextDaily } : null;
 
+  // 확인창의 경고는 누른 때의 사용액으로 판단해야 한다(화면을 연 뒤에 늘었을 수 있다). 읽지 못하면 열지 않는다.
+  const openConfirm = async (values: StoredAiLimits) => {
+    setBusy(true);
+    const latest = await getJson<GlobalAi>("/api/admin/ai/global");
+    if (!latest.ok) setMessage({ kind: "error", text: "지금 값을 읽지 못해 확인창을 열지 않았습니다. 다시 시도해 주세요." });
+    else {
+      setState(latest.data);
+      const now = latest.data.limits.stored;
+      if (now.monthlyBudgetUsd !== stored.monthlyBudgetUsd || now.studentDailyLimit !== stored.studentDailyLimit) {
+        setMessage({ kind: "error", text: "그 사이 다른 화면에서 한도를 바꿨습니다. 새 값을 확인하고 다시 저장해 주세요." });
+      } else {
+        setMessage(null);
+        setConfirming(values);
+      }
+    }
+    setBusy(false);
+  };
+
   const saveLimits = async (values: StoredAiLimits) => {
     setBusy(true);
     const result = await putJson<GlobalAi>("/api/admin/ai/limits", { ...values, expected: stored });
@@ -89,15 +107,12 @@ export function AiGlobalPanel({ initial }: { initial: GlobalAi }) {
     setBusy(false);
   };
 
-  // 확인창: 바뀐 뒤의 유효값과 오늘 전체 상한(서버와 같은 함수)
-  const after = confirming ? resolveAiLimits(confirming, server) : null;
-  const budgetChanges = after !== null && after.monthlyBudgetUsd !== budget.budgetUsd;
-  const newCap = after
-    ? dailyCap({ budgetUsd: after.monthlyBudgetUsd, spentBeforeTodayUsd: budget.monthSpentUsd - budget.todaySpentUsd, remainingDays: budget.remainingSchoolDays })
-    : 0;
-  const monthBlocks = after !== null && after.monthlyBudgetUsd < budget.budgetUsd && after.monthlyBudgetUsd <= budget.monthSpentUsd;
-  const todayBlocks = budgetChanges && !monthBlocks && newCap > 0 && budget.todaySpentUsd >= newCap;
-  const reopens = after !== null && state.stoppedByBudget && after.monthlyBudgetUsd > budget.budgetUsd && after.monthlyBudgetUsd > budget.monthSpentUsd;
+  const preview = confirming ? previewLimitChange(confirming, server, budget, state.stoppedByBudget) : null;
+  const hint = reopenHint(server, budget);
+  // 값이 그대로여도 저장해야 풀리는 차단이 있다(서버 설정을 올린 뒤).
+  const reopenable = state.stoppedByBudget && hint === "save";
+  const canSave = next !== null && (changed(next) || reopenable);
+  const appliedDefaultBudget = resolveAiLimits({ monthlyBudgetUsd: null, studentDailyLimit: null }, server).monthlyBudgetUsd;
 
   const percent = budget.budgetUsd > 0 ? Math.round((budget.monthSpentUsd / budget.budgetUsd) * 100) : 0;
 
@@ -126,7 +141,7 @@ export function AiGlobalPanel({ initial }: { initial: GlobalAi }) {
         <ul className="mt-2 flex flex-col gap-1" data-testid="ai-global-status">
           <li data-testid="status-owner">관리 교사 스위치: {state.enabled ? "켜짐" : "꺼짐 (관리 교사가 끔)"}</li>
           <li data-testid="status-budget" className={state.stoppedByBudget ? "text-danger" : undefined}>
-            예산 소진 차단: {state.stoppedByBudget && budget.budgetStoppedMonth ? `이번 달 차단 중 — 예산 소진으로 ${nextMonthFirst(budget.budgetStoppedMonth)}에 자동으로 다시 열립니다. 월 예산을 올리면 바로 열립니다.` : "없음"}
+            예산 소진 차단: {state.stoppedByBudget && budget.budgetStoppedMonth ? `이번 달 차단 중 — 예산 소진으로 ${nextMonthFirst(budget.budgetStoppedMonth)}에 자동으로 다시 열립니다.${hint === "save" ? " 「저장」을 누르면 바로 열립니다." : hint === "raise" ? " 월 예산을 올리면 바로 열립니다." : ""}` : "없음"}
           </li>
           <li data-testid="status-active" className="font-semibold">
             지금 학생 질문: {state.active ? "가능(강좌별 설정이 켜진 곳)" : "불가"}
@@ -176,13 +191,13 @@ export function AiGlobalPanel({ initial }: { initial: GlobalAi }) {
           한도
         </h2>
         <p className="mt-1 text-cell text-fg-muted" data-testid="limits-now">
-          지금 적용: 학생당 과목마다 하루 {state.studentDailyLimit}회 · 월 예산 {usd(budget.budgetUsd, 2)}. 칸을 비우면 서버 기본값({server.studentDailyLimit}회, {usd(server.monthlyBudgetUsd, 2)})을 씁니다. 하루 전체 상한은 월 예산과 남은 수업일로 정해집니다.
+          지금 적용: 학생당 과목마다 하루 {state.studentDailyLimit}회 · 월 예산 {usd(budget.budgetUsd, 2)}. 칸을 비우면 서버 기본값({server.studentDailyLimit}회, {usd(appliedDefaultBudget, 2)})을 씁니다. 하루 전체 상한은 월 예산과 남은 수업일로 정해집니다.
         </p>
         <form
           className="mt-3 flex flex-col gap-3"
           onSubmit={(e) => {
             e.preventDefault();
-            if (next && changed(next)) setConfirming(next);
+            if (next && canSave) void openConfirm(next);
           }}
         >
           <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
@@ -205,7 +220,7 @@ export function AiGlobalPanel({ initial }: { initial: GlobalAi }) {
                 type="number"
                 inputMode="numeric"
                 value={budgetText}
-                placeholder={`기본값 ${server.monthlyBudgetUsd}`}
+                placeholder={`기본값 ${appliedDefaultBudget}`}
                 disabled={busy || !hydrated}
                 aria-invalid={nextBudget === undefined}
                 onChange={(e) => setDraft((d) => ({ ...d, budget: e.target.value }))}
@@ -215,13 +230,13 @@ export function AiGlobalPanel({ initial }: { initial: GlobalAi }) {
           </div>
           {next === null && <p className="text-cell text-danger">범위 안의 정수를 넣거나 칸을 비워 주세요.</p>}
           <div className="flex flex-wrap gap-2">
-            <button type="submit" disabled={busy || !hydrated || next === null || !changed(next)} className={BTN_PRIMARY}>
+            <button type="submit" disabled={busy || !hydrated || !canSave} className={BTN_PRIMARY}>
               저장
             </button>
             <button
               type="button"
               disabled={busy || !hydrated || (stored.monthlyBudgetUsd === null && stored.studentDailyLimit === null)}
-              onClick={() => setConfirming({ monthlyBudgetUsd: null, studentDailyLimit: null })}
+              onClick={() => void openConfirm({ monthlyBudgetUsd: null, studentDailyLimit: null })}
               className={BTN}
             >
               기본값으로
@@ -238,25 +253,29 @@ export function AiGlobalPanel({ initial }: { initial: GlobalAi }) {
         onConfirm={() => confirming && void saveLimits(confirming)}
         onCancel={() => setConfirming(null)}
       >
-        {after && (
+        {preview && (
           <>
             <ul className="flex flex-col gap-1" data-testid="limits-changes">
               <li>
-                학생당 과목마다 하루 질문: {state.studentDailyLimit}회 → {after.studentDailyLimit}회
+                학생당 과목마다 하루 질문: {state.studentDailyLimit}회 → {preview.after.studentDailyLimit}회
               </li>
               <li>
-                월 예산: {usd(budget.budgetUsd, 2)} → {usd(after.monthlyBudgetUsd, 2)}
+                월 예산: {usd(budget.budgetUsd, 2)} → {usd(preview.after.monthlyBudgetUsd, 2)}
               </li>
-              {budgetChanges && (
+              {preview.budgetChanges && (
                 <li>
-                  오늘 전체 상한: {usd(budget.todayCapUsd, 4)} → {usd(newCap, 4)}
+                  오늘 전체 상한: {usd(budget.todayCapUsd, 4)} → {usd(preview.todayCapUsd, 4)}
                 </li>
               )}
             </ul>
             <p>바로 적용됩니다.</p>
-            {monthBlocks && <p className="text-danger">이번 달 학생 질문이 바로 막힙니다.</p>}
-            {todayBlocks && <p className="text-danger">오늘 학생 질문이 바로 막힙니다.</p>}
-            {reopens && <p>이번 달 예산 차단이 풀립니다.</p>}
+            {preview.blocksMonth && <p className="text-danger">이번 달 학생 질문이 바로 막힙니다.</p>}
+            {preview.blocksToday && <p className="text-danger">오늘 학생 질문이 바로 막힙니다.</p>}
+            {preview.stillBlockedToday ? (
+              <p className="text-danger">이번 달 차단은 풀리지만 오늘은 계속 막힙니다.</p>
+            ) : (
+              preview.reopens && <p>이번 달 예산 차단이 풀립니다.</p>
+            )}
           </>
         )}
       </ConfirmDialog>

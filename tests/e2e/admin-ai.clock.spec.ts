@@ -286,6 +286,40 @@ test("owner가 학교 AI 한도를 바꾸면 확인창을 거쳐 적용되고 �
   }
 });
 
+test("확인창의 경고는 저장을 누른 때의 사용액으로 판단하고, 읽지 못하면 열지 않는다", async ({ page }) => {
+  const { teacher } = await seedCourse({ aiEnabled: true });
+  const db = createTestDb();
+  try {
+    await loginAsTeacher(page, teacher);
+    await page.goto("/admin/ai/global");
+    await expect(page.getByTestId("month-spent")).toContainText("$0.00");
+    // 화면을 연 뒤에 사용액이 늘었다
+    await db.aiUsageDaily.create({ data: { onDate: new Date(`${WEEKDAY.date}T00:00:00Z`), costUsd: "30", requestCount: 1 } });
+    await page.getByLabel(/월 예산, 달러/).fill("20");
+    const save = page.getByRole("button", { name: "저장" });
+    await page.route("**/api/admin/ai/global", (route) => route.abort());
+    await save.click();
+    await expect(page.getByTestId("panel-message")).toContainText("확인창을 열지 않았습니다");
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    await page.unroute("**/api/admin/ai/global");
+    await save.click();
+    const confirm = page.getByRole("dialog", { name: "AI 한도를 바꿀까요?" });
+    await expect(confirm).toContainText("이번 달 학생 질문이 바로 막힙니다.");
+    await confirm.getByRole("button", { name: "한도 바꾸기" }).click();
+    const status = page.getByTestId("status-budget");
+    await expect(status).toContainText("월 예산을 올리면 바로 열립니다.");
+
+    // 차단된 달에 올려도 오늘 쓴 금액이 새 상한을 넘으면 오늘은 계속 막힌다
+    await page.getByLabel(/월 예산, 달러/).fill("40");
+    await save.click();
+    await expect(confirm).toContainText("이번 달 차단은 풀리지만 오늘은 계속 막힙니다.");
+    await confirm.getByRole("button", { name: "한도 바꾸기" }).click();
+    await expect(status).toContainText("없음");
+  } finally {
+    await db.$disconnect();
+  }
+});
+
 test("일반 교사에게는 학교 전체 AI 메뉴가 없고 주소로 들어가도 403 안내다", async ({ page }) => {
   const teacher = await createTeacherAccount("active");
   await loginAsTeacher(page, teacher);
