@@ -88,7 +88,7 @@ async function expectMidHydrationLocked(page: Page) {
 
 // ───────── 셸 ─────────
 test("사이드바가 DOM에 붙는 순간 보낸 [ 키가 사이드바를 접는다 (keydown 리스너는 커밋 단계에서 붙는다)", async ({ page }) => {
-  // 셸이 문서를 새로 읽지 않고 화면 안에서 붙는 길은 교사 로그인(router 이동)이다. 학생 로그인은 문서를 새로 읽는다(이슈 292).
+  // 로그인은 문서를 새로 읽는다(이슈 292·294). 셸이 화면 안 이동으로 붙는 순간을 보려고 API로 로그인한 뒤 Next의 router(window.next.router)로 옮긴다.
   const teacher = await createTeacherAccount("active");
   await page.addInitScript(() => {
     const w = window as unknown as { __kd: number };
@@ -100,8 +100,12 @@ test("사이드바가 DOM에 붙는 순간 보낸 [ 키가 사이드바를 접�
     };
   });
   await page.goto("/admin/login");
-  await page.getByLabel("이메일").fill(teacher.email);
-  await page.getByLabel("비밀번호").fill(teacher.password);
+  await expect(page.getByRole("button", { name: "로그인" })).toBeEnabled(); // hydration이 끝나 router가 있다
+  const status = await page.evaluate(
+    async (body) => (await fetch("/api/auth/teacher", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) })).status,
+    { email: teacher.email, password: teacher.password, trustDevice: false },
+  );
+  expect(status).toBe(200);
   await page.evaluate(() => {
     const w = window as unknown as { __kd: number; __probe: { fired: boolean; listenersAtFire: number } };
     const probe = { fired: false, listenersAtFire: -1 };
@@ -115,8 +119,9 @@ test("사이드바가 DOM에 붙는 순간 보낸 [ 키가 사이드바를 접�
     });
     observer.observe(document, { childList: true, subtree: true });
   });
-  await page.getByRole("button", { name: "로그인" }).click();
+  await page.evaluate(() => (window as unknown as { next: { router: { push(href: string): void } } }).next.router.push("/admin"));
   await page.waitForURL(/\/admin$/);
+  await expect(page.locator("#app-sidebar")).toBeVisible();
   const probe = await page.evaluate(() => (window as unknown as { __probe: { fired: boolean; listenersAtFire: number } }).__probe);
   expect(probe.fired).toBe(true);
   expect(probe.listenersAtFire, "사이드바가 붙는 순간 keydown 리스너가 이미 있어야 한다").toBeGreaterThan(0);
