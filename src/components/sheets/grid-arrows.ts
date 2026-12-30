@@ -2,9 +2,9 @@ import type { DOMAttributes, KeyboardEvent } from "react";
 
 // 학생 표의 방향키 이동(이슈 306). 쓰던 글을 건드리지 않는 것이 먼저다: 한글 조합 중이거나 보조키와 함께 누르면 아무것도 하지 않고,
 // 글 칸의 ←·→는 커서가 그쪽 끝에 있을 때만 옮긴다.
-// 고르는 칸은 방향키로 지나가다 값이 모르게 바뀌지 않게, 들어온 길을 data-arrow에 둔다. nav(방향키로 들어옴): 네 방향 모두 칸 옮기기. open(Space·Enter·Alt+↓로 엶): 원래 동작이고
-// 고르거나 Escape를 누르거나
-// 브라우저가 목록이 닫혔다고 하면(:open) nav로 돌아간다. 표시가 없으면(Tab·누르기) 원래 동작이다.
+// 고르는 칸은 방향키로 지나가다 값이 모르게 바뀌지 않게, 들어온 길을 data-arrow에 둔다.
+// nav(방향키로 들어옴): 네 방향 모두 칸 옮기기. open(Space·Enter·Alt+↓를 누름): 원래 동작. shown(그 뒤 브라우저가 목록이 열렸다고 함): 원래 동작이고, 닫혔다고 하면 nav다.
+// 고르거나 Escape를 눌러도 nav로 돌아간다. 표시가 없으면(Tab·누르기) 원래 동작이다.
 // 긴 글은 표 밖의 창에서 쓰므로(표의 칸은 단추다) 그 안의 방향키는 여기에 오지 않는다. 초점이 옮겨 가면 앞 칸의 blur 저장이 그대로 일어난다.
 
 type Arrow = "ArrowUp" | "ArrowDown" | "ArrowLeft" | "ArrowRight";
@@ -45,7 +45,7 @@ function reveal(control: HTMLElement) {
   cell.scrollIntoView({ block: "nearest", inline: "nearest" });
   const table = cell.closest("table")!;
   const scroller = table.parentElement!;
-  const above = table.tHead!.getBoundingClientRect().bottom - cell.getBoundingClientRect().top;
+  const above = table.tHead!.rows[0].cells[0].getBoundingClientRect().bottom - cell.getBoundingClientRect().top;
   if (above > 0) scroller.scrollTop -= above;
   const under = (cell.parentElement as HTMLTableRowElement).cells[0].getBoundingClientRect().right - cell.getBoundingClientRect().left;
   if (under > 0) scroller.scrollLeft -= under;
@@ -56,13 +56,21 @@ function reveal(control: HTMLElement) {
 /** 방향키로 들어온 고르는 칸(data-arrow가 있는 select). 아니면 null. */
 const arrowSelect = (target: EventTarget) => (target instanceof HTMLSelectElement && target.dataset.arrow ? target : null);
 
-/** 브라우저가 이 칸의 목록이 닫혀 있다고 하는가. :open을 모르는 브라우저는 알 수 없어 아니라고 본다. */
-function listClosed(select: HTMLSelectElement): boolean {
+/** 브라우저가 이 칸의 목록이 열려 있다고 하는가. :open을 모르는 브라우저는 아니라고 본다. */
+function listOpen(select: HTMLSelectElement): boolean {
   try {
-    return !select.matches(":open");
+    return select.matches(":open");
   } catch {
     return false;
   }
+}
+
+/** 여는 키를 눌렀다. 다음 프레임에 열려 있을 때만 나중의 "닫힘"을 믿는다(:open이 늘 거짓인 브라우저에서도 키로 고를 수 있게). */
+function opening(select: HTMLSelectElement) {
+  select.dataset.arrow = "open";
+  requestAnimationFrame(() => {
+    if (select.dataset.arrow === "open" && listOpen(select)) select.dataset.arrow = "shown";
+  });
 }
 
 /** 연 목록에서 고르거나 닫았으면 다시 칸 옮기기다. */
@@ -77,9 +85,9 @@ const release = (target: EventTarget) => delete arrowSelect(target)?.dataset.arr
 function onKeyDown(event: KeyboardEvent<HTMLElement>) {
   const { key, target, nativeEvent } = event;
   const select = arrowSelect(target);
-  if (select?.dataset.arrow === "open" && listClosed(select)) select.dataset.arrow = "nav";
+  if (select?.dataset.arrow === "shown" && !listOpen(select)) select.dataset.arrow = "nav";
   if (select && (key === " " || key === "Enter" || (event.altKey && key === "ArrowDown"))) {
-    select.dataset.arrow = "open";
+    opening(select);
     return;
   }
   if (key === "Escape") return backToNav(target);
