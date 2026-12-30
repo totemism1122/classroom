@@ -58,4 +58,14 @@ describe("watchAccess", () => {
     stopA();
     stopB();
   });
+
+  it("로그인이 끝나 확인이 멈춰도 failed를 알린다", async () => {
+    const a = watcher();
+    const stop = watchAccess("c3", a);
+    await vi.advanceTimersByTimeAsync(0);
+    getJson.mockResolvedValue({ ok: false, status: 401 });
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(a.onPoll.mock.lastCall![0]).toMatchObject({ data, failed: true });
+    stop();
+  });
 });

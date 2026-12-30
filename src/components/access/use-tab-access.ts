@@ -72,6 +72,7 @@ function openFeed(courseId: string): Feed {
     onData: publish,
     onError: () => publish({ ...last, failed: true }),
     onUnauthorized: () => {
+      publish({ ...last, failed: true }); // 더 확인하지 않으므로 낡은 표시를 거둔다
       feed.stop(); // 다음에 붙는 화면은 새로 묻는다
       announceLoginEnded(); // 세션이 끝났다: 더 묻지 않고 알린다(새로 고침으로 끼어들면 진행 중인 이동을 끊는다)
     },
