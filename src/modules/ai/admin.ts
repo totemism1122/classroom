@@ -5,13 +5,14 @@ import { fromDateColumn, now as currentTime } from "@/lib/time";
 import { record } from "@/modules/audit";
 import { invalid, onlyKeys } from "@/modules/courses/input";
 import { assertWritable, loadOwnCourse, lockCourse } from "@/modules/courses/scope";
-import { getBudgetSnapshot, studentDailyLimit, type BudgetSnapshot } from "./budget";
-import { AI_EXTRA_PROMPT_MAX_CHARS } from "./constants";
+import { getBudgetSnapshot, lockAiGlobal, readAiLimits, serverAiLimits, syncBudgetMarks, type BudgetSnapshot } from "./budget";
+import { maxSettableBudgetUsd, resolveAiLimits, type AiLimits, type StoredAiLimits } from "./budget-calc";
+import { AI_BUDGET_CEILING_USD, AI_EXTRA_PROMPT_MAX_CHARS, AI_STUDENT_DAILY_LIMIT_MAX } from "./constants";
 import { monthStartOf } from "./state";
 
 // 교사·owner용 AI 설정·기록(이슈 151, ADR 0024 1·3·6절).
 // 강좌 설정과 기록은 requireTeacher(courseId)를 통과한 teacherId로 다시 소유 조건(`course: { teacherId }`)을 건다(절대 규칙 2, owner도 남의 강좌는 403).
-// 학생 일일 한도·월 예산·모델은 환경변수라 여기서 바꾸지 않는다(읽기 표시만).
+// 학생 일일 한도·월 예산은 owner만 학교 전체 값으로 바꾼다(ADR 0039). 모델은 코드 상수라 바꾸지 않는다.
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const forbidden = () => new HttpError(403, "접근 권한이 없습니다.");
@@ -27,7 +28,7 @@ export type CourseAiSettings = {
   enabled: boolean;
   extraPrompt: string;
   extraPromptMax: number;
-  /** 학교 설정(환경변수). 읽기 전용 표시다. */
+  /** 학교 설정의 유효값(ADR 0039). 읽기 전용 표시다. */
   studentDailyLimit: number;
   /** 학교 전체 AI가 지금 켜져 있는가(owner 스위치와 예산 차단). 꺼져 있으면 이 강좌를 켜도 질문할 수 없다. */
   schoolEnabled: boolean;
@@ -42,15 +43,16 @@ async function schoolState(at: Date): Promise<{ enabled: boolean; stoppedByBudge
 
 export async function getCourseAiSettings(teacherId: string, courseId: string, at: Date = currentTime()): Promise<CourseAiSettings> {
   await loadOwnCourse(teacherId, courseId);
-  const [row, school] = await Promise.all([
+  const [row, school, { effective }] = await Promise.all([
     db.aiSettings.findFirst({ where: { courseId, course: { teacherId } }, select: { enabled: true, extraPrompt: true } }),
     schoolState(at),
+    readAiLimits(),
   ]);
   return {
     enabled: row?.enabled ?? false,
     extraPrompt: row?.extraPrompt ?? "",
     extraPromptMax: AI_EXTRA_PROMPT_MAX_CHARS,
-    studentDailyLimit: studentDailyLimit(),
+    studentDailyLimit: effective.studentDailyLimit,
     schoolEnabled: school.enabled && !school.stoppedByBudget,
   };
 }
@@ -206,12 +208,21 @@ export type GlobalAi = {
   /** 지금 학생이 질문할 수 있는 학교 상태: enabled이고 예산 차단이 아님 */
   active: boolean;
   studentDailyLimit: number;
+  /** owner가 저장한 값(null = 서버 기본값)과 서버 기본값. 유효값은 studentDailyLimit과 budget.budgetUsd다. */
+  limits: { stored: StoredAiLimits; server: AiLimits };
   budget: BudgetSnapshot;
 };
 
 export async function getGlobalAi(at: Date = currentTime()): Promise<GlobalAi> {
-  const [school, budget] = await Promise.all([schoolState(at), getBudgetSnapshot(at)]);
-  return { enabled: school.enabled, stoppedByBudget: school.stoppedByBudget, active: school.enabled && !school.stoppedByBudget, studentDailyLimit: studentDailyLimit(), budget };
+  const [school, budget, { stored, server, effective }] = await Promise.all([schoolState(at), getBudgetSnapshot(at), readAiLimits()]);
+  return {
+    enabled: school.enabled,
+    stoppedByBudget: school.stoppedByBudget,
+    active: school.enabled && !school.stoppedByBudget,
+    studentDailyLimit: effective.studentDailyLimit,
+    limits: { stored, server },
+    budget,
+  };
 }
 
 /** 본문 `{enabled}` */
@@ -226,5 +237,61 @@ export async function setGlobalAiEnabled(ownerId: string, enabled: boolean): Pro
   await db.$transaction(async (tx) => {
     await tx.aiGlobal.upsert({ where: { id: 1 }, create: { id: 1, enabled }, update: { enabled } });
     await record({ actorType: "teacher", actorId: ownerId, action: "ai.global", target: "ai_global", meta: { enabled } }, tx);
+  });
+}
+
+export type AiLimitsInput = StoredAiLimits & { expected: StoredAiLimits };
+
+function limitValue(value: unknown, max: number, label: string): number | null {
+  if (value === null) return null;
+  if (typeof value !== "number" || !Number.isInteger(value) || value < 1 || value > max) throw invalid(`${label}은(는) 1부터 ${max}까지의 정수여야 합니다.`);
+  return value;
+}
+
+function limitPair(body: Record<string, unknown>): StoredAiLimits {
+  return {
+    monthlyBudgetUsd: limitValue(body.monthlyBudgetUsd, AI_BUDGET_CEILING_USD, "월 예산"),
+    studentDailyLimit: limitValue(body.studentDailyLimit, AI_STUDENT_DAILY_LIMIT_MAX, "하루 질문 횟수"),
+  };
+}
+
+/** 본문 `{monthlyBudgetUsd, studentDailyLimit, expected}`. 값은 정수 또는 null(서버 기본값), expected는 화면이 본 저장값 두 개다. */
+export function parseAiLimits(body: Record<string, unknown>): AiLimitsInput {
+  onlyKeys(body, ["monthlyBudgetUsd", "studentDailyLimit", "expected"]);
+  const { expected } = body;
+  if (typeof expected !== "object" || expected === null || Array.isArray(expected)) throw invalid("화면이 본 값(expected)이 필요합니다.");
+  onlyKeys(expected as Record<string, unknown>, ["monthlyBudgetUsd", "studentDailyLimit"]);
+  return { ...limitPair(body), expected: limitPair(expected as Record<string, unknown>) };
+}
+
+/**
+ * owner의 한도 바꾸기(ADR 0039). ai_global 행을 잠근 뒤 expected를 비교하고(다르면 409), 유효 예산이 달라지면
+ * 같은 트랜잭션에서 80%·100% 표지를 맞춘다(올렸으면 다시 연다). 진행 중인 질문은 그대로이고 새 값은 다음 검사부터다.
+ */
+export async function setAiLimits(ownerId: string, { expected, ...next }: AiLimitsInput, at: Date = currentTime()): Promise<void> {
+  await db.$transaction(async (tx) => {
+    const before = await lockAiGlobal(tx);
+    if (before.monthlyBudgetUsd !== expected.monthlyBudgetUsd || before.studentDailyLimit !== expected.studentDailyLimit) {
+      throw new HttpError(409, "그 사이 다른 화면에서 한도를 바꿨습니다. 새 값을 확인하고 다시 저장해 주세요.", "conflict");
+    }
+    const server = serverAiLimits();
+    const max = maxSettableBudgetUsd(server);
+    if (next.monthlyBudgetUsd !== null && next.monthlyBudgetUsd !== before.monthlyBudgetUsd && next.monthlyBudgetUsd > max) {
+      throw invalid(`월 예산은 서버 설정($${server.monthlyBudgetUsd})보다 높일 수 없습니다.`);
+    }
+    await tx.aiGlobal.update({ where: { id: 1 }, data: next });
+    const old = resolveAiLimits(before, server).monthlyBudgetUsd;
+    const budget = resolveAiLimits(next, server).monthlyBudgetUsd;
+    if (budget !== old) await syncBudgetMarks(tx, at, budget, { reopen: budget > old });
+    await record(
+      {
+        actorType: "teacher",
+        actorId: ownerId,
+        action: "ai.limits",
+        target: "ai_global",
+        meta: { budgetFrom: before.monthlyBudgetUsd, budgetTo: next.monthlyBudgetUsd, limitFrom: before.studentDailyLimit, limitTo: next.studentDailyLimit },
+      },
+      tx,
+    );
   });
 }

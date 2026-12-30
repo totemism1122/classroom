@@ -3,7 +3,7 @@ import { db } from "@/lib/db";
 import { fromDateColumn, toDateColumn, today } from "@/lib/time";
 import { record } from "@/modules/audit";
 import { AI_DEFAULT_MONTHLY_BUDGET_USD, AI_DEFAULT_STUDENT_DAILY_LIMIT } from "./constants";
-import { dailyCap, lastDayOfMonth, remainingSchoolDays } from "./budget-calc";
+import { dailyCap, lastDayOfMonth, remainingSchoolDays, resolveAiLimits, type AiLimits, type StoredAiLimits } from "./budget-calc";
 import { monthStartOf } from "./state";
 
 // AI 예산(ADR 0024 3·4절, 절대 규칙 6): 일일 전체 상한 계산의 DB 쪽과 80%·100% 처리.
@@ -12,16 +12,34 @@ import { monthStartOf } from "./state";
 export const WARN_RATIO = 0.8;
 
 
-/** 월 예산 B(USD). 환경변수 AI_MONTHLY_BUDGET_USD, 없거나 음수·숫자가 아니면 90. */
-export function monthlyBudgetUsd(env: Record<string, string | undefined> = process.env): number {
-  const value = Number(env.AI_MONTHLY_BUDGET_USD ?? "");
-  return env.AI_MONTHLY_BUDGET_USD && Number.isFinite(value) && value >= 0 ? value : AI_DEFAULT_MONTHLY_BUDGET_USD;
+/** 서버 기본값: 환경변수 AI_MONTHLY_BUDGET_USD(없거나 음수·숫자가 아니면 90)와 AI_DAILY_LIMIT_PER_STUDENT(없거나 양의 정수가 아니면 30). */
+export function serverAiLimits(env: Record<string, string | undefined> = process.env): AiLimits {
+  const budget = Number(env.AI_MONTHLY_BUDGET_USD ?? "");
+  const daily = Number(env.AI_DAILY_LIMIT_PER_STUDENT ?? "");
+  return {
+    monthlyBudgetUsd: env.AI_MONTHLY_BUDGET_USD && Number.isFinite(budget) && budget >= 0 ? budget : AI_DEFAULT_MONTHLY_BUDGET_USD,
+    studentDailyLimit: Number.isInteger(daily) && daily > 0 ? daily : AI_DEFAULT_STUDENT_DAILY_LIMIT,
+  };
 }
 
-/** 학생당 일일 질문 횟수. 환경변수 AI_DAILY_LIMIT_PER_STUDENT, 없거나 양의 정수가 아니면 30. */
-export function studentDailyLimit(env: Record<string, string | undefined> = process.env): number {
-  const value = Number(env.AI_DAILY_LIMIT_PER_STUDENT ?? "");
-  return Number.isInteger(value) && value > 0 ? value : AI_DEFAULT_STUDENT_DAILY_LIMIT;
+const STORED_SELECT = { monthlyBudgetUsd: true, studentDailyLimit: true } as const;
+const NOT_STORED: StoredAiLimits = { monthlyBudgetUsd: null, studentDailyLimit: null };
+
+/** 저장값·서버 기본값·유효값. 판정·남은 횟수·알림·화면의 한도는 모두 이 유효값(resolveAiLimits)이다. */
+export async function readAiLimits(client: Pick<Reader, "aiGlobal"> = db): Promise<{ stored: StoredAiLimits; server: AiLimits; effective: AiLimits }> {
+  const stored = (await client.aiGlobal.findUnique({ where: { id: 1 }, select: STORED_SELECT })) ?? NOT_STORED;
+  const server = serverAiLimits();
+  return { stored, server, effective: resolveAiLimits(stored, server) };
+}
+
+/**
+ * ai_global 행을 만들고 잠근 뒤 저장된 한도를 돌려준다. 정산(settleUsage)과 한도 바꾸기가 같은 행에서 줄을 서서,
+ * 옛 예산으로 읽은 정산이 새 값의 표지를 덮어쓰지 않는다(ADR 0039 4절). 잠근 뒤에 예산과 합계를 읽는다.
+ */
+export async function lockAiGlobal(tx: Prisma.TransactionClient): Promise<StoredAiLimits> {
+  await tx.$executeRaw`INSERT INTO "ai_global" ("id") VALUES (1) ON CONFLICT ("id") DO NOTHING`;
+  await tx.$queryRaw`SELECT "id" FROM "ai_global" WHERE "id" = 1 FOR UPDATE`;
+  return tx.aiGlobal.findUniqueOrThrow({ where: { id: 1 }, select: STORED_SELECT });
 }
 
 export type BudgetSnapshot = {
@@ -51,14 +69,14 @@ export async function getBudgetSnapshot(at: Date, client: Reader = db): Promise<
   const [before, todayRow, global, year] = await Promise.all([
     client.aiUsageDaily.aggregate({ _sum: { costUsd: true }, where: { onDate: { gte: toDateColumn(month), lt: todayColumn } } }),
     client.aiUsageDaily.findUnique({ where: { onDate: todayColumn }, select: { costUsd: true, requestCount: true } }),
-    client.aiGlobal.findUnique({ where: { id: 1 }, select: { budgetStoppedMonth: true, budgetWarnedMonth: true } }),
+    client.aiGlobal.findUnique({ where: { id: 1 }, select: { budgetStoppedMonth: true, budgetWarnedMonth: true, ...STORED_SELECT } }),
     client.schoolYear.findFirst({
       where: { startsOn: { lte: todayColumn }, endsOn: { gte: todayColumn } },
       orderBy: { year: "desc" },
       select: { startsOn: true, endsOn: true, closures: { select: { startsOn: true, endsOn: true } } },
     }),
   ]);
-  const budgetUsd = monthlyBudgetUsd();
+  const { monthlyBudgetUsd: budgetUsd } = resolveAiLimits(global ?? NOT_STORED, serverAiLimits());
   const spentBeforeToday = Number(before._sum.costUsd ?? 0);
   const todaySpentUsd = Number(todayRow?.costUsd ?? 0);
   const remaining = year
@@ -91,19 +109,31 @@ async function addDailyUsage(tx: Pick<Prisma.TransactionClient, "$executeRaw">, 
 
 /**
  * 한 호출의 실제 비용을 더하고 80%·100%를 처리한다. 호출한 쪽의 트랜잭션 안에서 부른다(메시지 기록과 한 트랜잭션).
- * 동시에 두 호출이 같은 선을 넘어도 알림은 한 번이다: 조건부 UPDATE가 갱신한 행이 1일 때만 알림을 만든다(행 잠금이 둘을 줄 세운다).
+ * 동시에 두 호출이 같은 선을 넘어도 알림은 한 번이다: ai_global 행 잠금이 둘을 줄 세우고, 조건부 UPDATE가 갱신한 행이 1일 때만 알림을 만든다.
  */
 export async function settleUsage(tx: Prisma.TransactionClient, at: Date, cost: number): Promise<void> {
+  const stored = await lockAiGlobal(tx);
   await addDailyUsage(tx, at, cost);
-  const budget = monthlyBudgetUsd();
+  await syncBudgetMarks(tx, at, resolveAiLimits(stored, serverAiLimits()).monthlyBudgetUsd);
+}
+
+/**
+ * 이번 달 합계와 예산을 견줘 표지와 알림을 맞춘다. 정산과 한도 바꾸기가 함께 쓴다. lockAiGlobal 뒤에 부른다.
+ * 예산이 0 이하면(서버가 0으로 둔 경우) 아무것도 하지 않는다. reopen은 owner가 예산을 올린 경우뿐이다:
+ * 합계가 새 예산 아래면 이번 달 차단 표지를, 80% 아래면 경고 표지도 지운다.
+ */
+export async function syncBudgetMarks(tx: Prisma.TransactionClient, at: Date, budget: number, { reopen = false }: { reopen?: boolean } = {}): Promise<void> {
   if (budget <= 0) return;
   const month = monthStartOf(at);
   const sum = await tx.aiUsageDaily.aggregate({ _sum: { costUsd: true }, where: { onDate: { gte: toDateColumn(month), lte: toDateColumn(lastDayOfMonth(month)) } } });
   const spent = Number(sum._sum.costUsd ?? 0);
+  const monthColumn = toDateColumn(month);
+  if (reopen && spent < budget) {
+    await tx.$executeRaw`UPDATE "ai_global" SET "budget_stopped_month" = NULL, "updated_at" = now() WHERE "id" = 1 AND "budget_stopped_month" = ${monthColumn}::date`;
+    if (spent < budget * WARN_RATIO) await tx.$executeRaw`UPDATE "ai_global" SET "budget_warned_month" = NULL, "updated_at" = now() WHERE "id" = 1 AND "budget_warned_month" = ${monthColumn}::date`;
+  }
   if (spent < budget * WARN_RATIO) return;
 
-  const monthColumn = toDateColumn(month);
-  await tx.$executeRaw`INSERT INTO "ai_global" ("id") VALUES (1) ON CONFLICT ("id") DO NOTHING`;
   if (spent >= budget) {
     // 100%: 80% 표지도 같이 정해 80% 알림이 뒤따르지 않게 한다. owner의 enabled는 건드리지 않는다.
     const changed = await tx.$executeRaw`
@@ -122,7 +152,7 @@ const usd = (value: number) => `$${value.toFixed(2)}`;
 
 const MESSAGES = {
   warn: (budget: number, spent: number) => `이번 달 AI 사용액이 월 예산 ${usd(budget)}의 80%(${usd(spent)})에 도달했습니다. 100%가 되면 이번 달 AI 질문이 학교 전체에서 자동으로 꺼집니다.`,
-  stop: (budget: number) => `이번 달 AI 예산 ${usd(budget)}을 모두 사용해 학교 전체 AI 질문을 껐습니다. 다음 달 1일에 자동으로 다시 켜집니다.`,
+  stop: (budget: number) => `이번 달 AI 예산 ${usd(budget)}을 모두 사용해 학교 전체 AI 질문을 껐습니다. 다음 달 1일에 자동으로 다시 켜지고, 그 전에는 월 예산을 올릴 수 있으면 관리 교사가 올려 다시 켤 수 있습니다.`,
 };
 
 /** 수신자: 비활성이 아닌 owner 전원 + AI를 켠 강좌의 교사 전원의 합집합(한 사람에게 한 건). 강좌·학생 없는 교사 개인 알림이다(ADR 0023 3절). */

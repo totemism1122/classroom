@@ -1,3 +1,4 @@
+import { AI_BUDGET_CEILING_USD } from "./constants";
 import { addDays, weekdayOfDate } from "@/lib/time";
 
 // 일일 전체 상한의 순수 계산(ADR 0024 3·4절). DB를 읽지 않는다: 호출하는 쪽(budget.ts)이 표에서 읽은 날짜·금액을 넣는다.
@@ -35,3 +36,18 @@ export function dailyCap(input: { budgetUsd: number; spentBeforeTodayUsd: number
   if (input.remainingDays <= 0) return 0;
   return Math.max(0, (input.budgetUsd - input.spentBeforeTodayUsd) / input.remainingDays);
 }
+
+/** owner가 저장한 값(null = 서버 기본값)과 서버 기본값(환경변수, 없으면 90·30). */
+export type StoredAiLimits = { monthlyBudgetUsd: number | null; studentDailyLimit: number | null };
+export type AiLimits = { monthlyBudgetUsd: number; studentDailyLimit: number };
+
+/** 유효값(ADR 0039 2절): 월 예산은 서버 설정과 90을 넘지 못하고(낮추기만), 하루 횟수는 저장값이 있으면 그 값이다. */
+export function resolveAiLimits(stored: StoredAiLimits, server: AiLimits): AiLimits {
+  return {
+    monthlyBudgetUsd: Math.min(stored.monthlyBudgetUsd ?? server.monthlyBudgetUsd, server.monthlyBudgetUsd, AI_BUDGET_CEILING_USD),
+    studentDailyLimit: stored.studentDailyLimit ?? server.studentDailyLimit,
+  };
+}
+
+/** 화면에서 새로 넣을 수 있는 월 예산의 최댓값(정수 달러). 1보다 작으면 새 값을 넣을 수 없다. */
+export const maxSettableBudgetUsd = (server: AiLimits) => Math.floor(Math.min(server.monthlyBudgetUsd, AI_BUDGET_CEILING_USD));

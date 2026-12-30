@@ -77,6 +77,7 @@ export const AUDIT_ACTIONS: Record<string, { label: string; at: Place; also?: st
 
   "ai.settings": { label: "강좌 AI 설정 바꾸기", at: "course" },
   "ai.global": { label: "학교 전체 AI 켜고 끄기", at: "owner" },
+  "ai.limits": { label: "학교 AI 한도 바꾸기", at: "owner" },
   "ai.budget.warn": { label: "AI 예산 80% 도달", at: "system" },
   "ai.budget.stop": { label: "AI 예산 소진으로 질문 끔", at: "system" },
   "audit.prune": { label: "보존 기간이 지난 기록 삭제", at: "system" },
