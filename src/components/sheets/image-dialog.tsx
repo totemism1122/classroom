@@ -2,6 +2,7 @@
 
 import { Camera, ImagePlus, Trash2 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
+import { LoginEndedNotice } from "@/components/access/login-ended-notice";
 import { attachmentUrl, deleteAttachment, OFFLINE_MESSAGE, preparePhoto, uploadAttachment, uploadPath } from "@/modules/sheets/client/attachments";
 import type { EntryView } from "@/modules/sheets/entries";
 import { useDialogFocus } from "./use-dialog-focus";
@@ -202,6 +203,7 @@ export function ImageDialog({ title, courseId, studentId, entryId, templateId, c
             완료
           </button>
         </div>
+        <LoginEndedNotice inDialog />
       </section>
     </div>
   );

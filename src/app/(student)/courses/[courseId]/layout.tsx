@@ -1,3 +1,4 @@
+import { PageLoginEnded } from "@/components/access/bottom-notices";
 import { PendingSyncRunner } from "@/components/sheets/sync-runner";
 import { AppShell, type NavItem } from "@/components/shell/app-shell";
 import { getStudentContext } from "./student-context";
@@ -16,6 +17,7 @@ export default async function CourseLayout({ children, params }: { children: Rea
     <AppShell title={me.courseLabel} nav={nav} account={{ primary: `${me.number}번`, secondary: me.name ?? undefined }} logoutTo="/login">
       <PendingSyncRunner studentId={me.studentId} courseId={courseId} />
       {children}
+      <PageLoginEnded />
     </AppShell>
   );
 }

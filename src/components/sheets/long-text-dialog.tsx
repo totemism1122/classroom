@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { LoginEndedNotice } from "@/components/access/login-ended-notice";
 import { LIMITS } from "@/modules/sheets/types";
 import { useDialogFocus } from "./use-dialog-focus";
 import { readVisibleBox, type VisibleBox } from "./viewport";
@@ -61,6 +62,7 @@ export function LongTextDialog({ title, value, onChange, onClose, readOnly = fal
             완료
           </button>
         </div>
+        <LoginEndedNotice inDialog />
       </section>
     </div>
   );

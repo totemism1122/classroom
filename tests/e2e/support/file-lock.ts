@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { mkdir, readdir, readFile, rename, rm, rmdir, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { test as baseTest, TestInfo } from "@playwright/test";
@@ -16,7 +17,7 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 type Owner = { id: string; expiresAt: number };
 
-export type FileLock = { acquire: (id: string, holdMs: number) => Promise<void>; release: (id: string) => Promise<void>; owns: (id: string) => Promise<boolean>; dir: string };
+export type FileLock = { acquire: (id: string, holdMs: number) => Promise<void>; release: (id: string) => Promise<void>; owns: (id: string) => boolean; dir: string };
 
 export function createFileLock(lockDir: string, label: string): FileLock {
   const ownerFile = join(lockDir, "owner");
@@ -59,7 +60,14 @@ export function createFileLock(lockDir: string, label: string): FileLock {
     }
   }
 
-  const owns = async (id: string) => (await readOwner())?.id === id;
+  // 동기다: 시험 코드가 공유 상태를 바꾸기 직전에 그 자리에서 확인한다(clock.ts).
+  const owns = (id: string) => {
+    try {
+      return (JSON.parse(readFileSync(ownerFile, "utf8")) as Owner).id === id;
+    } catch {
+      return false;
+    }
+  };
 
   // 순번 파일 이름은 온 시각 순이다(같은 시각이면 pid·호출 순). 맨 앞 대기자만 잠금을 시도한다.
   const queueDir = `${lockDir}.queue`;
@@ -106,7 +114,7 @@ export function createFileLock(lockDir: string, label: string): FileLock {
       }
     },
     async release(id) {
-      if (await owns(id)) await rm(lockDir, { recursive: true, force: true });
+      if (owns(id)) await rm(lockDir, { recursive: true, force: true });
     },
   };
 }
@@ -128,7 +136,7 @@ export function exclusiveWith(test: typeof baseTest, lockFor: (info: TestInfo) =
   });
   test.afterEach(async ({}, info) => {
     // 잠금을 못 잡았거나(beforeEach 실패) 만료돼 넘어갔으면 공유 상태는 다른 워커의 것이다: 건드리지 않는다.
-    if (!(await lockFor(info).owns(lockId(info)))) return;
+    if (!lockFor(info).owns(lockId(info))) return;
     await hooks.beforeRelease(info).catch(() => undefined); // 실패한 시험이 남긴 상태가 다른 spec으로 새지 않게(다음 시험도 시작할 때 다시 되돌린다)
     await lockFor(info).release(lockId(info));
   });

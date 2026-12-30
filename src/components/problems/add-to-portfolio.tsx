@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { useState, useSyncExternalStore } from "react";
+import { LoginEndedNotice } from "@/components/access/login-ended-notice";
 import { useDialogFocus } from "@/components/sheets/use-dialog-focus";
 import { announceEntryChange } from "@/lib/entry-channel";
 import { createPortfolioAdder, httpPortfolioIo, type PortfolioAdder, type PortfolioState } from "@/modules/sheets/client/add-to-portfolio";
@@ -68,6 +69,7 @@ function PortfolioPicker({ adder, picker }: { adder: PortfolioAdder; picker: Non
             </li>
           ))}
         </ul>
+        <LoginEndedNotice inDialog />
       </section>
     </div>
   );
