@@ -156,7 +156,7 @@ export function SheetGrid({ scrollRef, mode, columns, rows, growable, atRowLimit
                     <td
                       key={cell.id}
                       data-missing={bad || undefined}
-                      className={`h-row border-b border-r border-line p-0 align-top ${i === 0 ? "sticky left-0 z-10 bg-bg-subtle" : bad ? "bg-bg-subtle" : "bg-bg"}`}
+                      className={`h-row border-b border-r border-line p-0 align-top focus-visible:-outline-offset-2 ${i === 0 ? "sticky left-0 z-10 bg-bg-subtle" : bad ? "bg-bg-subtle" : "bg-bg"}`}
                     >
                       {i === 0 ? (
                         rendered
