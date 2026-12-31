@@ -5,7 +5,7 @@ import { SaveStatus } from "@/components/sheets/save-status";
 import { MESSAGES, type SaveSnapshot } from "@/modules/sheets/client/autosave";
 
 const render = (over: Partial<SaveSnapshot>) =>
-  renderToStaticMarkup(createElement(SaveStatus, { snapshot: { state: "closed", message: null, choice: false, ...over } as SaveSnapshot, onRetry: () => {} }));
+  renderToStaticMarkup(createElement(SaveStatus, { snapshot: { state: "closed", message: null, choice: false, entry: { version: 0 }, ...over } as SaveSnapshot, onRetry: () => {} }));
 
 describe("SaveStatus의 마감 상태(ADR 0027 6절)", () => {
   it("마감 거부는 마감 문구만 보이고 다시 시도가 없다", () => {

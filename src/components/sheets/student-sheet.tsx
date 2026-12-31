@@ -75,10 +75,13 @@ type SubmitNote =
   /** 제출됐는지 모른다: 제출됨을 읽거나 그 뒤의 저장이 앞서면(제출되지 않았다) 결과를 알린다. connected는 그 뒤에 서버의 답을 받았는가. */
   | { kind: "doubt"; version: number; connected: boolean }
   /** 제출되지 않았다고 알렸다: 나중에 다른 곳에서 제출되면 바꾼다. */
-  | { kind: "unsubmitted" };
+  | { kind: "unsubmitted" }
+  /** 제출되지 않은 까닭과 다시 누를 것을 알렸다: 표가 잠기면 거둔다(이슈 330). */
+  | { kind: "retry"; text: string };
 
 function noteText(note: SubmitNote): string {
   if (note.kind === "unsaved") return "저장하지 못한 내용이 있어 아직 제출하지 않았습니다. 저장 상태를 확인한 뒤 다시 눌러 주세요.";
+  if (note.kind === "retry") return note.text;
   if (note.kind === "unsubmitted") return "제출되지 않았습니다. 「제출」을 다시 눌러 주세요.";
   return `제출됐는지 확인하지 못했습니다. 이미 제출됐다면 지금부터 쓰는 글은 저장되지 않습니다. ${note.connected ? "새로 고쳐" : "인터넷이 연결되면"} 확인한 뒤 이어 써 주세요.`;
 }
@@ -362,7 +365,7 @@ export function StudentSheet({ courseId, studentId, student, template: initialTe
       await Promise.race([saver.retry(saving).then(() => saver.settled()), whenAborted(saving)]);
       const now = saver.getSnapshot();
       if (now.unsaved || now.state === "offline") return setSubmitNote({ kind: "unsaved" });
-      if (now.entry.id === null) return setSubmitMessage("아직 입력한 내용이 없어 제출할 수 없습니다.");
+      if (now.entry.id === null) return setSubmitNote({ kind: "retry", text: "아직 입력한 내용이 없어 제출할 수 없습니다." });
       // 저장을 마친 뒤에 한 번만 묻는다. 다른 탭의 글은 막지 않는다: 찾지 못하는 멈춘 탭이 있어도 제출할 수 있어야 한다.
       if (!window.confirm(submitQuestion({ message: template.submitMessage, uploading: uploadingRef.current > 0, elsewhere: now.state === "elsewhere" }))) return;
       setSubmitting("제출하는 중…");
@@ -373,7 +376,7 @@ export function StudentSheet({ courseId, studentId, student, template: initialTe
       }
       if (result.kind === "conflict") {
         saver.setConfirmed(result.current);
-        return setSubmitMessage("다른 곳에서 내용이 바뀌어 제출하지 않았습니다. 바뀐 내용을 확인한 뒤 다시 눌러 주세요.");
+        return setSubmitNote({ kind: "retry", text: "다른 곳에서 내용이 바뀌어 제출하지 않았습니다. 바뀐 내용을 확인한 뒤 다시 눌러 주세요." });
       }
       if (result.kind === "ok") {
         saver.setConfirmed(result.entry);
@@ -384,7 +387,7 @@ export function StudentSheet({ courseId, studentId, student, template: initialTe
         setMissing(new Set(cells.map((m) => cellId(m.rowId, m.key))));
         // 행이 하나도 없어 빠진 경우(rowId null)는 강조할 셀이 없으므로 안내 문장으로 따로 알린다.
         const noRows = result.missing.some((m) => m.rowId === null);
-        setSubmitMessage(noRows ? "행을 1개 이상 입력한 뒤 제출해 주세요." : `${result.message} 빨간 표시가 된 칸을 채운 뒤 다시 제출해 주세요.`);
+        setSubmitNote({ kind: "retry", text: noRows ? "행을 1개 이상 입력한 뒤 제출해 주세요." : `${result.message} 빨간 표시가 된 칸을 채운 뒤 다시 제출해 주세요.` });
         return;
       }
       if (result.kind === "unknown") {
@@ -393,7 +396,7 @@ export function StudentSheet({ courseId, studentId, student, template: initialTe
         if (saver.getSnapshot().state === "locked") return setSubmitMessage("제출했습니다.");
         return setSubmitNote({ kind: "doubt", version: now.entry.version, connected: problem !== UNREADABLE });
       }
-      setSubmitMessage(result.message);
+      setSubmitNote({ kind: "retry", text: result.message });
     } finally {
       setSubmitting(null);
     }
@@ -414,6 +417,7 @@ export function StudentSheet({ courseId, studentId, student, template: initialTe
     if (keepNotices) return;
     setMissing(new Set());
     setSubmitMessage(null);
+    setSubmitNote((note) => (note?.kind === "retry" ? null : note));
   };
   // 지금 내용을 읽어 화면을 맞춘다. 읽지 못했으면 까닭을 돌려준다.
   const reread = async (signal?: AbortSignal, submitCount = submitCountRef.current) => {
@@ -437,7 +441,7 @@ export function StudentSheet({ courseId, studentId, student, template: initialTe
   const locked = snapshot.state === "locked";
   if (submitNote && locked) {
     setSubmitNote(null);
-    if (submitNote.kind !== "unsaved") setSubmitMessage("제출했습니다.");
+    if (submitNote.kind === "doubt" || submitNote.kind === "unsubmitted") setSubmitMessage("제출했습니다.");
   } else if (submitNote?.kind === "unsaved" && snapshot.state === "saved" && !snapshot.unsaved) {
     setSubmitNote(null);
   } else if (submitNote?.kind === "doubt" && snapshot.entry.version > submitNote.version) {
