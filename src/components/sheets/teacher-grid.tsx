@@ -64,7 +64,7 @@ function StudentValue({ column, value, label, onOpenLong, onOpenImage }: { colum
       const prefix = ref.state === "hidden" ? "(비공개 문항) " : ref.state === "deleted" ? "(삭제된 문항) " : "";
       return (
         <div className={CELL} title={`${prefix}${ref.summary ?? ""}`}>
-          <span className="block max-h-row min-w-0 truncate">
+          <span className="block max-h-row min-w-0 truncate has-[.katex]:text-clip">
             {prefix}
             <MathLine text={ref.summary ?? "연습문제"} />
           </span>

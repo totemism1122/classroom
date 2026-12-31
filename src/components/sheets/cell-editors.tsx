@@ -249,7 +249,7 @@ function ProblemRefCell({ value, disabled, invalid, label, preset, onPick, onExp
       {preset ? (
         <span data-preset="true" className="flex h-row min-w-0 flex-1 items-center px-3 text-left text-cell">
           <span className="sr-only">{label} 선생님이 정한 문항: {text}</span>
-          <span aria-hidden className={`block max-h-row min-w-0 truncate ${muted ? "text-fg-muted" : ""}`}>
+          <span aria-hidden className={`block max-h-row min-w-0 truncate has-[.katex]:text-clip ${muted ? "text-fg-muted" : ""}`}>
             <MathLine text={text} />
           </span>
         </span>
@@ -262,7 +262,7 @@ function ProblemRefCell({ value, disabled, invalid, label, preset, onPick, onExp
           onClick={onPick}
           className="flex h-row min-w-0 flex-1 items-center px-3 text-left text-cell hover:bg-accent-soft disabled:hover:bg-transparent"
         >
-          <span className={`block max-h-row min-w-0 truncate ${muted ? "text-fg-muted" : ""}`}>
+          <span className={`block max-h-row min-w-0 truncate has-[.katex]:text-clip ${muted ? "text-fg-muted" : ""}`}>
             <MathLine text={text} />
           </span>
         </button>

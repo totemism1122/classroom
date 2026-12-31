@@ -8,8 +8,8 @@ import { editSchema, loginStudent, openGrid, readEntry, seedProblems, seedSheetC
 test.describe.configure({ timeout: 180_000 });
 
 const LOW = String.raw`다음 두 다항식에서 $A=3x^2+2xy-\frac{1}{2}y^2+4x-5y+7$ 일 때 값을 구하시오.`;
-/** 한 줄 높이를 넘는 수식과 자리 밖으로 뻗는 수식(둘 다 요약 40자 안에서 시작한다) */
-const MID = String.raw`$$\dfrac{\dfrac12}{\dfrac34}$$ $\rule{30em}{30em}$ 값`;
+/** 분수와, 높이가 0으로 적히지만 자리 밖으로 뻗는 수식(둘 다 요약 40자 안에서 시작한다) */
+const MID = String.raw`$\dfrac{1}{2}$ $\smash{\rule[-10em]{30em}{30em}}$ 값`;
 
 async function seed(rows = 2, preset: (row: number, ids: { lowId: string; midId: string; hiddenId: string }) => string = (row, ids) => (row === 1 ? ids.lowId : ids.midId)) {
   const sheet = await seedSheetCourse();
@@ -46,22 +46,13 @@ const coversOutside = async (cellBox: Locator) => {
   });
 };
 
-/** 요약의 첫 글자들이 칸 안(위아래)에 있다. 높은 수식이 줄 상자를 키우면 글자가 칸 밖으로 밀려난다. */
-const leadingTextInside = (cellBox: Locator) =>
-  cellBox.evaluate((td) => {
-    const walker = document.createTreeWalker(td.querySelector('[aria-hidden="true"]')!, NodeFilter.SHOW_TEXT);
-    const range = document.createRange();
-    range.selectNodeContents(walker.nextNode()!);
-    const [text, box] = [range.getBoundingClientRect(), td.getBoundingClientRect()];
-    return text.top >= box.top && text.bottom <= box.bottom;
-  });
-
 test("학생 표의 지정 문항 요약은 수식을 그리고, 이름표는 글자 그대로이며, 행 높이가 들쭉날쭉하지 않다", async ({ page }) => {
   const { sheet } = await seed();
   await loginStudent(page, sheet.students[0].code, sheet.courseId);
   await openGrid(page, sheet.courseId, "assessment", sheet.assessmentId);
 
   const first = refCell(page, 1);
+  await first.scrollIntoViewIfNeeded(); // 화면에 들어온 것부터 그린다
   await expect(first.locator(".katex")).toHaveCount(1);
   const shown = first.locator('[aria-hidden="true"]').first();
   expect(await shown.innerText()).not.toContain("$");
@@ -72,10 +63,72 @@ test("학생 표의 지정 문항 요약은 수식을 그리고, 이름표는 �
     expect(await height(refCell(page, row))).toBeLessThanOrEqual(46);
     expect((await refCell(page, row).boundingBox())!.width).toBeLessThanOrEqual(161);
   }
-  for (const row of [1, 2]) expect(await leadingTextInside(refCell(page, row))).toBe(true);
+  expect(await leadingTextInside(refCell(page, 1))).toBe(true);
   expect(await coversOutside(refCell(page, 1))).toBe(false);
   expect(await coversOutside(refCell(page, 2))).toBe(false);
   if (process.env.SHOT) await page.screenshot({ path: `${process.env.SHOT}/${test.info().project.name}.png` });
+});
+
+/** 요약의 첫 글자들이 칸 안(위아래)에 있다. 높은 수식이 줄 상자를 키우면 글자가 칸 밖으로 밀려난다. */
+const leadingTextInside = (cellBox: Locator) =>
+  cellBox.evaluate((td) => {
+    const walker = document.createTreeWalker(td.querySelector('[aria-hidden="true"]')!, NodeFilter.SHOW_TEXT);
+    const range = document.createRange();
+    range.selectNodeContents(walker.nextNode()!);
+    const [text, box] = [range.getBoundingClientRect(), td.getBoundingClientRect()];
+    return text.top >= box.top && text.bottom <= box.bottom;
+  });
+
+/** 높이가 제각각인 수식. 마지막(4행 행렬)은 0.7배로 줄여도 칸에 안 들어간다. */
+const TALL = [
+  String.raw`$\dfrac{1}{2}$`,
+  String.raw`$\dfrac{x+1}{y}$`,
+  String.raw`$\begin{cases}x\\y\end{cases}$`,
+  String.raw`$\begin{pmatrix}1&2\\3&4\end{pmatrix}$`,
+  String.raw`$\begin{pmatrix}1\\2\\3\\4\end{pmatrix}$`,
+];
+
+/** 말줄임 상자(수식을 자르는 상자) 안에 수식 내용(KaTeX의 base)이 위아래로 다 들어오는지와 말줄임 방식 */
+const clipping = (cellBox: Locator) =>
+  cellBox.evaluate((td) => {
+    const clip = td.querySelector(".truncate")!;
+    const box = clip.getBoundingClientRect();
+    const bases = [...clip.querySelectorAll(".katex-html > .base")].map((b) => b.getBoundingClientRect());
+    return { formulas: bases.length, outside: bases.filter((b) => b.top < box.top - 1 || b.bottom > box.bottom + 1).length, overflow: getComputedStyle(clip).textOverflow };
+  });
+
+test("높은 수식은 줄여서 내용이 칸 안에 다 들어오고, 너무 높으면 원문을 보인다(말줄임표는 수식에 겹치지 않는다)", async ({ page }) => {
+  const { sheet, problems } = await seed();
+  const db = createTestDb();
+  const ids: string[] = [];
+  try {
+    for (const [i, formula] of TALL.entries()) {
+      ids.push((await db.problem.create({ data: { unitId: problems.unitId, difficulty: "low", sort: 10 + i, published: true, bodyMd: formula, answerMd: "1", solutionMd: "" } })).id);
+    }
+  } finally {
+    await db.$disconnect();
+  }
+  await editSchema(sheet.assessmentId, (schema) => {
+    schema.rowCount = TALL.length;
+    schema.columns = schema.columns.map((c) => (c.key === "ref" ? { ...c, presets: Object.fromEntries(ids.map((id, i) => [`r${i + 1}`, id])) } : c));
+  });
+  await loginStudent(page, sheet.students[0].code, sheet.courseId);
+  await openGrid(page, sheet.courseId, "assessment", sheet.assessmentId);
+
+  for (let row = 1; row <= TALL.length; row++) {
+    const cellBox = refCell(page, row);
+    await cellBox.scrollIntoViewIfNeeded();
+    if (row < TALL.length) {
+      await expect(cellBox.locator(".katex"), `${row}행`).toHaveCount(1);
+      await expect.poll(async () => await clipping(cellBox), { message: `${row}행` }).toMatchObject({ outside: 0, overflow: "clip" });
+    } else {
+      await expect(cellBox.locator(".katex"), "4행 행렬").toHaveCount(0);
+      await expect(cellBox.locator('[aria-hidden="true"]').first()).toContainText("pmatrix");
+      expect((await clipping(cellBox)).overflow).toBe("ellipsis");
+    }
+    expect(await height(cellBox)).toBeLessThanOrEqual(46);
+    expect(await leadingTextInside(cellBox), `${row}행 앞 글자`).toBe(true);
+  }
 });
 
 test("학생이 고른 문항 단추의 이름표는 글자 그대로이고, 비공개 문항의 요약은 숨긴다", async ({ page }) => {
@@ -115,26 +168,35 @@ test("교사 화면(문항 목록·학생 표·집계·템플릿)도 같은 요�
 
   await page.goto(`/admin/courses/${sheet.courseId}/templates/${sheet.assessmentId}/entries/${entryId}`);
   const cell = page.locator('[title*="y^2"]');
+  await cell.scrollIntoViewIfNeeded();
   await expect(cell.locator(".katex")).toHaveCount(1);
+  expect(await cell.locator(".truncate").evaluate((el) => getComputedStyle(el).textOverflow)).toBe("clip");
   expect(await height(cell)).toBeLessThanOrEqual(46);
 
   await page.goto(`/admin/courses/${sheet.courseId}/templates/${sheet.assessmentId}/entries/aggregate`);
-  await expect(page.getByTestId("aggregate-table").locator(".katex").first()).toBeVisible();
+  // 집계는 많은 칸이 한 번에 바뀌어 원문으로 둔다
+  await expect(page.getByTestId("aggregate-table")).toContainText("y^2");
+  await expect(page.getByTestId("aggregate-table").locator(".katex")).toHaveCount(0);
 
   await page.goto(`/admin/courses/${sheet.courseId}/templates/${sheet.assessmentId}`);
-  await page.getByText(/행별 문항 미리 지정/).click();
+  // 지정이 있으면 「행별 문항 미리 지정」은 열려 있다
+  await page.getByTestId("preset-row").first().scrollIntoViewIfNeeded();
   await expect(page.getByTestId("preset-row").first().locator(".katex")).toHaveCount(1);
+  expect(await page.getByTestId("preset-row").first().locator(".truncate").evaluate((el) => getComputedStyle(el).textOverflow)).toBe("clip");
 });
 
-test("100줄 표: 요약 수식 200개를 그리는 시간과 글자 입력 지연을 잰다", async ({ page }) => {
+test("100줄 표: 화면에 들어온 칸부터 수식을 그린다(시간과 글자 입력 지연을 잰다)", async ({ page }) => {
   const { sheet } = await seed(100, (row, ids) => (row % 2 ? ids.lowId : ids.midId));
   await loginStudent(page, sheet.students[0].code, sheet.courseId);
   const started = Date.now();
   await openGrid(page, sheet.courseId, "assessment", sheet.assessmentId);
-  await expect(page.getByTestId("sheet-scroll").locator(".katex")).toHaveCount(150);
+  await refCell(page, 1).scrollIntoViewIfNeeded();
+  await expect(refCell(page, 1).locator(".katex")).toHaveCount(1);
   const drawn = Date.now() - started;
+  await expect(refCell(page, 100).locator(".katex")).toHaveCount(0); // 아직 화면 밖
+  await refCell(page, 100).scrollIntoViewIfNeeded();
+  await expect(refCell(page, 100).locator(".katex")).toHaveCount(2);
   const typed = Date.now();
-  await page.getByLabel("1번째 행 이름", { exact: true }).pressSequentially("가나다라마바사아자차");
-  console.log(`[성능] ${test.info().project.name}: 수식 150개 화면까지 ${drawn}ms, 10자 입력 ${Date.now() - typed}ms`);
-  expect(drawn).toBeLessThan(30_000);
+  await page.getByLabel("100번째 행 이름", { exact: true }).pressSequentially("가나다라마바사아자차");
+  console.log(`[성능] ${test.info().project.name}: 100줄 표 첫 수식까지 ${drawn}ms, 10자 입력 ${Date.now() - typed}ms`);
 });

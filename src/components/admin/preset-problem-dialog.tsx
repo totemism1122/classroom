@@ -90,7 +90,7 @@ export function PresetProblemDialog({ courseId, title, onPick, onClose }: Props)
             <li key={problem.id} className="flex items-center gap-3 rounded border border-line p-2">
               <span className="min-w-0 flex-1">
                 <span className="font-semibold">{name}</span> <span className="text-fg-muted">{problem.published ? "공개" : "비공개"}</span>
-                <span className="block max-h-row truncate text-cell">
+                <span className="block max-h-row truncate has-[.katex]:text-clip text-cell">
                   <MathLine text={excerpt} />
                 </span>
               </span>
