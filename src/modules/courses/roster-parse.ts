@@ -113,7 +113,7 @@ export function parseRosterLines(lines: RawRosterLine[]): ParsedRoster {
     }
     const earlier = firstLineOf.get(number);
     if (earlier !== undefined) {
-      issues.push({ line, message: `번호 ${number}이(가) ${earlier}줄과 중복됩니다.` });
+      issues.push({ line, message: `${number}번이 ${earlier}줄과 중복됩니다.` });
       continue;
     }
     firstLineOf.set(number, line);

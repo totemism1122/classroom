@@ -1,4 +1,5 @@
 import type { Prisma } from "@/generated/prisma/client";
+import { withJosa } from "@/lib/josa";
 import { db } from "@/lib/db";
 import { HttpError } from "@/lib/errors";
 import { fromDateColumn, now as currentTime } from "@/lib/time";
@@ -244,7 +245,7 @@ export type AiLimitsInput = StoredAiLimits & { expected: StoredAiLimits };
 
 function limitValue(value: unknown, max: number, label: string): number | null {
   if (value === null) return null;
-  if (typeof value !== "number" || !Number.isInteger(value) || value < 1 || value > max) throw invalid(`${label}은(는) 1부터 ${max}까지의 정수여야 합니다.`);
+  if (typeof value !== "number" || !Number.isInteger(value) || value < 1 || value > max) throw invalid(`${withJosa(label, "은/는")} 1부터 ${max}까지의 정수여야 합니다.`);
   return value;
 }
 
