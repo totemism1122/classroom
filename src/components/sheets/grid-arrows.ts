@@ -1,4 +1,4 @@
-import type { DOMAttributes, KeyboardEvent } from "react";
+import { useSyncExternalStore, type DOMAttributes, type KeyboardEvent } from "react";
 
 // 학생 표의 방향키 이동(이슈 306). 쓰던 글을 건드리지 않는 것이 먼저다: 한글 조합 중이거나 보조키와 함께 누르면 아무것도 하지 않고,
 // 글 칸의 ←·→는 커서가 그쪽 끝에 있을 때만 옮긴다.
@@ -8,8 +8,9 @@ import type { DOMAttributes, KeyboardEvent } from "react";
 // 고르거나 Escape를 눌러도 nav로 돌아간다. 표시가 없으면(Tab·누르기) 원래 동작이다.
 // 긴 글은 표 밖의 창에서 쓰므로(표의 칸은 단추다) 그 안의 방향키는 여기에 오지 않는다. 초점이 옮겨 가면 앞 칸의 blur 저장이 그대로 일어난다.
 
-// iPadOS·iOS의 WebKit은 스크립트의 focus()만으로 고르는 창을 연다(이슈 328): 고르는 칸은 목록이 열려 방향키가 막히고, 빈 날짜 칸은 오늘 날짜가 채워져 저장된다.
-// 거기서는 고르는 칸·날짜 칸에 들어갈 때 입력기가 아니라 칸(td)에 초점을 둔다: 방향키는 칸 옮기기이고, Space·Enter가 입력기에 초점을 준다.
+// iPadOS·iOS의 WebKit은 스크립트의 focus(), Tab, 화면 키보드 위의 이전·다음 단추로 초점이 오면 고르는 창을 연다(이슈 328):
+// 고르는 칸은 목록이 열려 방향키가 막히고, 빈 날짜 칸은 오늘 날짜가 채워져 저장된다. 거기서는 고르는 칸·날짜 칸의 입력기를 순서에서 빼고(tabindex=-1)
+// 그 칸(td, tabindex=0)을 넣는다. 방향키·Tab은 칸에 멈추고 Space·Enter가 입력기에 초점을 준다. 누르기와 낭독기로는 입력기에 그대로 닿는다.
 // 고르는 칸에서 고르거나 입력기가 닫혀 초점이 어디에도 없게 되면 다시 칸으로 온다.
 
 type Arrow = "ArrowUp" | "ArrowDown" | "ArrowLeft" | "ArrowRight";
@@ -42,30 +43,37 @@ function appBarBottom(): number {
   return bar ? bar.getBoundingClientRect().bottom : 0;
 }
 
-/**
- * 스크립트가 초점을 주면 고르는 창이 열리는 입력기인가(iPadOS·iOS WebKit의 select·date). 이 속성은 그 WebKit만 안다(데스크톱 사파리·크롬북은 모른다).
- */
-const opensPicker = (control: EventTarget): control is HTMLSelectElement | HTMLInputElement =>
-  (control instanceof HTMLSelectElement || (control instanceof HTMLInputElement && control.type === "date")) && CSS.supports("-webkit-touch-callout", "none");
+/** 키 입력이나 이전·다음 단추로 초점이 오면 고르는 창을 여는 WebKit(iPadOS·iOS)인가. 이 속성은 그 WebKit만 안다(데스크톱 사파리·크롬북은 모른다). */
+const touchWebKit = () => CSS.supports("-webkit-touch-callout", "none");
+const never = () => () => {};
+/** 서버에서 그릴 때는 아니라고 하고 브라우저에서 다시 그린다(하이드레이션이 어긋나지 않게). */
+export const useTouchWebKit = () => useSyncExternalStore(never, touchWebKit, () => false);
 
-/** 입력기 대신 그 칸(td)에 초점을 둔다. 머무는 동안만 초점 대상이고, 낭독기가 읽을 이름과 값을 붙인다(떠날 때 onBlur가 뗀다). */
-function focusCell(control: HTMLSelectElement | HTMLInputElement) {
-  const cell = control.closest("td")!;
-  const value = control instanceof HTMLSelectElement ? (control.selectedOptions[0]?.text ?? "") : control.value || "비어 있음";
-  cell.tabIndex = -1;
-  cell.setAttribute("aria-label", `${control.getAttribute("aria-label")}, ${value}`);
+const opensPicker = (control: EventTarget): control is HTMLSelectElement | HTMLInputElement =>
+  (control instanceof HTMLSelectElement || (control instanceof HTMLInputElement && control.type === "date")) && touchWebKit();
+
+/** 입력기 대신 초점을 둘 그 칸(td). */
+const cellOf = (control: Element) => control.closest("td")!;
+
+let restoring = false;
+/** 있던 곳으로 초점을 돌려놓는 중인가: 그때는 화면을 밀지 않는다(student-sheet의 onFocusCapture). */
+export const isRestoringFocus = () => restoring;
+function restore(cell: HTMLElement) {
+  restoring = true;
   cell.focus({ preventScroll: true });
+  restoring = false;
 }
 
-/** 초점을 돌려줄 때(창을 닫은 뒤 등): 고르는 창이 열릴 입력기면 그 칸에 둔다. */
+/** 창을 닫은 뒤의 초점 복귀. 고르는 창이 열릴 입력기면 그 칸에 둔다. */
 export function returnFocus(element: HTMLElement) {
-  if (opensPicker(element) && element.closest("td")) focusCell(element);
+  if (element instanceof HTMLTableCellElement) restore(element);
+  else if (opensPicker(element) && element.closest("td")) restore(cellOf(element));
   else element.focus();
 }
 
 /** 초점을 옮기고, 고정 머리글·번호 칸·앱 상단 막대 밑에 들어가면 그만큼 더 민다(브라우저의 초점 스크롤은 고정 영역을 모른다). */
 function reveal(control: HTMLElement) {
-  if (opensPicker(control)) focusCell(control);
+  if (opensPicker(control)) cellOf(control).focus({ preventScroll: true });
   else {
     control.focus({ preventScroll: true });
     if (control instanceof HTMLSelectElement) control.dataset.arrow = "nav";
@@ -117,8 +125,8 @@ const release = (target: EventTarget) => delete arrowSelect(target)?.dataset.arr
 function onKeyDown(event: KeyboardEvent<HTMLElement>) {
   const { key, target, nativeEvent } = event;
   const select = arrowSelect(target);
-  const onCell = target instanceof HTMLTableCellElement ? target : null; // focusCell로 들어온 칸
-  if (onCell && (key === " " || key === "Enter")) {
+  const onCell = target instanceof HTMLTableCellElement ? target : null; // 입력기 대신 초점을 받은 칸
+  if (onCell && (key === " " || key === "Enter") && !event.ctrlKey && !event.metaKey) {
     event.preventDefault();
     const inner = controlIn(onCell);
     if (inner instanceof HTMLSelectElement) inner.dataset.arrow = "nav"; // 초점이 select에 남아도 방향키는 칸 옮기기다
@@ -134,15 +142,7 @@ function onKeyDown(event: KeyboardEvent<HTMLElement>) {
     opening(select, "open");
     return;
   }
-  if (onCell && key === "Tab" && !event.shiftKey) {
-    // 칸에서 Tab을 누르면 제 입력기로 들어가 창이 열린다: 건너뛰고 다음 것으로 간다(입력기에서 Tab을 누른 것과 같다)
-    const inner = controlIn(onCell);
-    if (inner) {
-      inner.tabIndex = -1;
-      setTimeout(() => inner.removeAttribute("tabindex")); // Tab의 기본 동작은 이 처리 직후에 끝난다
-    }
-    return;
-  }
+  if (onCell && key === "Backspace") event.preventDefault(); // 쓰는 곳이 아니라 뒤로 가기가 될 수 있다
   if (key === "Escape") return backToNav(target);
   if (key !== "ArrowUp" && key !== "ArrowDown" && key !== "ArrowLeft" && key !== "ArrowRight") return;
   if (event.ctrlKey || event.altKey || event.metaKey) return;
@@ -184,22 +184,28 @@ export const arrowKeyHandlers: DOMAttributes<HTMLElement> = {
   onKeyUp: (event) => {
     if (event.key === "Escape") backToNav(event.target);
   },
+  // 칸에 초점이 있는 동안 낭독기가 읽을 이름과 값(늘 두면 표를 읽을 때 칸 내용을 가린다)
+  onFocus: ({ target }) => {
+    if (!(target instanceof HTMLTableCellElement)) return;
+    const control = controlIn(target);
+    if (!(control instanceof HTMLSelectElement || control instanceof HTMLInputElement)) return;
+    const value = control instanceof HTMLSelectElement ? (control.selectedOptions[0]?.text ?? "") : control.value || "비어 있음";
+    target.setAttribute("aria-label", `${control.getAttribute("aria-label")}, ${value}`);
+  },
   onChange: ({ target }) => {
     backToNav(target);
     // 날짜는 창 안에서 달·해를 넘길 때도 change가 올 수 있어, 닫힌 뒤(onBlur)에 돌아온다
-    if (target instanceof HTMLSelectElement && opensPicker(target)) focusCell(target);
+    if (target instanceof HTMLSelectElement && opensPicker(target)) restore(cellOf(target));
   },
   onPointerDown: (event) => release(event.target),
   onBlur: ({ target, relatedTarget }) => {
     if (document.activeElement === target) return; // 창을 벗어난 것(초점 요소는 그대로)은 떠난 것이 아니다
     release(target);
-    if (target instanceof HTMLTableCellElement) {
-      target.removeAttribute("tabindex");
-      target.removeAttribute("aria-label");
-    } else if (!relatedTarget && opensPicker(target)) {
+    if (target instanceof HTMLTableCellElement) target.removeAttribute("aria-label");
+    else if (!relatedTarget && opensPicker(target)) {
       // 고르는 창이 닫히며 초점이 어디에도 없게 되면 방향키가 듣지 않는다
       requestAnimationFrame(() => {
-        if (document.activeElement === document.body && target.isConnected && !target.disabled) focusCell(target);
+        if (document.activeElement === document.body && target.isConnected && !target.disabled) restore(cellOf(target));
       });
     }
   },

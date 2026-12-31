@@ -6,7 +6,7 @@ import { memo, useMemo, type RefObject } from "react";
 import type { RowData } from "@/modules/sheets/client/changes";
 import type { SheetColumn, SheetMode } from "@/modules/sheets/types";
 import { CellEditor } from "./cell-editors";
-import { arrowKeyHandlers } from "./grid-arrows";
+import { arrowKeyHandlers, useTouchWebKit } from "./grid-arrows";
 
 // 학생 그리드(ADR 0002 유형 그리드, 이슈 108): TanStack Table로 열·행 모델을 만들고 셀은 유형별 입력기가 그린다.
 // 열 머리글은 위에, 행 번호 열은 왼쪽에 고정하고(sticky) 행은 그리드 안에서 스크롤한다. 행·터치 높이는 44px(디자인 토큰 row·touch), 머리글 글자는 head(13/600), 셀 글자는 cell(15).
@@ -41,7 +41,7 @@ type Props = {
   onRemoveRow: (rowId: string) => void;
 };
 
-type Meta = Pick<Props, "mode" | "disabled" | "missing" | "onCellChange" | "onOpenLong" | "onOpenImage" | "onOpenProblem" | "onLeave" | "growable" | "onRemoveRow">;
+type Meta = Pick<Props, "mode" | "disabled" | "missing" | "onCellChange" | "onOpenLong" | "onOpenImage" | "onOpenProblem" | "onLeave" | "growable" | "onRemoveRow"> & { /** 고르는 창이 저절로 열리는 WebKit인가(grid-arrows) */ touch: boolean };
 
 const IndexCell = memo(function IndexCell({ rowId, number, growable, disabled, onRemoveRow }: { rowId: string; number: number; growable: boolean; disabled: boolean; onRemoveRow: (rowId: string) => void }) {
   return (
@@ -88,12 +88,14 @@ function ValueCell({ row, column, table }: CellContext<RowData, unknown>) {
       onOpenImage={m.onOpenImage}
       onOpenProblem={m.onOpenProblem}
       onLeave={m.onLeave}
+      offTab={m.touch}
     />
   );
 }
 
 export function SheetGrid({ scrollRef, mode, columns, rows, growable, atRowLimit, rowLimit, disabled, missing, notes, onCellChange, onOpenLong, onOpenImage, onOpenProblem, onOpenNote, onLeave, onAddRow, onRemoveRow }: Props) {
-  const meta: Meta = { mode, disabled, missing, onCellChange, onOpenLong, onOpenImage, onOpenProblem, onLeave, growable, onRemoveRow };
+  const touch = useTouchWebKit();
+  const meta: Meta = { mode, disabled, missing, onCellChange, onOpenLong, onOpenImage, onOpenProblem, onLeave, growable, onRemoveRow, touch };
 
   const defs = useMemo<ColumnDef<RowData>[]>(
     () => [
@@ -151,11 +153,13 @@ export function SheetGrid({ scrollRef, mode, columns, rows, growable, atRowLimit
                 {row.getVisibleCells().map((cell, i) => {
                   const bad = i > 0 && missing.has(cellId(row.id, cell.column.id));
                   const hasNote = i > 0 && notes.has(cellId(row.id, cell.column.id));
+                  const type = i > 0 ? (cell.column.columnDef.meta as ColumnInfo).column.type : null;
                   const rendered = flexRender(cell.column.columnDef.cell, cell.getContext());
                   return (
                     <td
                       key={cell.id}
                       data-missing={bad || undefined}
+                      tabIndex={touch && !disabled && (type === "select" || type === "date") ? 0 : undefined}
                       className={`h-row border-b border-r border-line p-0 align-top focus-visible:-outline-offset-2 ${i === 0 ? "sticky left-0 z-10 bg-bg-subtle" : bad ? "bg-bg-subtle" : "bg-bg"}`}
                     >
                       {i === 0 ? (

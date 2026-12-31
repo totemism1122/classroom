@@ -22,6 +22,8 @@ export type EditorProps = {
   onChange: (value: unknown) => void;
   /** 셀을 떠났다(자동 저장을 기다리지 않고 저장한다) */
   onLeave: () => void;
+  /** 날짜·고르는 입력기를 Tab 순서에서 뺀다(iPad의 학생 표: 대신 칸이 순서에 있다, grid-arrows) */
+  offTab?: boolean;
 };
 
 const FIELD = "h-row w-full min-w-0 bg-transparent px-3 disabled:text-fg-muted";
@@ -118,12 +120,13 @@ function NumberEditor({ column, value, disabled, invalid, label, onChange, onLea
   );
 }
 
-function DateEditor({ column, value, disabled, invalid, label, onChange, onLeave }: EditorProps) {
+function DateEditor({ column, value, disabled, invalid, label, onChange, onLeave, offTab }: EditorProps) {
   const draft = useDraft(value, asText, (text) => (text === "" ? null : draftProblem(column, text, value)));
   return (
     <>
       <input
         type="date"
+        tabIndex={offTab ? -1 : undefined}
         aria-label={label}
         aria-invalid={invalid || draft.error !== null || undefined}
         min={`${LIMITS.dateYear.min}-01-01`}
@@ -140,18 +143,20 @@ function DateEditor({ column, value, disabled, invalid, label, onChange, onLeave
           draft.reset();
           onLeave();
         }}
-        className={`${FIELD} ${invalid || draft.error ? INVALID : ""}`}
+        // iPad의 날짜 칸은 기본 모양일 때 칸보다 넓게 그려져 초점 테두리가 옆 칸으로 삐져나간다(이슈 328).
+        className={`${FIELD} supports-[-webkit-touch-callout:none]:appearance-none ${invalid || draft.error ? INVALID : ""}`}
       />
       {(draft.error ?? draft.reverted) && <span role="alert" className="block px-3 pb-1 text-head font-normal text-danger">{draft.error ?? draft.reverted}</span>}
     </>
   );
 }
 
-function SelectEditor({ column, value, disabled, invalid, label, onChange, onLeave }: EditorProps & { column: Extract<SheetColumn, { type: "select" }> }) {
+function SelectEditor({ column, value, disabled, invalid, label, onChange, onLeave, offTab }: EditorProps & { column: Extract<SheetColumn, { type: "select" }> }) {
   const current = asText(value);
   const removed = current !== "" && !column.options.includes(current); // 교사가 지운 선택지의 기존 값은 그대로 보인다
   return (
     <select
+      tabIndex={offTab ? -1 : undefined}
       aria-label={label}
       aria-invalid={invalid || undefined}
       value={current}
@@ -283,12 +288,13 @@ type CellEditorProps = Omit<EditorProps, "onChange"> & {
   onOpenLong: (rowId: string, key: string) => void;
   onOpenImage: (rowId: string, key: string) => void;
   onOpenProblem: (rowId: string, key: string, kind: "pick" | "view") => void;
+  offTab?: boolean;
 };
 
 export const CellEditor = memo(function CellEditor(props: CellEditorProps) {
   const { column, rowId, onCellChange, onOpenLong, onOpenImage, onOpenProblem } = props;
   const onChange = useCallback((value: unknown) => onCellChange(rowId, column.key, value), [onCellChange, rowId, column.key]);
-  const editor: EditorProps = { column, value: props.value, disabled: props.disabled, invalid: props.invalid, label: props.label, onChange, onLeave: props.onLeave };
+  const editor: EditorProps = { column, value: props.value, disabled: props.disabled, invalid: props.invalid, label: props.label, onChange, onLeave: props.onLeave, offTab: props.offTab };
   switch (column.type) {
     case "text":
       return <TextEditor {...editor} />;

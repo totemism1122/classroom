@@ -33,6 +33,7 @@ import { ProblemDialog } from "./problem-dialog";
 import { SaveStatus } from "./save-status";
 import { submitQuestion } from "./submit-question";
 import { lockedText } from "./locked-text";
+import { isRestoringFocus } from "./grid-arrows";
 import { cellId, SheetGrid } from "./sheet-grid";
 import { gridMaxHeight, placeActiveCell } from "./viewport";
 
@@ -240,7 +241,7 @@ export function StudentSheet({ courseId, studentId, student, template: initialTe
   }, []);
   const onFocusCapture = (event: React.FocusEvent) => {
     const target = event.target;
-    if (scrollRef.current && target instanceof HTMLElement && target.closest("td")) placeActiveCell(target, scrollRef.current);
+    if (scrollRef.current && target instanceof HTMLElement && target.closest("td") && !isRestoringFocus()) placeActiveCell(target, scrollRef.current);
   };
 
   const rows = useMemo(() => displayRows(template, snapshot.rows), [template, snapshot.rows]);
