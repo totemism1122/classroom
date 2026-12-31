@@ -13,7 +13,6 @@
 //   엔트리가 이미 제출·채점된 경우(403 entry_locked·current의 상태)에만 locked로 두고 보관분을 버리며 몇 개를 버렸는지 알린다.
 //   셀 값 오류 400·403 teacher_only_column은 템플릿이 바뀐 것으로 보고 revalidate로 무효 셀만 떼어 내(사용자 결정 P) 나머지를 보낸다.
 //   400 invalid_attachment·invalid_problem_ref는 본문의 invalid 목록이 가리키는 사진·문항 셀 변경만 떼고 나머지를 보낸다.
-//   저장 요청과 마감 확인은 20초 안에 답이 없으면 끊고 네트워크 실패와 같이 다룬다. 서버가 늦게 처리했으면 다시 보낸 것이 409를 받고, 보낸 값(sent)이라 묻지 않는다.
 //   409 session_changed(다른 탭에서 학생이 바뀜)는 저장기를 멈추고 보관분은 지우지 않는다(ADR 0022 M1). 그 밖의 400·413은 rejected(보관 유지, 다음 변경 때 다시 시도).
 // - 시스템은 제출하지 않는다. 제출은 UI가 따로 부른다.
 
@@ -114,24 +113,6 @@ export type AutosaveOptions = {
   maxConflicts?: number;
 };
 
-// 저장 하나는 작아 학교 와이파이가 느려도 몇 초면 끝난다. 「제출」이 저장을 기다리는 30초보다 짧아야 그 안에 결과가 난다(이슈 330).
-const REQUEST_TIMEOUT_MS = 20_000;
-
-/** run이 끝나지 않으면 끊고 late를 돌려준다. outer가 끊겨도 같다. */
-async function bounded<T>(run: (signal: AbortSignal) => Promise<T>, late: T, outer?: AbortSignal): Promise<T> {
-  const controller = new AbortController();
-  const abort = () => controller.abort();
-  const timer = setTimeout(abort, REQUEST_TIMEOUT_MS);
-  if (outer && !outer.aborted) outer.addEventListener("abort", abort, { once: true });
-  const given = new Promise<T>((resolve) => controller.signal.addEventListener("abort", () => resolve(late), { once: true }));
-  try {
-    return await Promise.race([run(controller.signal), given]);
-  } finally {
-    clearTimeout(timer);
-    outer?.removeEventListener("abort", abort);
-  }
-}
-
 const MAX_STALE_RETRIES = 2;
 const isLockedStatus = (status: EntryStatus) => status === "submitted" || status === "graded";
 const discardedNotice = (n: number) => (n > 0 ? `보내지 못한 변경 ${n}개를 버렸습니다. 이미 제출한 기록은 고칠 수 없습니다.` : null);
@@ -184,8 +165,6 @@ export class Autosaver {
   private recheckTimer: ReturnType<typeof setTimeout> | null = null;
   private discardedRows = 0;
   private signal: AbortSignal | undefined;
-  /** 앞 저장이 답 없이 끊겼다: 서버의 답을 받기 전에는 다시 보내는 동안에도 보관 안내를 둔다 */
-  private stalled = false;
   private notice: string | null = null;
   /** 떼어 낸 글·값: 닫을 때까지 화면과 기기에 남는다. stored가 아니면 아직 기기에 못 두었다. */
   private lost: Lost[] = [];
@@ -528,7 +507,7 @@ export class Autosaver {
   /** 서버를 읽는다. 읽지 못했거나 이미 아는 것보다 낮은 버전(늦게 온 답)이면 unreachable이다. */
   private async readServer(): Promise<DeadlineCheck> {
     const unreachable: DeadlineCheck = { kind: "unreachable" };
-    const read = (await bounded(async () => this.o.checkDeadline?.(), unreachable).catch(() => unreachable)) ?? unreachable;
+    const read = (await this.o.checkDeadline?.().catch(() => unreachable)) ?? unreachable;
     return read.kind === "found" && read.entry.version < this.confirmed.version ? unreachable : read;
   }
 
@@ -803,15 +782,12 @@ export class Autosaver {
 
   private async send(): Promise<SendResult> {
     const body = toBody(this.inflight);
-    const offline = (): SendResult => ({ kind: "offline", message: MESSAGES.offline });
-    const late = offline(); // 시간 초과는 이 객체 자체로 알아본다
-    const { id, version } = this.confirmed;
     try {
-      const result = await bounded(async (signal) => (id === null ? this.o.transport.createFirst(this.o.templateId, body, signal) : this.o.transport.patch(id, version, body, signal)), late, this.signal);
-      this.stalled = result === late;
-      return result;
+      return this.confirmed.id === null
+        ? await this.o.transport.createFirst(this.o.templateId, body, this.signal?.aborted ? undefined : this.signal)
+        : await this.o.transport.patch(this.confirmed.id, this.confirmed.version, body, this.signal?.aborted ? undefined : this.signal);
     } catch {
-      return offline();
+      return { kind: "offline", message: MESSAGES.offline };
     }
   }
 
@@ -825,8 +801,7 @@ export class Autosaver {
       if (isEmptyChanges(this.pending)) return;
       this.inflight = this.pending;
       this.pending = emptyChanges();
-      if (this.stalled) this.set("offline", this.offlineText(MESSAGES.offline));
-      else this.set("saving");
+      this.set("saving");
       // 답을 받기 전에 닫혀도 남게, 보내기 전에 행에 적는다. 서버가 분명히 답하면(받지 않았으면) 되돌린다.
       const sentBefore = this.sent;
       this.sent = addSent(this.sent, this.inflight);

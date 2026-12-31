@@ -364,7 +364,7 @@ export function StudentSheet({ courseId, studentId, student, template: initialTe
       await Promise.race([saver.retry(saving).then(() => saver.settled()), whenAborted(saving)]);
       const now = saver.getSnapshot();
       if (now.unsaved || now.state === "offline") return setSubmitNote({ kind: "unsaved" });
-      if (now.entry.id === null) return setSubmitMessage("아직 입력한 내용이 없어 제출할 수 없습니다.");
+      if (now.entry.id === null) return setSubmitNote({ kind: "retry", text: "아직 입력한 내용이 없어 제출할 수 없습니다." });
       // 저장을 마친 뒤에 한 번만 묻는다. 다른 탭의 글은 막지 않는다: 찾지 못하는 멈춘 탭이 있어도 제출할 수 있어야 한다.
       if (!window.confirm(submitQuestion({ message: template.submitMessage, uploading: uploadingRef.current > 0, elsewhere: now.state === "elsewhere" }))) return;
       setSubmitting("제출하는 중…");

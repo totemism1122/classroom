@@ -654,7 +654,7 @@ describe("정리와 중단", () => {
     saver.edit((p) => setCell(p, "r1", "a", "2"));
     saver.blur();
     await saver.settled();
-    expect(signals.at(-1)?.aborted).toBe(false);
+    expect(signals.at(-1)).toBeUndefined();
     expect(saver.getSnapshot()).toMatchObject({ state: "saved", unsaved: false });
   });
 
@@ -663,7 +663,6 @@ describe("정리와 중단", () => {
     const transport: SaveTransport = {
       createFirst: async () => ok(entry()),
       patch: async (_e, version, _b, signal) => {
-        controller.abort(); // 보내는 중에 끊으면 전송이 받은 신호도 끊긴다
         signals.push(signal);
         return ok(entry({ version: version + 1 }));
       },
@@ -672,7 +671,7 @@ describe("정리와 중단", () => {
     const controller = new AbortController();
     saver.edit((p) => setCell(p, "r1", "a", "1"));
     await saver.retry(controller.signal);
-    expect(signals.map((s) => s?.aborted)).toEqual([true]);
+    expect(signals).toEqual([controller.signal]);
   });
 });
 
@@ -741,108 +740,5 @@ describe("서버가 거부한 문항 id (invalid_problems, 이슈 110)", () => {
     expect(calls).toHaveLength(1);
     expect(saver.getSnapshot()).toMatchObject({ state: "rejected", unsaved: true });
     expect(await store!.get(S, T)).not.toBeNull();
-  });
-});
-
-describe("응답이 오지 않는 저장(이슈 330)", () => {
-  const hang = () => new Promise<never>(() => {});
-  const row = (a: string) => [{ id: "r1", cells: { a } }];
-  const stored = async (store: ReturnType<typeof createMemoryStore>) => JSON.stringify(await store.get(S, T));
-
-  /** 첫 요청은 답하지 않는다. 서버가 그것을 처리했는지는 뒤의 답(results)이 말한다. */
-  function lostThen(...results: SendResult[]) {
-    const calls: (Call & { signal?: AbortSignal })[] = [];
-    const next = (call: Call & { signal?: AbortSignal }) => (calls.push(call) === 1 ? hang() : Promise.resolve(results[Math.min(calls.length - 2, results.length - 1)]));
-    const transport: SaveTransport = {
-      createFirst: (_t, body, signal) => next({ kind: "first", body, signal }),
-      patch: (entryId, version, body, signal) => next({ kind: "patch", entryId, version, body, signal }),
-    };
-    return { transport, calls };
-  }
-
-  it("20초가 지나면 요청을 끊고 보관 안내를 띄운 뒤 15초마다 스스로 다시 보낸다", async () => {
-    const { transport, calls } = lostThen(ok(entry({ version: 2, rows: row("처음") })));
-    const { saver, store } = make({ transport });
-    saver.edit((p) => setCell(p, "r1", "a", "처음"));
-    saver.blur();
-    await vi.advanceTimersByTimeAsync(19_999);
-    expect(saver.getSnapshot().state).toBe("saving");
-    expect(calls[0].signal?.aborted).toBe(false);
-
-    await vi.advanceTimersByTimeAsync(1);
-    expect(calls[0].signal?.aborted).toBe(true);
-    expect(saver.getSnapshot()).toMatchObject({ state: "offline", message: MESSAGES.offline, unsaved: true });
-    expect(await stored(store!)).toContain("처음");
-
-    await vi.advanceTimersByTimeAsync(15_000);
-    await saver.settled();
-    expect(calls).toHaveLength(2);
-    expect(saver.getSnapshot()).toMatchObject({ state: "saved", unsaved: false });
-    expect(await store!.get(S, T)).toBeNull();
-  });
-
-  it("계속 답이 없으면 다시 보내는 동안에도 안내가 남고, 그 사이 이어 쓴 글도 보관한다", async () => {
-    let sent = 0;
-    const transport: SaveTransport = { createFirst: hang, patch: () => (sent++, hang()) };
-    const { saver, store } = make({ transport });
-    saver.edit((p) => setCell(p, "r1", "a", "처음"));
-    saver.blur();
-    await vi.advanceTimersByTimeAsync(5_000);
-    saver.edit((p) => setCell(p, "r1", "a", "처음 이어"));
-    await vi.advanceTimersByTimeAsync(0);
-    expect(await stored(store!)).toContain("처음 이어");
-    await vi.advanceTimersByTimeAsync(15_000); // 그사이 저장을 다시 청했으니 바로 다시 보낸다
-    expect(sent).toBe(2);
-    expect(saver.getSnapshot()).toMatchObject({ state: "offline", message: MESSAGES.offline });
-    saver.edit((p) => setCell(p, "r1", "a", "처음 이어 더"));
-    await vi.advanceTimersByTimeAsync(10_000);
-    expect(saver.getSnapshot()).toMatchObject({ state: "offline", message: MESSAGES.offline, unsaved: true });
-    expect(await stored(store!)).toContain("처음 이어 더");
-    saver.dispose();
-  });
-
-  for (const first of [false, true]) {
-    it(`서버가 늦게 처리한 ${first ? "첫 저장" : "저장"}과 다시 보내기가 겹쳐도 그 뒤에 쓴 글이 남고 묻지 않는다`, async () => {
-      const applied = entry({ version: first ? 1 : 2, rows: row("처음") });
-      const { transport, calls } = lostThen({ kind: "conflict", current: applied }, ok(entry({ version: applied.version + 1, rows: row("처음 이어") })));
-      const { saver } = make({ transport, confirmed: first ? entry({ id: null, version: 0, status: "empty" }) : entry() });
-      saver.edit((p) => setCell(p, "r1", "a", "처음"));
-      saver.blur();
-      await vi.advanceTimersByTimeAsync(0);
-      saver.edit((p) => setCell(p, "r1", "a", "처음 이어"));
-      await vi.advanceTimersByTimeAsync(35_000);
-      await saver.settled();
-      expect(calls.map((c) => [c.kind, c.version])).toEqual([[first ? "first" : "patch", first ? undefined : 1], [first ? "first" : "patch", first ? undefined : 1], ["patch", applied.version]]);
-      expect(calls[2].body).toEqual({ cells: [{ rowId: "r1", key: "a", value: "처음 이어" }] });
-      expect(saver.getSnapshot()).toMatchObject({ choice: false, state: "saved", message: null });
-    });
-  }
-
-  it("마감 전에 서버가 받았는데 답이 없었고 다시 보낼 때 마감이면, 보관한 채 두고 다시 열리면 묻지 않고 정리한다", async () => {
-    const applied = entry({ version: 2, rows: row("처음") });
-    const { transport } = lostThen({ kind: "deadline", message: MESSAGES.deadline });
-    const store = createMemoryStore();
-    const saver = new Autosaver({ studentId: S, courseId: C, templateId: T, confirmed: entry(), transport, store, checkDeadline: reads(applied), now: () => 1_000 });
-    saver.edit((p) => setCell(p, "r1", "a", "처음"));
-    saver.blur();
-    await vi.advanceTimersByTimeAsync(35_000);
-    await saver.settled();
-    expect(saver.getSnapshot()).toMatchObject({ state: "closed", unsaved: true });
-    expect(await stored(store)).toContain("처음");
-    await saver.retry(); // 마감이 연장됐다
-    await saver.settled();
-    expect(saver.getSnapshot()).toMatchObject({ state: "saved", choice: false, unsaved: false });
-  });
-
-  it("마감을 묻는 읽기에 답이 없어도 저장기가 멈춰 있지 않는다", async () => {
-    const { transport } = fakeTransport([{ kind: "deadline", message: MESSAGES.deadline }]);
-    const saver = new Autosaver({ studentId: S, courseId: C, templateId: T, confirmed: entry(), transport, store: createMemoryStore(), checkDeadline: hang });
-    saver.edit((p) => setCell(p, "r1", "a", "글"));
-    await saver.flush();
-    const again = saver.retry();
-    await vi.advanceTimersByTimeAsync(20_000);
-    await again;
-    expect(saver.getSnapshot()).toMatchObject({ state: "offline", message: MESSAGES.unchecked, unsaved: true });
-    saver.dispose();
   });
 });
