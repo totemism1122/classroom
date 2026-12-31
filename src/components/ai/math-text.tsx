@@ -4,7 +4,7 @@
 // 서버가 아니라 브라우저에서 그린다: 답이 SSE로 조각조각 오고 DB에는 글만 있어, 서버 렌더는 응답 모양을 바꿔야 한다.
 // HTML 문자열을 넣지 않는다: katex.render가 DOM 노드를 직접 만든다(trust 끔). KaTeX를 불러오기 전과 잘못된 수식은 원문이 보인다.
 import { memo, useLayoutEffect, useMemo, useRef } from "react";
-import { splitMath, type MathSegment } from "./math-segments";
+import { splitMath, type MathSegment } from "@/lib/math-segments";
 
 type Katex = (typeof import("./katex-runtime"))["default"];
 
@@ -53,7 +53,7 @@ function draw(engine: Katex, element: HTMLElement, tex: string, raw: string, dis
 
 // 수식은 자리 없이 밖을 덮을 수 있다(\kern·\rule·\smash): 답 말풍선(두 화면)이 overflow-hidden으로 자른다.
 /** 조각이 늘어나도(스트리밍) 이미 그린 수식은 다시 그리지 않는다. 안쪽 DOM은 React가 아니라 여기서만 만진다. */
-const Formula = memo(function Formula({ tex, raw, display }: { tex: string; raw: string; display: boolean }) {
+const Formula = memo(function Formula({ tex, raw, display, line = false }: { tex: string; raw: string; display: boolean; line?: boolean }) {
   const ref = useRef<HTMLSpanElement>(null);
   useLayoutEffect(() => {
     const element = ref.current;
@@ -63,6 +63,7 @@ const Formula = memo(function Formula({ tex, raw, display }: { tex: string; raw:
     const show = (engine: Katex) => {
       if (cancelled) return;
       draw(engine, element, tex, raw, display);
+      if (line) return;
       // 처음 한 번과 말풍선 폭이 바뀔 때, 수식 글꼴이 도착한 뒤에 다시 잰다.
       observer = new ResizeObserver(() => fit(element, display));
       observer.observe(element.parentElement!);
@@ -77,9 +78,11 @@ const Formula = memo(function Formula({ tex, raw, display }: { tex: string; raw:
       cancelled = true;
       observer?.disconnect();
     };
-  }, [tex, raw, display]);
+  }, [tex, raw, display, line]);
   // katex.min.css는 layer 밖이라 Tailwind 유틸리티보다 앞선다: 여백을 없애려면 !가 필요하다.
-  return <span ref={ref} data-testid="ai-math" className={display ? "block max-w-full overflow-x-auto overflow-y-hidden [&_.katex-display]:my-0!" : undefined} />;
+  // 한 줄 요약(line): 높은 수식이 줄 상자를 키우면 앞의 글자까지 칸 밖으로 밀려난다. 높이를 묶고 넘치는 것은 자른다.
+  const box = line ? "inline-block max-h-8 overflow-hidden align-middle" : display ? "block max-w-full overflow-x-auto overflow-y-hidden [&_.katex-display]:my-0!" : undefined;
+  return <span ref={ref} data-testid="ai-math" className={box} />;
 });
 
 export function MathText({ text }: { text: string }) {
@@ -93,4 +96,10 @@ export function MathText({ text }: { text: string }) {
     if (isDisplay(segments[index + 1])) plain = plain.replace(/\n$/, "");
     return plain;
   });
+}
+
+/** 한 줄 요약의 수식(이슈 326): 모두 문장 속 수식으로 그리고 넓혀 보는 상자를 만들지 않는다. 넘치는 것은 부르는 쪽의 overflow-hidden이 자른다. */
+export function MathLine({ text }: { text: string }) {
+  const segments = useMemo(() => splitMath(text), [text]);
+  return segments.map((segment, index) => (segment.tex === null ? segment.raw : <Formula key={index} tex={segment.tex} raw={segment.raw} display={false} line />));
 }

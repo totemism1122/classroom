@@ -36,3 +36,24 @@ describe("excerptOf", () => {
     expect(excerptOf("짧은 글")).toBe("짧은 글");
   });
 });
+
+describe("excerptOf: 수식 중간에서 자르지 않는다(이슈 326)", () => {
+  const formula = "$A=3x^2+2xy-\\frac{1}{2}y^2+4x-5y+7$";
+
+  it("자를 자리가 수식 안이면 그 수식 끝까지 넣는다", () => {
+    expect(excerptOf(`다항식 ${formula} 일 때 값을 구하시오.`, 10)).toBe(`다항식 ${formula}…`);
+    expect(excerptOf(`$$${formula.slice(1, -1)}$$ 뒤`, 10)).toBe(`$$${formula.slice(1, -1)}$$…`);
+    expect(excerptOf("\\(x+y+z+w+v\\) 뒤의 글", 5)).toBe("\\(x+y+z+w+v\\)…");
+  });
+
+  it("수식으로 끝나면 말줄임표를 붙이지 않고, 수식 밖에서는 지금처럼 자른다", () => {
+    expect(excerptOf(`값 ${formula}`, 5)).toBe(`값 ${formula}`);
+    expect(excerptOf(`가나다라마바사 ${formula}`, 4)).toBe("가나다라…");
+    expect(excerptOf("값은 $5 이고 $10 입니다", 6)).toBe("값은 $5 …");
+  });
+
+  it("문항 요약의 소단원 부분과 본문 부분에도 같은 규칙이 있다", () => {
+    const summary = problemSummary({ difficulty: "low", bodyMd: `다음 두 다항식에서 ${formula} 의 값`, unit: { section: "1-1", title: `${"가".repeat(30)} ${formula}` } });
+    expect(summary).toBe(`1-1 ${"가".repeat(30)} ${formula} · 하 · 다음 두 다항식에서 ${formula}…`);
+  });
+});

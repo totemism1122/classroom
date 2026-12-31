@@ -1,4 +1,5 @@
 import { ArrowDown, ArrowUp, Trash2 } from "lucide-react";
+import { MathLine } from "@/components/ai/math-text";
 import { COLUMN_TYPES, LIMITS, type ColumnType, type SheetMode } from "@/modules/sheets/types";
 import type { ColumnDraft } from "@/modules/sheets/draft";
 import { BTN, INPUT, LABEL, SELECT } from "./ui";
@@ -131,8 +132,8 @@ export function TemplateColumnCard({ index, count, column, mode, locked, disable
               return (
                 <li key={rowId} data-testid="preset-row" className="flex flex-wrap items-center gap-2">
                   <span className="w-24 shrink-0 text-cell text-fg-muted">{n + 1}번째 행</span>
-                  <span className={`min-w-0 flex-1 truncate text-cell ${id === undefined ? "text-fg-muted" : ""}`}>
-                    {id === undefined ? "학생이 고름" : info === null ? "삭제된 문항" : info === undefined ? "지정한 문항" : `${info.summary}${info.published ? "" : " (비공개)"}`}
+                  <span className={`max-h-row min-w-0 flex-1 truncate text-cell ${id === undefined ? "text-fg-muted" : ""}`}>
+                    <MathLine text={id === undefined ? "학생이 고름" : info === null ? "삭제된 문항" : info === undefined ? "지정한 문항" : `${info.summary}${info.published ? "" : " (비공개)"}`} />
                   </span>
                   <button type="button" disabled={disabled || locked} aria-label={`${name} ${n + 1}번째 행 문항 ${id === undefined ? "고르기" : "바꾸기"}`} onClick={() => onPickPreset(rowId)} className={BTN}>
                     {id === undefined ? "문항 고르기" : "바꾸기"}

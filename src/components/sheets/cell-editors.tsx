@@ -2,6 +2,7 @@
 
 import { Camera, Eye } from "lucide-react";
 import { memo, useCallback, useState } from "react";
+import { MathLine } from "@/components/ai/math-text";
 import { presetProblemId, validateCellValue } from "@/modules/sheets/cells";
 import type { ProblemRefView } from "@/modules/sheets/problem-cells";
 import { LIMITS, type SheetColumn } from "@/modules/sheets/types";
@@ -247,8 +248,10 @@ function ProblemRefCell({ value, disabled, invalid, label, preset, onPick, onExp
     <div className={`flex h-row w-full min-w-0 items-center ${invalid ? INVALID : ""}`}>
       {preset ? (
         <span data-preset="true" className="flex h-row min-w-0 flex-1 items-center px-3 text-left text-cell">
-          <span className="sr-only">{label} 선생님이 정한 문항: </span>
-          <span className={`block min-w-0 truncate ${muted ? "text-fg-muted" : ""}`}>{text}</span>
+          <span className="sr-only">{label} 선생님이 정한 문항: {text}</span>
+          <span aria-hidden className={`block max-h-row min-w-0 truncate ${muted ? "text-fg-muted" : ""}`}>
+            <MathLine text={text} />
+          </span>
         </span>
       ) : (
         <button
@@ -259,7 +262,9 @@ function ProblemRefCell({ value, disabled, invalid, label, preset, onPick, onExp
           onClick={onPick}
           className="flex h-row min-w-0 flex-1 items-center px-3 text-left text-cell hover:bg-accent-soft disabled:hover:bg-transparent"
         >
-          <span className={`block min-w-0 truncate ${muted ? "text-fg-muted" : ""}`}>{text}</span>
+          <span className={`block max-h-row min-w-0 truncate ${muted ? "text-fg-muted" : ""}`}>
+            <MathLine text={text} />
+          </span>
         </button>
       )}
       {expandable && (

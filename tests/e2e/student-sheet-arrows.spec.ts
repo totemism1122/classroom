@@ -1,6 +1,5 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { createTestDb } from "../db/helpers";
-import { expectSaved, loginStudent, openGrid, readEntry, seedProblems, seedSheetCourse, type SheetSeed } from "./support/sheets";
+import { editSchema, expectSaved, loginStudent, openGrid, readEntry, seedProblems, seedSheetCourse, type SheetSeed } from "./support/sheets";
 
 // 이슈 306: 학생 표에서 방향키로 칸을 옮긴다(외장 키보드·크롬북). iPad(1024×768)·크롬북(1366×768) 둘 다에서 돈다.
 
@@ -16,19 +15,6 @@ const setCaret = (input: Locator, at: number) => input.evaluate((el: HTMLInputEl
 async function open(page: Page, seed: SheetSeed, mode: "assessment" | "portfolio" = "assessment") {
   await loginStudent(page, seed.students[0].code, seed.courseId);
   await openGrid(page, seed.courseId, mode, mode === "assessment" ? seed.assessmentId : seed.portfolioId);
-}
-
-/** 수행평가 템플릿의 문서를 DB에서 고친다(화면을 열기 전에). */
-async function editSchema(templateId: string, edit: (schema: { rowCount: number; columns: Record<string, unknown>[] }) => void) {
-  const db = createTestDb();
-  try {
-    const row = await db.sheetTemplate.findUniqueOrThrow({ where: { id: templateId } });
-    const schema = row.schemaJson as unknown as { rowCount: number; columns: Record<string, unknown>[] };
-    edit(schema);
-    await db.sheetTemplate.update({ where: { id: templateId }, data: { schemaJson: schema as object } });
-  } finally {
-    await db.$disconnect();
-  }
 }
 
 test("한 줄 칸: ↑↓는 같은 열, ←는 맨 앞·→는 맨 끝에서만 옆 칸. 옮기면 저장되고 Tab 순서는 그대로다", async ({ page, browserName }) => {

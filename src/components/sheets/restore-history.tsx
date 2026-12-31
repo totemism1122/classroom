@@ -1,5 +1,6 @@
 "use client";
 
+import { MathLine } from "@/components/ai/math-text";
 import { History } from "lucide-react";
 import { useEffect, useState } from "react";
 import { LoginEndedNotice } from "@/components/access/login-ended-notice";
@@ -217,7 +218,9 @@ function RestoreDialog({ courseId, studentId, entryId, columns, rowsOf, editable
                       return (
                         <div key={column.key} data-changed={changed || undefined} className={`flex gap-2 ${changed ? "rounded bg-accent-soft px-2" : ""}`}>
                           <dt className="shrink-0 text-fg-muted">{column.label}</dt>
-                          <dd className="min-w-0 whitespace-pre-wrap break-words">{shownValue(column, row.cells[column.key])}</dd>
+                          <dd className="min-w-0 overflow-hidden whitespace-pre-wrap break-words">
+                            {column.type === "problem_ref" ? <MathLine text={shownValue(column, row.cells[column.key])} /> : shownValue(column, row.cells[column.key])}
+                          </dd>
                           {changed && <dd className="ml-auto shrink-0 font-semibold text-accent">바뀜</dd>}
                         </div>
                       );

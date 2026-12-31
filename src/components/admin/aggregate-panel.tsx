@@ -1,5 +1,6 @@
 "use client";
 
+import { MathLine } from "@/components/ai/math-text";
 import { flexRender, getCoreRowModel, getFilteredRowModel, getSortedRowModel, useReactTable, type ColumnDef, type SortingState } from "@tanstack/react-table";
 import { useMemo, useRef, useState, type MouseEvent } from "react";
 import { GuardedLink } from "@/components/shell/guarded-link";
@@ -201,7 +202,16 @@ export function AggregatePanel({ course, templateId, aggregate }: Props) {
   };
 
   const cellFor = (row: AggregateRow, id: string) => {
-    if (id.startsWith("s:")) return row.cells[id.slice(2)] ?? "";
+    if (id.startsWith("s:")) {
+      const key = id.slice(2);
+      const value = row.cells[key] ?? "";
+      if (studentCols.find((c) => c.key === key)?.type !== "problem_ref") return value;
+      return (
+        <div className="max-h-row overflow-hidden">
+          <MathLine text={value} />
+        </div>
+      );
+    }
     if (id.startsWith("t:")) return teacherInput(row, teacherCols.find((c) => c.key === id.slice(2))!);
     switch (id) {
       case "number": return row.number;
