@@ -1,5 +1,6 @@
 "use client";
 
+import { MathLine } from "@/components/ai/math-text";
 import { Camera, Check, MessageSquarePlus, MessageSquareText } from "lucide-react";
 import type { TeacherProblemRefView } from "@/modules/sheets/problem-cells";
 import type { SheetColumn } from "@/modules/sheets/types";
@@ -63,9 +64,9 @@ function StudentValue({ column, value, label, onOpenLong, onOpenImage }: { colum
       const prefix = ref.state === "hidden" ? "(비공개 문항) " : ref.state === "deleted" ? "(삭제된 문항) " : "";
       return (
         <div className={CELL} title={`${prefix}${ref.summary ?? ""}`}>
-          <span className="block min-w-0 truncate">
+          <span className="block max-h-row min-w-0 truncate has-[.katex]:text-clip">
             {prefix}
-            {ref.summary ?? "연습문제"}
+            <MathLine text={ref.summary ?? "연습문제"} />
           </span>
         </div>
       );

@@ -2,7 +2,7 @@ import type { Prisma } from "@/generated/prisma/client";
 import type { ProblemDifficulty } from "@/generated/prisma/enums";
 import { DIFFICULTY_LABEL } from "@/lib/difficulty";
 import { HttpError } from "@/lib/errors";
-import { excerptOf } from "@/modules/problems/excerpt";
+import { clipText, excerptOf } from "@/modules/problems/excerpt";
 import type { CellChange } from "./entry-changes";
 import { studentColumns } from "./cells";
 import { presetEntries, type EntryData, type ProblemRefValue, type TemplateSchema } from "./types";
@@ -21,14 +21,9 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 const refKeys = (schema: TemplateSchema): Set<string> => new Set(schema.columns.filter((c) => c.type === "problem_ref").map((c) => c.key));
 
-function clip(text: string, max: number): string {
-  const chars = [...text];
-  return chars.length > max ? `${chars.slice(0, max).join("")}…` : text;
-}
-
-/** 칸에 보일 평문 한 줄: `<소단원 section> <소단원 title> · <하|중|상> · <본문 앞부분>`. 마크다운·HTML이 아니다. */
+/** 칸에 보일 한 줄(수식은 원문 그대로): `<소단원 section> <소단원 title> · <하|중|상> · <본문 앞부분>`. 마크다운·HTML이 아니다. */
 export function problemSummary(problem: { difficulty: ProblemDifficulty; bodyMd: string; unit: { section: string; title: string } }): string {
-  const unit = clip(`${problem.unit.section} ${problem.unit.title}`.trim(), SUMMARY_UNIT_CHARS);
+  const unit = clipText(`${problem.unit.section} ${problem.unit.title}`.trim(), SUMMARY_UNIT_CHARS);
   return [unit, DIFFICULTY_LABEL[problem.difficulty], excerptOf(problem.bodyMd, SUMMARY_BODY_CHARS)].filter((part) => part !== "").join(" · ");
 }
 

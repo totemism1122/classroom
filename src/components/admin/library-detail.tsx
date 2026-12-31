@@ -1,5 +1,6 @@
 "use client";
 
+import { MathLine } from "@/components/ai/math-text";
 import { FileText, Link2 } from "lucide-react";
 import Link from "next/link";
 import { RenderedHtml } from "@/components/problems/rendered-html";
@@ -220,7 +221,9 @@ export function LibraryTemplateView({ template, courses }: { template: LibraryTe
               <span className="text-fg-muted">
                 {preset.row}번째 행 · {preset.column}
               </span>
-              <span className="block">{preset.summary ?? "삭제된 문항"}</span>
+              <span className="block overflow-hidden">
+                <MathLine text={preset.summary ?? "삭제된 문항"} />
+              </span>
             </li>
           ))}
         </ol>

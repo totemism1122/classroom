@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { MATH_LIMITS, splitMath } from "@/components/ai/math-segments";
+import { MATH_LIMITS, splitMath } from "@/lib/math-segments";
 
 // 이슈 308: AI 답에서 수식 구간만 가른다. 나머지는 글자 그대로다.
 

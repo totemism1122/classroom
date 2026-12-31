@@ -1,5 +1,6 @@
 "use client";
 
+import { MathLine } from "@/components/ai/math-text";
 import { ArrowDown, ArrowUp, FileSpreadsheet, Pencil, Plus, Trash2 } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
@@ -231,7 +232,11 @@ export function UnitPanel({ course, unit: initialUnit, initialProblems }: Props)
                     return (
                       <tr key={problem.id} data-testid="problem-row">
                         <td className={`${TD} font-mono`}>{index + 1}</td>
-                        <td className={`${TD} max-w-md break-words`}>{problem.excerpt}</td>
+                        <td className={`${TD} max-w-md break-words`}>
+                          <div className="max-h-32 overflow-hidden">
+                            <MathLine text={problem.excerpt} />
+                          </div>
+                        </td>
                         <td className={TD}>
                           <button
                             type="button"

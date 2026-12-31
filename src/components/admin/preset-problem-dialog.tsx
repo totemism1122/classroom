@@ -1,5 +1,6 @@
 "use client";
 
+import { MathLine } from "@/components/ai/math-text";
 import { useEffect, useId, useRef, useState } from "react";
 import { getJson } from "@/lib/api-client";
 import { DIFFICULTY_LABEL } from "@/lib/difficulty";
@@ -89,7 +90,9 @@ export function PresetProblemDialog({ courseId, title, onPick, onClose }: Props)
             <li key={problem.id} className="flex items-center gap-3 rounded border border-line p-2">
               <span className="min-w-0 flex-1">
                 <span className="font-semibold">{name}</span> <span className="text-fg-muted">{problem.published ? "공개" : "비공개"}</span>
-                <span className="block truncate text-cell">{excerpt}</span>
+                <span className="block max-h-row truncate has-[.katex]:text-clip text-cell">
+                  <MathLine text={excerpt} />
+                </span>
               </span>
               <button
                 type="button"
