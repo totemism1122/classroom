@@ -489,3 +489,223 @@ test("`:open`의 답이 정상·모름·늘 참·늘 거짓이어도, 열렸다�
     await expectOriginal(grade, `${value}, Enter`);
   }
 });
+
+// 이슈 328: iPadOS Safari는 스크립트의 focus()만으로 고르는 목록을 연다. 자동 시험의 WebKit은 그러지 않으므로, iPadOS로 판별되게 하고 select에 초점이 가지 않는지를 본다.
+test.describe("iPadOS WebKit: 방향키로 고르는 칸·날짜 칸에 들어가면 입력기가 아니라 칸에 초점이 간다", () => {
+  /** 1행 등급 칸(td)과 지금까지 select·날짜 입력기가 초점을 받은 횟수 */
+  const gradeCell = (page: Page, row = 1) => cell(page, row, "등급").locator("xpath=ancestor::td");
+  const selectFocuses = (page: Page) => page.evaluate(() => (window as unknown as { selectFocuses: number }).selectFocuses);
+
+  /** 방향키로 1행 등급 칸(td)에 들어간다. */
+  async function enterGradeCell(page: Page) {
+    await cell(page, 1, "확인").focus();
+    await page.keyboard.press("ArrowLeft");
+    await page.keyboard.press("ArrowLeft");
+    await expect(gradeCell(page)).toBeFocused();
+  }
+
+  test.beforeEach(async ({ page }) => {
+    await page.addInitScript(() => {
+      const supports = CSS.supports.bind(CSS) as (...args: string[]) => boolean;
+      CSS.supports = ((...args: string[]) => args[0] === "-webkit-touch-callout" || supports(...args)) as typeof CSS.supports;
+      const seen = window as unknown as { selectFocuses: number };
+      seen.selectFocuses = 0;
+      document.addEventListener("focusin", (event) => {
+        const target = event.target;
+        if (target instanceof HTMLSelectElement || (target instanceof HTMLInputElement && target.type === "date")) seen.selectFocuses++;
+      });
+    });
+  });
+
+  test("네 방향으로 칸을 옮기고 select에는 초점이 가지 않으며, 칸의 이름이 칸과 값을 알려 준다", async ({ page }) => {
+    await openWithSelects(page);
+    await cell(page, 1, "확인").focus();
+    await page.keyboard.press("ArrowLeft");
+    await page.keyboard.press("ArrowLeft");
+    await expect(gradeCell(page)).toBeFocused();
+    await expect(gradeCell(page)).toHaveAttribute("aria-label", "1번째 행 등급, 선택");
+    expect(await gradeCell(page).evaluate((el) => getComputedStyle(el).outlineStyle)).toBe("solid");
+
+    await page.keyboard.press("ArrowDown");
+    await expect(gradeCell(page, 2)).toBeFocused();
+    await expect(gradeCell(page)).not.toHaveAttribute("aria-label", /.*/);
+    await page.keyboard.press("ArrowUp");
+    await page.keyboard.press("ArrowUp"); // 갈 칸이 없으면 그대로
+    await expect(gradeCell(page)).toBeFocused();
+    await page.keyboard.press("ArrowRight");
+    await expect(cell(page, 1, "단계").locator("xpath=ancestor::td")).toBeFocused();
+    await page.keyboard.press("ArrowRight");
+    await expect(cell(page, 1, "확인")).toBeFocused();
+    expect(await selectFocuses(page)).toBe(0);
+  });
+
+  test("Space·Enter로 select에 초점을 주고, 고르거나 닫으면 칸으로 돌아와 이어서 옮긴다", async ({ page }) => {
+    await openWithSelects(page);
+    const grade = cell(page, 1, "등급");
+    for (const key of [" ", "Enter"]) {
+      await enterGradeCell(page);
+      await page.keyboard.press(key);
+      await expect(grade, key === " " ? "Space" : key).toBeFocused();
+      await page.keyboard.press("Escape");
+      await grade.selectOption(key === " " ? "상" : "중");
+      await expect(gradeCell(page)).toBeFocused();
+      await expect(gradeCell(page)).toHaveAttribute("aria-label", `1번째 행 등급, ${key === " " ? "상" : "중"}`);
+      await page.keyboard.press("ArrowDown");
+      await expect(gradeCell(page, 2)).toBeFocused();
+    }
+
+    // 고르지 않고 닫아 초점이 어디에도 없게 된 경우
+    await page.keyboard.press("Space");
+    await cell(page, 2, "등급").evaluate((el) => el.blur());
+    await expect(gradeCell(page, 2)).toBeFocused();
+
+    // 눌러서 고른 뒤에도 방향키가 이어진다
+    await grade.click();
+    await grade.selectOption("하");
+    await expect(gradeCell(page)).toBeFocused();
+    await page.keyboard.press("ArrowDown");
+    await expect(gradeCell(page, 2)).toBeFocused();
+    await expectSaved(page);
+    await expect(grade).toHaveValue("하");
+  });
+
+  test("날짜 칸을 방향키로 지나가도 입력기에 초점이 가지 않아 날짜가 채워지거나 저장 요청이 나가지 않는다", async ({ page }) => {
+    const seed = await seedSheetCourse();
+    await open(page, seed);
+    const writes: string[] = [];
+    page.on("request", (request) => {
+      if (request.method() !== "GET" && request.url().includes("/api/")) writes.push(`${request.method()} ${request.url()}`);
+    });
+    const dayCell = (row: number) => cell(page, row, "날짜").locator("xpath=ancestor::td");
+    await cell(page, 1, "점수").focus();
+    await page.keyboard.press("ArrowRight");
+    await expect(dayCell(1)).toBeFocused();
+    await expect(dayCell(1)).toHaveAttribute("aria-label", "1번째 행 날짜, 비어 있음");
+    await page.keyboard.press("ArrowDown");
+    await expect(dayCell(2)).toBeFocused();
+    await page.keyboard.press("ArrowUp");
+    await page.keyboard.press("ArrowRight");
+    await expect(cell(page, 1, "등급").locator("xpath=ancestor::td")).toBeFocused();
+    await page.keyboard.press("ArrowLeft");
+    await expect(dayCell(1)).toBeFocused();
+    expect(await selectFocuses(page)).toBe(0);
+    await page.waitForTimeout(3000); // 자동 저장 디바운스(2초)를 지난다
+    expect(writes).toEqual([]);
+    for (const row of [1, 2]) await expect(cell(page, row, "날짜")).toHaveValue("");
+
+    // Enter로만 입력기에 초점이 간다. 닫혀 초점이 없어지면 칸으로 돌아온다
+    await page.keyboard.press("Enter");
+    await expect(cell(page, 1, "날짜")).toBeFocused();
+    await cell(page, 1, "날짜").fill("2026-03-05");
+    await expect(cell(page, 1, "날짜")).toBeFocused(); // 고르는 중(change)에는 빼앗지 않는다
+    await cell(page, 1, "날짜").evaluate((el) => el.blur());
+    await expect(dayCell(1)).toBeFocused();
+    await expect(dayCell(1)).toHaveAttribute("aria-label", "1번째 행 날짜, 2026-03-05");
+  });
+
+  /** 날짜가 첫 열, 등급(고르는 칸)이 마지막 열인 표 */
+  async function openEdges(page: Page) {
+    const seed = await seedSheetCourse();
+    await editSchema(seed.assessmentId, (schema) => {
+      const by = (key: string) => schema.columns.find((c) => c.key === key)!;
+      schema.columns = [by("day"), by("name"), by("secret"), by("grade")];
+    });
+    await open(page, seed);
+    return seed;
+  }
+
+  // 화면 키보드 위의 이전·다음 단추와 Tab은 브라우저가 직접 초점을 옮긴다: 입력기를 순서에서 빼고 그 칸을 넣는다
+  test("Tab·Shift+Tab도 입력기가 아니라 칸에 가고, 표에 들어오고 나갈 때까지 순서가 그대로다", async ({ page }) => {
+    await openEdges(page);
+    const td = (row: number, label: string) => cell(page, row, label).locator("xpath=ancestor::td");
+    for (const label of ["날짜", "등급"]) {
+      await expect(cell(page, 1, label)).toHaveAttribute("tabindex", "-1");
+      await expect(td(1, label)).toHaveAttribute("tabindex", "0");
+    }
+    await expect(td(1, "이름")).not.toHaveAttribute("tabindex", /.*/);
+
+    // 표 밖(표를 감싼 상자)에서 들어온다
+    await page.getByTestId("sheet-scroll").focus();
+    await page.keyboard.press("Tab");
+    await expect(td(1, "날짜")).toBeFocused();
+    await expect(td(1, "날짜")).toHaveAttribute("aria-label", "1번째 행 날짜, 비어 있음");
+    const order = [cell(page, 1, "이름"), td(1, "등급"), td(2, "날짜"), cell(page, 2, "이름"), td(2, "등급")];
+    for (const next of order) {
+      await page.keyboard.press("Tab");
+      await expect(next).toBeFocused();
+    }
+    await expect(td(1, "날짜")).not.toHaveAttribute("aria-label", /.*/);
+    // 마지막 칸에서 표를 나간다(갇히지 않는다)
+    await page.keyboard.press("Tab");
+    expect(await page.evaluate(() => !!document.activeElement?.closest("tbody"))).toBe(false);
+    // 밖에서 Shift+Tab으로 다시 들어오고, 거꾸로 끝까지 간다
+    await page.keyboard.press("Shift+Tab");
+    await expect(td(2, "등급")).toBeFocused();
+    for (const previous of [cell(page, 2, "이름"), td(2, "날짜"), td(1, "등급"), cell(page, 1, "이름"), td(1, "날짜")]) {
+      await page.keyboard.press("Shift+Tab");
+      await expect(previous).toBeFocused();
+    }
+    await page.keyboard.press("Shift+Tab");
+    expect(await page.evaluate(() => !!document.activeElement?.closest("tbody"))).toBe(false);
+    expect(await selectFocuses(page)).toBe(0);
+    for (const row of [1, 2]) await expect(cell(page, row, "날짜")).toHaveValue("");
+
+    // 누르기는 그대로 입력기에 간다
+    await cell(page, 1, "날짜").click();
+    await expect(cell(page, 1, "날짜")).toBeFocused();
+  });
+
+  test("칸에서 Backspace는 뒤로 가지 않고, Ctrl·Meta와 함께 누른 Space·Enter는 입력기를 열지 않는다", async ({ page }) => {
+    await openWithSelects(page);
+    await enterGradeCell(page);
+    expect(await prevented(gradeCell(page), "Backspace")).toBe(true);
+    for (const key of [" ", "Enter"]) {
+      for (const modifier of [{ ctrlKey: true }, { metaKey: true }]) {
+        const stopped = await gradeCell(page).evaluate((el, init) => !el.dispatchEvent(new KeyboardEvent("keydown", init)), { key, bubbles: true, cancelable: true, ...modifier });
+        expect(stopped, `${JSON.stringify(modifier)} ${key}`).toBe(false);
+        await expect(gradeCell(page)).toBeFocused();
+      }
+    }
+    expect(await selectFocuses(page)).toBe(0);
+  });
+
+  test("창을 닫은 뒤의 초점 복귀는 칸이든 입력기였든 칸이다", async ({ page }) => {
+    await openWithSelects(page);
+    const openAndClose = async () => {
+      // 버튼이 초점을 가져가지 않는 사파리처럼, 초점을 둔 채 창을 연다
+      await longCell(page, 1).evaluate((el: HTMLButtonElement) => el.click());
+      await expect(page.getByRole("dialog")).toBeVisible();
+      await page.keyboard.press("Escape");
+      await expect(page.getByRole("dialog")).toHaveCount(0);
+    };
+    await enterGradeCell(page);
+    await openAndClose();
+    await expect(gradeCell(page)).toBeFocused();
+
+    await cell(page, 1, "등급").focus();
+    const before = await selectFocuses(page);
+    await openAndClose();
+    await expect(gradeCell(page)).toBeFocused();
+    expect(await selectFocuses(page)).toBe(before);
+  });
+
+  test("날짜 입력기에서 화면을 민 뒤 초점이 풀려 칸으로 돌아가도 화면은 그대로다", async ({ page }) => {
+    const seed = await seedSheetCourse();
+    await editSchema(seed.assessmentId, (schema) => {
+      schema.rowCount = 30;
+    });
+    await page.setViewportSize({ width: page.viewportSize()!.width, height: 500 });
+    await open(page, seed);
+    await cell(page, 1, "날짜").focus();
+    const scroller = page.getByTestId("sheet-scroll");
+    await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+    await scroller.evaluate((el) => (el.scrollTop = 600));
+    const position = async () => [await page.evaluate(() => window.scrollY), await scroller.evaluate((el) => el.scrollTop)];
+    const before = await position();
+    expect(before[0]).toBeGreaterThan(0);
+    await cell(page, 1, "날짜").evaluate((el) => el.blur());
+    await expect(cell(page, 1, "날짜").locator("xpath=ancestor::td")).toBeFocused();
+    await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+    expect(await position()).toEqual(before);
+  });
+});

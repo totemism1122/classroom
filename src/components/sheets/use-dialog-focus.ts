@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef } from "react";
+import { returnFocus } from "./grid-arrows";
 
 // 표 화면의 창(사진 창·문항 창·메모 창·긴 글 창)이 쓰는 초점 관리: 열릴 때 창으로 초점을 옮기고 닫히면 연 버튼으로 돌려주며, Tab은 창 안에서만 돈다. Esc는 닫는다.
 
@@ -12,7 +13,7 @@ export function useDialogFocus(onClose: () => void, initialFocus?: React.RefObje
     const opener = document.activeElement;
     (initialFocus?.current ?? sectionRef.current)?.focus(); // 창 안에 바로 쓸 곳이 있으면(긴 글 창) 거기로, 아니면 창 자체로
     return () => {
-      if (opener instanceof HTMLElement && opener.isConnected) opener.focus();
+      if (opener instanceof HTMLElement && opener.isConnected) returnFocus(opener);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- 열릴 때 한 번만
   }, []);
