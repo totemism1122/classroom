@@ -153,7 +153,7 @@ export interface MissingRequired {
   rowId: string | null;
   key: string | null;
   label: string | null;
-  /** 400 본문용. 예: `2번째 행의 "풀이"을(를) 입력해 주세요.` */
+  /** 400 본문용. 예: `2번째 행의 "풀이" 칸을 입력해 주세요.` */
   message: string;
 }
 
@@ -190,7 +190,7 @@ export function findMissingRequired(schema: TemplateSchema, data: EntryData): Mi
       const value = Object.hasOwn(cells, c.key) ? cells[c.key] : undefined;
       // 교사가 문항을 지정한 칸은 학생이 채울 수 없어 채워진 것으로 본다(사용자 결정 T).
       if (isEmpty(c, value) && presetProblemId(c, rowId) === undefined) {
-        out.push({ rowId, key: c.key, label: c.label, message: `${i + 1}번째 행의 "${c.label}"을(를) 입력해 주세요.` });
+        out.push({ rowId, key: c.key, label: c.label, message: `${i + 1}번째 행의 "${c.label}" 칸을 입력해 주세요.` });
       }
     }
   });

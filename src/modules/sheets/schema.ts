@@ -219,7 +219,7 @@ function parseColumn(
   if (typeof key !== "string" || !COLUMN_KEY_PATTERN.test(key)) {
     bad("key", "invalid_key", "key는 영문자로 시작하고 영문·숫자·밑줄만 쓴 40자 이하여야 합니다.");
   } else if (seen.has(key)) {
-    bad("key", "duplicate_key", `key "${key}"가 열 "${seen.get(key)}"과(와) 겹칩니다.`);
+    bad("key", "duplicate_key", `"${key}" key가 열 "${seen.get(key)}"의 key와 겹칩니다.`);
   } else {
     seen.set(key, typeof raw.label === "string" ? raw.label.trim() : key);
   }
@@ -324,7 +324,7 @@ function parsePresets(
     const number = FIXED_ROW_ID_PATTERN.test(rowId) ? Number(rowId.slice(1)) : 0;
     if (number < 1 || number > limit) {
       ok = false;
-      bad(`presets.${rowId}`, "invalid_preset_row", `지정 문항의 행 "${rowId}"이(가) 없습니다(r1~r${limit}).`);
+      bad(`presets.${rowId}`, "invalid_preset_row", `지정 문항의 "${rowId}" 행이 없습니다(r1~r${limit}).`);
     } else if (typeof value !== "string" || !PROBLEM_ID_PATTERN.test(value)) {
       ok = false;
       bad(`presets.${rowId}`, "invalid_preset_problem", `${number}번째 행의 지정 문항 id가 올바르지 않습니다.`);

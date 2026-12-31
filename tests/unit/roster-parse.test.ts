@@ -75,7 +75,7 @@ describe("붙여넣기 명단 파서", () => {
   it("같은 번호가 두 번 나오면 뒤쪽을 오류로 낸다", () => {
     const { rows, issues } = parseRosterText("1\t김하늘\n2\t이도윤\n1\t박서연");
     expect(rows.map((r) => r.name)).toEqual(["김하늘", "이도윤"]);
-    expect(issues).toEqual([{ line: 3, message: "번호 1이(가) 1줄과 중복됩니다." }]);
+    expect(issues).toEqual([{ line: 3, message: "1번이 1줄과 중복됩니다." }]);
   });
 
   it("줄 수 상한을 넘으면 거기서 멈추고 오류를 낸다", () => {

@@ -1,4 +1,5 @@
 import type { ProblemDifficulty } from "@/generated/prisma/enums";
+import { withJosa } from "@/lib/josa";
 import { invalid } from "@/modules/courses/input";
 import { normalizeNewlines } from "./render";
 import { DIFFICULTIES } from "./units";
@@ -13,15 +14,15 @@ export const PROBLEM_REQUEST_MAX_BYTES = 512 * 1024;
 export function markdownField(body: Record<string, unknown>, key: string, label: string, maxChars: number, required: boolean): string | undefined {
   const value = body[key];
   if (value === undefined) {
-    if (required) throw invalid(`${label}이(가) 필요합니다.`);
+    if (required) throw invalid(`${withJosa(label, "이/가")} 필요합니다.`);
     return undefined;
   }
   // 줄바꿈은 \n으로 통일해 저장한다(\r 단독도 마크다운 파서에는 줄 끝이다, render.ts의 normalizeNewlines). 길이는 통일한 뒤의 글자 수다.
   const text = typeof value === "string" ? normalizeNewlines(value) : value;
   if (typeof text !== "string" || text.includes("\u0000") || [...text].length > maxChars) {
-    throw invalid(`${label}은(는) ${formatNumber(maxChars, "en-US")}자 이하의 글이어야 합니다.`);
+    throw invalid(`${withJosa(label, "은/는")} ${formatNumber(maxChars, "en-US")}자 이하의 글이어야 합니다.`);
   }
-  if (required && text.trim() === "") throw invalid(`${label}이(가) 필요합니다.`);
+  if (required && text.trim() === "") throw invalid(`${withJosa(label, "이/가")} 필요합니다.`);
   return text;
 }
 

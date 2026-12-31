@@ -208,7 +208,7 @@ export function TeachersPanel({ initialTeachers, selfId }: Props) {
         onConfirm={confirmPending}
         onCancel={() => setPending(null)}
       >
-        <p>{pending?.teacher.email}은(는) 더 이상 로그인할 수 없고, 로그인된 기기는 모두 로그아웃됩니다. 이 교사의 강좌와 학생 데이터는 지워지지 않습니다.</p>
+        <p>{pending?.teacher.email} 계정은 더 이상 로그인할 수 없고, 로그인된 기기는 모두 로그아웃됩니다. 이 교사의 강좌와 학생 데이터는 지워지지 않습니다.</p>
       </ConfirmDialog>
     </>
   );

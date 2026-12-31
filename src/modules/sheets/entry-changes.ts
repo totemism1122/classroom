@@ -27,7 +27,7 @@ function onlyKnownKeys(value: Raw, allowed: string[], path: string): void {
 }
 
 function stringList(value: unknown, path: string): string[] {
-  if (!Array.isArray(value) || !value.every((v) => typeof v === "string")) throw invalid(`${path}은(는) 행 id의 목록이어야 합니다.`);
+  if (!Array.isArray(value) || !value.every((v) => typeof v === "string")) throw invalid(`${path} 값은 행 id의 목록이어야 합니다.`);
   return value as string[];
 }
 
@@ -37,7 +37,7 @@ export function parseEntryChanges(body: Raw): EntryChanges {
   const rawCells = body.cells ?? [];
   if (!Array.isArray(rawCells)) throw invalid("cells는 배열이어야 합니다.");
   const cells = rawCells.map((cell, i): CellChange => {
-    if (!isObject(cell)) throw invalid(`cells[${i}]은(는) 객체여야 합니다.`);
+    if (!isObject(cell)) throw invalid(`cells[${i}] 항목은 객체여야 합니다.`);
     onlyKnownKeys(cell, ["rowId", "key", "value"], `cells[${i}]`);
     if (typeof cell.rowId !== "string" || typeof cell.key !== "string") throw invalid(`cells[${i}]에는 rowId와 key(문자열)가 필요합니다.`);
     if (!Object.hasOwn(cell, "value")) throw invalid(`cells[${i}]에는 value가 필요합니다(지우려면 null).`);

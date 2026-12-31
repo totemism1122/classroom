@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { withJosa } from "@/lib/josa";
 import { db } from "@/lib/db";
 import { HttpError } from "@/lib/errors";
 import { now as currentTime } from "@/lib/time";
@@ -30,13 +31,13 @@ export function parseAskInput(body: Record<string, unknown>): AskInput {
   const text = (key: string, label: string, max: number, required: boolean): string | null => {
     const value = body[key];
     if (value === undefined || value === null) {
-      if (required) throw invalid(`${label}을(를) 입력해 주세요.`);
+      if (required) throw invalid(`${withJosa(label, "을/를")} 입력해 주세요.`);
       return null;
     }
     const trimmed = typeof value === "string" ? value.normalize("NFC").trim() : "";
-    if (typeof value !== "string" || [...trimmed].length > max || /(?![\n\t])\p{Cc}/u.test(trimmed)) throw invalid(`${label}은(는) ${max}자 이하의 글자여야 합니다.`);
+    if (typeof value !== "string" || [...trimmed].length > max || /(?![\n\t])\p{Cc}/u.test(trimmed)) throw invalid(`${withJosa(label, "은/는")} ${max}자 이하의 글자여야 합니다.`);
     if (trimmed === "") {
-      if (required) throw invalid(`${label}을(를) 입력해 주세요.`);
+      if (required) throw invalid(`${withJosa(label, "을/를")} 입력해 주세요.`);
       return null;
     }
     return trimmed;
