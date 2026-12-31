@@ -65,7 +65,7 @@ describe("문항 파서", () => {
     const unknown = parseProblemLines([row(1, "난이도", "본문", "정답", "해설", "풀이"), row(2, "상", "가", "나", "다", "라")]);
     expect(messages(unknown)).toEqual(["1:알 수 없는 머리글(E열)입니다. 양식 파일의 머리글(난이도·본문·정답·해설·순서)을 그대로 쓰세요."]);
     const twice = parseProblemLines([row(1, "난이도", "본문", "정답", "해설", "본문")]);
-    expect(messages(twice)).toEqual(["1:머리글 '본문'이(가) 두 번 있습니다."]);
+    expect(messages(twice)).toEqual(["1:'본문' 머리글이 두 번 있습니다."]);
   });
 
   it("머리글이 없는 열에 값이 있으면 그 줄이 오류다", () => {

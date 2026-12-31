@@ -153,7 +153,7 @@ export async function renderStaleProblem(problemId: string): Promise<Htmls> {
 export function renderStaleMaterial(materialId: string): Promise<string> {
   return once(`material:${materialId}`, async () => {
     const row = await db.material.findUnique({ where: { id: materialId }, select: { bodyMd: true, renderVersion: true, bodyHtml: true } });
-    if (!row) throw new HttpError(404, "자료을(를) 찾을 수 없습니다.");
+    if (!row) throw new HttpError(404, "자료를 찾을 수 없습니다.");
     if (row.renderVersion === RENDER_VERSION) return row.bodyHtml;
     const bodyHtml = await renderForRead(row.bodyMd, []);
     await db.material.updateMany({ where: { id: materialId, bodyMd: row.bodyMd, renderVersion: { not: RENDER_VERSION } }, data: { bodyHtml, renderVersion: RENDER_VERSION } });

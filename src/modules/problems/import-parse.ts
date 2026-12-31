@@ -71,7 +71,7 @@ function readHeader(header: RawProblemLine, issues: ImportIssue[]): Map<Key, num
     if (!key) {
       issues.push({ line: header.line, message: `알 수 없는 머리글(${columnName(index)}열)입니다. 양식 파일의 머리글(난이도·본문·정답·해설·순서)을 그대로 쓰세요.` });
     } else if (columnOf.has(key)) {
-      issues.push({ line: header.line, message: `머리글 '${LABEL[key]}'이(가) 두 번 있습니다.` });
+      issues.push({ line: header.line, message: `'${LABEL[key]}' 머리글이 두 번 있습니다.` });
     } else columnOf.set(key, index);
   });
   for (const key of REQUIRED) {

@@ -23,7 +23,7 @@ import { MAX_FILES_PER_MATERIAL } from "./limits";
 // audit meta에는 id·종류·개수만 싣는다(제목·파일 이름·주소는 싣지 않는다).
 // 본문 렌더(ADR 0020): 저장할 때 worker 풀에서 렌더해 body_html에 함께 저장한다(트랜잭션 밖에서 먼저). 학생 읽기는 저장된 HTML을 줄 뿐 렌더하지 않는다(render_version이 현재가 아닌 행만 예외).
 
-const notFound = (what = "자료") => new HttpError(404, `${what}을(를) 찾을 수 없습니다.`);
+const notFound = (what = "자료") => new HttpError(404, `${what}를 찾을 수 없습니다.`);
 const forbidden = () => new HttpError(403, "접근 권한이 없습니다.");
 const invalid = (message: string) => new HttpError(400, message, "invalid_request");
 

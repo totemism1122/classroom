@@ -2,6 +2,7 @@
 
 import { Plus, Trash2 } from "lucide-react";
 import { useState } from "react";
+import { withJosa } from "@/lib/josa";
 import { deleteRequest, postJson, putJson } from "@/lib/api-client";
 import { courseLabel, formatSeoulDateTime } from "@/lib/format";
 import { useHydrated } from "@/lib/use-hydrated";
@@ -74,12 +75,12 @@ export function AccessPanel({ course, initial }: { course: CourseHeader; initial
   const saveWindows = (tab: AccessTab) =>
     run(() => putJson<TeacherAccess>(`${base}/windows/${tab}`, { windows: drafts[tab] }), `${TAB_LABEL[tab]} 시간표를 저장했습니다.`, tab);
   const openNow = (tab: AccessTab) =>
-    run(() => postJson<TeacherAccess>(`${base}/manual-open`, { tab, minutes: Number(manualMinutes[tab]) }), `${TAB_LABEL[tab]}을(를) ${manualMinutes[tab]}분 동안 열었습니다.`);
+    run(() => postJson<TeacherAccess>(`${base}/manual-open`, { tab, minutes: Number(manualMinutes[tab]) }), `${withJosa(TAB_LABEL[tab], "을/를")} ${manualMinutes[tab]}분 동안 열었습니다.`);
   const endManual = (tab: AccessTab) => run(() => deleteRequest<TeacherAccess>(`${base}/manual-open?tab=${tab}`), `${TAB_LABEL[tab]}의 수동 열기를 끝냈습니다.`);
   const addOverride = (event: React.FormEvent) => {
     event.preventDefault();
     if (override.date === "") return fail("날짜를 고르세요.");
-    void run(() => postJson<TeacherAccess>(`${base}/overrides`, override), `${override.date} ${TAB_LABEL[override.tab]}을(를) ${override.mode === "open" ? "하루 종일 열림" : "하루 종일 닫힘"}으로 정했습니다.`);
+    void run(() => postJson<TeacherAccess>(`${base}/overrides`, override), `${override.date} ${withJosa(TAB_LABEL[override.tab], "을/를")} ${override.mode === "open" ? "하루 종일 열림" : "하루 종일 닫힘"}으로 정했습니다.`);
   };
   const clearOverride = (tab: AccessTab, date: string) => run(() => deleteRequest<TeacherAccess>(`${base}/overrides?tab=${tab}&date=${date}`), `${date} ${TAB_LABEL[tab]}의 날짜 예외를 지웠습니다.`);
 

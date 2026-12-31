@@ -46,7 +46,7 @@ export function TabAccessBanner({ label, advice, access, className = "" }: { lab
   if (access.phase === "closed") {
     return (
       <p role="status" data-testid="closed-banner" className={`rounded border border-line bg-bg-subtle p-3 text-fg-muted ${className}`}>
-        지금은 {label}을(를) 작성할 수 있는 시간이 아닙니다. 쓴 내용은 저장했거나 이 기기에 보관했습니다. {opensAtText(access.opensAtMs)}
+        지금은 {label}를 작성할 수 있는 시간이 아닙니다. 쓴 내용은 저장했거나 이 기기에 보관했습니다. {opensAtText(access.opensAtMs)}
       </p>
     );
   }
