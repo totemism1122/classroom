@@ -22,7 +22,7 @@ export const PATCH = apiRoute(async (req: Request, { params }: Context) => {
     solutionMd: markdownField(body, "solutionMd", "해설", PROBLEM_FIELD_MAX_CHARS, false),
     published: optionalBoolField(body, "published", "공개 여부"),
   };
-  if (fields.bodyMd !== undefined && fields.bodyMd.trim() === "") throw invalid("문항 본문이(가) 필요합니다.");
+  if (fields.bodyMd !== undefined && fields.bodyMd.trim() === "") throw invalid("문항 본문이 필요합니다.");
   const patch = Object.fromEntries(Object.entries(fields).filter(([, value]) => value !== undefined)) as ProblemPatch;
   if (Object.keys(patch).length === 0) throw invalid("바꿀 항목이 없습니다.");
   const { courseId, unitId, problemId } = await params;

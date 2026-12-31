@@ -66,7 +66,7 @@ export function SchoolClosuresPanel({ year }: { year: SchoolYearView }) {
     setDeleting(null);
     if (result.ok) {
       await load();
-      setMessage({ kind: "ok", text: `휴업일 ${closure.title}을(를) 지웠습니다.` });
+      setMessage({ kind: "ok", text: `휴업일 ${closure.title} 항목을 지웠습니다.` });
     } else setMessage({ kind: "error", text: result.message ?? "휴업일을 지우지 못했습니다. 다시 시도해 주세요." });
     setBusy(false);
   };
@@ -151,7 +151,7 @@ export function SchoolClosuresPanel({ year }: { year: SchoolYearView }) {
 
           <ConfirmDialog
             open={deleting !== null}
-            title={deleting ? `휴업일 ${deleting.title}을(를) 지울까요?` : ""}
+            title={deleting ? `휴업일 ${deleting.title} 항목을 지울까요?` : ""}
             confirmLabel="지우기"
             danger
             pending={busy}

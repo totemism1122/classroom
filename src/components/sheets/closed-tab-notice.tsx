@@ -26,7 +26,7 @@ export function ClosedTabNotice({ courseId, tab, title }: { courseId: string; ta
 
   return (
     <div role="status" data-testid="closed-tab-notice" className="mt-6 rounded border border-line bg-bg-subtle p-4 text-fg-muted">
-      <p>지금은 {title}이(가) 열려 있는 시간이 아닙니다.</p>
+      <p>지금은 {title}가 열려 있는 시간이 아닙니다.</p>
       {access.sample && <p data-testid="closed-tab-opens-at" className="mt-1">{opensAtText(access.opensAtMs)}</p>}
     </div>
   );
