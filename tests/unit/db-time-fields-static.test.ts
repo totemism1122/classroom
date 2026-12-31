@@ -70,12 +70,20 @@ function dbClockFields(schema: string): string[] {
   return found;
 }
 
+// 파일마다 한 번만 해석한다. 쓰기 검사는 (열 × 쓰기 종류)마다 모든 파일을 보므로, 매번 해석하면 부하 때 시험 제한 5초를 넘긴다(이슈 324).
+const parsed = new Map<string, ts.SourceFile>();
+function parse(source: string): ts.SourceFile {
+  let sf = parsed.get(source);
+  if (!sf) parsed.set(source, (sf = ts.createSourceFile("x.ts", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX)));
+  return sf;
+}
+
 const RAW_CALLS = new Set(["$queryRaw", "$executeRaw", "$queryRawUnsafe", "$executeRawUnsafe"]);
 const SQL_CLOCK = /\b(now\(\)|current_timestamp|current_date|current_time|localtimestamp|localtime|clock_timestamp\(\)|statement_timestamp\(\)|transaction_timestamp\(\)|timeofday\(\))/gi;
 
 /** raw 쿼리(태그드 템플릿·Unsafe 호출)의 고정 문자열 부분에서 DB 시계 사용 횟수를 센다. */
 function rawClockUses(source: string): number {
-  const sf = ts.createSourceFile("x.ts", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  const sf = parse(source);
   let count = 0;
   const countIn = (text: string) => (text.match(SQL_CLOCK) ?? []).length;
   const literalText = (node: ts.Node): string => {
@@ -124,7 +132,7 @@ function requiredWrites(schema: string): Record<string, WriteKind[]> {
  * 객체 리터럴이 아니거나 spread가 섞여 확인할 수 없는 쓰기도 명시하지 않은 것으로 본다. 명시하지 않은 쓰기의 위치(줄)를 돌려준다.
  */
 function writesMissing(source: string, model: string, field: string, kind: WriteKind): number[] {
-  const sf = ts.createSourceFile("x.ts", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  const sf = parse(source);
   const delegate = model[0].toLowerCase() + model.slice(1);
   const missing: number[] = [];
   const hasField = (e: ts.Expression): boolean => {
