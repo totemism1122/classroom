@@ -83,12 +83,12 @@ export function PdfViewer({ src, title }: Props) {
     };
   }, [src]);
 
-  // 컨테이너 폭에 맞춰 그린다(회전·사이드바 접기로 폭이 바뀌면 다시 그린다).
+  // 컨테이너 폭에 맞춰 그린다(회전·창 크기로 폭이 바뀌면 다시 그린다).
   useEffect(() => {
     const element = holder.current;
     if (!element) return;
     const update = () => setWidth(Math.floor(element.clientWidth));
-    // 사이드바를 접고 펼치는 동안 폭이 연달아 바뀌므로 멈춘 뒤에 한 번만 다시 그린다.
+    // 창 크기를 바꾸는 동안 폭이 연달아 바뀌므로 멈춘 뒤에 한 번만 다시 그린다.
     let timer: ReturnType<typeof setTimeout> | undefined;
     const observer = new ResizeObserver(() => {
       clearTimeout(timer);

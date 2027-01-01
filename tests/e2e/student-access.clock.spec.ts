@@ -403,3 +403,23 @@ test("종료 시각이 지나면 새로 고치지 않아도 메뉴에 자물쇠�
   await expect(lock).toHaveCount(0);
   await expect(lock).toHaveCount(1, { timeout: 40_000 });
 });
+
+test("60분 안에 닫히는 열린 탭에는 남은 분이 보이고, 폭 375에서는 숨는다", async ({ page }, info) => {
+  const at = () => serverClockNow(info);
+  const seed = await seedSheetCourse(1, YEAR);
+  await giveClosedTimetable(seed.courseId, "assessment", at());
+  await openTabForSeconds(seed.courseId, "assessment", 2 * 3600, at());
+  await loginStudent(page, seed.students[0].code, seed.courseId);
+  const link = page.getByRole("navigation", { name: "주 메뉴" }).getByRole("link", { name: "수행평가", exact: true });
+  const left = page.getByTestId("tab-time-left");
+  await expect(page.getByTestId("access-assessment")).toHaveAttribute("data-open", "true");
+  await expect(left).toHaveCount(0); // 두 시간 남았다
+
+  await openTabForSeconds(seed.courseId, "assessment", 32 * 60 - 20, at());
+  await page.reload();
+  await expect(left).toHaveText("32분"); // 올림
+  await expect(link.getByTestId("tab-time-left")).toBeVisible();
+  await expect(link).toHaveAccessibleName("수행평가"); // 링크 이름은 바뀌지 않는다
+  await page.setViewportSize({ width: 375, height: 700 });
+  await expect(left).toBeHidden();
+});

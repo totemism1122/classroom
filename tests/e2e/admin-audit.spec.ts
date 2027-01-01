@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { createTestDb } from "../db/helpers";
-import { loginAsTeacher, postFromIp, workerClientIp } from "./support/admin";
+import { loginAsTeacher, postFromIp, workerClientIp, mainNav } from "./support/admin";
 import { createCourseFor, createTeacherAccount, ensureSchoolYear } from "./support/fixtures";
 import { hydrated } from "./support/sheets";
 
@@ -37,7 +37,7 @@ test("owner는 학교 전체 탭에서 로그인 잠금 기록을 보고, 일반
   await lockIp(baseURL!, workerClientIp(testInfo, 201));
 
   await loginAsTeacher(page, owner);
-  await page.locator("#app-sidebar").getByRole("link", { name: "감사 기록", exact: true }).click();
+  await mainNav(page).getByRole("link", { name: "감사 기록", exact: true }).click();
   await page.waitForURL(/\/admin\/audit$/);
   await expect(page.getByRole("heading", { name: "감사 기록", level: 1 })).toBeVisible();
 

@@ -82,11 +82,8 @@ test("묶인 학생은 상단에서 과목을 바꾸고, 다른 탭도 옮겨 �
       );
     const shown = await positions();
     expect((await picker(page).boundingBox())!.height, `선택 단추 높이, 폭 ${width}`).toBeGreaterThanOrEqual(44);
-    if (width < 768) {
-      const menuButton = (await page.getByRole("button", { name: "메뉴", exact: true }).boundingBox())!;
-      expect(menuButton.height, "「메뉴」는 한 줄").toBe(44);
-      expect(menuButton.width, "「메뉴」는 눌리지 않는다").toBeGreaterThanOrEqual(64);
-    }
+    const logout = (await page.getByRole("button", { name: "로그아웃" }).boundingBox())!;
+    expect(Math.min(logout.width, logout.height), `로그아웃은 눌리지 않는다, 폭 ${width}`).toBeGreaterThanOrEqual(44);
     // 숨기면 역할로는 다시 못 찾으므로 선택자로 잡는다
     const select = page.locator('button[aria-label="과목 바꾸기"]');
     await select.evaluate((el) => (el.style.display = "none"));

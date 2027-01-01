@@ -7,7 +7,7 @@ import { traceInputs } from "./support/input-trace";
 
 test.describe.configure({ timeout: 120_000 });
 
-const sidebar = (page: Page) => page.locator("#app-sidebar");
+const menu = (page: Page) => page.getByRole("navigation", { name: "주 메뉴" });
 const cell = (page: Page, row: number, label: string) => page.getByLabel(`${row}번째 행 ${label}`, { exact: true });
 
 /** window.confirm·alert는 모두 받아들이고 문구를 모은다. */
@@ -20,30 +20,26 @@ function acceptDialogs(page: Page): string[] {
   return messages;
 }
 
-test("진입점: 강좌 홈과 사이드바에서 목록·그리드로 가고, 그리드에서는 사이드바가 접히며 떠나면 돌아온다", async ({ page }) => {
+test("진입점: 강좌 홈과 탭에서 목록·그리드로 간다", async ({ page }) => {
   const seed = await seedSheetCourse();
   await loginStudent(page, seed.students[0].code, seed.courseId);
   await expect(page.getByText("준비 중입니다")).toHaveCount(0);
-  await expect(sidebar(page)).toHaveCSS("width", "240px");
 
-  await sidebar(page).getByRole("link", { name: "수행평가" }).click();
+  await menu(page).getByRole("link", { name: "수행평가" }).click();
   await page.waitForURL(`**/courses/${seed.courseId}/assessment`);
   await expect(page.getByRole("heading", { name: "수행평가" })).toBeVisible();
   await expect(page.getByTestId("sheet-item")).toHaveCount(1);
   await expect(page.getByTestId("sheet-item")).toContainText(ASSESSMENT_TITLE);
   await expect(page.getByTestId("sheet-item")).toContainText("시작 전");
-  await expect(sidebar(page).getByRole("link", { name: "수행평가" })).toHaveAttribute("aria-current", "page");
+  await expect(menu(page).getByRole("link", { name: "수행평가" })).toHaveAttribute("aria-current", "page");
 
   await page.getByTestId("sheet-item").click();
   await page.waitForURL(`**/assessment/${seed.assessmentId}`);
   await expect(page.getByRole("heading", { name: ASSESSMENT_TITLE })).toBeVisible();
-  await expect(sidebar(page)).toHaveCSS("width", "64px"); // 그리드 진입 시 자동 접기
-  expect(await page.evaluate(() => localStorage.getItem("classroom.sidebar"))).toBeNull(); // 사용자의 선택으로 저장하지 않는다
-  await expect(sidebar(page).getByRole("link", { name: "수행평가" })).toHaveAttribute("aria-current", "page");
+  await expect(menu(page).getByRole("link", { name: "수행평가" })).toHaveAttribute("aria-current", "page");
 
-  await sidebar(page).getByRole("link", { name: "포트폴리오" }).click();
+  await menu(page).getByRole("link", { name: "포트폴리오" }).click();
   await page.waitForURL(`**/courses/${seed.courseId}/portfolio`);
-  await expect(sidebar(page)).toHaveCSS("width", "240px");
   await expect(page.getByTestId("sheet-item")).toContainText(PORTFOLIO_TITLE);
 
   // 주소의 mode가 템플릿과 다르거나(포트폴리오 템플릿을 assessment 주소로) 게시가 취소된 템플릿은 열리지 않는다
@@ -477,7 +473,7 @@ test("뒤로 가기: 입력한 뒤 다른 메뉴로 갔다가 돌아와도 값�
   await openGrid(page, seed.courseId, "assessment", seed.assessmentId);
   await cell(page, 1, "이름").fill("뒤로 가도 남는 값");
   await expectSaved(page);
-  await page.locator("#app-sidebar").getByRole("link", { name: "포트폴리오" }).click();
+  await menu(page).getByRole("link", { name: "포트폴리오" }).click();
   await page.waitForURL("**/portfolio");
   await page.goBack();
   await page.waitForURL(`**/assessment/${seed.assessmentId}`);

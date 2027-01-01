@@ -8,5 +8,5 @@ export const getTeacherContext = cache(async () => {
   const { teacherId, role } = await requireTeacherPage();
   const teacher = await db.teacher.findUnique({ where: { id: teacherId }, select: { email: true } });
   if (!teacher) notFound();
-  return { email: teacher.email, role };
+  return { teacherId, email: teacher.email, role };
 });

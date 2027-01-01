@@ -37,7 +37,7 @@ test("교사 2가 교사 1의 소단원을 읽고 내 강좌로 복사해 비공
 
   await loginAsTeacher(page, teacher2);
 
-  // 라이브러리 목록: 사이드바 메뉴로 들어와 소단원 탭에서 교사 1의 소단원을 본다(제목·소유 교사·강좌만)
+  // 라이브러리 목록: 띠의 메뉴로 들어와 소단원 탭에서 교사 1의 소단원을 본다(제목·소유 교사·강좌만)
   await page.goto("/admin");
   await page.getByRole("link", { name: "라이브러리" }).first().click();
   await page.waitForURL(/\/admin\/library/);

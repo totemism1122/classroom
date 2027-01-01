@@ -100,8 +100,8 @@ test("로그인한 학생 화면(강좌 홈·셸)과 교사 화면에서도 위�
   const home = await page.goto(page.url());
   cspOf(await home!.headersArray());
   await hydrated(page);
-  await page.locator("body").press("["); // 셸의 키 처리기가 hydration 뒤 정상 동작한다
-  await expect(page.locator("#app-sidebar")).toHaveCSS("width", "64px");
+  await page.getByRole("navigation", { name: "주 메뉴" }).getByRole("link", { name: "수업자료" }).click(); // 띠의 탭 이동이 hydration 뒤 정상 동작한다
+  await expect(page).toHaveURL(/\/materials$/);
   expect(await settled()).toEqual([]);
 
   const owner = await createTeacherAccount("active", "owner");

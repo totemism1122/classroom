@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 import ExcelJS from "exceljs";
-import { CODE_PATTERN, allSlipCodes, expectNoCodeLeak, loginAsTeacher, slipCodeOf, slipOf, tryStudentLogin } from "./support/admin";
+import { CODE_PATTERN, allSlipCodes, expectNoCodeLeak, loginAsTeacher, slipCodeOf, slipOf, tryStudentLogin, openFromManageMenu } from "./support/admin";
 import { addStudentsTo, createCourseFor, createTeacherAccount, createStudent, ensureSchoolYear } from "./support/fixtures";
 import { pageFetch } from "./support/page-fetch";
 
@@ -74,7 +74,8 @@ test("강좌 생성 → 슬롯 25개 발급 → 쪽지 25장 → 인쇄 레이�
   const original = page.viewportSize()!;
   await page.setViewportSize({ width: 794, height: 1123 });
   await page.emulateMedia({ media: "print" });
-  await expect(page.locator("#app-sidebar")).toBeHidden();
+  await expect(page.locator("header.sticky")).toBeHidden();
+  await expect(page.locator('nav[aria-label="주 메뉴"]')).toBeHidden();
   await expect(page.getByRole("heading", { name: `${subject} 1학년 4반 명단` })).toBeHidden();
   await expect(page.getByRole("button", { name: /인쇄/ })).toBeHidden();
   await expect(page.getByTestId("student-row").first()).toBeHidden();
@@ -101,14 +102,14 @@ test("강좌 생성 → 슬롯 25개 발급 → 쪽지 25장 → 인쇄 레이�
     return event.defaultPrevented;
   })).toBe(true);
   decline = true;
-  // 화면 안의 "강좌 목록" 링크도 셸 메뉴와 같은 확인을 거친다(터치 영역 44px 이상)
+  // 화면 안의 "강좌 목록" 링크도 띠의 메뉴와 같은 확인을 거친다(터치 영역 44px 이상)
   const backLink = page.getByRole("link", { name: "강좌 목록" });
   expect((await backLink.boundingBox())!.height).toBeGreaterThanOrEqual(44);
   await backLink.click();
   await expect.poll(() => dialogs.filter((d) => d === "confirm").length).toBe(1);
   await expect(page).toHaveURL(/\/students$/);
   await expect(page.getByTestId("code-slip")).toHaveCount(25);
-  await page.locator("#app-sidebar").getByRole("link", { name: "강좌", exact: true }).click();
+  await openFromManageMenu(page, "강좌");
   await expect.poll(() => dialogs.filter((d) => d === "confirm").length).toBe(2);
   await expect(page).toHaveURL(/\/students$/);
   await expect(page.getByTestId("code-slip")).toHaveCount(25);
@@ -122,7 +123,7 @@ test("강좌 생성 → 슬롯 25개 발급 → 쪽지 25장 → 인쇄 레이�
   for (const code of codes.slice(0, 3)) expect(await page.content()).not.toContain(code);
   // 새로고침 뒤에는 떠나도 묻지 않는다
   dialogs.length = 0;
-  await page.locator("#app-sidebar").getByRole("link", { name: "강좌", exact: true }).click();
+  await openFromManageMenu(page, "강좌");
   await page.waitForURL(/\/admin\/courses$/);
   expect(dialogs).not.toContain("confirm");
 });

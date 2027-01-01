@@ -55,7 +55,7 @@ async function openProblems(page: Page, s: Seed): Promise<void> {
   await page.waitForURL(`**/courses/${s.courseId}`);
   await hydrated(page);
   await page.waitForLoadState("networkidle");
-  await page.locator("#app-sidebar").getByRole("link", { name: "연습문제" }).click();
+  await page.getByRole("navigation", { name: "주 메뉴" }).getByRole("link", { name: "연습문제" }).click();
   await page.waitForURL(`**/courses/${s.courseId}/problems`);
   await expect(page.getByTestId("problem-surface")).toBeVisible();
 }

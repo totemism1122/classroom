@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { createTestDb } from "../db/helpers";
-import { loginAsTeacher } from "./support/admin";
+import { loginAsTeacher, openFromManageMenu } from "./support/admin";
 import { createCourseFor, createTeacherAccount, createUnitFor, ensureSchoolYear } from "./support/fixtures";
 
 // 문항 편집기 화면 E2E (이슈 #52, ADR 0018). iPad 1024×768과 크롬북 1366×768 모두에서 돈다.
@@ -144,7 +144,7 @@ test("소단원 생성 → 수식·그림(업로드·붙여넣기) 문항 → �
   await back.click();
   await expect.poll(() => dialogs.filter((d) => d === "confirm").length).toBe(1);
   await expect(page).toHaveURL(/\/problems\/new/);
-  await page.locator("#app-sidebar").getByRole("link", { name: "강좌", exact: true }).click(); // 셸 메뉴도 같은 확인을 거친다
+  await openFromManageMenu(page, "강좌"); // 띠의 메뉴도 같은 확인을 거친다
   await expect.poll(() => dialogs.filter((d) => d === "confirm").length).toBe(2);
   await expect(page).toHaveURL(/\/problems\/new/);
   decline = false;

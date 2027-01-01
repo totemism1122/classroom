@@ -2,7 +2,7 @@ import { ShieldAlert } from "lucide-react";
 import Link from "next/link";
 
 // 403 안내 화면(이슈 #50): 로그인한 학생이 볼 수 없는 자료 주소(공개 전·없는 글·다른 강좌의 글)를 열었을 때.
-// 글이 있는지 없는지는 알려 주지 않는다. 강좌 레이아웃 안에서 그려지므로 사이드바로 돌아갈 수 있다.
+// 글이 있는지 없는지는 알려 주지 않는다. 강좌 레이아웃 안에서 그려지므로 탭으로 돌아갈 수 있다.
 export default function Forbidden() {
   return (
     <>
