@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTabAccess } from "@/components/access/use-tab-access";
+import { SteadyTextarea } from "@/components/steady-textarea";
 import { getJson, type ApiResult } from "@/lib/api-client";
 import { registerBeforeLogout } from "@/lib/logout-hooks";
 import type { AiQuota } from "@/modules/ai/limits";
@@ -277,10 +278,10 @@ export function AiAskPanel({ courseId, problemId }: { courseId: string; problemI
         <label htmlFor="ai-question" className="text-head font-normal text-fg-muted">
           질문
         </label>
-        <textarea id="ai-question" className={FIELD} rows={2} maxLength={1000} value={question} onChange={(e) => setQuestion(e.target.value)} />
+        <SteadyTextarea id="ai-question" className={FIELD} rows={2} maxLength={1000} value={question} onChange={setQuestion} />
         <details>
           <summary className="inline-flex min-h-touch cursor-pointer items-center text-cell text-fg-muted">내 풀이 함께 보내기(선택)</summary>
-          <textarea aria-label="내 풀이" className={FIELD} rows={3} maxLength={2000} value={work} onChange={(e) => setWork(e.target.value)} />
+          <SteadyTextarea aria-label="내 풀이" className={FIELD} rows={3} maxLength={2000} value={work} onChange={setWork} />
         </details>
         <div className="flex flex-wrap items-center gap-3">
           <button type="submit" className={BTN_PRIMARY} disabled={sending || blocked || question.trim() === ""}>

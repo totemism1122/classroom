@@ -5,6 +5,7 @@ import { loginAsTeacher } from "./support/admin";
 import { currentSchoolYear, exclusiveAiGlobal } from "./support/ai-e2e";
 import { exclusiveClock, setServerClock } from "./support/clock";
 import { watchViolations } from "./support/csp-watch";
+import { answerDuringNextInput } from "./support/held-answer";
 import { traceInputs } from "./support/input-trace";
 import { addStudentsTo, createCourseFor, createTeacherAccount, createUnitFor, ensureSchoolYear } from "./support/fixtures";
 
@@ -59,6 +60,21 @@ async function openProblems(page: Page, s: Seed): Promise<void> {
   await page.waitForURL(`**/courses/${s.courseId}/problems`);
   await expect(page.getByTestId("problem-surface")).toBeVisible();
 }
+
+test("질문 칸과 「내 풀이」: 서버 답이 오는 순간에 넣은 글자가 빠지지 않는다(이슈 241)", async ({ page }) => {
+  const s = await seed(true);
+  await openProblems(page, s);
+  const panel = page.getByTestId("ai-panel");
+  await panel.getByText("내 풀이 함께 보내기(선택)").click();
+
+  for (const name of ["질문", "내 풀이"]) {
+    const box = panel.getByLabel(name, { exact: true });
+    await box.fill("가");
+    await answerDuringNextInput(page, `/api/courses/${s.courseId}/access`);
+    await page.keyboard.insertText("새");
+    await expect(box).toHaveValue("가새");
+  }
+});
 
 test("질문하면 답이 조각조각 나타나고, 다시 열어도 기록이 남아 있다", async ({ page }) => {
   const s = await seed(true);
