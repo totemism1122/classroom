@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { createTestDb } from "../db/helpers";
-import { expectFailedReloadHandled, expectNewDocument, expectSaved, hydrated, loginStudent, seedSheetCourse, ASSESSMENT_TITLE } from "./support/sheets";
+import { expectFailedReloadHandled, expectNewDocument, expectSaved, hydrated, loginStudent, openAssessmentFromMenu, seedSheetCourse } from "./support/sheets";
 
 // 이슈 292: 로그아웃 없이 세션이 끝난 뒤 같은 탭에서 다른 학생이 로그인하고 뒤로 가도, 전 학생의 이름·글은 보이지 않는다(공용 기기).
 const A = "가나다전학생";
@@ -22,8 +22,7 @@ async function prepare(page: Page) {
   }
   // A가 메뉴로 옮겨 다니며(브라우저의 화면 캐시에 쌓인다) 표에 글을 쓴다
   await loginStudent(page, seed.students[0].code, seed.courseId);
-  await page.getByRole("navigation", { name: "주 메뉴" }).getByRole("link", { name: "수행평가" }).click();
-  await page.getByRole("link", { name: new RegExp(ASSESSMENT_TITLE) }).click();
+  await openAssessmentFromMenu(page);
   const cell = page.getByLabel("1번째 행 이름", { exact: true });
   await expect(cell).toBeEnabled();
   await cell.fill(WROTE);
@@ -31,8 +30,7 @@ async function prepare(page: Page) {
   await expectSaved(page);
   // 한 번 나갔다가 다시 들어와, 서버가 그 글을 담아 그린 화면도 캐시에 남긴다
   await page.getByRole("navigation", { name: "주 메뉴" }).getByRole("link", { name: "강좌 홈" }).click();
-  await page.getByRole("navigation", { name: "주 메뉴" }).getByRole("link", { name: "수행평가" }).click();
-  await page.getByRole("link", { name: new RegExp(ASSESSMENT_TITLE) }).click();
+  await openAssessmentFromMenu(page);
   await expect(cell).toHaveValue(WROTE);
   expect(await shown(page)).toContain(A);
   return seed;
