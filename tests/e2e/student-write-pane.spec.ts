@@ -729,3 +729,34 @@ for (const pane of ["쓰기 칸과 함께", "표만 보기"]) {
     await shown("밀지 않은 상태");
   });
 }
+
+// Safari가 이미 밀어 칸이 보이는 때: 표 상자를 먼저 줄이면 칸이 상자 밖으로 나가고 문서가 짧아져 되밀 수 없다(실기기).
+for (const pane of ["쓰기 칸과 함께", "표만 보기"]) {
+  test(`${pane}: 누른 표 칸이 이미 키보드 위에 보이면 표 높이도 스크롤도 바꾸지 않고, 키보드를 내리면 표 높이가 돌아온다`, async ({ page }) => {
+    const seed = await seedSheetCourse();
+    await setTemplate(seed.assessmentId, { rowCount: 7 });
+    await open(page, seed);
+    if (pane === "표만 보기") await fold(page).click();
+    // Safari가 문서 끝보다 더 민 자리를 만든다. 표 쪽을 늘려야 붙은 쓰기 칸이 따라 자라지 않는다
+    await page.getByRole("table").evaluate((el) => (el.parentElement!.style.marginBottom = "600px"));
+    const target = cell(page, 7, "이름");
+    await target.click();
+    await frames(page); // 누른 뒤의 화면 맞춤(하단 안내)이 끝난 다음에 민다
+    await target.evaluate((el) => window.scrollBy(0, el.getBoundingClientRect().top - 110));
+    const state = () => page.getByRole("table").evaluate((el) => ({ scrollY: window.scrollY, height: el.parentElement!.offsetHeight, inner: el.parentElement!.scrollTop, maxHeight: el.parentElement!.style.maxHeight }));
+    const before = await state();
+    await ipadKeyboard(page, 489);
+    await frames(page);
+    expect(await state()).toEqual(before);
+
+    // 가려지면 표를 줄여 옮기고, 내리면 돌아온다
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await page.evaluate(() => window.visualViewport!.dispatchEvent(new Event("resize")));
+    await expect.poll(async () => (await state()).maxHeight).toBe("240px");
+    await page.evaluate(() => {
+      delete (window.visualViewport as unknown as { height?: number }).height;
+      window.visualViewport!.dispatchEvent(new Event("resize"));
+    });
+    await expect.poll(async () => (await state()).maxHeight).toBe("70dvh");
+  });
+}

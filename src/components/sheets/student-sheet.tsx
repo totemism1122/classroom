@@ -40,7 +40,7 @@ import { submitQuestion } from "./submit-question";
 import { lockedText } from "./locked-text";
 import { isRestoringFocus } from "./grid-arrows";
 import { cellId, SheetGrid } from "./sheet-grid";
-import { gridMaxHeight, placeActiveCell, keyboardUp } from "./viewport";
+import { cellShown, gridMaxHeight, placeActiveCell, keyboardUp } from "./viewport";
 
 // 학생 그리드 화면(이슈 108): 자동 저장·오프라인 보관·제출. 저장 규칙은 modules/sheets/client/autosave.ts에 있고 여기는 화면과 이어 주는 일만 한다.
 
@@ -240,9 +240,12 @@ export function StudentSheet({ courseId, studentId, student, template: initialTe
     if (!vv || !container) return;
     const fit = () => {
       const keyboard = keyboardUp(vv, document.documentElement.clientHeight);
+      const focused = document.activeElement;
+      const active = focused instanceof HTMLElement && container.contains(focused) ? focused : null;
+      // 높이를 줄이기 전에 본다: 줄이면 보이던 칸이 상자 밖으로 나가고, 짧아진 문서에서는 되밀 수 없다(iPadOS)
+      if (active && cellShown(active, container)) return;
       container.style.maxHeight = keyboard ? `${gridMaxHeight(vv.height, 8)}px` : "70dvh";
-      const active = document.activeElement;
-      if (keyboard && active instanceof HTMLElement && container.contains(active)) placeActiveCell(active, container);
+      if (keyboard && active) placeActiveCell(active, container);
     };
     vv.addEventListener("resize", fit);
     return () => {

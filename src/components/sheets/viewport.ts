@@ -39,30 +39,37 @@ export function floatingPane(visible: { offsetTop: number; height: number }, bar
 /** client 좌표(getBoundingClientRect)에서 보이는 영역. 윗변은 pageTop − scrollY다: Chromium은 offsetTop과 같고, 키보드가 올라온 iPadOS는 0이다. */
 export const clientVisibleBox = (visible: { pageTop: number; height: number }, scrollY: number): VisibleBox => ({ top: visible.pageTop - scrollY, height: visible.height });
 
+/** 키보드가 올라온 동안 그 칸이 키보드 위에 이미 보이는가: 그리드 상자 안이고, 고정 머리글이나 앱의 첫 줄에 덮이지 않았다. */
+export function cellShown(el: HTMLElement, container: HTMLElement): boolean {
+  const vv = window.visualViewport;
+  if (!vv || !keyboardUp(vv, document.documentElement.clientHeight)) return false;
+  const visible = clientVisibleBox(vv, window.scrollY);
+  const at = (el.closest("td") ?? el).getBoundingClientRect();
+  const box = container.getBoundingClientRect();
+  const head = container.querySelector("thead th")?.getBoundingClientRect(); // 붙는 것은 thead가 아니라 머리글 칸이다
+  const covered = head !== undefined && head.top < at.bottom - 1 && head.bottom > at.top + 1;
+  return !covered && at.top >= Math.max(visible.top, appBarBottom(), box.top) && at.bottom <= Math.min(visible.top + visible.height, box.bottom);
+}
+
 /**
  * 입력한 셀(el)을 그리드(container) 안에서 머리글 아래로 올리고, 그리드를 보이는 영역 위쪽으로 가져온다.
- * 키보드가 올라와 있으면 셀이 그 위에 보이는 것이 끝 조건이다: 이미 보이면 움직이지 않는다(Safari가 알맞게 밀어 둔 것을 되돌리지 않는다).
+ * 키보드가 올라와 있고 이미 보이면 움직이지 않는다(Safari가 알맞게 밀어 둔 것을 되돌리지 않는다).
  */
 export function placeActiveCell(el: HTMLElement, container: HTMLElement): void {
+  if (cellShown(el, container)) return;
   const vv = window.visualViewport;
   const visible = vv ? clientVisibleBox(vv, window.scrollY) : { top: 0, height: window.innerHeight };
   const keyboard = vv !== null && keyboardUp(vv, document.documentElement.clientHeight);
-  const bottom = visible.top + visible.height;
   const top = keyboard ? Math.max(visible.top, appBarBottom()) : visible.top;
-  const cell = el.closest("td") ?? el;
-  const header = () => container.querySelector("thead")?.getBoundingClientRect().height ?? 0;
-  if (keyboard) {
-    const box = container.getBoundingClientRect();
-    const at = cell.getBoundingClientRect();
-    if (at.top >= Math.max(top, box.top + header()) && at.bottom <= Math.min(bottom, box.bottom)) return;
-  }
-  const pageDelta = pageScrollDelta(container.getBoundingClientRect(), { top, height: bottom - top });
+  const pageDelta = pageScrollDelta(container.getBoundingClientRect(), { top, height: visible.top + visible.height - top });
   if (pageDelta !== 0) window.scrollBy({ top: pageDelta });
 
-  const delta = innerScrollDelta(cell.getBoundingClientRect(), container.getBoundingClientRect(), header());
+  const header = container.querySelector("thead")?.getBoundingClientRect().height ?? 0;
+  const delta = innerScrollDelta((el.closest("td") ?? el).getBoundingClientRect(), container.getBoundingClientRect(), header);
   if (Math.abs(delta) > 1) container.scrollTop += delta;
 
-  const under = cell.getBoundingClientRect().bottom - bottom; // 마지막 행은 그리드 안에서 더 올라가지 않는다
+  // 그리드의 최소 높이가 남은 자리보다 크면 마지막 행이 키보드 뒤에 남는다. 문서가 짧으면 끝에서 막힌다.
+  const under = (el.closest("td") ?? el).getBoundingClientRect().bottom - (visible.top + visible.height);
   if (keyboard && under > 0) window.scrollBy({ top: under + 8 });
 }
 
