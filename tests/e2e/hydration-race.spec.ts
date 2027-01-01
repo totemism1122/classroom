@@ -504,16 +504,15 @@ test("학생 로그인 화면은 확인 중에서 폼으로 바뀌어도 버튼�
   await expect(switchStudent).toBeEnabled();
   await expect(page.getByText("이 기기에 저장된 로그인을 확인하는 중입니다.")).toBeVisible();
 
-  // 확인 중: 입력란·체크박스·제출 버튼·교사 로그인 링크는 보이지 않고 접근성 트리에도 없다
+  // 확인 중: 입력란·체크박스·제출 버튼은 보이지 않고 접근성 트리에도 없다
   await expect(code).toBeHidden();
   await expect(page.getByRole("textbox", { name: "개별 코드" })).toHaveCount(0); // getByLabel은 숨은 요소도 찾으므로 역할로 본다
   await expect(page.getByRole("checkbox")).toHaveCount(0);
   await expect(page.getByRole("button", { name: "들어가기" })).toHaveCount(0);
-  await expect(page.getByRole("link", { name: "교사 로그인" })).toHaveCount(0);
 
   // 포커스를 직접 주거나 Tab으로 돌아도 숨은 컨트롤에는 닿지 않는다
   const hiddenFocused = await page.evaluate(() => {
-    const control = document.querySelector<HTMLElement>("#code, input, a[href='/admin/login']:not(nav a), button[type='submit']");
+    const control = document.querySelector<HTMLElement>("#code, input, button[type='submit']");
     control?.focus();
     return control !== null && document.activeElement === control;
   });

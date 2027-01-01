@@ -102,6 +102,36 @@ for (const screen of SCREENS) {
   });
 }
 
+// 이 기기의 로그인 확인(remember)이 끝나기 전에 교사 탭으로 가면, 늦게 온 성공 응답이 학생 화면으로 끌고 가지 않는다
+test("remember 확인 중에 교사 탭을 누르면, 응답이 온 뒤에도 교사 로그인에 머문다", async ({ page, context }) => {
+  const student = await createStudent();
+  await page.goto("/login");
+  await page.getByLabel("이 기기 기억").check();
+  await page.getByLabel("개별 코드").fill(student.code);
+  await page.waitForURL(`**/courses/${student.courseId}`);
+  await context.clearCookies({ name: "__Host-classroom_session" });
+
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  await page.route("**/api/auth/remember", async (route) => {
+    await gate;
+    await route.continue();
+  });
+  const requested = page.waitForRequest((request) => request.url().endsWith("/api/auth/remember"));
+  await page.goto("/login");
+  await requested;
+  await tab(page, "교사").click();
+  await expect(page.getByLabel("이메일")).toBeVisible();
+
+  const answered = page.waitForResponse((response) => response.url().endsWith("/api/auth/remember"));
+  release();
+  expect((await answered).status()).toBe(200); // 성공 응답이어야 이동하지 않는 것이 뜻이 있다
+  await page.waitForLoadState("networkidle");
+  await page.waitForTimeout(1000); // 문서 이동이 시작됐다면 이 사이에 주소가 바뀐다
+  await expect(page).toHaveURL(/\/admin\/login$/);
+  await expect(page.getByLabel("이메일")).toBeVisible();
+});
+
 test("개인정보 처리 안내는 학생 카드에만 있다", async ({ page }) => {
   const link = page.getByRole("link", { name: "개인정보 처리 안내" });
   await page.goto("/login");
@@ -111,11 +141,13 @@ test("개인정보 처리 안내는 학생 카드에만 있다", async ({ page }
   await expect(link).toHaveCount(0);
 });
 
-test("하이드레이션 전에도 탭은 링크이고, 입력과 제출은 잠겨 있다", async ({ page }) => {
+test("하이드레이션 전에도 탭은 링크이고, 교사 화면은 제출이 잠기며 학생 화면에는 입력 수단이 없다", async ({ page }) => {
   const release = await holdScripts(page);
   try {
     await page.goto("/admin/login", { waitUntil: "domcontentloaded" });
     await expect(page.getByRole("button", { name: "로그인" })).toBeDisabled();
+    // 교사의 입력란은 잠그지 않는다(ADR 0015: 서버 HTML의 폼은 method=post이고 제출만 막는다)
+    await expect(page.getByLabel("이메일")).toBeEditable();
     await expect(tab(page, "교사")).toHaveAttribute("aria-current", "page");
     // JS가 없으면 문서 이동이다. WebKit 시험 브라우저는 청크를 붙잡은 동안 rAF가 돌지 않아 안정 대기를 건너뛴다(force)
     await tab(page, "학생").click({ force: true });

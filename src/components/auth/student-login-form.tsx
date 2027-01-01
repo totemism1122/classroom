@@ -1,7 +1,6 @@
 "use client";
 
 import { LoaderCircle } from "lucide-react";
-import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { ReloadPendingNotice } from "@/components/auth/reload-pending-notice";
 import { postJson, type ApiResult } from "@/lib/api-client";
@@ -238,11 +237,8 @@ export function StudentLoginForm() {
         )}
       </div>
 
-      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line pt-3">
+      <div className="border-t border-line pt-3">
         <SwitchButton onClick={switchStudent} disabled={pending || !hydrated || reloading} />
-        <Link href="/admin/login" className={checking ? "invisible inline-flex min-h-touch items-center px-2 text-head font-normal text-fg-muted underline" : "inline-flex min-h-touch items-center px-2 text-head font-normal text-fg-muted underline"}>
-          교사 로그인
-        </Link>
       </div>
     </div>
   );

@@ -7,31 +7,31 @@ const SCREENS = {
   teacher: { tab: "교사", href: "/admin/login", heading: "교사 로그인" },
 } as const;
 
-export function AuthCard({ role, children }: { role: keyof typeof SCREENS; children: React.ReactNode }) {
+export function AuthCard({ screen, children }: { screen: keyof typeof SCREENS; children: React.ReactNode }) {
   return (
     <main className="flex min-h-dvh items-center justify-center bg-accent px-4 py-8">
       <div className="w-full max-w-md">
         <nav aria-label="로그인 종류">
           <ul className="flex gap-1">
-            {Object.entries(SCREENS).map(([key, screen]) => (
+            {Object.entries(SCREENS).map(([key, item]) => (
               <li key={key} className="flex-1">
                 <Link
-                  href={screen.href}
-                  aria-current={key === role ? "page" : undefined}
+                  href={item.href}
+                  aria-current={key === screen ? "page" : undefined}
                   className={`flex min-h-touch items-center justify-center rounded-t focus-visible:-outline-offset-2 ${
-                    key === role ? "bg-bg font-semibold text-accent" : "text-white hover:bg-accent-hover focus-visible:outline-white"
+                    key === screen ? "bg-bg font-semibold text-accent" : "text-white hover:bg-accent-hover focus-visible:outline-white"
                   }`}
                 >
-                  {screen.tab}
+                  {item.tab}
                 </Link>
               </li>
             ))}
           </ul>
         </nav>
         {/* 고른 탭 쪽 모서리는 탭과 이어지고 반대쪽만 둥글다 */}
-        <div className={`rounded-b bg-bg p-6 ${role === "student" ? "rounded-tr" : "rounded-tl"}`}>
+        <div className={`rounded-b bg-bg p-6 ${screen === "student" ? "rounded-tr" : "rounded-tl"}`}>
           <p className="font-semibold text-accent">classroom</p>
-          <h1 className="mb-6 mt-1 text-2xl font-semibold">{SCREENS[role].heading}</h1>
+          <h1 className="mb-6 mt-1 text-2xl font-semibold">{SCREENS[screen].heading}</h1>
           {children}
         </div>
       </div>

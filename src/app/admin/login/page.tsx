@@ -6,7 +6,7 @@ export const metadata: Metadata = { title: "교사 로그인" };
 
 export default function TeacherLoginPage() {
   return (
-    <AuthCard role="teacher">
+    <AuthCard screen="teacher">
       <TeacherLoginForm />
     </AuthCard>
   );

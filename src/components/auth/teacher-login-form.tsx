@@ -1,6 +1,5 @@
 "use client";
 
-import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { ReloadPendingNotice } from "@/components/auth/reload-pending-notice";
 import { postJson } from "@/lib/api-client";
@@ -124,7 +123,6 @@ export function TeacherLoginForm() {
           <button type="submit" disabled={pending || !hydrated} className={PRIMARY}>
             {pending ? "확인하는 중" : "로그인"}
           </button>
-          <FooterLink />
         </fieldset>
       </form>
     );
@@ -170,16 +168,6 @@ function TrustDeviceField({ id, checked, onChange }: { id: string; checked: bool
       <p id={`${id}-help`} className={HINT}>
         이 기기의 로그인 시도 횟수를 따로 세어, 다른 사람이 내 이메일로 틀린 시도를 해도 이 기기는 잠기지 않습니다. 비밀번호는 매번 입력해야 합니다. 개인 기기에서만 선택하세요. 학교 공용 PC에서는 선택하지 마세요.
       </p>
-    </div>
-  );
-}
-
-function FooterLink() {
-  return (
-    <div className="border-t border-line pt-3">
-      <Link href="/login" className="inline-flex min-h-touch items-center px-2 text-head font-normal text-fg-muted underline">
-        학생 로그인
-      </Link>
     </div>
   );
 }
