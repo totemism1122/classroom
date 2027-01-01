@@ -1,5 +1,7 @@
 import { expect, test, type Page, type Request } from "@playwright/test";
+import { createTestDb } from "../db/helpers";
 import { ASSESSMENT_TITLE, PORTFOLIO_TITLE, closeTabToday, expectSaved, loginStudent, openGrid, pendingDump, pendingKeys, readEntry, saveState, seedSheetCourse, setTemplate, purgeDay } from "./support/sheets";
+import { answerDuringNextInput } from "./support/held-answer";
 import { traceInputs } from "./support/input-trace";
 
 // 이슈 108: 학생 그리드 화면(유형별 입력기·자동 저장·오프라인 보관·409 병합·제출). iPad(1024×768)·크롬북(1366×768) 둘 다에서 돈다.
@@ -111,6 +113,46 @@ test("유형별 입력기·터치 크기·교사 열 없음, 입력 → 자동 �
   await expect(page.getByRole("button", { name: /1번째 행 소감/ })).toContainText("첫 줄 둘째 줄");
   await expect(saveState(page)).toHaveAttribute("data-state", "saved");
   expect(await pendingKeys(page)).toEqual([]); // 서버가 확인한 뒤에는 기기에 남기지 않는다
+});
+
+test("긴 글 창: 서버 답이 오는 순간에 넣은 글자가 빠지지 않고 커서도 그 자리다(이슈 241)", async ({ page }) => {
+  const seed = await seedSheetCourse();
+  const [student] = seed.students;
+  await loginStudent(page, student.code, seed.courseId);
+  await openGrid(page, seed.courseId, "assessment", seed.assessmentId);
+  await page.getByRole("button", { name: /1번째 행 소감/ }).click();
+  const box = page.getByRole("dialog").getByRole("textbox");
+  await box.fill("가나");
+  await box.press("ArrowLeft");
+  await expectSaved(page);
+
+  // 글자가 글 상자에 들어간 뒤 React가 알기 전에 시간표 답으로 화면이 다시 그려진다
+  await answerDuringNextInput(page, `/api/courses/${seed.courseId}/access`);
+  await page.keyboard.insertText("새");
+
+  await expect(box).toHaveValue("가새나");
+  expect(await box.evaluate((el: HTMLTextAreaElement) => [el.selectionStart, el.selectionEnd])).toEqual([2, 2]);
+  await expect(page.getByRole("dialog")).toContainText("3 / 10000자");
+  await expect.poll(async () => (await readEntry(seed.assessmentId, student.id))?.dataJson).toEqual({ rows: [{ id: "r1", cells: { memo: "가새나" } }] });
+});
+
+test("긴 글 창: 연 채로 다른 기기에서 바뀐 글은 창에 새로 보인다", async ({ page, context }) => {
+  const seed = await seedSheetCourse();
+  const [student] = seed.students;
+  await loginStudent(page, student.code, seed.courseId);
+  await openGrid(page, seed.courseId, "assessment", seed.assessmentId);
+  await cell(page, 1, "이름").fill("가");
+  await expectSaved(page);
+
+  await context.setOffline(true);
+  await cell(page, 1, "이름").fill("나");
+  await page.getByRole("button", { name: /1번째 행 소감/ }).click();
+  const db = createTestDb();
+  await db.sheetEntry.updateMany({ where: { templateId: seed.assessmentId, studentId: student.id }, data: { version: { increment: 1 }, dataJson: { rows: [{ id: "r1", cells: { name: "가", memo: "다른 기기에서 쓴 글" } }] } } });
+  await db.$disconnect();
+  await context.setOffline(false); // 밀린 저장이 충돌을 만나 서버의 새 내용 위에 다시 올린다
+
+  await expect(page.getByRole("dialog").getByRole("textbox")).toHaveValue("다른 기기에서 쓴 글");
 });
 
 test("셀을 떠나면 2초를 기다리지 않고 바로 저장한다", async ({ page }) => {
