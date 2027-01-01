@@ -27,7 +27,7 @@ type SeedOptions = { count?: number; unwritten?: number[]; mode?: "assessment" |
 
 async function seed({ count = 4, unwritten = [2], mode = "assessment", readOnlyYear = false, rowCount = 2 }: SeedOptions = {}) {
   const teacher = await createTeacherAccount("active");
-  const course = await createCourseFor(teacher.id, readOnlyYear ? await ensureSchoolYear(2086, true) : await ensureSchoolYear(2087));
+  const course = await createCourseFor(teacher.id, readOnlyYear ? await ensureSchoolYear(2081, true) : await ensureSchoolYear(2087));
   const db = createTestDb();
   try {
     const template = await db.sheetTemplate.create({ data: { courseId: course.id, title: TITLE, mode, schemaJson: schema(mode, rowCount), published: true } });
