@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { createTestDb } from "../db/helpers";
+import { answerDuringNextInput } from "./support/held-answer";
 import { editSchema, expectSaved, loginStudent, openGrid, readEntry, seedSheetCourse, setTemplate, type SheetSeed } from "./support/sheets";
 
 // 이슈 340, ADR 0040 7절: 1024px 이상에서 표 오른쪽의 쓰기 칸. 펼친 상태의 저장·오프라인·제출·템플릿 바뀜을 잰다. iPad(1024×768)·크롬북(1366×768) 둘 다에서 돈다.
@@ -140,6 +141,19 @@ test("한글을 조합하는 중에 값이 되돌아가지 않고, 조합 중에
   await pane(page).getByRole("button", { name: "다음 행" }).click();
   await expect(written(page, 2, "소감")).toHaveValue("");
   await expect.poll(() => saved(seed)).toEqual([{ memo: "한글" }]);
+});
+
+test("긴 글 상자에서 서버 답이 오는 순간에 넣은 글자가 빠지지 않는다 (이슈 241)", async ({ page }) => {
+  const seed = await seedSheetCourse();
+  await open(page, seed);
+  await written(page, 1, "소감").fill("가");
+  await expectSaved(page);
+
+  await answerDuringNextInput(page, `/api/courses/${seed.courseId}/access`);
+  await page.keyboard.insertText("새");
+
+  await expect(written(page, 1, "소감")).toHaveValue("가새");
+  await expect.poll(() => saved(seed)).toEqual([{ memo: "가새" }]);
 });
 
 test("쓰는 중에 열이 없어지면 글을 떼어 보관해 알린다 (이슈 205)", async ({ page }) => {

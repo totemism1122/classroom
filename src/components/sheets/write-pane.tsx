@@ -2,6 +2,7 @@
 
 import { MessageSquareText } from "lucide-react";
 import { useEffect, useRef } from "react";
+import { SteadyTextarea } from "@/components/steady-textarea";
 import type { RowData } from "@/modules/sheets/client/changes";
 import { presetProblemId } from "@/modules/sheets/cells";
 import { LIMITS, type SheetColumn } from "@/modules/sheets/types";
@@ -172,23 +173,27 @@ export function WritePane({ paneRef, columns, rows, rowId, disabled, missing, no
                   </div>
                   {column.type === "long_text" ? (
                     <>
-                      <textarea
-                        aria-label={label}
-                        aria-invalid={invalid || undefined}
-                        rows={6}
-                        value={text}
-                        maxLength={LIMITS.longTextLength}
-                        readOnly={disabled}
+                      {/* 초점 처리는 글 상자만 감싼다(메모 단추는 쓰기의 시작·끝이 아니다). flex는 글 상자 아래에 틈이 생기지 않게 한다 */}
+                      <div
+                        className="flex"
                         onFocus={() => onWriteStart(row.id, column.key)}
-                        onChange={(e) => onWrite(row.id, column.key, e.target.value === "" ? null : e.target.value)}
                         onBlur={(e) => {
                           if (document.activeElement === e.target) return; // 창을 벗어난 것은 떠난 것이 아니다
                           onWriteEnd();
                           onLeave();
                         }}
-                        style={{ maxHeight: "var(--pane-text-max, none)" }}
-                        className={`w-full rounded border bg-bg p-3 read-only:bg-bg-subtle ${invalid ? "border-danger" : "border-line-strong"}`}
-                      />
+                      >
+                        <SteadyTextarea
+                          aria-label={label}
+                          aria-invalid={invalid || undefined}
+                          rows={6}
+                          value={text}
+                          maxLength={LIMITS.longTextLength}
+                          readOnly={disabled}
+                          onChange={(next) => onWrite(row.id, column.key, next === "" ? null : next)}
+                          className={`max-h-[var(--pane-text-max,none)] w-full rounded border bg-bg p-3 read-only:bg-bg-subtle ${invalid ? "border-danger" : "border-line-strong"}`}
+                        />
+                      </div>
                       <p className="text-head font-normal text-fg-muted">
                         {text.length} / {LIMITS.longTextLength}자
                       </p>

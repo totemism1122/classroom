@@ -676,7 +676,7 @@ export function StudentSheet({ courseId, studentId, student, template: initialTe
             onOpenProblem={onOpenProblem}
             onLeave={onLeave}
             onAddRow={onAddRow}
-        onPressAddRow={addHold.onPress}
+            onPressAddRow={addHold.onPress}
             onRemoveRow={onRemoveRow}
           />
 
