@@ -6,6 +6,8 @@
 export const WARN_BEFORE_MS = 60_000;
 /** 종료 전의 조용한 남은 시간 안내를 띄우는 남은 시간(이슈 256) */
 export const NOTICE_BEFORE_MS = 5 * 60_000;
+/** 탭에 남은 분을 보이기 시작하는 남은 시간(이슈 337) */
+const TAB_COUNTDOWN_MS = 60 * 60_000;
 /** 경계 직후 서버에 다시 묻기까지의 여유(서버 시각이 경계를 확실히 지난 뒤) */
 const CHECK_SLACK_MS = 300;
 const MIN_CHECK_MS = 1_000;
@@ -69,6 +71,13 @@ export function endingSoonMs(samples: readonly (TabSample | null)[], monoNowMs: 
   if (views.some((view) => view.phase === "closed")) return null;
   const remaining = Math.min(...views.flatMap((view) => (view.remainingMs === null ? [] : [view.remainingMs])));
   return remaining <= NOTICE_BEFORE_MS && remaining > WARN_BEFORE_MS ? remaining : null;
+}
+
+/** 탭에 보일 남은 분(올림). 열려 있고 TAB_COUNTDOWN_MS 안에 닫힐 때만, 아니면 null. */
+export function minutesLeft(sample: TabSample | null, monoNowMs: number): number | null {
+  if (!sample) return null;
+  const { remainingMs } = viewAt(sample, Math.max(monoNowMs, sample.receivedAtMs));
+  return remainingMs !== null && remainingMs > 0 && remainingMs <= TAB_COUNTDOWN_MS ? Math.ceil(remainingMs / 60_000) : null;
 }
 
 /** 화면 상태(phase)가 바뀌는 순간까지의 시간(상한이 있어 먼 경계는 다시 불러 계산한다). 더 바뀔 일이 없으면 null(다음 변화는 서버에 다시 물어야 안다). */
