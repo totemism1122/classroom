@@ -10,7 +10,13 @@ export function RefreshAfterWrite({ studentId, courseId, screen }: { studentId: 
   const state = useSyncExternalStore(subscribeWrites, () => writeState(studentId, courseId), () => "0:0");
 
   useEffect(() => {
-    if (takeUnseenWrites(studentId, courseId, screen)) router.refresh();
+    // 인터넷이 끊긴 채 읽으면 브라우저 오류 화면이 된다. 본 것으로 적지 않고 돌아온 뒤에 다시 본다.
+    const check = () => {
+      if (navigator.onLine && takeUnseenWrites(studentId, courseId, screen)) router.refresh();
+    };
+    check();
+    window.addEventListener("online", check);
+    return () => window.removeEventListener("online", check);
   }, [studentId, courseId, screen, state, router]);
 
   return null;
