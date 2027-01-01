@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import { EntriesPanel } from "@/components/admin/entries-panel";
+import { RefreshStaleRead } from "@/components/admin/refresh-stale-read";
 import { orNotFound } from "@/lib/page-errors";
 import { requireCoursePage } from "@/modules/auth/page-guards";
 import { getCourse } from "@/modules/courses/courses";
@@ -19,11 +20,14 @@ export default async function TemplateEntriesPage({ params }: { params: Promise<
     orNotFound(async () => countTemplatePhotos(teacherId, courseId, pathId(templateId, "템플릿"))),
   ]);
   return (
-    <EntriesPanel
-      course={{ id: course.id, subject: course.subject, grade: course.grade, classNo: course.classNo, year: course.schoolYear.year, readOnly: course.schoolYear.readOnly }}
-      template={list.template}
-      entries={list.entries}
-      photoCount={photoCount}
-    />
+    <>
+      <RefreshStaleRead courseId={courseId} readId={crypto.randomUUID()} />
+      <EntriesPanel
+        course={{ id: course.id, subject: course.subject, grade: course.grade, classNo: course.classNo, year: course.schoolYear.year, readOnly: course.schoolYear.readOnly }}
+        template={list.template}
+        entries={list.entries}
+        photoCount={photoCount}
+      />
+    </>
   );
 }
