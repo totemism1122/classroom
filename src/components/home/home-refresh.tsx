@@ -15,7 +15,8 @@ export function HomeRefresh({ courseId, served }: { courseId: string; served: st
   const requested = useRef<string | null>(null);
 
   useEffect(() => {
-    if (!data) return;
+    // 끊긴 동안에도 메뉴와 함께 보던 마지막 응답이 온다. 그때 읽으면 브라우저 오류 화면이 되므로, 돌아와 새 응답을 받을 때 읽는다.
+    if (!data || !navigator.onLine) return;
     const next = nextHomeRefresh(served, openSignature(data.tabs), requested.current);
     requested.current = next.requested;
     if (next.refresh) router.refresh();

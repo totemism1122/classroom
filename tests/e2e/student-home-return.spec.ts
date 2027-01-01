@@ -1,7 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { createCourseFor, createTeacherAccount, ensureSchoolYear, addStudentsTo } from "./support/fixtures";
 import { createTestDb } from "../db/helpers";
-import { ASSESSMENT_TITLE, expectSaved, hydrated, loginStudent, seedSheetCourse } from "./support/sheets";
+import { ASSESSMENT_TITLE, closeTabToday, expectSaved, hydrated, loginStudent, pendingKeys, saveState, seedSheetCourse } from "./support/sheets";
 
 // 뒤로 가기로 돌아온 홈·표 목록은 그 사이의 저장·제출을 보인다(이슈 339 리뷰). Next의 화면 캐시가 옛 화면을 되살리므로, 쓴 것이 있을 때만 한 번 다시 읽는다.
 // 아무것도 쓰지 않았으면 다시 읽지 않는다(이슈 322).
@@ -74,6 +74,49 @@ test("저장이 아직 가는 중에 뒤로 와도 저장이 끝난 뒤의 내�
   release();
   await expect(todo(page)).toContainText("필수 칸을 채운 행 2 / 2");
   await expect(todo(page).getByRole("link", { name: "이어서 쓰기" })).toBeVisible();
+});
+
+test("인터넷이 끊긴 채 뒤로 와도 홈이 남고, 돌아오면 보관분을 보낸 뒤 새 상태가 된다", async ({ page, context }) => {
+  const seed = await seedSheetCourse(1);
+  await loginStudent(page, seed.students[0].code, seed.courseId);
+  await todo(page).getByRole("link", { name: "쓰기 시작" }).click();
+  await ready(page);
+  await page.getByLabel("1번째 행 이름", { exact: true }).fill("가");
+  await page.getByLabel("1번째 행 점수", { exact: true }).focus();
+  await expectSaved(page); // 끊기기 전의 저장은 홈이 아직 보지 못한 쓰기다
+  await context.setOffline(true);
+  await page.getByLabel("2번째 행 이름", { exact: true }).fill("나");
+  await page.getByLabel("2번째 행 점수", { exact: true }).focus();
+  await expect(saveState(page)).toHaveAttribute("data-state", "offline", { timeout: 20_000 });
+
+  await page.goBack();
+  await expect(todo(page)).toBeVisible();
+  await page.waitForTimeout(1500);
+  await expect(todo(page), "오류 화면이 되지 않는다").toBeVisible();
+
+  await context.setOffline(false);
+  await expect(todo(page)).toContainText("필수 칸을 채운 행 2 / 2", { timeout: 45_000 });
+  await expect.poll(() => pendingKeys(page)).toEqual([]);
+});
+
+test("탭이 닫힌 것을 안 뒤 인터넷이 끊긴 채 홈으로 돌아와도 홈이 남고, 돌아오면 다시 읽는다", async ({ page, context }) => {
+  const seed = await seedSheetCourse(1);
+  await loginStudent(page, seed.students[0].code, seed.courseId);
+  await todo(page).getByRole("link", { name: "쓰기 시작" }).click();
+  await ready(page);
+  await closeTabToday(seed.courseId, "assessment");
+  const told = page.waitForResponse("**/api/courses/*/access");
+  await page.evaluate(() => window.dispatchEvent(new Event("online")));
+  await told;
+  await context.setOffline(true);
+
+  await page.goBack();
+  await expect(todo(page)).toBeVisible();
+  await page.waitForTimeout(1500);
+  await expect(todo(page), "오류 화면이 되지 않는다").toBeVisible();
+
+  await context.setOffline(false);
+  await expect(page.getByText("지금 열린 과제가 없습니다")).toBeVisible({ timeout: 45_000 });
 });
 
 test("아무것도 쓰지 않고 오가면 홈을 다시 읽지 않는다", async ({ page }) => {
