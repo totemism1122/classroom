@@ -166,6 +166,8 @@ test("오프라인에서 새로고침 대신 다시 방문해도 보관분이 �
   // 다시 방문하면(화면을 떠났다 돌아옴) 보관분을 보낸다
   await page.getByRole("link", { name: "강좌 홈" }).click();
   await page.waitForURL(`**/courses/${seed.courseId}`);
+  // 쓴 뒤의 홈은 한 번 더 읽는다(ADR 0040 5절). 읽는 중에 주소로 옮기면 WebKit에서 Next가 그 읽기를 문서 이동으로 바꿔 끼어든다.
+  await page.waitForTimeout(1000);
   await openGrid(page, seed.courseId, "assessment", seed.assessmentId);
   await expect(cell(page, 2, "이름")).toHaveValue("보관할 내용");
   await expectSaved(page);

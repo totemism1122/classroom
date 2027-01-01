@@ -150,6 +150,61 @@ test("자료가 없으면 안내만 있다", async ({ page }) => {
   await page.goto(`/courses/${course.id}/materials`);
   await expect(page.getByText("아직 올라온 영상자료가 없습니다.")).toBeVisible();
   await expect(content(page)).toHaveCount(0);
+  // 빈 칸을 남기지 않고 한 칸으로 그린다
+  const column = (await page.getByRole("navigation", { name: "자료 분류" }).locator("xpath=..").boundingBox())!;
+  const main = (await page.locator("#main-content").boundingBox())!;
+  expect(column.width).toBeGreaterThan(main.width * 0.8);
+});
+
+const scrollTop = (page: Page) => list(page).evaluate((node) => (node.closest("[data-list-column]") as HTMLElement).scrollTop);
+const scrollList = (page: Page, top: number) => list(page).evaluate((node, value) => ((node.closest("[data-list-column]") as HTMLElement).scrollTop = value), top);
+
+test("목록을 내려 본 자리는 창 높이가 바뀌거나 글을 눌러도 그대로다", async ({ page }) => {
+  const seed = await seedMaterials();
+  await watchExternal(page);
+  await loginStudent(page, seed.code, seed.courseId);
+  await page.setViewportSize({ width: 1024, height: 600 });
+  await page.goto(listPath(seed));
+  await page.waitForLoadState("networkidle");
+  await scrollList(page, 200); // 고른 첫 글은 위로 밀려 보이지 않는다
+  await page.setViewportSize({ width: 1024, height: 560 });
+  await page.waitForTimeout(500);
+  expect(await scrollTop(page), "창 높이만 바뀌었다").toBe(200);
+
+  const target = row(page, "강의 6");
+  const before = (await target.boundingBox())!.y;
+  await target.click();
+  await page.waitForURL(/\/materials\/[0-9a-f-]{36}$/);
+  await expect(page.getByRole("heading", { level: 1, name: "강의 6" })).toBeVisible();
+  await page.waitForTimeout(500);
+  expect(await scrollTop(page), "누른 줄은 보던 자리에").toBe(200);
+  expect(Math.abs((await target.boundingBox())!.y - before)).toBeLessThan(2);
+});
+
+test("넓은 화면의 목록에서 인쇄하면 첫 글이 찍히고, 첨부를 다시 만들지 않는다", async ({ page, browserName }) => {
+  test.skip(browserName !== "chromium", "page.pdf는 Chromium만 된다");
+  const seed = await seedMaterials();
+  const external = await watchExternal(page);
+  await loginStudent(page, seed.code, seed.courseId);
+  await page.setViewportSize(WIDE);
+  await page.goto(listPath(seed));
+  const frame = content(page).locator("iframe");
+  await expect(frame).toHaveCount(1);
+  await page.waitForLoadState("networkidle");
+  await frame.evaluate((node) => Object.assign(node, { kept: true }));
+  const requested = external.length;
+
+  const pdf = await page.pdf({ format: "A4" });
+  const { getDocument } = await import("pdfjs-dist/legacy/build/pdf.mjs");
+  const document = await getDocument({ data: new Uint8Array(pdf) }).promise;
+  let text = "";
+  for (let n = 1; n <= document.numPages; n++) {
+    text += (await (await document.getPage(n)).getTextContent()).items.map((item) => ("str" in item ? item.str : "")).join("");
+  }
+  expect(text.replace(/\s/g, "")).toContain("첫글의본문입니다");
+  await page.waitForTimeout(500);
+  expect(await frame.evaluate((node) => "kept" in node), "같은 iframe").toBe(true);
+  expect(external.length, "다시 요청하지 않는다").toBe(requested);
 });
 
 test("연습문제: 1024px 이상은 소단원 목록에서 고르고, 그보다 좁으면 고르는 칸을 쓴다. 문항은 하나만 있다", async ({ page }) => {

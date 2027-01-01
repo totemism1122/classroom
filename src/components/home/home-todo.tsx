@@ -15,9 +15,8 @@ export function HomeTodo({ courseId, todo }: { courseId: string; todo: Todo }) {
       <h2 id="home-todo-title" className="break-words text-xl font-semibold">
         {todo.title}
       </h2>
-      {/* 남은 시간은 /access 응답 뒤에 붙는다. 좁은 화면에서 두 줄이 되어도 아래 단추가 밀리지 않게 자리를 잡아 둔다(이슈 322). */}
       {due && (
-        <p className="mt-1 min-h-10">
+        <p className="mt-1">
           <DeadlineText templateId={todo.id} initialDueAt={todo.dueAt} initialPassed={todo.duePassed} data={data} receivedAtMs={receivedAtMs} />
         </p>
       )}

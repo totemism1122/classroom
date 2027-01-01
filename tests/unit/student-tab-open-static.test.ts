@@ -17,7 +17,7 @@ import { check, isTimeNowCall } from "./support/time-checker";
 
 const WRITE_METHODS = new Set(["POST", "PATCH", "PUT", "DELETE"]);
 const COURSE_SEGMENT = "[courseId]";
-const READERS = ["listMyEntries", "listStudentTemplates"];
+const READERS = ["listMyEntries", "listMyAssessments", "listStudentTemplates"];
 
 type Rule =
   | { kind: "exempt"; reason: string }

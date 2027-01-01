@@ -193,7 +193,7 @@ const places = (page: Page) =>
   );
 
 for (const outcome of ["늦게 오면", "실패하면"] as const) {
-  test(`낼 것이 있는 홈: \`/access\` 응답이 ${outcome} 누를 것의 자리가 그대로다(폭 375와 기본)`, async ({ page }) => {
+  test(`낼 것이 있는 홈: \`/access\` 응답이 ${outcome} 누를 것의 자리가 그대로다(폭 320·375와 기본)`, async ({ page }) => {
     const seed = await seedCourse();
     await addTemplate(seed.courseId, LONG_TITLE, { dueAt: days(200) });
     await addMaterial(seed.courseId, LONG_TITLE);
@@ -202,7 +202,7 @@ for (const outcome of ["늦게 오면", "실패하면"] as const) {
     await page.route(ACCESS, (route) => hold(route));
     await loginStudent(page, seed.students[0].code, seed.courseId);
 
-    for (const size of [page.viewportSize()!, { width: 375, height: 800 }]) {
+    for (const size of [page.viewportSize()!, { width: 375, height: 800 }, { width: 320, height: 800 }]) {
       await page.setViewportSize(size);
       held = new Promise<Route>((resolve) => (hold = resolve));
       await page.reload();

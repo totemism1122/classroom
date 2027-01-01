@@ -6,7 +6,7 @@ import { POST as submitPost } from "@/app/api/courses/[courseId]/entries/[entryI
 import { POST as firstSavePost } from "@/app/api/courses/[courseId]/templates/[templateId]/entry/route";
 import { db } from "@/lib/db";
 import { createSession } from "@/modules/auth/session";
-import { PERIODIC_SNAPSHOT_KEEP, PERIODIC_SNAPSHOT_MS, createFirstEntry, saveEntryChanges, submitEntry, type EntryView, type MyEntry } from "@/modules/sheets/entries";
+import { PERIODIC_SNAPSHOT_KEEP, PERIODIC_SNAPSHOT_MS, createFirstEntry, saveEntryChanges, submitEntry, listMyAssessments, type EntryView, type MyEntry } from "@/modules/sheets/entries";
 import type { TemplateSchema } from "@/modules/sheets/types";
 import { errorCode, json, routeCaller } from "./support/auth-http";
 import { makeCourse, makeSchoolYear, makeStudent, makeWorld, type World } from "./support/builders";
@@ -127,6 +127,15 @@ const cellsOf = (entry: EntryView) => Object.fromEntries(entry.data.rows.map((r)
 const row = (id: string) => db.sheetEntry.findUniqueOrThrow({ where: { id } });
 
 describe("내 엔트리 읽기 (GET entries/mine)", () => {
+  it("listMyAssessments(학생 홈)는 내 강좌의 수행평가만 내 엔트리와 읽고, 닫힌 탭이면 비어 있다", async () => {
+    const shown = await seedTemplate(cid());
+    await seedTemplate(cid(), PORTFOLIO);
+    await seedTemplate(world.courseB.id);
+    const entries = await listMyAssessments(world.studentA1.id, cid(), []);
+    expect(entries.map((e) => e.template.id)).toEqual([shown.id]);
+    expect(await listMyAssessments(world.studentA1.id, cid(), ["assessment"])).toEqual([]);
+  });
+
   it("게시·미보관·관찰기록 표가 아닌 템플릿만, 엔트리가 없으면 version 0의 empty. 학생용 schema에는 hidden·teacherOnly 열이 없다", async () => {
     const shown = await seedTemplate(cid());
     await seedTemplate(cid(), FIXED, { published: false });

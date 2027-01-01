@@ -32,7 +32,7 @@ export default async function MaterialsPage({ params, searchParams }: Props) {
     : null;
 
   return (
-    <TwoPane narrow="list" selected={first?.id} list={<MaterialList courseId={courseId} tab={tab} published={published} selectedId={first?.id} auto />}>
+    <TwoPane narrow="list" selected={first?.id} scrollKey={`${courseId}/${tab}`} list={<MaterialList courseId={courseId} tab={tab} published={published} selectedId={first?.id} auto />}>
       {first && <MaterialArticle courseId={courseId} studentId={studentId} material={first} auto />}
     </TwoPane>
   );

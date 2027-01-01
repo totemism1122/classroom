@@ -13,7 +13,11 @@ function subscribe(onChange: () => void) {
   return () => media.removeEventListener("change", onChange);
 }
 
-export const useWide = () => useSyncExternalStore(subscribe, () => query().matches, () => false);
+// 인쇄할 때는 용지 너비로 바뀌므로 화면에서 마지막으로 본 값을 쓴다(첨부를 떼었다 붙이면 영상 iframe이 새로 생긴다).
+let onScreen = false;
+const read = () => (window.matchMedia("print").matches ? onScreen : (onScreen = query().matches));
+
+export const useWide = () => useSyncExternalStore(subscribe, read, () => false);
 
 /** 두 칸일 때만 자식을 붙인다. */
 export function WideOnly({ children }: { children: React.ReactNode }) {

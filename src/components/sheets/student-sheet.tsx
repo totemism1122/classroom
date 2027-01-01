@@ -12,6 +12,7 @@ import { DroppedValues } from "./dropped-values";
 import { combinePhase, createTimeGate, type TimeGate } from "./time-gate";
 import type { WatermarkStudent } from "@/components/protect/watermark";
 import { onEntryChange } from "@/lib/entry-channel";
+import { recordWrite } from "@/lib/student-writes";
 import { useHydrated } from "@/lib/use-hydrated";
 import type { MissingRequired } from "@/modules/sheets/cells";
 import { Autosaver, type DroppedValue, type SaveSnapshot } from "@/modules/sheets/client/autosave";
@@ -386,7 +387,10 @@ export function StudentSheet({ courseId, studentId, student, template: initialTe
       if (result.kind === "unknown") {
         // 답이 없거나 유실돼도 서버는 처리했을 수 있다: 지금 상태를 읽어 확인한다.
         const problem = await reread(abortAfter(RECHECK_WAIT_MS));
-        if (saver.getSnapshot().state === "locked") return setSubmitMessage("제출했습니다.");
+        if (saver.getSnapshot().state === "locked") {
+          recordWrite(studentId, courseId); // 답은 잃었지만 서버는 처리했다
+          return setSubmitMessage("제출했습니다.");
+        }
         return setSubmitNote({ kind: "doubt", version: now.entry.version, connected: problem !== UNREADABLE });
       }
       setSubmitNote({ kind: "retry", text: result.message });

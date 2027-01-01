@@ -23,7 +23,7 @@ export default async function MaterialPage({ params }: { params: Promise<{ cours
   const published = await listPublishedMaterials(courseId);
 
   return (
-    <TwoPane narrow="content" selected={material.id} list={<MaterialList courseId={courseId} tab={material.category} published={published} selectedId={material.id} />}>
+    <TwoPane narrow="content" selected={material.id} scrollKey={`${courseId}/${material.category}`} list={<MaterialList courseId={courseId} tab={material.category} published={published} selectedId={material.id} />}>
       <p>
         <Link href={`/courses/${courseId}/materials?tab=${material.category}`} className="inline-flex min-h-touch items-center gap-1 text-accent underline">
           <ArrowLeft aria-hidden className="size-4" />

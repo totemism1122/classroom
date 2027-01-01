@@ -9,8 +9,8 @@ export const getStudentContext = cache(async (courseId: string) => {
   const { studentId } = await requireStudentPage(courseId);
   const student = await db.student.findUnique({
     where: { id: studentId },
-    select: { number: true, name: true, course: { select: { subject: true, grade: true, classNo: true } } },
+    select: { number: true, name: true, course: { select: { subject: true, grade: true, classNo: true, schoolYear: { select: { readOnly: true } } } } },
   });
   if (!student) notFound(); // 가드를 통과한 직후 사라진 학생(경합)
-  return { studentId, number: student.number, name: student.name, courseLabel: `${student.course.subject} ${student.course.grade}학년 ${student.course.classNo}반` };
+  return { studentId, readOnly: student.course.schoolYear.readOnly, number: student.number, name: student.name, courseLabel: `${student.course.subject} ${student.course.grade}학년 ${student.course.classNo}반` };
 });

@@ -188,8 +188,17 @@ const versionConflict = (current: EntryView) => new HttpError(409, "다른 곳�
  * `closedTabs`(closedSheetTabs의 결과)에 든 mode의 템플릿은 읽지도 않는다(ADR 0024 2절). 일부러 필수 인자라 호출부가 시간대 판정을 빼먹을 수 없다.
  */
 export async function listMyEntries(studentId: string, courseId: string, closedTabs: readonly SheetMode[], at: Date = now()): Promise<MyEntry[]> {
+  return readMyEntries(studentId, courseId, closedTabs, at);
+}
+
+/** 내 수행평가만(학생 홈의 「지금 할 것」). 포트폴리오의 본문·메모·참조 문항은 읽지 않는다. */
+export async function listMyAssessments(studentId: string, courseId: string, closedTabs: readonly SheetMode[]): Promise<MyEntry[]> {
+  return readMyEntries(studentId, courseId, [...closedTabs, "portfolio"], now());
+}
+
+async function readMyEntries(studentId: string, courseId: string, skippedModes: readonly SheetMode[], at: Date): Promise<MyEntry[]> {
   const templates = await db.sheetTemplate.findMany({
-    where: { courseId, published: true, archivedAt: null, mode: { notIn: [...closedTabs] } },
+    where: { courseId, published: true, archivedAt: null, mode: { notIn: [...skippedModes] } },
     select: { id: true, title: true, mode: true, schemaJson: true, entries: { where: { studentId }, select: ENTRY_FIELDS } },
     orderBy: [{ createdAt: "asc" }, { id: "asc" }],
   });

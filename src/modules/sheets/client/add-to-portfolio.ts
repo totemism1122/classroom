@@ -1,5 +1,6 @@
 // 연습문제 화면의 「포트폴리오에 담기」(ADR 0037): 담을 표를 고르고, 포트폴리오 표 맨 아래 새 행에 문항 칸 하나를 쓴다.
 // 지금 있는 표 API만 쓰는 한 번의 요청이다. 기기에 두지 않고 나중에 다시 보내지 않으므로, 실패하면 이유를 말하고 학생이 다시 누른다.
+import { trackWrite } from "@/lib/student-writes";
 import { getJson, patchJson, postJson, type ApiFailure, type ApiResult } from "@/lib/api-client";
 import { formatSeoulDateTime } from "@/lib/format";
 import type { TabStatus } from "@/modules/access";
@@ -25,8 +26,8 @@ export function httpPortfolioIo(courseId: string, studentId: string): PortfolioI
   return {
     entries: () => getJson(`${base}/entries/mine`, { headers }),
     access: () => getJson(`${base}/access`),
-    create: (templateId, body) => postJson(`${base}/templates/${templateId}/entry`, body, { headers }),
-    patch: (entryId, version, body) => patchJson(`${base}/entries/${entryId}`, body, { headers: { ...headers, "If-Match": `"${version}"` } }),
+    create: (templateId, body) => trackWrite(studentId, courseId, postJson(`${base}/templates/${templateId}/entry`, body, { headers })),
+    patch: (entryId, version, body) => trackWrite(studentId, courseId, patchJson(`${base}/entries/${entryId}`, body, { headers: { ...headers, "If-Match": `"${version}"` } })),
   };
 }
 

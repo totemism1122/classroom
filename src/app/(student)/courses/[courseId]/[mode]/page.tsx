@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { ClosedTabNotice } from "@/components/sheets/closed-tab-notice";
+import { RefreshAfterWrite } from "@/components/sheets/refresh-after-write";
 import { SheetList } from "@/components/sheets/sheet-list";
 import { requireStudentPage } from "@/modules/auth/page-guards";
 import { closedSheetTabs } from "@/modules/sheets/closed-tabs";
@@ -34,6 +35,7 @@ export default async function SheetListPage({ params }: { params: Promise<{ cour
   return (
     <>
       <h1 className="text-2xl font-semibold">{TITLE[sheetMode]}</h1>
+      <RefreshAfterWrite studentId={studentId} courseId={courseId} screen={sheetMode} />
       {closed ? (
         <ClosedTabNotice courseId={courseId} tab={sheetMode} title={TITLE[sheetMode]} />
       ) : items.length === 0 ? (

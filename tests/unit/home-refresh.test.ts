@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { nextHomeRefresh } from "@/lib/home-refresh";
+import { nextHomeRefresh, withClosedTabs } from "@/lib/home-refresh";
 
 // 학생 홈의 새로 읽기(이슈 339, ADR 0040 5절): 탭의 열림·닫힘이 서버가 그린 것과 달라졌을 때 한 번만 읽는다.
 
@@ -23,5 +23,14 @@ describe("nextHomeRefresh", () => {
 
   it("읽기를 청한 뒤 또 다른 상태가 되면 다시 읽는다", () => {
     expect(nextHomeRefresh("1111", "1100", "1110")).toEqual({ refresh: true, requested: "1100" });
+  });
+});
+
+describe("withClosedTabs", () => {
+  it("수행평가의 열림은 목록을 거른 판정을 따른다(두 판정 사이에 시각이 넘어간 경우)", () => {
+    const tabs = { assessment: { open: true }, portfolio: { open: false } } as Parameters<typeof withClosedTabs<{ open: boolean }>>[0];
+    expect(withClosedTabs(tabs, ["assessment"]).assessment.open).toBe(false);
+    expect(withClosedTabs(tabs, []).portfolio.open).toBe(false);
+    expect(withClosedTabs({ ...tabs, assessment: { open: false } }, []).assessment.open).toBe(true);
   });
 });
