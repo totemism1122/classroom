@@ -36,7 +36,7 @@ type Props = {
 
 /** 긴 글은 글 상자로 따로 그린다 */
 const ignore = () => {};
-const BUTTON = "inline-flex min-h-touch flex-1 items-center justify-center rounded border border-line-strong bg-bg px-4 text-head hover:bg-accent-soft disabled:cursor-not-allowed disabled:text-fg-muted";
+const BUTTON = "inline-flex min-h-touch flex-1 items-center justify-center rounded border border-line-strong bg-bg px-4 text-head hover:bg-accent-soft aria-disabled:cursor-not-allowed aria-disabled:text-fg-muted";
 
 /** 이만큼도 안 남으면 키보드가 올라온 것으로 보고 쓰기 칸을 화면 위로 올린다(칸의 이름·글 세 줄·위아래 줄) */
 const ROOM_TO_WRITE = 320;
@@ -59,6 +59,25 @@ export function WritePane({ paneRef, columns, rows, rowId, disabled, missing, no
   const index = rows.findIndex((r) => r.id === rowId);
   const row = index < 0 ? undefined : rows[index];
   const number = index + 1;
+  const previous = rows[index - 1];
+  const next = index < 0 ? undefined : rows[index + 1];
+
+  // 범위를 벗어난 값을 쓰던 채 「앞 행」·「다음 행」을 누르면 한 번은 머문다: 되돌렸다는 안내를 보기 전에 행이 바뀌지 않게.
+  const held = useRef(false);
+  const rejected = () => {
+    const active = document.activeElement;
+    return active instanceof HTMLInputElement && scrollRef.current?.contains(active) && active.matches('[aria-invalid="true"]') && active.parentElement?.querySelector('[role="alert"]') ? active : null;
+  };
+  const onPress = () => {
+    held.current = rejected() !== null; // 누르면 초점이 옮겨 가기 전에 본다
+  };
+  const go = (target: RowData | undefined) => {
+    const input = rejected(); // iPad Safari는 단추를 눌러도 초점이 남는다
+    input?.blur();
+    const stay = held.current || input !== null;
+    held.current = false;
+    if (!stay && target) onOpenRow(target.id);
+  };
 
   // 접거나 좁아져 사라질 때는 떠나는 것이다: 쓰던 글은 이미 저장기에 있고 바로 저장한다.
   useEffect(() => onLeave, [onLeave]);
@@ -70,16 +89,23 @@ export function WritePane({ paneRef, columns, rows, rowId, disabled, missing, no
     if (!pane || !scroller) return;
     const vv = window.visualViewport;
     const visible = () => ({ top: vv?.offsetTop ?? 0, height: vv?.height ?? window.innerHeight });
+    // 키보드가 올라와 보이는 영역이 아래로 옮겨지면(offsetTop) 붙은 자리가 그 위에 숨는다: 그만큼 내려 그린다
+    let shift = 0;
+    const keyboard = () => visible().height < window.innerHeight - 120;
+    const ownTop = () => pane.getBoundingClientRect().top - shift;
     const size = () => {
+      const { top } = visible();
+      shift = keyboard() && top > 0 ? Math.max(0, top - ownTop()) : 0;
+      pane.style.translate = `0 ${shift}px`;
       pane.style.maxHeight = `${paneMaxHeight(pane.getBoundingClientRect().top, visible(), appBarBottom())}px`;
       pane.style.setProperty("--pane-text-max", `${Math.max(THREE_LINES, scroller.clientHeight - 56)}px`);
     };
     const refit = () => {
       const focused = pane.contains(document.activeElement) ? document.activeElement : null;
       const view = visible();
-      const keyboard = view.height < window.innerHeight - 120;
-      const top = pane.getBoundingClientRect().top;
-      if (keyboard && focused && view.top + view.height - top < ROOM_TO_WRITE) window.scrollBy(0, top - Math.max(appBarBottom(), view.top) - 8);
+      const top = ownTop();
+      const push = top - Math.max(appBarBottom(), view.top) - 8; // 이미 첫 줄 아래에 붙어 있으면 밀지 않는다
+      if (keyboard() && focused && push > 0 && view.top + view.height - top < ROOM_TO_WRITE) window.scrollBy(0, push);
       size();
       if (focused) revealField(scroller, focused);
     };
@@ -171,11 +197,12 @@ export function WritePane({ paneRef, columns, rows, rowId, disabled, missing, no
             );
           })}
       </div>
+      {/* 끝 행에서도 disabled로 두지 않는다: 키보드 초점이 사라진다 */}
       <div className="flex gap-2 border-t border-line p-2">
-        <button type="button" disabled={index <= 0} onClick={() => onOpenRow(rows[index - 1].id)} className={BUTTON}>
+        <button type="button" aria-disabled={!previous} onPointerDown={onPress} onClick={() => go(previous)} className={BUTTON}>
           앞 행
         </button>
-        <button type="button" disabled={index < 0 || index >= rows.length - 1} onClick={() => onOpenRow(rows[index + 1].id)} className={BUTTON}>
+        <button type="button" aria-disabled={!next} onPointerDown={onPress} onClick={() => go(next)} className={BUTTON}>
           다음 행
         </button>
       </div>

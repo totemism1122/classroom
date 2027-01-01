@@ -9,7 +9,25 @@ test.describe.configure({ timeout: 120_000 });
 const pane = (page: Page) => page.getByRole("region", { name: "쓰기 칸", exact: true });
 const cell = (page: Page, row: number, label: string) => page.getByLabel(`${row}번째 행 ${label}`, { exact: true });
 const written = (page: Page, row: number, label: string) => page.getByLabel(`쓰기 칸 ${row}행 ${label}`, { exact: true });
-const longCell = (page: Page, row: number) => page.getByRole("button", { name: `${row}번째 행 소감 (긴 글 편집창 열기)` });
+const longCell = (page: Page, row: number) => page.getByRole("button", { name: new RegExp(`^${row}번째 행 소감 \\(`) });
+const next = (page: Page) => pane(page).getByRole("button", { name: "다음 행" });
+const previous = (page: Page) => pane(page).getByRole("button", { name: "앞 행" });
+/** 저장 요청. 자동 저장의 2초를 기다리지 않고 나가는지 볼 때는 `timeout`을 그보다 짧게 준다. */
+const saving = (page: Page) => page.waitForRequest((r) => r.method() !== "GET" && /\/(entries\/[^/]+|templates\/[^/]+\/entry)$/.test(r.url()), { timeout: 1200 });
+/** 화상 키보드를 흉내 낸다: 보이는 영역의 높이와 윗변. 인자가 없으면 내린다. */
+const keyboard = (page: Page, box?: { height: number; offsetTop?: number }) =>
+  page.evaluate((box) => {
+    const vv = window.visualViewport!;
+    if (box) {
+      Object.defineProperty(vv, "height", { configurable: true, get: () => box.height });
+      Object.defineProperty(vv, "offsetTop", { configurable: true, get: () => box.offsetTop ?? 0 });
+    } else {
+      delete (vv as unknown as { height?: number }).height;
+      delete (vv as unknown as { offsetTop?: number }).offsetTop;
+    }
+    vv.dispatchEvent(new Event("resize"));
+  }, box ?? null);
+const focusInPlace = (page: Page, label: string) => written(page, 1, label).evaluate((el) => (el as HTMLElement).focus({ preventScroll: true }));
 const heading = (page: Page) => pane(page).getByRole("heading");
 const fold = (page: Page) => page.getByRole("button", { name: "표만 보기" });
 const focused = (page: Page) => page.evaluate(() => document.activeElement?.getAttribute("aria-label") ?? document.activeElement?.tagName);
@@ -75,7 +93,7 @@ test("긴 글 칸을 누르면 창 대신 쓰기 칸의 글 상자로 가고, �
   await pane(page).getByRole("button", { name: "앞 행" }).click();
   await expect(heading(page)).toHaveText("1행");
   await expect(written(page, 1, "소감")).toHaveValue("");
-  await expect(pane(page).getByRole("button", { name: "앞 행" })).toBeDisabled();
+  await expect(previous(page)).toBeDisabled();
   await written(page, 1, "소감").fill("첫 행의 글");
   await pane(page).getByRole("button", { name: "다음 행" }).click();
   await expect(written(page, 2, "소감")).toHaveValue("둘째 행의 글");
@@ -165,7 +183,7 @@ test("내가 행을 지우면 떼어 낸 글로 남기지 않고, 행이 없으�
   await expect(heading(page)).toHaveText("1행");
   await written(page, 1, "감상").fill("지울 글");
   page.once("dialog", (dialog) => void dialog.accept());
-  await page.getByRole("button", { name: "1번째 행 삭제" }).click();
+  await page.getByRole("button", { name: "1번째 행 삭제" }).dispatchEvent("click"); // iPad Safari는 누른 단추에 초점을 주지 않는다
   await expect(pane(page)).toContainText("행이 없습니다");
   await expectSaved(page);
   await expect(page.getByTestId("dropped-values")).toHaveCount(0);
@@ -275,26 +293,35 @@ test("인쇄에는 쓰기 칸이 나오지 않는다", async ({ page }) => {
 });
 
 /** 칸이 많은 수행평가: 긴 글 여섯과 날짜·고르는 칸. */
-async function manyColumns(page: Page) {
+async function manyColumns(page: Page, change: { rowCount?: number } = {}) {
   const seed = await seedSheetCourse();
   await editSchema(seed.assessmentId, (schema) => {
     for (let n = 1; n <= 5; n++) schema.columns.push({ key: `long${n}`, label: `서술 ${n}`, type: "long_text" });
   });
+  if (change.rowCount) await setTemplate(seed.assessmentId, change);
   await open(page, seed);
   return seed;
 }
 
-const within = async (page: Page, label: string, visibleBottom: number) => {
+/** 쓰는 칸이 보이는 영역(첫 줄 아래와 offsetTop 가운데 아래쪽부터 offsetTop+height까지)에 얼마나 들어 있는가 */
+const within = async (page: Page, label: string, { height, offsetTop = 0 }: { height: number; offsetTop?: number }) => {
   const field = (await written(page, 1, label).boundingBox())!;
   const name = (await pane(page).getByText(label, { exact: true }).boundingBox())!;
-  const lines = await written(page, 1, label).evaluate((el) => (el.clientHeight - parseFloat(getComputedStyle(el).paddingTop) * 2) / parseFloat(getComputedStyle(el).lineHeight));
-  return { top: name.y - 48, bottom: visibleBottom - (field.y + field.height), lines };
+  const style = await written(page, 1, label).evaluate((el) => ({ pad: parseFloat(getComputedStyle(el).paddingTop), line: parseFloat(getComputedStyle(el).lineHeight) }));
+  const top = Math.max(48, offsetTop);
+  const bottom = offsetTop + height;
+  const lines = (Math.min(field.y + field.height - style.pad, bottom) - Math.max(field.y + style.pad, top)) / style.line;
+  return { top: name.y - top, lines };
+};
+const expectWritable = async (page: Page, label: string, box: { height: number; offsetTop?: number }) => {
+  const message = `${label} ${box.height} ${box.offsetTop ?? 0}`;
+  await expect.poll(async () => (await within(page, label, box)).lines, { message }).toBeGreaterThanOrEqual(3);
+  expect((await within(page, label, box)).top, message).toBeGreaterThanOrEqual(0);
 };
 
 test("칸이 많은 행은 쓰기 칸 안에서 스크롤하고 앞 행·다음 행은 늘 보인다. 하단 안내가 가리지 않는다", async ({ page }) => {
-  const seed = await manyColumns(page);
-  const next = pane(page).getByRole("button", { name: "다음 행" });
-  await expect(next).toBeInViewport({ ratio: 1 });
+  const seed = await manyColumns(page, { rowCount: 12 }); // 페이지도 밀 수 있게
+  await expect(next(page)).toBeInViewport({ ratio: 1 });
   const pageTop = await page.evaluate(() => window.scrollY);
   await written(page, 1, "서술 5").focus();
   await expect(written(page, 1, "서술 5")).toBeInViewport({ ratio: 1 });
@@ -317,28 +344,50 @@ test("칸이 많은 행은 쓰기 칸 안에서 스크롤하고 앞 행·다음 
       const button = (await pane(page).getByRole("button", { name }).boundingBox())!;
       expect(button.x >= box.x + box.width || button.y + button.height <= box.y, `${name} ${end}`).toBe(true);
     }
-    await next.click({ trial: true });
+    await next(page).click({ trial: true });
   }
+  // 안내의 윗변보다 아래에 걸친 곳에 키보드 초점이 가도 페이지를 밀지 않는다
+  await page.evaluate(() => window.scrollTo(0, 0));
+  await written(page, 1, "서술 5").focus();
+  await next(page).focus();
+  const low = (await next(page).boundingBox())!;
+  expect(low.y + low.height).toBeGreaterThan((await notice.boundingBox())!.y);
+  await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  expect(await page.evaluate(() => window.scrollY)).toBe(0);
 });
 
-test("키보드가 올라와 보이는 높이가 줄면 쓰는 칸의 이름과 글 상자 세 줄 이상이 보인다", async ({ page }) => {
+for (const box of [{ height: 380 }, { height: 340 }, { height: 340, offsetTop: 200 }, { height: 340, offsetTop: 300 }, { height: 340, offsetTop: 400 }]) {
+  test(`키보드가 올라와 높이 ${box.height}·윗변 ${box.offsetTop ?? 0}만 보여도 쓰는 칸의 이름과 글 상자 세 줄 이상이 보인다`, async ({ page }) => {
+    await manyColumns(page);
+    for (const label of ["소감", "서술 5"]) {
+      await page.evaluate(() => window.scrollTo(0, 0));
+      await focusInPlace(page, label);
+      await keyboard(page, box);
+      await expectWritable(page, label, box);
+      await keyboard(page);
+      await written(page, 1, label).blur();
+    }
+    // 키보드가 이미 올라온 채 칸을 옮겨도 같다
+    await keyboard(page, box);
+    await focusInPlace(page, "소감");
+    await expectWritable(page, "소감", box);
+    await focusInPlace(page, "서술 5");
+    await expectWritable(page, "서술 5", box);
+  });
+}
+
+test("쓰기 칸이 첫 줄 아래에 붙어 있으면 키보드가 움직이거나 칸을 옮겨도 페이지는 밀리지 않는다", async ({ page }) => {
   await manyColumns(page);
-  for (const label of ["소감", "서술 5"]) {
-    await page.evaluate(() => window.scrollTo(0, 0));
-    await written(page, 1, label).focus();
-    await page.evaluate(() => {
-      Object.defineProperty(window.visualViewport!, "height", { configurable: true, get: () => 380 });
-      window.visualViewport!.dispatchEvent(new Event("resize"));
-    });
-    await expect.poll(async () => (await within(page, label, 380)).bottom, { message: label }).toBeGreaterThanOrEqual(0);
-    const box = await within(page, label, 380);
-    expect(box.top, label).toBeGreaterThanOrEqual(0);
-    expect(box.lines, label).toBeGreaterThanOrEqual(3);
-    await page.evaluate(() => {
-      delete (window.visualViewport as unknown as { height?: number }).height;
-      window.visualViewport!.dispatchEvent(new Event("resize"));
-    });
-    await written(page, 1, label).blur();
+  await focusInPlace(page, "소감");
+  await keyboard(page, { height: 340 });
+  await page.evaluate(() => window.scrollBy(0, 150));
+  await expect.poll(async () => Math.round((await pane(page).boundingBox())!.y)).toBe(48);
+  const at = await page.evaluate(() => window.scrollY);
+  for (const label of ["서술 1", "서술 5", "소감"]) {
+    await focusInPlace(page, label);
+    await keyboard(page, { height: 340 });
+    await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    expect(await page.evaluate(() => window.scrollY), label).toBe(at);
   }
 });
 
@@ -405,4 +454,147 @@ test("선생님 메모는 쓰기 칸의 해당 칸 옆에서도 열고, 표의 �
   await expect(heading(page)).toHaveText("2행");
   await pane(page).getByRole("button", { name: "쓰기 칸 2행 소감 선생님 메모 읽기" }).click();
   await expect(page.getByRole("dialog")).toContainText("둘째 행 메모");
+});
+
+/** 감상(긴 글) 열이 있는 포트폴리오에 책 제목을 쓴 다섯 행. */
+async function fiveRows(page: Page) {
+  const seed = await seedSheetCourse();
+  await editSchema(seed.portfolioId, (schema) => {
+    schema.columns.push({ key: "review", label: "감상", type: "long_text" });
+  });
+  await open(page, seed, "portfolio");
+  for (let row = 1; row <= 5; row++) {
+    await page.getByRole("button", { name: "행 추가" }).click();
+    await cell(page, row, "책 제목").fill(`책 ${row}`);
+  }
+  await expectSaved(page);
+  return seed;
+}
+const trash = (page: Page, row: number) => page.getByRole("button", { name: `${row}번째 행 삭제` });
+/** 쓰기 칸의 글 상자 끝에 이어 쓴다(지금 열린 행) */
+async function append(page: Page, text: string) {
+  await pane(page)
+    .locator("textarea")
+    .evaluate((el: HTMLTextAreaElement) => {
+      el.focus();
+      el.setSelectionRange(el.value.length, el.value.length);
+    });
+  await page.keyboard.type(text);
+}
+
+test("쓰기 칸에서 쓰다가 표에서 행을 지우거나 지우기를 취소해도 쓰던 행에 남고, 이어 쓴 글은 그 행에 저장된다", async ({ page }) => {
+  const seed = await fiveRows(page);
+  await cell(page, 5, "책 제목").click();
+  await append(page, "다섯째 감상");
+
+  page.once("dialog", (dialog) => void dialog.dismiss());
+  await trash(page, 3).click();
+  await expect(heading(page)).toHaveText("5행");
+  await append(page, " 하나");
+
+  page.once("dialog", (dialog) => void dialog.accept());
+  await trash(page, 3).click();
+  await expect(heading(page)).toHaveText("4행");
+  await append(page, " 둘");
+  await expect(written(page, 4, "책 제목")).toHaveValue("책 5");
+  await expectSaved(page);
+  await expect
+    .poll(() => saved(seed, seed.portfolioId))
+    .toEqual([{ book: "책 1" }, { book: "책 2" }, { book: "책 4" }, { book: "책 5", review: "다섯째 감상 하나 둘" }]);
+
+  // 열린 행 자신을 지우면 같은 자리(끝이면 마지막 행)를 연다. 지운 글이 다른 행에 가지 않는다
+  page.once("dialog", (dialog) => void dialog.accept());
+  await trash(page, 4).click();
+  await expect(heading(page)).toHaveText("3행");
+  await expect(written(page, 3, "책 제목")).toHaveValue("책 4");
+  await expect(page.getByTestId("dropped-values")).toHaveCount(0);
+  await expectSaved(page);
+  expect(await saved(seed, seed.portfolioId)).toEqual([{ book: "책 1" }, { book: "책 2" }, { book: "책 4" }]);
+});
+
+test("창을 닫아 초점이 표의 앞 행 칸으로 돌아가도 쓰기 칸의 행은 그대로다", async ({ page }) => {
+  const seed = await seedSheetCourse();
+  await open(page, seed);
+  await cell(page, 1, "이름").focus();
+  // iPad Safari는 누른 단추에 초점을 주지 않아 1행의 칸에 초점이 남는다
+  await next(page).dispatchEvent("click");
+  await expect(heading(page)).toHaveText("2행");
+  await written(page, 2, "사진 (사진 창 열기), 사진 없음").dispatchEvent("click");
+  await expect(page.getByRole("dialog")).toContainText("2번째 행 사진");
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(cell(page, 1, "이름")).toBeFocused();
+  await expect(heading(page)).toHaveText("2행");
+});
+
+test("숫자 칸의 「되돌렸습니다」 안내는 다른 곳에서 값을 고치면 사라진다", async ({ page }) => {
+  const seed = await seedSheetCourse();
+  await open(page, seed);
+  await cell(page, 1, "점수").fill("999");
+  await cell(page, 2, "이름").focus();
+  const alert = page.getByRole("alert").filter({ hasText: "이전 값으로 되돌렸습니다." });
+  await expect(alert).toHaveCount(1);
+  await cell(page, 1, "이름").focus();
+  await written(page, 1, "점수").fill("50");
+  await expect(cell(page, 1, "점수")).toHaveValue("50");
+  await expect(alert).toHaveCount(0);
+});
+
+test("쓰기 칸에서 범위를 넘겨 쓰고 「다음 행」을 누르면 되돌린 것을 보이고, 다시 누르면 넘어간다", async ({ page }) => {
+  const seed = await seedSheetCourse();
+  await open(page, seed);
+  const alert = pane(page).getByRole("alert").filter({ hasText: "이전 값으로 되돌렸습니다." });
+  await written(page, 1, "점수").fill("999");
+  await next(page).click();
+  await expect(heading(page)).toHaveText("1행");
+  await expect(alert).toContainText("100 이하");
+  await expect(written(page, 1, "점수")).toHaveValue("");
+  await next(page).click();
+  await expect(heading(page)).toHaveText("2행");
+  await expect(pane(page).getByRole("alert")).toHaveCount(0); // 앞 행의 안내가 따라오지 않는다
+});
+
+test("키보드로 끝 행에 닿아 「다음 행」「앞 행」이 꺼져도 초점은 그 단추에 남는다", async ({ page }) => {
+  const seed = await seedSheetCourse();
+  await open(page, seed);
+  await next(page).focus();
+  await page.keyboard.press("Enter");
+  await expect(heading(page)).toHaveText("2행");
+  await expect(next(page)).toBeDisabled();
+  await expect(next(page)).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(heading(page)).toHaveText("2행");
+  await previous(page).focus();
+  await page.keyboard.press("Enter");
+  await expect(heading(page)).toHaveText("1행");
+  await expect(previous(page)).toBeDisabled();
+  await expect(previous(page)).toBeFocused();
+});
+
+test("펼친 상태의 긴 글 단추는 창을 연다고 말하지 않는다", async ({ page }) => {
+  const seed = await seedSheetCourse();
+  await open(page, seed);
+  await expect(page.getByRole("button", { name: "1번째 행 소감 (쓰기 칸에서 열기)" })).toBeVisible();
+  await expect(page.getByRole("button", { name: /긴 글 편집창 열기/ })).toHaveCount(0);
+  await fold(page).click();
+  await expect(page.getByRole("button", { name: "1번째 행 소감 (긴 글 편집창 열기)" })).toBeVisible();
+});
+
+test("쓰던 칸을 두고 다른 행을 열거나 접으면 자동 저장을 기다리지 않고 바로 저장한다", async ({ page }) => {
+  const seed = await seedSheetCourse();
+  await open(page, seed);
+  await written(page, 1, "소감").click();
+  let request = saving(page);
+  await written(page, 1, "소감").fill("행을 바꾸기 전");
+  await next(page).dispatchEvent("click");
+  await request;
+  await expectSaved(page);
+
+  await written(page, 2, "소감").click();
+  request = saving(page);
+  await written(page, 2, "소감").fill("접기 전");
+  await fold(page).dispatchEvent("click");
+  await request;
+  await expectSaved(page);
+  expect(await saved(seed)).toEqual([{ memo: "행을 바꾸기 전" }, { memo: "접기 전" }]);
 });

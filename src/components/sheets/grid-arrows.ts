@@ -68,11 +68,17 @@ function restore(cell: HTMLElement) {
   restoring = false;
 }
 
+let returning = false;
+/** 창을 닫은 뒤의 복귀인가: 학생이 옮긴 것이 아니라 쓰기 칸의 행은 그대로다(sheet-grid). */
+export const isReturningFocus = () => returning;
+
 /** 창을 닫은 뒤의 초점 복귀. 고르는 창이 열릴 입력기면 그 칸에 둔다. */
 export function returnFocus(element: HTMLElement) {
+  returning = true;
   if (isCell(element)) restore(element);
   else if (opensPicker(element) && element.closest(CELL)) restore(cellOf(element));
   else element.focus();
+  returning = false;
 }
 
 /** 초점을 옮기고, 고정 머리글·번호 칸·앱 상단 막대 밑에 들어가면 그만큼 더 민다(브라우저의 초점 스크롤은 고정 영역을 모른다). */

@@ -303,7 +303,8 @@ export function StudentSheet({ courseId, studentId, student, template: initialTe
   // 쓰기 칸에 행을 연다. 쓰던 칸을 먼저 떠난다(조합 중인 글자까지 저장 흐름에 들어간다). iPad Safari는 단추를 눌러도 초점이 남는다.
   const openRow = useCallback((rowId: string) => {
     const active = document.activeElement;
-    if (active instanceof HTMLElement && paneRef.current?.contains(active) && !active.closest(`[data-row="${rowId}"]`)) active.blur();
+    const field = active instanceof HTMLElement && paneRef.current?.contains(active) ? active.closest<HTMLElement>("[data-row]") : null;
+    if (field && field.dataset.row !== rowId) (active as HTMLElement).blur(); // 「앞 행」·「다음 행」의 초점은 그대로 둔다
     setOpened((now) => (now?.id === rowId ? now : { id: rowId, index: 0 }));
   }, []);
   const onOpenImage = useCallback((rowId: string, key: string) => setOpenImage({ rowId, key }), []);
@@ -577,137 +578,137 @@ export function StudentSheet({ courseId, studentId, student, template: initialTe
       <DeadlineText templateId={templateId} initialDueAt={dueAt} initialPassed={duePassed} data={access.poll.data} receivedAtMs={access.poll.receivedAtMs} />
       {/* 접었거나 좁으면 두 상자는 없는 것과 같다(contents): 구조를 그대로 둬 접을 때 안의 것이 다시 만들어지지 않는다 */}
       <div className={paneOpen ? "flex gap-4" : "contents"}>
-      <div className={paneOpen ? "flex min-w-0 flex-1 flex-col gap-4" : "contents"}>
-      <BottomNotices>
-        {/* 낭독기가 읽도록 상자는 늘 두고 글만 바꾼다 */}
-        <p role="status" className={submitting ? "rounded border border-line-strong bg-bg p-3" : "sr-only"}>
-          {submitting ? "제출하는 중입니다." : ""}
-        </p>
-        {access.deadline?.phase === "closing" && advice && (
-          <p role="alert" data-testid="deadline-warning" className="rounded border border-warning bg-bg p-3 text-warning">
-            곧 마감입니다. {advice}
-          </p>
-        )}
-        {access.deadline?.phase === "closed" && (
-          <p role="status" data-testid="deadline-banner" className="rounded border border-line bg-bg-subtle p-3 text-fg-muted">
-            마감이 지나 더 쓸 수 없습니다. 서버에 저장된 내용은 그대로 남아 있습니다.
-          </p>
-        )}
-        <TabAccessBanner label={MODE_LABEL[template.mode]} advice={advice} access={access} />
-      </BottomNotices>
-      {snapshot.choice && (
-        <div role="alert" data-testid="pending-choice" className="rounded border border-warning p-3 text-warning">
-          <p>{snapshot.message}</p>
-          <div className="mt-2 flex flex-wrap gap-3">
-            <button type="button" disabled={timeLocked} onClick={() => void saver?.applyMine()} className={BTN_PRIMARY}>
-              올리기
-            </button>
-            <button type="button" onClick={() => window.confirm("이 기기에 남은 내용을 지울까요? 되돌릴 수 없습니다.") && void saver?.discardMine()} className={BTN_SECONDARY}>
-              버리기
-            </button>
-          </div>
-        </div>
-      )}
-      {snapshot.readOnly && !snapshot.choice && (
-        <p role="status" data-testid="sheet-locked" className="rounded border border-line bg-bg-subtle p-3 text-fg-muted">
-          {lockedText(snapshot.entry, snapshot.message)}
-        </p>
-      )}
-      {snapshot.notice && (
-        <p role="status" data-testid="discard-notice" className="rounded border border-warning p-3 text-warning">
-          {snapshot.notice}
-        </p>
-      )}
-      {droppedPhotos.length > 0 && (
-        <div role="status" data-testid="dropped-photos" className="rounded border border-warning p-3 text-warning">
-          <p className="font-semibold">저장하지 못한 사진:</p>
-          <ul className="mt-1 list-disc pl-5">
-            {droppedPhotos.map((d) => (
-              <li key={`${d.rowId}|${d.key}`}>
-                {rows.findIndex((r) => r.id === d.rowId) + 1}번째 행 {template.columns.find((c) => c.key === d.key)?.label ?? d.key}: {d.reason}
-              </li>
-            ))}
-          </ul>
-        </div>
-      )}
-      {droppedProblems.length > 0 && (
-        <div role="status" data-testid="dropped-problems" className="rounded border border-warning p-3 text-warning">
-          <p className="font-semibold">저장하지 못한 문항:</p>
-          <ul className="mt-1 list-disc pl-5">
-            {droppedProblems.map((d) => (
-              <li key={`${d.rowId}|${d.key}`}>
-                {rows.findIndex((r) => r.id === d.rowId) + 1}번째 행 {template.columns.find((c) => c.key === d.key)?.label ?? d.key}: {d.reason}
-              </li>
-            ))}
-          </ul>
-        </div>
-      )}
-      <DroppedValues values={droppedValues} unsaved={snapshot.lostUnsaved} since={snapshot.lostSince} focus={goneLong} onFocused={() => setGoneLong(null)} onClose={() => saver?.closeDropped()} />
-      {submitAlert && (
-        <p role="alert" data-testid="submit-message" className={`rounded border p-3 ${missing.size > 0 || !snapshot.readOnly ? "border-danger text-danger" : "border-line text-fg"}`}>
-          {submitAlert}
-        </p>
-      )}
-      {growable && rows.length === 0 && <p className="rounded border border-line bg-bg-subtle p-3 text-fg-muted">아직 행이 없습니다. 아래 &quot;행 추가&quot;를 눌러 시작하세요.</p>}
+        <div className={paneOpen ? "flex min-w-0 flex-1 flex-col gap-4" : "contents"}>
+          <BottomNotices>
+            {/* 낭독기가 읽도록 상자는 늘 두고 글만 바꾼다 */}
+            <p role="status" className={submitting ? "rounded border border-line-strong bg-bg p-3" : "sr-only"}>
+              {submitting ? "제출하는 중입니다." : ""}
+            </p>
+            {access.deadline?.phase === "closing" && advice && (
+              <p role="alert" data-testid="deadline-warning" className="rounded border border-warning bg-bg p-3 text-warning">
+                곧 마감입니다. {advice}
+              </p>
+            )}
+            {access.deadline?.phase === "closed" && (
+              <p role="status" data-testid="deadline-banner" className="rounded border border-line bg-bg-subtle p-3 text-fg-muted">
+                마감이 지나 더 쓸 수 없습니다. 서버에 저장된 내용은 그대로 남아 있습니다.
+              </p>
+            )}
+            <TabAccessBanner label={MODE_LABEL[template.mode]} advice={advice} access={access} />
+          </BottomNotices>
+          {snapshot.choice && (
+            <div role="alert" data-testid="pending-choice" className="rounded border border-warning p-3 text-warning">
+              <p>{snapshot.message}</p>
+              <div className="mt-2 flex flex-wrap gap-3">
+                <button type="button" disabled={timeLocked} onClick={() => void saver?.applyMine()} className={BTN_PRIMARY}>
+                  올리기
+                </button>
+                <button type="button" onClick={() => window.confirm("이 기기에 남은 내용을 지울까요? 되돌릴 수 없습니다.") && void saver?.discardMine()} className={BTN_SECONDARY}>
+                  버리기
+                </button>
+              </div>
+            </div>
+          )}
+          {snapshot.readOnly && !snapshot.choice && (
+            <p role="status" data-testid="sheet-locked" className="rounded border border-line bg-bg-subtle p-3 text-fg-muted">
+              {lockedText(snapshot.entry, snapshot.message)}
+            </p>
+          )}
+          {snapshot.notice && (
+            <p role="status" data-testid="discard-notice" className="rounded border border-warning p-3 text-warning">
+              {snapshot.notice}
+            </p>
+          )}
+          {droppedPhotos.length > 0 && (
+            <div role="status" data-testid="dropped-photos" className="rounded border border-warning p-3 text-warning">
+              <p className="font-semibold">저장하지 못한 사진:</p>
+              <ul className="mt-1 list-disc pl-5">
+                {droppedPhotos.map((d) => (
+                  <li key={`${d.rowId}|${d.key}`}>
+                    {rows.findIndex((r) => r.id === d.rowId) + 1}번째 행 {template.columns.find((c) => c.key === d.key)?.label ?? d.key}: {d.reason}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+          {droppedProblems.length > 0 && (
+            <div role="status" data-testid="dropped-problems" className="rounded border border-warning p-3 text-warning">
+              <p className="font-semibold">저장하지 못한 문항:</p>
+              <ul className="mt-1 list-disc pl-5">
+                {droppedProblems.map((d) => (
+                  <li key={`${d.rowId}|${d.key}`}>
+                    {rows.findIndex((r) => r.id === d.rowId) + 1}번째 행 {template.columns.find((c) => c.key === d.key)?.label ?? d.key}: {d.reason}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+          <DroppedValues values={droppedValues} unsaved={snapshot.lostUnsaved} since={snapshot.lostSince} focus={goneLong} onFocused={() => setGoneLong(null)} onClose={() => saver?.closeDropped()} />
+          {submitAlert && (
+            <p role="alert" data-testid="submit-message" className={`rounded border p-3 ${missing.size > 0 || !snapshot.readOnly ? "border-danger text-danger" : "border-line text-fg"}`}>
+              {submitAlert}
+            </p>
+          )}
+          {growable && rows.length === 0 && <p className="rounded border border-line bg-bg-subtle p-3 text-fg-muted">아직 행이 없습니다. 아래 &quot;행 추가&quot;를 눌러 시작하세요.</p>}
 
-      <SheetGrid
-        scrollRef={scrollRef}
-        mode={template.mode}
-        columns={template.columns}
-        rows={rows}
-        growable={growable}
-        atRowLimit={rows.length >= LIMITS.growableRows}
-        rowLimit={LIMITS.growableRows}
-        disabled={disabled}
-        missing={flagged}
-        notes={noteMap}
-        onOpenNote={onOpenNote}
-        onCellChange={onCellChange}
-        onOpenLong={paneOpen ? ignore : onOpenLong}
-        onOpenImage={onOpenImage}
-        pane={paneOpen ? { openRowId, onFocusRow: openRow, onPickCell } : undefined}
-        onOpenProblem={onOpenProblem}
-        onLeave={onLeave}
-        onAddRow={onAddRow}
-        onRemoveRow={onRemoveRow}
-      />
+          <SheetGrid
+            scrollRef={scrollRef}
+            mode={template.mode}
+            columns={template.columns}
+            rows={rows}
+            growable={growable}
+            atRowLimit={rows.length >= LIMITS.growableRows}
+            rowLimit={LIMITS.growableRows}
+            disabled={disabled}
+            missing={flagged}
+            notes={noteMap}
+            onOpenNote={onOpenNote}
+            onCellChange={onCellChange}
+            onOpenLong={paneOpen ? ignore : onOpenLong}
+            onOpenImage={onOpenImage}
+            pane={paneOpen ? { openRowId, onFocusRow: openRow, onPickCell } : undefined}
+            onOpenProblem={onOpenProblem}
+            onLeave={onLeave}
+            onAddRow={onAddRow}
+            onRemoveRow={onRemoveRow}
+          />
 
-      {saver && ready && snapshot.entry.id !== null && (
-        <RestoreHistory
-          courseId={courseId}
-          studentId={studentId}
-          entryId={snapshot.entry.id}
-          columns={template.columns}
-          rowsOf={(list) => displayRows(template, list)}
-          editable={!disabled}
-          saveFirst={saveFirst}
-          onRestored={onRestored}
-          reread={reread}
-          onSessionChanged={() => saver.stopForSessionChange()}
-        />
-      )}
-      </div>
-      {paneOpen && (
-        <WritePane
-          paneRef={paneRef}
-          columns={template.columns}
-          rows={rows}
-          rowId={openRowId}
-          disabled={disabled}
-          missing={flagged}
-          notes={noteMap}
-          cellId={cellId}
-          onOpenRow={openRow}
-          onCellChange={onCellChange}
-          onLeave={onLeave}
-          onWriteStart={onWriteStart}
-          onWrite={onWrite}
-          onWriteEnd={onWriteEnd}
-          onOpenImage={onOpenImage}
-          onOpenProblem={onOpenProblem}
-          onOpenNote={onOpenNote}
-        />
-      )}
+          {saver && ready && snapshot.entry.id !== null && (
+            <RestoreHistory
+              courseId={courseId}
+              studentId={studentId}
+              entryId={snapshot.entry.id}
+              columns={template.columns}
+              rowsOf={(list) => displayRows(template, list)}
+              editable={!disabled}
+              saveFirst={saveFirst}
+              onRestored={onRestored}
+              reread={reread}
+              onSessionChanged={() => saver.stopForSessionChange()}
+            />
+          )}
+        </div>
+        {paneOpen && (
+          <WritePane
+            paneRef={paneRef}
+            columns={template.columns}
+            rows={rows}
+            rowId={openRowId}
+            disabled={disabled}
+            missing={flagged}
+            notes={noteMap}
+            cellId={cellId}
+            onOpenRow={openRow}
+            onCellChange={onCellChange}
+            onLeave={onLeave}
+            onWriteStart={onWriteStart}
+            onWrite={onWrite}
+            onWriteEnd={onWriteEnd}
+            onOpenImage={onOpenImage}
+            onOpenProblem={onOpenProblem}
+            onOpenNote={onOpenNote}
+          />
+        )}
       </div>
 
       {openImage && imageRow && imageColumn?.type === "image" && saver && (
