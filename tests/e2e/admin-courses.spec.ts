@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 import ExcelJS from "exceljs";
-import { CODE_PATTERN, allSlipCodes, expectNoCodeLeak, loginAsTeacher, slipCodeOf, slipOf, tryStudentLogin } from "./support/admin";
+import { CODE_PATTERN, allSlipCodes, expectNoCodeLeak, loginAsTeacher, slipCodeOf, slipOf, tryStudentLogin, openFromManageMenu } from "./support/admin";
 import { addStudentsTo, createCourseFor, createTeacherAccount, createStudent, ensureSchoolYear } from "./support/fixtures";
 import { pageFetch } from "./support/page-fetch";
 
@@ -73,8 +73,11 @@ test("강좌 생성 → 슬롯 25개 발급 → 쪽지 25장 → 인쇄 레이�
   // 인쇄 미디어: 셸이 빠지고 쪽지만 A4 2열로 나온다(A4 폭 794px로 줄여서 본다)
   const original = page.viewportSize()!;
   await page.setViewportSize({ width: 794, height: 1123 });
+  await expect(page.locator("header.sticky")).toBeVisible();
+  await expect(page.locator('nav[aria-label="주 메뉴"]')).toBeVisible();
   await page.emulateMedia({ media: "print" });
-  await expect(page.locator("#app-sidebar")).toBeHidden();
+  await expect(page.locator("header.sticky")).toBeHidden();
+  await expect(page.locator('nav[aria-label="주 메뉴"]')).toBeHidden();
   await expect(page.getByRole("heading", { name: `${subject} 1학년 4반 명단` })).toBeHidden();
   await expect(page.getByRole("button", { name: /인쇄/ })).toBeHidden();
   await expect(page.getByTestId("student-row").first()).toBeHidden();
@@ -101,14 +104,14 @@ test("강좌 생성 → 슬롯 25개 발급 → 쪽지 25장 → 인쇄 레이�
     return event.defaultPrevented;
   })).toBe(true);
   decline = true;
-  // 화면 안의 "강좌 목록" 링크도 셸 메뉴와 같은 확인을 거친다(터치 영역 44px 이상)
+  // 화면 안의 "강좌 목록" 링크도 띠의 메뉴와 같은 확인을 거친다(터치 영역 44px 이상)
   const backLink = page.getByRole("link", { name: "강좌 목록" });
   expect((await backLink.boundingBox())!.height).toBeGreaterThanOrEqual(44);
   await backLink.click();
   await expect.poll(() => dialogs.filter((d) => d === "confirm").length).toBe(1);
   await expect(page).toHaveURL(/\/students$/);
   await expect(page.getByTestId("code-slip")).toHaveCount(25);
-  await page.locator("#app-sidebar").getByRole("link", { name: "강좌", exact: true }).click();
+  await openFromManageMenu(page, "강좌");
   await expect.poll(() => dialogs.filter((d) => d === "confirm").length).toBe(2);
   await expect(page).toHaveURL(/\/students$/);
   await expect(page.getByTestId("code-slip")).toHaveCount(25);
@@ -122,7 +125,7 @@ test("강좌 생성 → 슬롯 25개 발급 → 쪽지 25장 → 인쇄 레이�
   for (const code of codes.slice(0, 3)) expect(await page.content()).not.toContain(code);
   // 새로고침 뒤에는 떠나도 묻지 않는다
   dialogs.length = 0;
-  await page.locator("#app-sidebar").getByRole("link", { name: "강좌", exact: true }).click();
+  await openFromManageMenu(page, "강좌");
   await page.waitForURL(/\/admin\/courses$/);
   expect(dialogs).not.toContain("confirm");
 });
@@ -534,4 +537,31 @@ test("반 이동: 그 사이 번호가 차면 번호를 말없이 바꾸지 않�
   await expect(status).toContainText("7번은 옮길 반에 이미 있습니다(비활성 학생 포함). 빈 번호는 1번입니다");
   await expect(number).toHaveValue("7");
   await expect(confirm).toBeDisabled();
+});
+
+test("강좌 목록을 다시 읽지 못하면 띠(레이아웃)도 다시 읽지 않고 화면을 그대로 둔다", async ({ page }) => {
+  const teacher = await createTeacherAccount("active");
+  await ensureSchoolYear(YEAR);
+  await loginAsTeacher(page, teacher);
+  await page.goto("/admin/courses");
+  let refreshes = 0;
+  page.on("request", (request) => {
+    const headers = request.headers();
+    // router.refresh()의 요청. 링크를 미리 가져오는 요청은 뺀다.
+    if (new URL(request.url()).pathname === "/admin/courses" && headers.rsc === "1" && !headers["next-router-prefetch"] && !headers["next-router-segment-prefetch"]) refreshes += 1;
+  });
+  const form = page.getByRole("region", { name: "강좌 만들기" });
+  const create = async (subject: string) => {
+    await form.getByLabel("과목").fill(subject);
+    await form.getByRole("button", { name: "강좌 만들기" }).click();
+    await expect(form.getByLabel("과목")).toHaveValue("");
+    await expect(form.getByRole("button", { name: "강좌 만들기" })).toBeEnabled();
+  };
+  await create(`성공${suffix()}`);
+  await expect.poll(() => refreshes, { message: "성공하면 다시 읽는다(시험이 비지 않게)" }).toBe(1);
+
+  await page.route("**/api/admin/courses", (route) => (route.request().method() === "GET" ? route.fulfill({ status: 500, body: "" }) : route.continue()));
+  await create(`실패${suffix()}`);
+  await page.waitForTimeout(1000);
+  expect(refreshes).toBe(1);
 });

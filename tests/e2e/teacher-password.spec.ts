@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { loginAsTeacher, newGuestContext } from "./support/admin";
+import { loginAsTeacher, newGuestContext, mainNav } from "./support/admin";
 import { createTeacherAccount } from "./support/fixtures";
 import { pageFetch } from "./support/page-fetch";
 
@@ -21,8 +21,7 @@ test("내 계정에서 비밀번호를 바꾸면 이 화면은 이어지고 다�
   await loginAsTeacher(otherPage, teacher);
   await loginAsTeacher(page, teacher);
 
-  // 좁은 화면에서는 레일이지만 링크 이름은 남는다
-  await page.locator("#app-sidebar").getByRole("link", { name: "내 계정", exact: true }).click();
+  await mainNav(page).getByRole("link", { name: "내 계정", exact: true }).click();
   await expect(page.getByRole("heading", { name: "내 계정", level: 1 })).toBeVisible();
   await expect(page.getByLabel("지금 비밀번호")).toHaveAttribute("autocomplete", "current-password");
   await expect(page.getByLabel("새 비밀번호", { exact: true })).toHaveAttribute("autocomplete", "new-password");

@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { createTestDb } from "../db/helpers";
-import { loginAsTeacher } from "./support/admin";
+import { loginAsTeacher, mainNav } from "./support/admin";
 import { createCourseFor, createTeacherAccount, ensureSchoolYear } from "./support/fixtures";
 
 // 교사 화면 머리글의 알림 배지·목록 E2E (이슈 #146, ADR 0023 3절): 배지 수 → 읽음 → 배지 감소, 모두 읽음, 다른 교사 알림은 세지 않는다.
@@ -66,7 +66,7 @@ test("머리글 배지는 내 알림 수를 보여 주고, 읽음 처리하면 �
   } finally {
     await db.$disconnect();
   }
-  await page.locator("#app-sidebar").getByRole("link", { name: "감사 기록", exact: true }).click();
+  await mainNav(page).getByRole("link", { name: "감사 기록", exact: true }).click();
   await page.waitForURL(/\/admin\/audit$/);
   await expect(page.getByTestId("notification-badge")).toHaveText("1");
 });
@@ -89,7 +89,7 @@ test("화면 이동 때 보낸 조회가 늦게 도착해도 '모두 읽음' 뒤
     await gate;
     await route.fulfill({ response });
   });
-  await page.locator("#app-sidebar").getByRole("link", { name: "감사 기록", exact: true }).click();
+  await mainNav(page).getByRole("link", { name: "감사 기록", exact: true }).click();
   await page.waitForURL(/\/admin\/audit$/);
   await expect.poll(() => held).toBe(true);
 

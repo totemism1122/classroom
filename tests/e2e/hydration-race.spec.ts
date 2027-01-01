@@ -7,8 +7,8 @@ import { addStudentsTo, createCourseFor, createStudent, createTeacherAccount, en
 // 이슈 #24 회귀 시험: hydration(React가 서버 렌더 DOM에 이벤트 처리를 붙이는 일)이 끝나기 전의 상호작용이 입력 유실로 이어지지 않는다.
 // 자연 발생을 기다리지 않고 JS 청크 응답을 붙잡거나(게이트) 렌더 직후 이벤트를 보내 그 순간을 결정적으로 만든다.
 //
-// 막으려는 실패 세 가지 (모두 같은 원인: hydration 전·effect 등록 전 상호작용이 React에 닿지 않는다)
-//  1) 셸의 [ 키: 사이드바가 화면에 붙은 뒤 useEffect로 리스너가 달리기까지 25~130ms 동안 키가 사라진다.
+// 막으려는 실패 (모두 같은 원인: hydration 전·effect 등록 전 상호작용이 React에 닿지 않는다)
+//  1) 교사 띠의 「관리」·강좌 이름 단추: 눌러도 아무 일이 없다(4)와 같다).
 //  2) 관리 폼의 제어 입력: hydration 전에 채운 값은 React state에 반영되지 않는다(기본값으로 제출되거나 필수 검증에 걸린다).
 //  3) 관리 폼의 제출: hydration 전에 누르면 브라우저 기본 동작(GET 이동)이 되어 화면 상태가 초기화된다.
 // 2)·3)은 hydration 전에 폼 입력·버튼을 잠가(useHydrated + fieldset disabled) 막는다.
@@ -86,46 +86,21 @@ async function expectMidHydrationLocked(page: Page) {
   }
 }
 
-// ───────── 셸 ─────────
-test("사이드바가 DOM에 붙는 순간 보낸 [ 키가 사이드바를 접는다 (keydown 리스너는 커밋 단계에서 붙는다)", async ({ page }) => {
-  // 로그인은 문서를 새로 읽는다(이슈 292·294). 셸이 화면 안 이동으로 붙는 순간을 보려고 API로 로그인한 뒤 Next의 router(window.next.router)로 옮긴다.
+// ───────── 띠 ─────────
+test("교사 띠의 강좌 이름·「관리」·로그아웃은 JS가 오기 전에는 잠겨 있다", async ({ page }) => {
   const teacher = await createTeacherAccount("active");
-  await page.addInitScript(() => {
-    const w = window as unknown as { __kd: number };
-    w.__kd = 0;
-    const add = EventTarget.prototype.addEventListener;
-    EventTarget.prototype.addEventListener = function (this: EventTarget, type: string, listener: EventListenerOrEventListenerObject | null, options?: boolean | AddEventListenerOptions) {
-      if (this === window && type === "keydown") w.__kd++;
-      return add.call(this, type, listener, options);
-    };
-  });
-  await page.goto("/admin/login");
-  await expect(page.getByRole("button", { name: "로그인" })).toBeEnabled(); // hydration이 끝나 router가 있다
-  const status = await page.evaluate(
-    async (body) => (await fetch("/api/auth/teacher", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) })).status,
-    { email: teacher.email, password: teacher.password, trustDevice: false },
-  );
-  expect(status).toBe(200);
-  await page.evaluate(() => {
-    const w = window as unknown as { __kd: number; __probe: { fired: boolean; listenersAtFire: number } };
-    const probe = { fired: false, listenersAtFire: -1 };
-    w.__probe = probe;
-    const observer = new MutationObserver(() => {
-      if (probe.fired || !document.getElementById("app-sidebar")) return;
-      probe.fired = true;
-      probe.listenersAtFire = w.__kd;
-      document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "[", bubbles: true }));
-      observer.disconnect();
-    });
-    observer.observe(document, { childList: true, subtree: true });
-  });
-  await page.evaluate(() => (window as unknown as { next: { router: { push(href: string): void } } }).next.router.push("/admin"));
-  await page.waitForURL(/\/admin$/);
-  await expect(page.locator("#app-sidebar")).toBeVisible();
-  const probe = await page.evaluate(() => (window as unknown as { __probe: { fired: boolean; listenersAtFire: number } }).__probe);
-  expect(probe.fired).toBe(true);
-  expect(probe.listenersAtFire, "사이드바가 붙는 순간 keydown 리스너가 이미 있어야 한다").toBeGreaterThan(0);
-  await expect(page.locator("#app-sidebar")).toHaveCSS("width", "64px");
+  const course = await createCourseFor(teacher.id, await ensureSchoolYear(2042));
+  await loginAsTeacher(page, teacher);
+  const buttons = [page.getByRole("button", { name: /강좌 바꾸기/ }), page.getByRole("button", { name: "관리", exact: true }), page.getByRole("button", { name: "로그아웃" })];
+
+  const release = await holdScripts(page);
+  try {
+    await page.goto(`/admin/courses/${course.id}/students`, { waitUntil: "domcontentloaded" });
+    for (const button of buttons) await expect(button).toBeDisabled();
+  } finally {
+    release();
+  }
+  for (const button of buttons) await expect(button).toBeEnabled();
 });
 
 // ───────── 학년도 만들기 (owner) ─────────
@@ -389,40 +364,25 @@ test("교사 목록의 행 버튼은 JS가 오기 전에는 잠겨 있고, JS가
   }
 });
 
-test("학생 화면의 셸 버튼과 로그인 안내 버튼은 JS가 오기 전에는 잠겨 있고, JS가 오면 동작한다", async ({ page }, testInfo) => {
+test("학생 화면의 셸 버튼과 로그인 안내 버튼은 JS가 오기 전에는 잠겨 있고, JS가 오면 동작한다", async ({ page }) => {
   const student = await createStudent();
   await page.goto("/login");
   await page.getByLabel("개별 코드").fill(student.code);
   await page.waitForURL(/\/courses\//);
-  const sidebar = page.locator("#app-sidebar");
-  // 서버 렌더에서는 폭을 몰라 "펼치기"로 그려지고 hydration 뒤 "접기"로 바뀐다
-  const collapse = page.getByRole("button", { name: /^사이드바 (접기|펼치기)$/ });
   const logout = page.getByRole("button", { name: "로그아웃" });
-  const menu = page.getByRole("button", { name: "메뉴", exact: true, includeHidden: true }); // 768px 이상에서는 감춰진 햄버거
   const notMe = page.getByRole("button", { name: "내가 아니에요" });
   const confirm = page.getByRole("button", { name: "맞아요" });
 
   const release = await holdScripts(page);
   try {
     await page.goto(`/courses/${student.courseId}?notice=signed-in`, { waitUntil: "domcontentloaded" });
-    for (const button of [collapse, logout, menu, notMe, confirm]) await expect(button).toBeDisabled();
+    for (const button of [logout, notMe, confirm]) await expect(button).toBeDisabled();
   } finally {
     release();
   }
 
-  await collapse.click();
-  await expect(sidebar).toHaveCSS("width", "64px");
-
   await confirm.click();
   await expect(page.getByRole("region", { name: "안내", exact: true })).toBeHidden();
-
-  const viewport = testInfo.project.use.viewport!;
-  await page.setViewportSize({ width: 600, height: 800 });
-  await menu.click();
-  await expect(menu).toHaveAttribute("aria-expanded", "true");
-  await page.keyboard.press("Escape");
-  await expect(menu).toHaveAttribute("aria-expanded", "false");
-  await page.setViewportSize(viewport);
 
   await logout.click();
   await page.waitForURL(/\/login/);

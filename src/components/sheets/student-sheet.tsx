@@ -12,7 +12,6 @@ import { DroppedValues } from "./dropped-values";
 import { combinePhase, createTimeGate, type TimeGate } from "./time-gate";
 import type { WatermarkStudent } from "@/components/protect/watermark";
 import { onEntryChange } from "@/lib/entry-channel";
-import { setSidebarOverride } from "@/lib/sidebar-state";
 import { useHydrated } from "@/lib/use-hydrated";
 import type { MissingRequired } from "@/modules/sheets/cells";
 import { Autosaver, type DroppedValue, type SaveSnapshot } from "@/modules/sheets/client/autosave";
@@ -218,12 +217,6 @@ export function StudentSheet({ courseId, studentId, student, template: initialTe
 
   // 모든 입력 경로(셀·긴 글 창·사진·행 추가·삭제)가 저장기에 변경을 넣는 단 하나의 문. 잠긴 동안은 새 변경을 받지 않아 종료 뒤 입력이 서버로 가지 않는다.
   const edit = useCallback((change: (p: PendingChanges) => PendingChanges): boolean => (timeLockedRef.current ? false : (saver?.edit(change) ?? false)), [saver]);
-
-  // 그리드 진입 시 사이드바를 접는다(저장하지 않는 임시 값이라 사용자의 선택은 그대로다).
-  useEffect(() => {
-    setSidebarOverride("collapsed");
-    return () => setSidebarOverride(null);
-  }, []);
 
   // 화상 키보드: 보이는 영역이 줄면 그리드 높이를 맞추고, 활성 셀을 머리글 아래·화면 위쪽으로 올린다.
   useEffect(() => {

@@ -164,6 +164,7 @@ test("교사 화면(문항 목록·학생 표·집계·템플릿)도 같은 요�
   await loginAsTeacher(page, sheet.teacher);
 
   await page.goto(`/admin/courses/${sheet.courseId}/units/${problems.unitId}`);
+  await page.getByTestId("problem-row").first().scrollIntoViewIfNeeded(); // 수식은 화면에 들어온 행부터 그린다
   await expect(page.getByTestId("problem-row").first().locator(".katex")).toHaveCount(1);
 
   await page.goto(`/admin/courses/${sheet.courseId}/templates/${sheet.assessmentId}/entries/${entryId}`);

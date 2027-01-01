@@ -5,7 +5,7 @@ import { addStudentsTo, createCourseFor, createTeacherAccount, ensureSchoolYear 
 
 // 이슈 #54: 학생 연습문제 화면과 캡처 억제 계층(ADR 0018 6절·이력 #54). 실제 proxy·CSP를 거친다.
 // iPad(1024×768)와 크롬북(1366×768) 두 프로젝트 모두에서 돈다. 벽시계 시각의 값은 단언하지 않는다(서버 시각 시험은 클라이언트 시계를 10일 어긋나게 한 상대 비교).
-// 로그인 직후 사이드바 링크를 미리 가져오는 도중에 goto로 이동하면 WebKit이 오류를 내므로(#73 리뷰) 하이드레이션·networkidle 뒤에 링크를 눌러 이동한다.
+// 로그인 직후 메뉴 링크를 미리 가져오는 도중에 goto로 이동하면 WebKit이 오류를 내므로(#73 리뷰) 하이드레이션·networkidle 뒤에 링크를 눌러 이동한다.
 
 test.describe.configure({ timeout: 120_000 });
 
@@ -77,14 +77,14 @@ async function seed(page: Page): Promise<Seed> {
 /** React가 문서에 hydration을 끝냈다. */
 const hydrated = (page: Page) => page.waitForFunction(() => Object.keys(document).some((k) => k.startsWith("__reactContainer")));
 
-/** 학생으로 로그인하고 사이드바의 "연습문제" 링크를 눌러 문항 화면을 연다. */
+/** 학생으로 로그인하고 탭 줄의 "연습문제" 링크를 눌러 문항 화면을 연다. */
 async function openProblems(page: Page, seed: Seed): Promise<void> {
   await page.goto("/login");
   await page.getByLabel("개별 코드").fill(seed.code);
   await page.waitForURL(`**/courses/${seed.courseId}`);
   await hydrated(page);
   await page.waitForLoadState("networkidle");
-  await page.locator("#app-sidebar").getByRole("link", { name: "연습문제" }).click(); // 강좌 홈 카드에도 같은 이름의 링크가 있다
+  await page.getByRole("navigation", { name: "주 메뉴" }).getByRole("link", { name: "연습문제" }).click(); // 강좌 홈 카드에도 같은 이름의 링크가 있다
   await page.waitForURL(`**/courses/${seed.courseId}/problems`);
   await expect(page.getByTestId("problem-surface")).toBeVisible();
 }
@@ -121,7 +121,7 @@ test("문항 화면: DOM에는 현재 문항 하나, 그림은 canvas(img 없음
   await expect(page.getByLabel("소단원")).toHaveValue(s.unitId);
   await expect(page.getByRole("tab", { name: /하 \(2\)/ })).toHaveAttribute("aria-selected", "true");
   await expect(page.getByRole("tab", { name: /중 \(0\)/ })).toBeDisabled();
-  await expect(page.locator("#app-sidebar").getByRole("link", { name: "연습문제" })).toHaveAttribute("aria-current", "page");
+  await expect(page.getByRole("navigation", { name: "주 메뉴" }).getByRole("link", { name: "연습문제" })).toHaveAttribute("aria-current", "page");
 
   // 터치 영역 44px
   for (const target of [page.getByLabel("소단원"), page.getByRole("tab", { name: /하 \(2\)/ }), page.getByRole("button", { name: "이전" }), page.getByRole("button", { name: "다음" }), page.getByRole("button", { name: "확인", exact: true })]) {

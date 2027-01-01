@@ -96,3 +96,12 @@ export function postFromIp(baseURL: string, path: string, body: unknown, ip: str
     req.end(payload);
   });
 }
+
+/** 교사 띠의 탭 줄(ADR 0040). 강좌 밖에서는 강좌·라이브러리 등이, 강좌 안에서는 명단·자료 등이 놓인다. */
+export const mainNav = (page: Page) => page.getByRole("navigation", { name: "주 메뉴" });
+
+/** 강좌 안에서 강좌 밖 메뉴는 「관리」에 있다. 열고 그 항목을 누른다. */
+export async function openFromManageMenu(page: Page, name: string): Promise<void> {
+  await page.getByRole("button", { name: "관리", exact: true }).click();
+  await page.getByRole("menuitem", { name, exact: true }).click();
+}

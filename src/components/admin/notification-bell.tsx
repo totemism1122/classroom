@@ -4,6 +4,7 @@ import { Bell } from "lucide-react";
 import { usePathname } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { BTN } from "@/components/admin/ui";
+import { BAND_BUTTON } from "@/components/shell/band";
 import { getJson, postEmpty } from "@/lib/api-client";
 import { useHydrated } from "@/lib/use-hydrated";
 
@@ -80,7 +81,7 @@ export function NotificationBell() {
   };
 
   return (
-    <div ref={rootRef} className="relative ml-auto">
+    <div ref={rootRef} className="relative">
       <button
         type="button"
         onClick={toggle}
@@ -88,7 +89,7 @@ export function NotificationBell() {
         aria-expanded={open}
         aria-controls={open ? "notification-panel" : undefined}
         aria-label={count > 0 ? `알림, 읽지 않은 알림 ${count}건` : "알림"}
-        className="relative inline-flex min-h-touch min-w-touch items-center justify-center rounded text-fg hover:bg-accent-soft"
+        className={`${BAND_BUTTON} relative`}
       >
         <Bell aria-hidden className="size-5" />
         {count > 0 && (
@@ -98,7 +99,7 @@ export function NotificationBell() {
         )}
       </button>
       {open && (
-        <section id="notification-panel" aria-label="알림 목록" className="absolute right-0 top-full z-30 mt-1 w-80 rounded border border-line bg-bg p-3 shadow-lg">
+        <section id="notification-panel" aria-label="알림 목록" className="absolute right-0 top-full z-30 mt-1 w-80 rounded border border-line bg-bg p-3 text-fg shadow-lg max-md:fixed max-md:inset-x-2 max-md:top-12 max-md:w-auto">
           <div className="flex items-center justify-between gap-2">
             <h2 className="font-semibold">알림</h2>
             <button type="button" onClick={() => void act("/api/admin/notifications/read-all")} disabled={count === 0} className={BTN}>

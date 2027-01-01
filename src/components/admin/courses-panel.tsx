@@ -2,6 +2,7 @@
 
 import { BookOpen, Bot, CalendarClock, ListChecks, Lock, Pencil, Table2, Users } from "lucide-react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { deleteRequest, getJson, patchJson, postJson } from "@/lib/api-client";
 import { courseLabel } from "@/lib/format";
@@ -21,6 +22,7 @@ type Props = { initialCourses: CourseView[]; initialYears: SchoolYearView[]; isO
 type Edit = { id: string; subject: string; grade: string; classNo: string; rememberEnabled: boolean };
 
 export function CoursesPanel({ initialCourses, initialYears, isOwner }: Props) {
+  const router = useRouter();
   const [courses, setCourses] = useState(initialCourses);
   const [years, setYears] = useState(initialYears);
   const [message, setMessage] = useState<PanelMessageValue>(null);
@@ -44,7 +46,10 @@ export function CoursesPanel({ initialCourses, initialYears, isOwner }: Props) {
 
   const reload = async () => {
     const [c, y] = await Promise.all([getJson<{ courses: CourseView[] }>("/api/admin/courses"), getJson<{ schoolYears: SchoolYearView[] }>("/api/admin/school-years")]);
-    if (c.ok) setCourses(c.data.courses);
+    if (c.ok) {
+      setCourses(c.data.courses);
+      router.refresh(); // 띠의 강좌 목록(레이아웃)도 다시 읽는다: 방금 만든 강좌에 들어가면 강좌 탭이 보여야 한다
+    }
     if (y.ok) setYears(y.data.schoolYears);
     if (!c.ok || !y.ok) fail("목록을 다시 불러오지 못했습니다. 화면을 새로고침해 주세요.");
   };

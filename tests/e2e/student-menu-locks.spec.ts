@@ -62,23 +62,16 @@ test("확인 요청이 실패하면 자물쇠를 보이지 않는다", async ({ 
   await expect(lockIn(page, "수행평가")).toBeVisible();
 });
 
-test("접은 사이드바와 폭 375 서랍에서도 자물쇠가 보이고 상단은 48px다", async ({ page }) => {
+test("폭 375에서도 자물쇠와 「읽기만」이 보이고 상단은 48px다", async ({ page }) => {
   const seed = await seedSheetCourse(1);
   await closeTabToday(seed.courseId, "assessment");
   await closeTabToday(seed.courseId, "portfolio");
   await loginStudent(page, seed.students[0].code, seed.courseId);
-  await page.getByRole("button", { name: "사이드바 접기" }).click();
-  await expect(page.locator("#app-sidebar")).toHaveCSS("width", "64px");
-  await expect(lockIn(page, "수행평가")).toBeVisible();
-  await expect(menuLink(page, "수행평가")).toHaveAccessibleName(`수행평가 ${VIEW_BLOCKED}`);
-  // 접으면 아이콘만 남는다(「읽기만」은 1px로 숨는다)
-  await expect(lockIn(page, "포트폴리오")).toBeVisible();
-  expect((await menuLink(page, "포트폴리오").getByText("읽기만", { exact: true }).boundingBox())!.width).toBeLessThanOrEqual(1);
-  await expect(menuLink(page, "포트폴리오")).toHaveAccessibleName(`포트폴리오 ${READ_ONLY}`);
-
   await page.setViewportSize({ width: 375, height: 700 });
   expect((await page.getByRole("banner").boundingBox())!.height).toBe(48);
-  await page.getByRole("button", { name: "메뉴", exact: true }).click();
   await expect(lockIn(page, "수행평가")).toBeVisible();
+  await expect(menuLink(page, "수행평가")).toHaveAccessibleName(`수행평가 ${VIEW_BLOCKED}`);
+  await expect(lockIn(page, "포트폴리오")).toBeVisible();
   await expect(menuLink(page, "포트폴리오").getByText("읽기만", { exact: true })).toBeVisible();
+  await expect(menuLink(page, "포트폴리오")).toHaveAccessibleName(`포트폴리오 ${READ_ONLY}`);
 });

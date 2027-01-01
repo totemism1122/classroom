@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { loginAsTeacher } from "./support/admin";
+import { loginAsTeacher, mainNav } from "./support/admin";
 import { createTeacherAccount } from "./support/fixtures";
 import { pageFetch } from "./support/page-fetch";
 
@@ -7,7 +7,7 @@ import { pageFetch } from "./support/page-fetch";
 
 test.describe.configure({ timeout: 150_000 });
 
-const sidebarLink = (page: Page, name: string) => page.locator("#app-sidebar").getByRole("link", { name, exact: true });
+const menuLink = (page: Page, name: string) => mainNav(page).getByRole("link", { name, exact: true });
 
 async function firstLoginStep(page: Page, email: string, password: string) {
   await page.goto("/admin/login");
@@ -27,10 +27,10 @@ test("owner 초대 흐름: 임시 비밀번호는 한 번만 보이고 복사되
   });
   page.on("dialog", (dialog) => void dialog.accept());
   await loginAsTeacher(page, owner);
-  await sidebarLink(page, "교사 계정").click();
+  await menuLink(page, "교사 계정").click();
   await page.waitForURL(/\/admin\/teachers$/);
   await expect(page.getByRole("heading", { name: "교사 계정", level: 1 })).toBeVisible();
-  await expect(sidebarLink(page, "교사 계정")).toHaveAttribute("aria-current", "page");
+  await expect(menuLink(page, "교사 계정")).toHaveAttribute("aria-current", "page");
   // 내 계정 행에는 재발급·비활성화 버튼이 없다
   const ownRow = page.getByRole("row", { name: new RegExp(owner.email) });
   await expect(ownRow).toContainText("내 계정");
@@ -107,8 +107,8 @@ test("owner 초대 흐름: 임시 비밀번호는 한 번만 보이고 복사되
 test("teacher 역할에게는 교사 계정 메뉴가 없고, 주소로 직접 들어가면 로그인이 아닌 403 화면이 나온다", async ({ page }) => {
   const teacher = await createTeacherAccount("active", "teacher");
   await loginAsTeacher(page, teacher);
-  await expect(page.locator("#app-sidebar").getByRole("link", { name: "강좌", exact: true })).toBeVisible();
-  await expect(sidebarLink(page, "교사 계정")).toHaveCount(0);
+  await expect(menuLink(page, "강좌")).toBeVisible();
+  await expect(menuLink(page, "교사 계정")).toHaveCount(0);
   await expect(page.getByRole("link", { name: "교사 계정" })).toHaveCount(0); // 관리자 홈의 바로가기도 없다
 
   const response = await page.goto("/admin/teachers");

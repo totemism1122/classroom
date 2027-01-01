@@ -1,4 +1,4 @@
-// 로그인 계열 화면(첫 화면 포함)의 바탕과 카드. 사이드바 없는 단일 열이다.
+// 로그인 계열 화면(첫 화면 포함)의 바탕과 카드. 띠 없는 단일 열이다.
 // title이 없으면(첫 화면) 서비스 이름이 화면 제목이다.
 export function AuthCard({ title, children }: { title?: string; children: React.ReactNode }) {
   const Brand = title ? "p" : "h1";

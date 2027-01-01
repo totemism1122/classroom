@@ -82,11 +82,8 @@ test("묶인 학생은 상단에서 과목을 바꾸고, 다른 탭도 옮겨 �
       );
     const shown = await positions();
     expect((await picker(page).boundingBox())!.height, `선택 단추 높이, 폭 ${width}`).toBeGreaterThanOrEqual(44);
-    if (width < 768) {
-      const menuButton = (await page.getByRole("button", { name: "메뉴", exact: true }).boundingBox())!;
-      expect(menuButton.height, "「메뉴」는 한 줄").toBe(44);
-      expect(menuButton.width, "「메뉴」는 눌리지 않는다").toBeGreaterThanOrEqual(64);
-    }
+    const logout = (await page.getByRole("button", { name: "로그아웃" }).boundingBox())!;
+    expect(Math.min(logout.width, logout.height), `로그아웃은 눌리지 않는다, 폭 ${width}`).toBeGreaterThanOrEqual(44);
     // 숨기면 역할로는 다시 못 찾으므로 선택자로 잡는다
     const select = page.locator('button[aria-label="과목 바꾸기"]');
     await select.evaluate((el) => (el.style.display = "none"));
@@ -347,4 +344,22 @@ test("다른 과목이 평가 중이면 AI 질문 창이 입력 전에 알린다
   await page.goto(`/courses/${seed.courseId}/problems`);
   await expect(page.getByTestId("ai-assessment-blocked")).toHaveText("다른 과목의 수행평가 시간이라 질문할 수 없습니다.");
   await expect(page.getByRole("button", { name: "질문하기" })).toBeDisabled();
+});
+
+test("긴 과목 이름은 목록에서 한 줄이고, 폭 375에서도 목록이 화면 안이다. 단추의 초점 테두리는 안쪽이다", async ({ page, browserName }) => {
+  const { seed, student } = await seedLinked("통합과학탐구실험");
+  await loginStudent(page, student.code, seed.courseId);
+  const tabKey = browserName === "webkit" && process.platform === "darwin" ? "Alt+Tab" : "Tab";
+  await page.keyboard.press(tabKey); // 본문으로 건너뛰기
+  await page.keyboard.press(tabKey);
+  await expect(picker(page)).toBeFocused();
+  expect(parseFloat(await picker(page).evaluate((el) => getComputedStyle(el).outlineOffset))).toBeLessThan(0);
+  for (const width of WIDTHS) {
+    await page.setViewportSize({ width, height: 700 });
+    await picker(page).click();
+    const item = menu(page).getByRole("menuitem", { name: /통합과학탐구실험/ });
+    expect((await item.boundingBox())!.height, `한 줄, 폭 ${width}`).toBe(44);
+    await expect(menu(page)).toBeInViewport({ ratio: 1 });
+    await page.keyboard.press("Escape");
+  }
 });

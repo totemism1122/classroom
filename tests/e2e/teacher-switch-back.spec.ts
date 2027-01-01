@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { createTestDb } from "../db/helpers";
-import { loginAsTeacher } from "./support/admin";
+import { loginAsTeacher, openFromManageMenu } from "./support/admin";
 import { createTeacherAccount, type TestTeacher } from "./support/fixtures";
 import { ASSESSMENT_TITLE, expectFailedReloadHandled, expectNewDocument, hydrated, loginStudent, seedSheetCourse, type SheetSeed } from "./support/sheets";
 
@@ -28,9 +28,9 @@ async function seed(): Promise<SheetSeed> {
   return seeded;
 }
 
-/** 강좌 목록을 연다. 화면이 바뀌기 전에 누르면 관리자 홈의 「… 명단」 링크가 먼저 잡혀, 목록의 제목을 기다린다. */
-async function openCourses(page: Page) {
-  await menu(page, "강좌").click();
+/** 강좌 목록을 `open`(탭 또는 「관리」)으로 연다. 화면이 바뀌기 전에 누르면 관리자 홈의 「… 명단」 링크가 먼저 잡혀, 목록의 제목을 기다린다. */
+async function openCourses(page: Page, open: () => Promise<void>) {
+  await open();
   await expect(page.getByRole("heading", { level: 1, name: "강좌", exact: true })).toBeVisible();
 }
 
@@ -39,10 +39,10 @@ async function browseAsA(page: Page): Promise<SheetSeed> {
   const a = await seed();
   await loginAsTeacher(page, a.teacher);
   await hydrated(page);
-  await openCourses(page);
+  await openCourses(page, () => menu(page, "강좌").click());
   await page.getByRole("link", { name: / 명단$/ }).click();
   await expect(page.getByText(NAME).first()).toBeVisible();
-  await openCourses(page);
+  await openCourses(page, () => openFromManageMenu(page, "강좌"));
   await page.getByRole("link", { name: /템플릿$/ }).click();
   await page.getByRole("link", { name: `${ASSESSMENT_TITLE} 학생 기록` }).click();
   await page.getByRole("link", { name: /기록 열기$/ }).click();
@@ -79,7 +79,7 @@ async function goBackAndLook(page: Page, secrets: string[]) {
 async function moveToLogin(page: Page, teacherId: string) {
   await revoke({ teacherId });
   await expectNewDocument(page, async () => {
-    await menu(page, "라이브러리").click();
+    await openFromManageMenu(page, "라이브러리");
     await expect(page).toHaveURL(/\/admin\/login/);
   });
   await hydrated(page);
@@ -126,7 +126,7 @@ test("새로 읽히는 동안에는 입력과 로그인이 잠긴다", async ({ 
     requested = true;
     await route.fulfill({ status: 204 });
   });
-  await menu(page, "라이브러리").click();
+  await openFromManageMenu(page, "라이브러리");
   await expect.poll(() => requested, { message: "로그인 화면을 새로 읽지 않았다" }).toBe(true);
   // Chromium의 Playwright는 204 뒤에도 그 이동이 끝나기를 기다려 locator 단언이 화면을 보지 못한다. 문서에서 바로 읽는다.
   const locked = () => page.evaluate(() => ["#email", "#password", "button[type=submit]"].map((selector) => document.querySelector(selector)?.matches(":disabled")));
@@ -141,7 +141,7 @@ test("새로 읽히는 동안에는 입력과 로그인이 잠긴다", async ({ 
 test("새로 읽기가 실패하면 잠긴 채 안내하고 다시 연결되면 읽는다", async ({ page, browserName }) => {
   const a = await browseAsA(page);
   await revoke({ teacherId: a.teacher.id });
-  await expectFailedReloadHandled(page, browserName, "/admin/login", () => menu(page, "라이브러리").click(), async () => {
+  await expectFailedReloadHandled(page, browserName, "/admin/login", () => openFromManageMenu(page, "라이브러리"), async () => {
     await expect(page.getByLabel("이메일")).toBeDisabled();
     await expect(page.getByRole("button", { name: "로그인" })).toBeDisabled();
   });

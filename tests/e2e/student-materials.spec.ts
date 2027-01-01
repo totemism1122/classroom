@@ -501,7 +501,7 @@ test("학생 목록은 공개된 글만 고정 먼저 보여 주고, 미공개·
   await expect(sp.getByTestId("material-item").first()).toContainText("고정 공개 글");
   await expect(sp.locator("main")).not.toContainText("공개 전 비밀 글");
   await expect(sp.locator("main")).not.toContainText("다른 강좌의 글");
-  await expect(sp.getByRole("link", { name: "수업자료", exact: true })).toHaveAttribute("aria-current", "page"); // 사이드바 선택 표시
+  await expect(sp.getByRole("link", { name: "수업자료", exact: true })).toHaveAttribute("aria-current", "page"); // 탭 선택 표시
 
   // 탭은 주소에 남는다: 새로고침·뒤로 가기·글에서 목록으로 돌아오기
   await sp.reload();
