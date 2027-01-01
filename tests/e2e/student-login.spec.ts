@@ -14,7 +14,7 @@ const post = (page: Page, path: string, body?: unknown) => pageFetch(page, path,
 const fetchMe = (page: Page) => pageFetch(page, "/api/me");
 
 test("로그인 응답의 Set-Cookie로 /api/me가 200이고, 로그아웃하면 401이다", async ({ page, context }) => {
-  await page.goto("/");
+  await page.goto("/privacy");
   expect((await fetchMe(page)).status).toBe(401);
 
   const login = await post(page, "/api/auth/student", { code: studentCode().toLowerCase() }); // 소문자 입력도 통과
@@ -35,7 +35,7 @@ test("로그인 응답의 Set-Cookie로 /api/me가 200이고, 로그아웃하면
 });
 
 test("틀린 코드는 401 invalid_code이고 세션을 만들지 않는다", async ({ page, context }) => {
-  await page.goto("/");
+  await page.goto("/privacy");
   const res = await post(page, "/api/auth/student", { code: "ZZZZ2222" });
   expect(res.status).toBe(401);
   expect(res.body).toEqual({ error: { code: "invalid_code", message: expect.any(String) } });

@@ -67,15 +67,15 @@ test("/api/ 응답(JSON, 없는 경로의 404 HTML)은 nonce 없는 고정 정�
 
 test("링크로 이동(RSC 요청 + 청크 동적 로드)해도 위반이 없다", async ({ page }) => {
   const settled = await watchViolations(page);
-  await page.goto("/");
+  await page.goto("/login");
   await hydrated(page);
-  await page.getByRole("link", { name: "학생 로그인" }).click();
-  await page.waitForURL(/\/login$/);
-  await expect(page.getByLabel("개별 코드")).toBeVisible();
-  await page.goBack();
-  await page.getByRole("link", { name: "교사 로그인" }).click();
+  const tabs = page.getByRole("navigation", { name: "로그인 종류" });
+  await tabs.getByRole("link", { name: "교사" }).click();
   await page.waitForURL(/\/admin\/login$/);
   await expect(page.getByLabel("이메일")).toBeVisible();
+  await tabs.getByRole("link", { name: "학생" }).click();
+  await page.waitForURL(/\/login$/);
+  await expect(page.getByLabel("개별 코드")).toBeVisible();
   expect(await settled()).toEqual([]);
 });
 
