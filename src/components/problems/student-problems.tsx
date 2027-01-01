@@ -12,7 +12,7 @@ export function StudentProblems({ courseId, studentId, student }: Props) {
     <div className="print:hidden">
       <h1 className="text-2xl font-semibold">연습문제</h1>
       <p className="mt-2 text-fg-muted">연습문제는 학습용이며 평가 문항과 다릅니다. 화면은 복사·저장·인쇄할 수 없고, 화면 위에 내 번호와 시각이 표시됩니다.</p>
-      <ProblemBrowser courseId={courseId} studentId={studentId} student={student} />
+      <ProblemBrowser courseId={courseId} studentId={studentId} student={student} panes />
     </div>
   );
 }

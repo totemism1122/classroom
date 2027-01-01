@@ -118,13 +118,15 @@ test("문항 화면: DOM에는 현재 문항 하나, 그림은 canvas(img 없음
   await openProblems(page, s);
 
   await expect(page.getByRole("heading", { name: "연습문제" })).toBeVisible();
-  await expect(page.getByLabel("소단원")).toHaveValue(s.unitId);
+  // 1024px 이상에서는 왼쪽 소단원 목록이 고르는 칸을 대신한다(ADR 0040 6절)
+  const unit = page.getByRole("navigation", { name: "소단원 목록" }).getByRole("button", { name: /다항식/ });
+  await expect(unit).toHaveAttribute("aria-current", "true");
   await expect(page.getByRole("tab", { name: /하 \(2\)/ })).toHaveAttribute("aria-selected", "true");
   await expect(page.getByRole("tab", { name: /중 \(0\)/ })).toBeDisabled();
   await expect(page.getByRole("navigation", { name: "주 메뉴" }).getByRole("link", { name: "연습문제" })).toHaveAttribute("aria-current", "page");
 
   // 터치 영역 44px
-  for (const target of [page.getByLabel("소단원"), page.getByRole("tab", { name: /하 \(2\)/ }), page.getByRole("button", { name: "이전" }), page.getByRole("button", { name: "다음" }), page.getByRole("button", { name: "확인", exact: true })]) {
+  for (const target of [unit, page.getByRole("tab", { name: /하 \(2\)/ }), page.getByRole("button", { name: "이전" }), page.getByRole("button", { name: "다음" }), page.getByRole("button", { name: "확인", exact: true })]) {
     expect((await target.boundingBox())!.height).toBeGreaterThanOrEqual(44);
   }
 

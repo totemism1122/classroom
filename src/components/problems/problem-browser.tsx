@@ -7,6 +7,7 @@ import { PortfolioStatus, usePortfolioAdder } from "@/components/problems/add-to
 import { AiAskPanel } from "@/components/ai/ai-ask-panel";
 import { RenderedHtml } from "@/components/problems/rendered-html";
 import { ProtectedSurface } from "@/components/protect/protected-surface";
+import { TwoPane } from "@/components/shell/two-pane";
 import { useCaptureGuards } from "@/components/protect/use-capture-guards";
 import { serverOffsetMs, type WatermarkStudent } from "@/components/protect/watermark";
 import type { ProblemDifficulty } from "@/generated/prisma/enums";
@@ -29,6 +30,8 @@ export type BrowserProps = {
   only?: { problemId: string; unitId: string; difficulty: ProblemDifficulty };
   /** 있으면 "이 문항 고르기" 버튼을 보인다(모달). */
   onPick?: (problemId: string) => void;
+  /** 연습문제 화면: 1024px 이상에서 소단원 목록과 문항을 두 칸으로 둔다(ADR 0040 6절). 창 안에서는 쓰지 않는다. */
+  panes?: boolean;
 };
 type Selection = { unitId: string; difficulty: ProblemDifficulty };
 /** 받아 온 문항 목록과 그 요청 키(`소단원:난이도`): 선택이 바뀐 뒤에 늦게 온 응답·지난 목록을 화면에 쓰지 않으려고 키로 맞춘다. */
@@ -57,7 +60,40 @@ function groupByChapter(units: StudentUnitView[]): { chapter: string; units: Stu
   return groups;
 }
 
-export function ProblemBrowser({ courseId, student, studentId, only, onPick }: BrowserProps) {
+/** 두 칸의 왼쪽: 대단원별 소단원 목록 */
+function UnitList({ units, selectedId, onSelect }: { units: StudentUnitView[]; selectedId: string; onSelect: (unit: StudentUnitView) => void }) {
+  return (
+    <nav aria-label="소단원 목록">
+      {groupByChapter(units).map((group) => (
+        <div key={group.chapter} className="mb-4">
+          <h2 className="break-words text-head text-fg-muted">{group.chapter}</h2>
+          <ul className="mt-2 divide-y divide-line border-y border-line">
+            {group.units.map((u) => {
+              const selected = u.id === selectedId;
+              return (
+                <li key={u.id}>
+                  <button
+                    type="button"
+                    data-selected={selected || undefined}
+                    aria-current={selected ? "true" : undefined}
+                    onClick={() => onSelect(u)}
+                    className={`flex min-h-touch w-full items-center break-words px-3 py-2 text-left hover:bg-accent-soft focus-visible:-outline-offset-2 ${selected ? "bg-accent-soft font-semibold" : ""}`}
+                  >
+                    <span className="min-w-0 break-words">
+                      {u.section} {u.title}
+                    </span>
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      ))}
+    </nav>
+  );
+}
+
+export function ProblemBrowser({ courseId, student, studentId, only, onPick, panes = false }: BrowserProps) {
   const portfolio = usePortfolioAdder(courseId, studentId);
   const { obscured } = useCaptureGuards();
   const [units, setUnits] = useState<StudentUnitView[] | null>(null);
@@ -144,6 +180,8 @@ export function ProblemBrowser({ courseId, student, studentId, only, onPick }: B
     setAnswers((all) => ({ ...all, [currentId]: result.data }));
   };
 
+  const selectUnit = (next: StudentUnitView) => select({ unitId: next.id, difficulty: DIFFICULTIES.find((d) => next.problemCounts[d] > 0) ?? "low" });
+
   const go = (to: number) => {
     setIndex(to);
     setAnswerError(null);
@@ -220,6 +258,70 @@ export function ProblemBrowser({ courseId, student, studentId, only, onPick }: B
     </div>
   );
 
+  // 소단원 하나의 화면: (한 칸이면 고르는 칸) 난이도 탭과 문항
+  const detail = units && unit && selection && (
+    <>
+      {/* 두 칸에서는 왼쪽 목록이 대신한다 */}
+      <div className={`flex flex-col gap-1 ${panes ? "lg:hidden" : "mt-6"}`}>
+        <label htmlFor="unit-select" className="text-head font-normal text-fg-muted">
+          소단원
+        </label>
+        <select
+          id="unit-select"
+          value={selection.unitId}
+          onChange={(event) => {
+            const next = units.find((u) => u.id === event.target.value);
+            if (next) selectUnit(next);
+          }}
+          className="h-touch min-h-touch rounded border border-line-strong bg-bg px-3"
+        >
+          {groupByChapter(units).map((group) => (
+            <optgroup key={group.chapter} label={group.chapter}>
+              {group.units.map((u) => (
+                <option key={u.id} value={u.id}>
+                  {u.section} {u.title}
+                </option>
+              ))}
+            </optgroup>
+          ))}
+        </select>
+      </div>
+
+      <div role="tablist" aria-label="난이도" className={`mt-4 flex flex-wrap gap-2 ${panes ? "lg:mt-0" : ""}`}>
+        {DIFFICULTIES.map((difficulty) => {
+          const count = unit.problemCounts[difficulty];
+          const active = selection.difficulty === difficulty;
+          return (
+            <button
+              key={difficulty}
+              type="button"
+              role="tab"
+              aria-selected={active}
+              disabled={count === 0}
+              onClick={() => select({ unitId: selection.unitId, difficulty })}
+              className={`${TAB} ${active ? "border-accent bg-accent-soft font-semibold text-accent" : "border-line-strong bg-bg hover:bg-accent-soft"} disabled:cursor-not-allowed disabled:text-fg-muted`}
+            >
+              {DIFFICULTY_LABEL[difficulty]} ({count})
+            </button>
+          );
+        })}
+      </div>
+
+      {shownError && (
+        <p role="alert" className="mt-4 rounded border border-danger p-3 text-danger">
+          {shownError}
+        </p>
+      )}
+      {!problems && !shownError && <p className="mt-4 text-fg-muted">문항을 불러오는 중…</p>}
+
+      {panel}
+      {/* 안내는 문항·난이도를 넘겨 panel이 다시 만들어져도 남는다(ADR 0037 4절) */}
+      {portfolio.adder && <PortfolioStatus courseId={courseId} adder={portfolio.adder} state={portfolio.state!} />}
+      {!onPick && current && <AiAskPanel key={current.id} courseId={courseId} problemId={current.id} />}
+      {problems && !current && <p className="mt-4 rounded border border-line bg-bg-subtle p-4 text-fg-muted">이 난이도에는 공개된 문항이 없습니다.</p>}
+    </>
+  );
+
   if (only) {
     return (
       <div className="print:hidden">
@@ -252,67 +354,15 @@ export function ProblemBrowser({ courseId, student, studentId, only, onPick }: B
       {!units && !unitsError && <p className="mt-6 text-fg-muted">불러오는 중…</p>}
       {units && units.length === 0 && <p className="mt-6 rounded border border-line bg-bg-subtle p-4 text-fg-muted">공개된 연습문제가 아직 없습니다.</p>}
 
-      {units && unit && selection && (
-        <>
-          <div className="mt-6 flex flex-col gap-1">
-            <label htmlFor="unit-select" className="text-head font-normal text-fg-muted">
-              소단원
-            </label>
-            <select
-              id="unit-select"
-              value={selection.unitId}
-              onChange={(event) => {
-                const next = units.find((u) => u.id === event.target.value);
-                if (next) select({ unitId: next.id, difficulty: DIFFICULTIES.find((d) => next.problemCounts[d] > 0) ?? "low" });
-              }}
-              className="h-touch min-h-touch rounded border border-line-strong bg-bg px-3"
-            >
-              {groupByChapter(units).map((group) => (
-                <optgroup key={group.chapter} label={group.chapter}>
-                  {group.units.map((u) => (
-                    <option key={u.id} value={u.id}>
-                      {u.section} {u.title}
-                    </option>
-                  ))}
-                </optgroup>
-              ))}
-            </select>
-          </div>
-
-          <div role="tablist" aria-label="난이도" className="mt-4 flex flex-wrap gap-2">
-            {DIFFICULTIES.map((difficulty) => {
-              const count = unit.problemCounts[difficulty];
-              const active = selection.difficulty === difficulty;
-              return (
-                <button
-                  key={difficulty}
-                  type="button"
-                  role="tab"
-                  aria-selected={active}
-                  disabled={count === 0}
-                  onClick={() => select({ unitId: selection.unitId, difficulty })}
-                  className={`${TAB} ${active ? "border-accent bg-accent-soft font-semibold text-accent" : "border-line-strong bg-bg hover:bg-accent-soft"} disabled:cursor-not-allowed disabled:text-fg-muted`}
-                >
-                  {DIFFICULTY_LABEL[difficulty]} ({count})
-                </button>
-              );
-            })}
-          </div>
-
-          {shownError && (
-            <p role="alert" className="mt-4 rounded border border-danger p-3 text-danger">
-              {shownError}
-            </p>
-          )}
-          {!problems && !shownError && <p className="mt-4 text-fg-muted">문항을 불러오는 중…</p>}
-
-          {panel}
-          {/* 안내는 문항·난이도를 넘겨 panel이 다시 만들어져도 남는다(ADR 0037 4절) */}
-          {portfolio.adder && <PortfolioStatus courseId={courseId} adder={portfolio.adder} state={portfolio.state!} />}
-          {!onPick && current && <AiAskPanel key={current.id} courseId={courseId} problemId={current.id} />}
-          {problems && !current && <p className="mt-4 rounded border border-line bg-bg-subtle p-4 text-fg-muted">이 난이도에는 공개된 문항이 없습니다.</p>}
-        </>
-      )}
+      {units && unit && selection && (panes ? (
+        <div className="mt-6">
+          <TwoPane narrow="content" selected={selection.unitId} list={<UnitList units={units} selectedId={selection.unitId} onSelect={selectUnit} />}>
+            {detail}
+          </TwoPane>
+        </div>
+      ) : (
+        detail
+      ))}
     </div>
   );
 }

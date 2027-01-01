@@ -19,7 +19,7 @@ import { newStorageKey, pathForKey } from "@/modules/files/storage";
 import { GDOC_CHECK_RULE } from "@/modules/materials/gdoc-check";
 import { MAX_FILES_PER_MATERIAL } from "@/modules/materials/limits";
 import { MARKDOWN_LIMITS } from "@/modules/problems/render";
-import type { FileView, MaterialDetail, MaterialSummary, StudentMaterialDetail, StudentMaterialSummary } from "@/modules/materials/service";
+import { listRecentMaterials, type FileView, type MaterialDetail, type MaterialSummary, type StudentMaterialDetail, type StudentMaterialSummary } from "@/modules/materials/service";
 import { errorCode, json, routeCaller } from "./support/auth-http";
 import { makeCourse, makeSchoolYear, makeWorld, whilePasswordChangePending, type World } from "./support/builders";
 import { dbSnapshot, expectOtherTeacherForbidden } from "./support/isolation";
@@ -435,6 +435,24 @@ describe("학생: 공개된 자료만", () => {
     expect(materials[0]).toMatchObject({ pinned: true, fileCount: 1 });
     expect(materials[0]).not.toHaveProperty("published");
     expect(materials[0]).not.toHaveProperty("bodyMd");
+  });
+
+  it("홈의 새 글: 내 강좌의 공개 글 가운데 since 뒤에 올리거나 고친 것을 최신순 5개까지만 준다(이슈 339)", async () => {
+    const since = new Date("2026-10-08T00:00:00Z");
+    const at = (day: number) => new Date(Date.UTC(2026, 9, day));
+    const put = (title: string, updatedAt: Date, extra: { published?: boolean; pinned?: boolean; courseId?: string } = {}) =>
+      db.material.create({ data: { courseId: extra.courseId ?? world.courseA.id, category: "document", title, published: extra.published ?? true, pinned: extra.pinned ?? false, createdAt: at(1), updatedAt } });
+    await put("고정된 옛 글", at(7), { pinned: true });
+    await put("비공개 새 글", at(20), { published: false });
+    await put("다른 강좌의 새 글", at(20), { courseId: world.courseB.id });
+    await put("경계", since);
+    for (const day of [9, 13, 10, 12, 11]) await put(`글 ${day}`, at(day));
+
+    const recent = await listRecentMaterials(world.courseA.id, since);
+    expect(recent.map((m) => m.title)).toEqual(["글 13", "글 12", "글 11", "글 10", "글 9"]);
+    expect(recent[0]).toMatchObject({ category: "document", updatedAt: at(13).toISOString() });
+    expect((await listRecentMaterials(world.courseA.id, at(12))).map((m) => m.title)).toEqual(["글 13", "글 12"]);
+    expect((await listRecentMaterials(world.courseA.id, at(21)))).toEqual([]);
   });
 
   it("공개 자료 한 건: 본문과 첨부 정보(링크는 임베드 정보, 구글 문서 검사 결과는 없음)", async () => {
