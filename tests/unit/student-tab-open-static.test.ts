@@ -17,7 +17,7 @@ import { check, isTimeNowCall } from "./support/time-checker";
 
 const WRITE_METHODS = new Set(["POST", "PATCH", "PUT", "DELETE"]);
 const COURSE_SEGMENT = "[courseId]";
-const READERS = ["listMyEntries", "listStudentTemplates"];
+const READERS = ["listMyEntries", "listMyAssessments", "listStudentTemplates"];
 
 type Rule =
   | { kind: "exempt"; reason: string }
@@ -60,7 +60,7 @@ const API_RULES: Record<string, Record<string, Rule>> = {
 
 // 학생 화면 page: src/app 기준 경로 → 규칙(page 하나가 한 개의 default export)
 const PAGE_RULES: Record<string, Rule> = {
-  "(student)/courses/[courseId]/page": { kind: "exempt", reason: "강좌 홈: 표 데이터를 읽지 않는다(바로가기뿐)" },
+  "(student)/courses/[courseId]/page": { kind: "sheet-read", mode: "list" }, // 「지금 할 것」(ADR 0040 5절)
   "(student)/courses/[courseId]/materials/page": { kind: "exempt", reason: "자료 읽기는 시간 밖에도 허용" },
   "(student)/courses/[courseId]/materials/[materialId]/page": { kind: "exempt", reason: "자료 읽기는 시간 밖에도 허용" },
   "(student)/courses/[courseId]/problems/page": { kind: "exempt", reason: "문항 읽기는 시간 밖에도 허용. 화면 안의 AI 질문 창은 API(POST ai/ask)가 isOpen 423으로 막고, AI 기록 읽기(GET ai/threads/mine)는 시간 밖에도 허용" },
@@ -399,7 +399,7 @@ describe("학생 화면 page 검사 (고정 예제)", () => {
 
   it("표에 없는 page는 실패하고, 면제 page는 통과한다", () => {
     expect(checkPage(pageSource(OK), "(student)/courses/[courseId]/brand-new/page")).toEqual([expect.stringContaining("규칙이 정해지지 않음")]);
-    expect(checkPage(`export default async function Page() { return null; }`, "(student)/courses/[courseId]/page")).toEqual([]);
+    expect(checkPage(`export default async function Page() { return null; }`, "(student)/courses/[courseId]/problems/page")).toEqual([]);
   });
 
   it("면제 page도 목록 읽기 함수를 부르면 closedSheetTabs 결과를 넘겨야 한다", () => {

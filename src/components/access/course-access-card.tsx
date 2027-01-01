@@ -2,19 +2,13 @@
 
 import { toSample, viewAt } from "@/lib/access-clock";
 import { formatSeoulDateTime } from "@/lib/format";
-import type { AccessTab } from "@/modules/access";
+import { TIMED_STUDENT_TABS } from "@/lib/student-tabs";
 import type { CourseAccess } from "@/modules/access/settings";
 import { useAccessPoll } from "./use-tab-access";
 
 // 강좌 홈의 수업 시간 안내(이슈 145): 탭마다 지금 열려 있는지와 다음 경계를 서버 기준으로 보인다. 자료·문항은 시간 밖에도 읽을 수 있어(쓰기가 없다) 안내일 뿐이다.
 
-const TABS: { tab: AccessTab; label: string }[] = [
-  { tab: "materials", label: "수업자료" },
-  { tab: "problems", label: "연습문제" },
-  { tab: "portfolio", label: "포트폴리오" },
-  { tab: "assessment", label: "수행평가" },
-];
-const TAB_KEYS = TABS.map((t) => t.tab);
+const TAB_KEYS = TIMED_STUDENT_TABS.map((t) => t.tab);
 
 const at = (ms: number) => formatSeoulDateTime(new Date(ms).toISOString());
 
@@ -24,7 +18,7 @@ export function CourseAccessCard({ courseId, initial }: { courseId: string; init
   const data = poll.data ?? initial;
   // 응답 전에는 받은 순간을 0으로 두고 같은 순간으로 판정한다: 서버의 now 그대로라 서버와 브라우저가 같은 글을 그린다.
   const receivedAtMs = poll.data ? poll.receivedAtMs : 0;
-  const rows = TABS.map(({ tab, label }) => {
+  const rows = TIMED_STUDENT_TABS.map(({ tab, label }) => {
     const sample = toSample(data.now, data.tabs[tab], receivedAtMs);
     const view = sample ? viewAt(sample, receivedAtMs) : null;
     const timed = data.windows[tab].length > 0;

@@ -197,7 +197,7 @@ test("과목 목록은 키보드와 바깥 누르기로 다루고, 지금 과목
   await expect(menu(page)).toHaveCount(0);
   await expect(picker(page)).toBeFocused();
   await picker(page).click();
-  await page.getByRole("heading", { level: 1 }).click();
+  await page.getByRole("heading", { level: 1 }).click({ position: { x: 5, y: 5 } }); // 가운데는 펼친 목록에 가릴 수 있다
   await expect(menu(page)).toHaveCount(0);
   await expect(page).toHaveURL(new RegExp(`/courses/${seed.courseId}$`));
 });

@@ -1,5 +1,6 @@
 // 학생 그리드의 HTTP 연결(ADR 0022 3·5절). api-client의 결과를 자동 저장 모듈이 아는 모양(SendResult)으로 바꾼다.
 // 모든 요청에 화면이 기대하는 학생 id(X-Student-Id)를 싣는다: 다른 탭에서 학생이 바뀌었으면 서버가 409 session_changed로 거부한다(M1).
+import { trackWrite } from "@/lib/student-writes";
 import { getJson, patchJson, postEmpty, postJson, type ApiFailure, type ApiResult } from "@/lib/api-client";
 import type { MissingRequired } from "../cells";
 import type { EntryView, MyEntry, NoteView } from "../entries";
@@ -64,9 +65,9 @@ export function createHttpTransport(courseId: string, studentId: string, onNotes
   };
   return {
     createFirst: async (templateId: string, body: ChangeBody, signal?: AbortSignal) =>
-      report(await postJson<{ entry: EntryView }>(`/api/courses/${courseId}/templates/${templateId}/entry`, body, { headers, signal })),
+      report(await trackWrite(studentId, courseId, postJson<{ entry: EntryView }>(`/api/courses/${courseId}/templates/${templateId}/entry`, body, { headers, signal }))),
     patch: async (entryId: string, version: number, body: ChangeBody, signal?: AbortSignal) =>
-      report(await patchJson<{ entry: EntryView }>(`/api/courses/${courseId}/entries/${entryId}`, body, { headers: { ...headers, "If-Match": `"${version}"` }, signal })),
+      report(await trackWrite(studentId, courseId, patchJson<{ entry: EntryView }>(`/api/courses/${courseId}/entries/${entryId}`, body, { headers: { ...headers, "If-Match": `"${version}"` }, signal }))),
   };
 }
 
@@ -83,7 +84,7 @@ export type SubmitResult =
 
 /** 제출(assessment만). 저장되지 않은 변경이 없을 때(자동 저장이 끝난 뒤) 부른다. `version`은 화면이 확인한 버전(If-Match)이다. */
 export async function submitEntry(courseId: string, studentId: string, entryId: string, version: number, signal?: AbortSignal): Promise<SubmitResult> {
-  const result = await postEmpty<{ entry: EntryView }>(`/api/courses/${courseId}/entries/${entryId}/submit`, { headers: { ...studentHeader(studentId), "If-Match": `"${version}"` }, signal });
+  const result = await trackWrite(studentId, courseId, postEmpty<{ entry: EntryView }>(`/api/courses/${courseId}/entries/${entryId}/submit`, { headers: { ...studentHeader(studentId), "If-Match": `"${version}"` }, signal }));
   if (result.ok) return result.data?.entry ? { kind: "ok", entry: confirmedOf(result.data.entry) } : { kind: "unknown" };
   if (result.code === "session_changed") return { kind: "session_changed" };
   if (result.code === "required_missing" && Array.isArray(result.extra?.missing)) {
@@ -150,7 +151,7 @@ export type RestoreResult =
   | { kind: "error"; message: string };
 
 export async function restoreEntry(courseId: string, studentId: string, entryId: string, versionId: string, version: number): Promise<RestoreResult> {
-  const result = await postEmpty<{ entry: EntryView }>(`${versionsPath(courseId, entryId)}/${versionId}/restore`, { headers: { ...studentHeader(studentId), "If-Match": `"${version}"` } });
+  const result = await trackWrite(studentId, courseId, postEmpty<{ entry: EntryView }>(`${versionsPath(courseId, entryId)}/${versionId}/restore`, { headers: { ...studentHeader(studentId), "If-Match": `"${version}"` } }));
   if (result.ok) return { kind: "ok", entry: result.data.entry };
   if (result.code === "session_changed") return { kind: "session_changed" };
   if (result.code === "version_conflict") return { kind: "conflict" };

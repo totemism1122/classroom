@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Page, type Request } from "@playwright/test";
 import { ASSESSMENT_TITLE, PORTFOLIO_TITLE, closeTabToday, expectSaved, loginStudent, openGrid, pendingDump, pendingKeys, readEntry, saveState, seedSheetCourse, setTemplate, purgeDay } from "./support/sheets";
 import { traceInputs } from "./support/input-trace";
 
@@ -164,8 +164,20 @@ test("오프라인에서 새로고침 대신 다시 방문해도 보관분이 �
   await page.unroute(failing);
 
   // 다시 방문하면(화면을 떠났다 돌아옴) 보관분을 보낸다
+  // 쓴 뒤의 홈은 한 번 더 읽는다(ADR 0040 5절). 읽는 중에 주소로 옮기면 WebKit에서 Next가 그 읽기를 문서 이동으로 바꿔 끼어든다.
+  // 그래서 이동의 RSC 응답과 그 뒤 새로 읽기의 응답이 모두 끝나기를 기다린다.
+  const isHomeRead = (request: Request) => {
+    const headers = request.headers();
+    return new URL(request.url()).pathname === `/courses/${seed.courseId}` && headers.rsc === "1" && !headers["next-router-prefetch"] && !headers["next-router-segment-prefetch"];
+  };
+  let started = 0;
+  let ended = 0;
+  page.on("request", (request) => void (isHomeRead(request) && started++));
+  page.on("requestfinished", (request) => void (isHomeRead(request) && ended++));
+  page.on("requestfailed", (request) => void (isHomeRead(request) && ended++));
   await page.getByRole("link", { name: "강좌 홈" }).click();
   await page.waitForURL(`**/courses/${seed.courseId}`);
+  await expect.poll(() => started >= 2 && started === ended).toBe(true);
   await openGrid(page, seed.courseId, "assessment", seed.assessmentId);
   await expect(cell(page, 2, "이름")).toHaveValue("보관할 내용");
   await expectSaved(page);

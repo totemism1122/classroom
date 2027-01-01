@@ -375,6 +375,20 @@ export async function listPublishedMaterials(courseId: string): Promise<StudentM
   return rows.map(({ _count, createdAt, updatedAt, ...row }) => ({ ...row, createdAt: createdAt.toISOString(), updatedAt: updatedAt.toISOString(), fileCount: _count.files }));
 }
 
+const RECENT_LIMIT = 5;
+export type RecentMaterial = Pick<StudentMaterialSummary, "id" | "category" | "title" | "updatedAt">;
+
+/** 학생 홈의 새 글(ADR 0040 5절): 내 강좌의 공개 글 가운데 since부터 올리거나 고친 것, 최신순. */
+export async function listRecentMaterials(courseId: string, since: Date): Promise<RecentMaterial[]> {
+  const rows = await db.material.findMany({
+    where: { courseId, published: true, updatedAt: { gte: since } },
+    select: { id: true, category: true, title: true, updatedAt: true },
+    orderBy: [{ updatedAt: "desc" }, { id: "asc" }],
+    take: RECENT_LIMIT,
+  });
+  return rows.map(({ updatedAt, ...row }) => ({ ...row, updatedAt: updatedAt.toISOString() }));
+}
+
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** 타 강좌·미공개·없는 id·형식 오류는 모두 같은 403이다(존재 여부를 알리지 않는다). */
