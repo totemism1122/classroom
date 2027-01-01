@@ -327,7 +327,13 @@ test("총점·저장 줄은 아래에 붙고 초점을 받은 칸과 마지막 �
     const cell = page.getByLabel(`${n}번째 행 교사 의견`, { exact: true });
     await cell.focus();
     await expect.poll(async () => { const c = (await cell.boundingBox())!; return c.y + c.height - (await box()).y; }).toBeLessThanOrEqual(0);
-    await expect(cell).toBeInViewport({ ratio: 1 });
+    // 임시(원인 확인용): CI에서만 잘리는 값을 실패 메시지에 남긴다
+    const measured = await cell.evaluate((el) => {
+      const t = el.closest('[data-testid="teacher-scroll"]') as HTMLElement;
+      const r = (e: Element) => { const b = e.getBoundingClientRect(); return [b.top, b.bottom, b.left, b.right]; };
+      return JSON.stringify({ cell: r(el), td: r(el.closest("td")!), box: r(t), bar: r(document.querySelector('[data-testid="grade-bar"]')!), ch: t.clientHeight, oh: t.offsetHeight, st: t.scrollTop, sh: t.scrollHeight, cw: t.clientWidth, sw: t.scrollWidth, sl: t.scrollLeft, y: scrollY, ih: innerHeight, dh: document.documentElement.scrollHeight });
+    });
+    await expect(cell, `${n}행 ${measured}`).toBeInViewport({ ratio: 1 });
   }
   await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
   const table = (await page.getByTestId("teacher-scroll").boundingBox())!;
