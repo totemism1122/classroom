@@ -2,7 +2,7 @@
 
 import { ChevronLeft, ChevronRight, CircleCheck, RotateCcw, Save } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore, useTransition, type FocusEvent } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, useTransition, type FocusEvent } from "react";
 import { seoulMinuteToIso } from "@/lib/time";
 import { GuardedLink } from "@/components/shell/guarded-link";
 import { TwoPane } from "@/components/shell/two-pane";
@@ -64,7 +64,8 @@ let cameFromGrading = false;
 /** 아래 줄을 붙여도 되는 보이는 높이인가. 화상 키보드가 올라오면(보이는 높이가 창보다 작거나 낮으면) 쓰는 칸을 덮으므로 붙이지 않는다. */
 const roomForBar = () => {
   const view = window.visualViewport;
-  return !view || (view.height >= 500 && window.innerHeight - view.height * view.scale < 100);
+  // 키보드는 innerHeight가 아니라 레이아웃 높이와 견준다(iPadOS는 그동안 innerHeight가 출렁인다). scale은 두 손가락 확대를 뺀다.
+  return !view || (view.height >= 500 && view.height * view.scale >= document.documentElement.clientHeight - 120);
 };
 function subscribeViewport(onChange: () => void) {
   window.addEventListener("resize", onChange);
@@ -112,6 +113,15 @@ export function EntryReview({ course, template, initial, entries, prevHref, next
       cameFromGrading = true;
     };
   }, []);
+  // 키보드가 올라와 줄이 떨어지면 줄 안에서 쓰던 칸이 아래로 내려간다: 보이는 영역 안으로 다시 올린다
+  useLayoutEffect(() => {
+    const cell = document.activeElement;
+    const view = window.visualViewport;
+    if (stick || !view || !cell || !barRef.current?.contains(cell)) return;
+    // iPadOS는 키보드가 있는 동안 client 좌표가 보이는 영역 기준이다: offsetTop을 더하지 않는다
+    const below = cell.getBoundingClientRect().bottom - (view.pageTop - window.scrollY + view.height);
+    if (below > 0) window.scrollBy(0, below + 4);
+  }, [stick]);
 
   // 다시 읽은 내용(RefreshStaleRead)을 받는다. 저장하지 않은 편집과 고친 총점은 남긴다.
   if (seen !== initial) {
@@ -207,8 +217,12 @@ export function EntryReview({ course, template, initial, entries, prevHref, next
     ok(template.observation ? "기록 완료로 바꿨습니다." : "채점 완료로 바꿨습니다. 학생 화면에서 메모를 볼 수 있습니다.");
   };
 
+  // 메모 창은 그 칸이 있을 때만 그려진다(다시 읽은 내용에서 행이 없어질 수 있다)
+  const noteTarget = openNote ? columns.find((c) => c.key === openNote.key) : undefined;
+  const noteRow = openNote ? rows.find((r) => r.id === openNote.rowId) : undefined;
+
   const saveAndNext = async () => {
-    if (openNote) return; // 쓰던 메모가 사라진다
+    if (noteTarget && noteRow) return; // 쓰던 메모가 사라진다
     // 칸의 안내(범위 밖 값, 되돌린 값)는 한 번 알리고 멈춘다. 서버가 거부해 강조만 된 칸은 저장이 다시 알린다.
     const unseen = [...gridRef.current!.querySelectorAll('[role="alert"]')].filter((alert) => warned.current.get(alert) !== alert.textContent);
     if (unseen.length > 0) {
@@ -264,20 +278,22 @@ export function EntryReview({ course, template, initial, entries, prevHref, next
   const longTarget = openLong ? columns.find((c) => c.key === openLong.key) : undefined;
   const longRow = openLong ? rows.find((r) => r.id === openLong.rowId) : undefined;
   const longTitle = longTarget && longRow ? `${longRow.number}${longRow.removed ? "" : "번째 행"} ${longTarget.label}` : "";
-  const noteTarget = openNote ? columns.find((c) => c.key === openNote.key) : undefined;
-  const noteRow = openNote ? rows.find((r) => r.id === openNote.rowId) : undefined;
   const noteOf: TeacherNoteView | undefined = openNote ? entry.notes.find((n) => n.rowId === openNote.rowId && n.key === openNote.key) : undefined;
   const imageRow = openImage ? rows.find((r) => r.id === openImage.rowId) : undefined;
   const imageColumn = openImage ? columns.find((c) => c.key === openImage.key) : undefined;
 
   // 지금 학생의 목록 줄은 이 화면에서 쓴 값을 바로 보인다
   const listed = entries.map((e) => (e.entryId === entry.id ? { ...e, label: entry.label, score: entry.score } : e));
-  // 붙은 아래 줄에 초점을 받은 칸이 가리면 그만큼 페이지를 민다
+  // 초점을 받은 칸이 표 상자나 붙은 아래 줄에 가리면 그만큼 상자·페이지를 민다
   const revealCell = (event: FocusEvent) => {
     const cell = event.target as HTMLElement;
     // 눌러서 생긴 초점(표를 감싼 상자, 단추)은 따라가지 않는다: 누르는 중에 밀리면 누름이 사라진다(bottom-notices와 같은 기준).
     if (!gridRef.current?.contains(cell) || !cell.closest("td") || !cell.matches(':focus-visible, input[type="date"]')) return;
     requestAnimationFrame(() => {
+      // Linux WebKit은 초점을 줄 때 입력칸 상자가 아니라 글자 줄까지만 표 상자를 밀어 칸 아래가 잘린다
+      const box = cell.closest("table")!.parentElement!;
+      const cut = cell.getBoundingClientRect().bottom - (box.getBoundingClientRect().top + box.clientTop + box.clientHeight);
+      if (cut > 0) box.scrollTop += Math.ceil(cut);
       const bar = barRef.current;
       if (!bar || getComputedStyle(bar).position !== "sticky") return;
       const hidden = cell.getBoundingClientRect().bottom - bar.getBoundingClientRect().top;

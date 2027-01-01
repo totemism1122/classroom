@@ -10,12 +10,11 @@ test.describe.configure({ timeout: 180_000 });
 
 const TITLE = "과학 탐구 보고서";
 
-const schema = (mode: "assessment" | "portfolio", rowCount: number, longColumn: boolean) => ({
+const schema = (mode: "assessment" | "portfolio", rowCount: number, longColumn: boolean, growable: boolean) => ({
   version: 1,
   mode,
   layout: "rows",
-  rowMode: "fixed",
-  rowCount,
+  ...(growable ? { rowMode: "growable" } : { rowMode: "fixed", rowCount }),
   columns: [
     { key: "memo", label: "소감", type: "text", required: true },
     ...(longColumn ? [{ key: "essay", label: "느낀 점", type: "long_text" }] : []),
@@ -24,14 +23,14 @@ const schema = (mode: "assessment" | "portfolio", rowCount: number, longColumn: 
   ],
 });
 
-type SeedOptions = { count?: number; unwritten?: number[]; mode?: "assessment" | "portfolio"; readOnlyYear?: boolean; rowCount?: number; longColumn?: boolean };
+type SeedOptions = { count?: number; unwritten?: number[]; mode?: "assessment" | "portfolio"; readOnlyYear?: boolean; rowCount?: number; longColumn?: boolean; growable?: boolean };
 
-async function seed({ count = 4, unwritten = [2], mode = "assessment", readOnlyYear = false, rowCount = 2, longColumn = false }: SeedOptions = {}) {
+async function seed({ count = 4, unwritten = [2], mode = "assessment", readOnlyYear = false, rowCount = 2, longColumn = false, growable = false }: SeedOptions = {}) {
   const teacher = await createTeacherAccount("active");
   const course = await createCourseFor(teacher.id, readOnlyYear ? await ensureSchoolYear(2081, true) : await ensureSchoolYear(2087));
   const db = createTestDb();
   try {
-    const template = await db.sheetTemplate.create({ data: { courseId: course.id, title: TITLE, mode, schemaJson: schema(mode, rowCount, longColumn), published: true } });
+    const template = await db.sheetTemplate.create({ data: { courseId: course.id, title: TITLE, mode, schemaJson: schema(mode, rowCount, longColumn, growable), published: true } });
     const entries = new Map<number, string>();
     for (let number = 1; number <= count; number++) {
       const student = await db.student.create({ data: { courseId: course.id, number, name: `가상${number}`, codeHash: crypto.randomUUID(), codeIssuedAt: new Date() } });
@@ -327,13 +326,7 @@ test("총점·저장 줄은 아래에 붙고 초점을 받은 칸과 마지막 �
     const cell = page.getByLabel(`${n}번째 행 교사 의견`, { exact: true });
     await cell.focus();
     await expect.poll(async () => { const c = (await cell.boundingBox())!; return c.y + c.height - (await box()).y; }).toBeLessThanOrEqual(0);
-    // 임시(원인 확인용): CI에서만 잘리는 값을 실패 메시지에 남긴다
-    const measured = await cell.evaluate((el) => {
-      const t = el.closest('[data-testid="teacher-scroll"]') as HTMLElement;
-      const r = (e: Element) => { const b = e.getBoundingClientRect(); return [b.top, b.bottom, b.left, b.right]; };
-      return JSON.stringify({ cell: r(el), td: r(el.closest("td")!), box: r(t), bar: r(document.querySelector('[data-testid="grade-bar"]')!), ch: t.clientHeight, oh: t.offsetHeight, st: t.scrollTop, sh: t.scrollHeight, cw: t.clientWidth, sw: t.scrollWidth, sl: t.scrollLeft, y: scrollY, ih: innerHeight, dh: document.documentElement.scrollHeight });
-    });
-    await expect(cell, `${n}행 ${measured}`).toBeInViewport({ ratio: 1 });
+    await expect(cell).toBeInViewport({ ratio: 1 });
   }
   await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
   const table = (await page.getByTestId("teacher-scroll").boundingBox())!;
@@ -343,6 +336,83 @@ test("총점·저장 줄은 아래에 붙고 초점을 받은 칸과 마지막 �
   await expect(bar).not.toHaveCSS("position", "sticky");
   await page.setViewportSize({ width: 768, height: 1024 });
   await expect(bar).not.toHaveCSS("position", "sticky");
+});
+
+test("브라우저가 글자 줄까지만 밀어 표 상자에 잘린 칸은 마저 밀어 다 보인다", async ({ page }) => {
+  const s = await seed({ rowCount: 20 });
+  await open(page, s, 1);
+  const cell = page.getByLabel("20번째 행 교사 의견", { exact: true });
+  await cell.focus();
+  await expect(cell).toBeInViewport({ ratio: 1 });
+  // CI의 Linux WebKit이 초점을 줄 때 남기는 자리(끝에서 12px 덜 밀림)를 만들고, 브라우저가 밀지 않게 초점만 준다
+  await cell.evaluate((el: HTMLInputElement) => {
+    el.blur();
+    el.closest("table")!.parentElement!.scrollTop -= 12;
+    el.focus({ preventScroll: true });
+  });
+  await expect(cell).toBeInViewport({ ratio: 1 });
+});
+
+/** 화상 키보드 흉내: 창(레이아웃)은 그대로 두고 보이는 영역의 높이만 바꾼다. iPadOS처럼 innerHeight도 따로 움직일 수 있다. */
+const showKeyboard = (page: Page, visible: number, inner?: number) =>
+  page.evaluate(
+    ([visible, inner]) => {
+      Object.defineProperty(window.visualViewport!, "height", { configurable: true, get: () => visible });
+      if (inner) Object.defineProperty(window, "innerHeight", { configurable: true, get: () => inner });
+      window.visualViewport!.dispatchEvent(new Event("resize"));
+    },
+    [visible, inner ?? 0],
+  );
+
+test("키보드가 있는 동안 innerHeight가 줄어도 레이아웃 높이와 견줘 아래 줄을 뗀다", async ({ page }) => {
+  const s = await seed({ rowCount: 20 });
+  await open(page, s, 1);
+  const bar = page.getByTestId("grade-bar");
+  await expect(bar).toHaveCSS("position", "sticky");
+  await showKeyboard(page, 560, 600);
+  await expect(bar).not.toHaveCSS("position", "sticky");
+});
+
+test("총점에 초점을 둔 채 키보드가 올라오면 총점 칸이 보이는 영역 안에 남는다", async ({ page }) => {
+  const s = await seed({ rowCount: 20 });
+  await open(page, s, 1);
+  await score(page).focus();
+  await page.setViewportSize({ width: 1024, height: 400 }); // 창까지 줄여야 페이지를 끝까지 밀 수 있다
+  await expect(page.getByTestId("grade-bar")).not.toHaveCSS("position", "sticky");
+  await expect(score(page)).toBeInViewport({ ratio: 1 });
+});
+
+test("메모 창을 연 사이 학생이 지운 행이 사라지면 「저장하고 다음」이 다시 먹는다", async ({ page }) => {
+  const s = await seed({ growable: true });
+  await open(page, s, 1);
+  await score(page).fill("7"); // 저장한 것이 있어야 뒤로 돌아온 화면이 다시 읽는다
+  await saveNext(page).click();
+  await isAt(page, 3);
+
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  let held = false;
+  await page.route(`**${s.url(1)}*`, async (route) => {
+    held = true;
+    await gate;
+    await route.continue();
+  });
+  await page.goBack();
+  await isAt(page, 1);
+  await expect.poll(() => held).toBe(true);
+  await page.getByRole("button", { name: "2번째 행 소감 메모 달기" }).click();
+  await expect(page.getByTestId("note-dialog")).toBeVisible();
+  const db = createTestDb();
+  try {
+    await db.sheetEntry.update({ where: { id: s.entries.get(1)! }, data: { dataJson: { rows: [{ id: "r1", cells: { memo: "남은 행" } }] }, version: { increment: 1 } } });
+  } finally {
+    await db.$disconnect();
+  }
+  release();
+  await expect(page.getByRole("button", { name: "2번째 행 소감 메모 달기" })).toHaveCount(0);
+  await expect(page.getByTestId("note-dialog")).toHaveCount(0);
+  await saveNext(page).click();
+  await isAt(page, 3);
 });
 
 test("포트폴리오도 같은 단추와 규칙이다", async ({ page }) => {
