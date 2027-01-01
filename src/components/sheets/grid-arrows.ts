@@ -41,11 +41,11 @@ function nextControl(cell: HTMLTableCellElement, key: Arrow): HTMLElement | null
   return null;
 }
 
-/** 앱의 상단 고정 막대(app-shell의 header)의 아래 끝. 없으면 0이다. */
-export function appBarBottom(): number {
-  const bar = Array.from(document.querySelectorAll("header")).find((header) => getComputedStyle(header).position === "sticky");
-  return bar ? bar.getBoundingClientRect().bottom : 0;
-}
+/** 앱의 상단 고정 막대(app-shell의 header) */
+const appBar = () => Array.from(document.querySelectorAll("header")).find((header) => getComputedStyle(header).position === "sticky");
+/** 막대의 아래 끝(client 좌표)과 높이. 없으면 0이다. */
+export const appBarBottom = (): number => appBar()?.getBoundingClientRect().bottom ?? 0;
+export const appBarHeight = (): number => appBar()?.offsetHeight ?? 0;
 
 /** 키 입력이나 이전·다음 단추로 초점이 오면 고르는 창을 여는 WebKit(iPadOS·iOS)인가. 이 속성은 그 WebKit만 안다(데스크톱 사파리·크롬북은 모른다). */
 const touchWebKit = () => CSS.supports("-webkit-touch-callout", "none");

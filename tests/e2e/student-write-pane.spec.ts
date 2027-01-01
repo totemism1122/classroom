@@ -377,6 +377,75 @@ for (const box of [{ height: 380 }, { height: 340 }, { height: 340, offsetTop: 2
   });
 }
 
+/**
+ * iPadOS Safari의 화상 키보드(실기기에서 잰 관계): pageTop은 늘 scrollY와 같고 offsetTop은 그와 따로 커진다. innerHeight는 출렁이고 clientHeight는 그대로다.
+ * client 좌표는 보이는 영역이 기준이라 fixed의 top은 화면에서 top − offsetTop에 보인다. 그래서 fixed 상자의 top이 offsetTop~offsetTop+height이면 화면에 있다.
+ */
+const ipadKeyboard = (page: Page, innerHeight: number) =>
+  page.evaluate((innerHeight) => {
+    const vv = window.visualViewport!;
+    Object.defineProperty(window, "innerHeight", { configurable: true, get: () => innerHeight });
+    Object.defineProperty(vv, "height", { configurable: true, get: () => 266 });
+    Object.defineProperty(vv, "offsetTop", { configurable: true, get: () => 316 });
+    Object.defineProperty(vv, "pageTop", { configurable: true, get: () => window.scrollY });
+    vv.dispatchEvent(new Event("resize"));
+    vv.dispatchEvent(new Event("scroll"));
+    window.dispatchEvent(new Event("scroll"));
+  }, innerHeight);
+const frames = (page: Page) => page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+const pageHeight = (page: Page) => page.evaluate(() => document.documentElement.scrollHeight);
+
+test("iPadOS의 키보드(innerHeight가 출렁임)에서도 쓰는 칸은 키보드 위에 있고, 쳐도 움직이지 않으며, 문서는 길어지지 않는다", async ({ page }) => {
+  await manyColumns(page);
+  const before = (await pane(page).boundingBox())!;
+  const height = await pageHeight(page);
+  const table = await page.getByRole("table").boundingBox();
+  const box = { height: 266, offsetTop: 316 };
+  await focusInPlace(page, "소감");
+  for (const innerHeight of [420, 581, 284, 558]) {
+    await ipadKeyboard(page, innerHeight);
+    await frames(page);
+    await expectWritable(page, "소감", box);
+    expect(await pageHeight(page), `innerHeight ${innerHeight}`).toBe(height);
+    expect((await page.getByRole("table").boundingBox())!.width).toBe(table!.width); // 자리를 지켜 표가 넓어지지 않는다
+  }
+  const at = (await pane(page).boundingBox())!;
+  expect(at.y + at.height).toBeLessThanOrEqual(316 + 266);
+  await written(page, 1, "소감").pressSequentially("여러 글자를 친다");
+  await page.evaluate(() => window.scrollBy(0, 100)); // 키보드가 있는 동안 페이지를 밀어도 그대로다
+  await ipadKeyboard(page, 284);
+  await frames(page);
+  expect(await pane(page).boundingBox()).toEqual(at);
+  expect(await pageHeight(page)).toBe(height);
+
+  await page.evaluate(() => {
+    const vv = window.visualViewport!;
+    delete (vv as unknown as { height?: number }).height;
+    delete (vv as unknown as { offsetTop?: number }).offsetTop;
+    delete (vv as unknown as { pageTop?: number }).pageTop;
+    delete (window as unknown as { innerHeight?: number }).innerHeight;
+    window.innerHeight ??= document.documentElement.clientHeight;
+    window.scrollTo(0, 0);
+    vv.dispatchEvent(new Event("resize"));
+  });
+  await expect.poll(() => pane(page).boundingBox()).toEqual(before);
+});
+
+test("두 손가락으로 확대해 보이는 높이가 줄어든 것은 키보드로 보지 않는다", async ({ page }) => {
+  await manyColumns(page);
+  await focusInPlace(page, "소감");
+  const before = (await pane(page).boundingBox())!;
+  await page.evaluate(() => {
+    const vv = window.visualViewport!;
+    Object.defineProperty(vv, "height", { configurable: true, get: () => 384 });
+    Object.defineProperty(vv, "offsetTop", { configurable: true, get: () => 300 });
+    Object.defineProperty(vv, "scale", { configurable: true, get: () => 2 });
+    vv.dispatchEvent(new Event("resize"));
+  });
+  await frames(page);
+  expect(await pane(page).boundingBox()).toEqual(before);
+});
+
 test("쓰기 칸이 첫 줄 아래에 붙어 있으면 키보드가 움직이거나 칸을 옮겨도 페이지는 밀리지 않는다", async ({ page }) => {
   await manyColumns(page);
   await focusInPlace(page, "소감");

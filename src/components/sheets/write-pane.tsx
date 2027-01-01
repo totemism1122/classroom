@@ -6,8 +6,8 @@ import type { RowData } from "@/modules/sheets/client/changes";
 import { presetProblemId } from "@/modules/sheets/cells";
 import { LIMITS, type SheetColumn } from "@/modules/sheets/types";
 import { CellEditor } from "./cell-editors";
-import { appBarBottom, arrowKeyHandlers, useTouchWebKit } from "./grid-arrows";
-import { paneMaxHeight } from "./viewport";
+import { appBarBottom, appBarHeight, arrowKeyHandlers, useTouchWebKit } from "./grid-arrows";
+import { floatingPane, keyboardUp, paneMaxHeight } from "./viewport";
 
 // 쓰기 칸(ADR 0040 7절): 표 오른쪽에 붙어 한 행의 모든 칸을 위아래로 놓는다. 값과 저장은 표와 같은 것(onCellChange·onLeave)을 쓴다.
 // 페이지의 스크롤 계산(viewport의 placeActiveCell, bottom-notices)은 여기의 초점에 반응하지 않고, 쓰고 있는 칸은 이 칸의 스크롤로 보인다.
@@ -38,8 +38,6 @@ type Props = {
 const ignore = () => {};
 const BUTTON = "inline-flex min-h-touch flex-1 items-center justify-center rounded border border-line-strong bg-bg px-4 text-head hover:bg-accent-soft aria-disabled:cursor-not-allowed aria-disabled:text-fg-muted";
 
-/** 이만큼도 안 남으면 키보드가 올라온 것으로 보고 쓰기 칸을 화면 위로 올린다(칸의 이름·글 세 줄·위아래 줄) */
-const ROOM_TO_WRITE = 320;
 /** 글 상자의 최소 높이: 세 줄과 안쪽 여백 */
 const THREE_LINES = 104;
 
@@ -82,32 +80,26 @@ export function WritePane({ paneRef, columns, rows, rowId, disabled, missing, no
   // 접거나 좁아져 사라질 때는 떠나는 것이다: 쓰던 글은 이미 저장기에 있고 바로 저장한다.
   useEffect(() => onLeave, [onLeave]);
 
-  // 칸의 높이를 보이는 영역에 맞춘다. 키보드가 올라와 자리가 모자라면 칸을 첫 줄 아래로 올리고 쓰던 칸을 보인다.
+  // 칸의 높이를 보이는 영역에 맞춘다. 키보드가 올라오면 sticky가 붙지 않으므로(iPadOS) 보이는 영역에 고정하고, 쓰던 칸을 보인다.
   useEffect(() => {
     const pane = paneRef.current;
     const scroller = scrollRef.current;
     if (!pane || !scroller) return;
     const vv = window.visualViewport;
-    const visible = () => ({ top: vv?.offsetTop ?? 0, height: vv?.height ?? window.innerHeight });
-    // 키보드가 올라와 보이는 영역이 아래로 옮겨지면(offsetTop) 붙은 자리가 그 위에 숨는다: 그만큼 내려 그린다
-    let shift = 0;
-    const keyboard = () => visible().height < window.innerHeight - 120;
-    const ownTop = () => pane.getBoundingClientRect().top - shift;
     const size = () => {
-      const { top } = visible();
-      shift = keyboard() && top > 0 ? Math.max(0, top - ownTop()) : 0;
-      pane.style.translate = `0 ${shift}px`;
-      pane.style.maxHeight = `${paneMaxHeight(pane.getBoundingClientRect().top, visible(), appBarBottom())}px`;
+      if (vv && keyboardUp(vv, document.documentElement.clientHeight)) {
+        const box = floatingPane(vv, appBarHeight());
+        Object.assign(pane.style, { position: "fixed", top: `${box.top}px`, maxHeight: `${box.maxHeight}px` });
+      } else {
+        pane.style.position = pane.style.top = "";
+        const visible = { top: 0, height: vv ? vv.height * vv.scale : window.innerHeight };
+        pane.style.maxHeight = `${paneMaxHeight(pane.getBoundingClientRect().top, visible, appBarBottom())}px`;
+      }
       pane.style.setProperty("--pane-text-max", `${Math.max(THREE_LINES, scroller.clientHeight - 56)}px`);
     };
     const refit = () => {
-      const focused = pane.contains(document.activeElement) ? document.activeElement : null;
-      const view = visible();
-      const top = ownTop();
-      const push = top - Math.max(appBarBottom(), view.top) - 8; // 이미 첫 줄 아래에 붙어 있으면 밀지 않는다
-      if (keyboard() && focused && push > 0 && view.top + view.height - top < ROOM_TO_WRITE) window.scrollBy(0, push);
       size();
-      if (focused) revealField(scroller, focused);
+      if (pane.contains(document.activeElement)) revealField(scroller, document.activeElement!);
     };
     const onFocus = () =>
       requestAnimationFrame(() => {
@@ -133,79 +125,82 @@ export function WritePane({ paneRef, columns, rows, rowId, disabled, missing, no
   }, [paneRef]);
 
   return (
-    <section ref={paneRef} data-write-pane aria-label="쓰기 칸" className="sticky top-12 flex w-pane-write shrink-0 flex-col self-start rounded border border-line bg-bg print:hidden">
-      <h2 className="border-b border-line px-3 py-2 font-semibold">{row ? `${number}행` : "쓰기 칸"}</h2>
-      <div ref={scrollRef} className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-3">
-        {!row && <p className="text-fg-muted">행이 없습니다. 「행 추가」를 누르면 여기에서 씁니다.</p>}
-        {row &&
-          columns.map((column) => {
-            const id = cellId(row.id, column.key);
-            const label = `쓰기 칸 ${number}행 ${column.label}`;
-            const value = row.cells[column.key];
-            const invalid = missing.has(id);
-            const text = typeof value === "string" ? value : "";
-            // iPad의 날짜·고르는 칸은 표와 같이 감싼 칸이 순서에 있고 입력기는 뺀다(이슈 328)
-            const wrapped = touch && (column.type === "date" || column.type === "select");
-            const preset = presetProblemId(column, row.id) !== undefined;
-            return (
-              // key에 행을 넣어 다른 행의 입력기를 다시 쓰지 않는다: 초안과 조합 중인 글이 섞이지 않는다
-              <div key={id} data-field data-row={row.id} data-key={column.key} className="flex flex-col gap-1">
-                <div className="flex items-center justify-between gap-2">
-                  <p className="min-w-0 break-words text-head">
-                    <span>{column.label}</span>
-                    {column.required && <span aria-label="필수" className="ml-1 text-danger">*</span>}
-                    {preset && <span className="ml-1 font-normal text-fg-muted">(선생님이 정한 문항)</span>}
-                  </p>
-                  {notes.has(id) && (
-                    <button type="button" aria-label={`${label} 선생님 메모 읽기`} onClick={() => onOpenNote(row.id, column.key)} className="inline-flex min-h-touch min-w-touch shrink-0 items-center justify-center text-accent hover:bg-accent-soft">
-                      <MessageSquareText aria-hidden className="size-4" />
-                    </button>
+    // 감싼 상자가 자리를 지킨다: 칸이 화면에 고정돼도 표가 넓어지지 않는다
+    <div className="w-pane-write shrink-0 print:hidden">
+      <section ref={paneRef} data-write-pane aria-label="쓰기 칸" className="sticky top-12 flex w-pane-write flex-col rounded border border-line bg-bg">
+        <h2 className="border-b border-line px-3 py-2 font-semibold">{row ? `${number}행` : "쓰기 칸"}</h2>
+        <div ref={scrollRef} className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-3">
+          {!row && <p className="text-fg-muted">행이 없습니다. 「행 추가」를 누르면 여기에서 씁니다.</p>}
+          {row &&
+            columns.map((column) => {
+              const id = cellId(row.id, column.key);
+              const label = `쓰기 칸 ${number}행 ${column.label}`;
+              const value = row.cells[column.key];
+              const invalid = missing.has(id);
+              const text = typeof value === "string" ? value : "";
+              // iPad의 날짜·고르는 칸은 표와 같이 감싼 칸이 순서에 있고 입력기는 뺀다(이슈 328)
+              const wrapped = touch && (column.type === "date" || column.type === "select");
+              const preset = presetProblemId(column, row.id) !== undefined;
+              return (
+                // key에 행을 넣어 다른 행의 입력기를 다시 쓰지 않는다: 초안과 조합 중인 글이 섞이지 않는다
+                <div key={id} data-field data-row={row.id} data-key={column.key} className="flex flex-col gap-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="min-w-0 break-words text-head">
+                      <span>{column.label}</span>
+                      {column.required && <span aria-label="필수" className="ml-1 text-danger">*</span>}
+                      {preset && <span className="ml-1 font-normal text-fg-muted">(선생님이 정한 문항)</span>}
+                    </p>
+                    {notes.has(id) && (
+                      <button type="button" aria-label={`${label} 선생님 메모 읽기`} onClick={() => onOpenNote(row.id, column.key)} className="inline-flex min-h-touch min-w-touch shrink-0 items-center justify-center text-accent hover:bg-accent-soft">
+                        <MessageSquareText aria-hidden className="size-4" />
+                      </button>
+                    )}
+                  </div>
+                  {column.type === "long_text" ? (
+                    <>
+                      <textarea
+                        aria-label={label}
+                        aria-invalid={invalid || undefined}
+                        rows={6}
+                        value={text}
+                        maxLength={LIMITS.longTextLength}
+                        readOnly={disabled}
+                        onFocus={() => onWriteStart(row.id, column.key)}
+                        onChange={(e) => onWrite(row.id, column.key, e.target.value === "" ? null : e.target.value)}
+                        onBlur={(e) => {
+                          if (document.activeElement === e.target) return; // 창을 벗어난 것은 떠난 것이 아니다
+                          onWriteEnd();
+                          onLeave();
+                        }}
+                        style={{ maxHeight: "var(--pane-text-max, none)" }}
+                        className={`w-full rounded border bg-bg p-3 read-only:bg-bg-subtle ${invalid ? "border-danger" : "border-line-strong"}`}
+                      />
+                      <p className="text-head font-normal text-fg-muted">
+                        {text.length} / {LIMITS.longTextLength}자
+                      </p>
+                    </>
+                  ) : (
+                    <div
+                      {...(wrapped ? { ...arrowKeyHandlers, "data-cell": true, role: "group", tabIndex: disabled ? undefined : 0 } : {})}
+                      className="rounded border border-line"
+                    >
+                      <CellEditor column={column} rowId={row.id} value={value} disabled={disabled} invalid={invalid} label={label} onCellChange={onCellChange} onOpenLong={ignore} onOpenImage={onOpenImage} onOpenProblem={onOpenProblem} onLeave={onLeave} offTab={wrapped} />
+                    </div>
                   )}
                 </div>
-                {column.type === "long_text" ? (
-                  <>
-                    <textarea
-                      aria-label={label}
-                      aria-invalid={invalid || undefined}
-                      rows={6}
-                      value={text}
-                      maxLength={LIMITS.longTextLength}
-                      readOnly={disabled}
-                      onFocus={() => onWriteStart(row.id, column.key)}
-                      onChange={(e) => onWrite(row.id, column.key, e.target.value === "" ? null : e.target.value)}
-                      onBlur={(e) => {
-                        if (document.activeElement === e.target) return; // 창을 벗어난 것은 떠난 것이 아니다
-                        onWriteEnd();
-                        onLeave();
-                      }}
-                      style={{ maxHeight: "var(--pane-text-max, none)" }}
-                      className={`w-full rounded border bg-bg p-3 read-only:bg-bg-subtle ${invalid ? "border-danger" : "border-line-strong"}`}
-                    />
-                    <p className="text-head font-normal text-fg-muted">
-                      {text.length} / {LIMITS.longTextLength}자
-                    </p>
-                  </>
-                ) : (
-                  <div
-                    {...(wrapped ? { ...arrowKeyHandlers, "data-cell": true, role: "group", tabIndex: disabled ? undefined : 0 } : {})}
-                    className="rounded border border-line"
-                  >
-                    <CellEditor column={column} rowId={row.id} value={value} disabled={disabled} invalid={invalid} label={label} onCellChange={onCellChange} onOpenLong={ignore} onOpenImage={onOpenImage} onOpenProblem={onOpenProblem} onLeave={onLeave} offTab={wrapped} />
-                  </div>
-                )}
-              </div>
-            );
-          })}
-      </div>
-      {/* 끝 행에서도 disabled로 두지 않는다: 키보드 초점이 사라진다 */}
-      <div className="flex gap-2 border-t border-line p-2">
-        <button type="button" aria-disabled={!previous} onPointerDown={onPress} onClick={() => go(previous)} className={BUTTON}>
-          앞 행
-        </button>
-        <button type="button" aria-disabled={!next} onPointerDown={onPress} onClick={() => go(next)} className={BUTTON}>
-          다음 행
-        </button>
-      </div>
-    </section>
+              );
+            })}
+        </div>
+        {/* 끝 행에서도 disabled로 두지 않는다: 키보드 초점이 사라진다 */}
+        <div className="flex gap-2 border-t border-line p-2">
+          <button type="button" aria-disabled={!previous} onPointerDown={onPress} onClick={() => go(previous)} className={BUTTON}>
+            앞 행
+          </button>
+          <button type="button" aria-disabled={!next} onPointerDown={onPress} onClick={() => go(next)} className={BUTTON}>
+            다음 행
+          </button>
+        </div>
+      </section>
+    </div>
   );
 }

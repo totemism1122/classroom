@@ -22,6 +22,18 @@ export function paneMaxHeight(paneTop: number, visible: { top: number; height: n
   return Math.max(240, Math.floor(visible.top + visible.height - Math.max(paneTop, barBottom, visible.top) - margin));
 }
 
+/** 화상 키보드가 올라왔는가. iPadOS는 그동안 innerHeight가 출렁여 clientHeight와 견준다. 두 손가락 확대(scale)는 키보드가 아니다. */
+export const keyboardUp = (visible: { height: number; scale: number }, layoutHeight: number): boolean => visible.height * visible.scale < layoutHeight - 120;
+
+/**
+ * 키보드가 올라온 동안 화면에 고정하는(position: fixed) 쓰기 칸의 자리. fixed의 좌표는 offsetTop이 보이는 영역의 윗변이다.
+ * iPadOS의 client 좌표(getBoundingClientRect)는 기준이 달라 섞어 쓰지 않는다.
+ */
+export function floatingPane(visible: { offsetTop: number; height: number }, barHeight: number): { top: number; maxHeight: number } {
+  const top = Math.max(visible.offsetTop, barHeight);
+  return { top, maxHeight: paneMaxHeight(top, { top: visible.offsetTop, height: visible.height }, 0) };
+}
+
 /** 입력한 셀(el)을 그리드(container) 안에서 머리글 아래로 올리고, 그리드를 보이는 영역 위쪽으로 가져온다. */
 export function placeActiveCell(el: HTMLElement, container: HTMLElement): void {
   const vv = window.visualViewport;
