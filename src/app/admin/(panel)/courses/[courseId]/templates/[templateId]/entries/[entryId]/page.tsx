@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
+import { cache } from "react";
 import { EntryReview } from "@/components/admin/entry-review";
 import { RefreshStaleRead } from "@/components/admin/refresh-stale-read";
 import { HttpError } from "@/lib/errors";
@@ -8,15 +9,31 @@ import { getCourse } from "@/modules/courses/courses";
 import { ownedPathId } from "@/modules/sheets/entries";
 import { getTeacherEntry, listTemplateEntries } from "@/modules/sheets/teacher-entries";
 
-export const metadata: Metadata = { title: "학생 기록 보기" };
+type Params = { params: Promise<{ courseId: string; templateId: string; entryId: string }> };
+
+/** 제목과 화면이 같은 조회를 한 번만 한다. */
+const loadEntry = cache((teacherId: string, courseId: string, entryId: string) => getTeacherEntry(teacherId, courseId, ownedPathId(entryId)));
+
+// 문서 제목은 학생을 옮길 때 낭독된다. 번호와 템플릿 이름만 넣는다(이름은 넣지 않는다). 가드와 조회는 화면과 같다.
+export async function generateMetadata({ params }: Params): Promise<Metadata> {
+  const { courseId, templateId, entryId } = await params;
+  const { teacherId } = await requireCoursePage(courseId);
+  try {
+    const { template, entry } = await loadEntry(teacherId, courseId, entryId);
+    if (template.id === templateId) return { title: `${entry.student.number}번 ${template.title} 채점` };
+  } catch (error) {
+    if (!(error instanceof HttpError && (error.status === 403 || error.status === 404))) throw error;
+  }
+  return { title: "학생 기록 보기" };
+}
 
 // 첫 줄 가드: 내 강좌가 아니면 403 화면. 내 강좌 안에서 없거나 남의 엔트리·다른 템플릿의 엔트리는 같은 404 화면이다(존재 여부를 알리지 않는다).
-export default async function EntryReviewPage({ params }: { params: Promise<{ courseId: string; templateId: string; entryId: string }> }) {
+export default async function EntryReviewPage({ params }: Params) {
   const { courseId, templateId, entryId } = await params;
   const { teacherId } = await requireCoursePage(courseId);
   let detail;
   try {
-    detail = await getTeacherEntry(teacherId, courseId, ownedPathId(entryId));
+    detail = await loadEntry(teacherId, courseId, entryId);
   } catch (error) {
     if (error instanceof HttpError && (error.status === 403 || error.status === 404)) notFound();
     throw error;

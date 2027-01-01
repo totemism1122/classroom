@@ -58,6 +58,9 @@ function parseScoreText(text: string): number | null | undefined {
   return n;
 }
 
+/** 앞 채점 화면이 떨어졌다: 다음에 붙는 화면은 학생을 옮겨 온 것이다 */
+let cameFromGrading = false;
+
 /** 아래 줄을 붙여도 되는 보이는 높이인가. 화상 키보드가 올라오면(보이는 높이가 창보다 작거나 낮으면) 쓰는 칸을 덮으므로 붙이지 않는다. */
 const roomForBar = () => {
   const view = window.visualViewport;
@@ -95,13 +98,18 @@ export function EntryReview({ course, template, initial, entries, prevHref, next
 
   const barRef = useRef<HTMLDivElement>(null);
   const gridRef = useRef<HTMLDivElement>(null);
-  /** 「저장하고 다음」을 누른 순간 표에 고칠 칸이 있었다(누르면 초점이 빠지며 그 칸이 이전 값으로 돌아간다) */
-  const pressedInvalid = useRef(false);
+  /** 「저장하고 다음」이 한 번 멈추며 알린 칸의 안내. 다시 입력하면 비운다 */
+  const warned = useRef(new WeakMap<Element, string | null>());
+  const titleRef = useRef<HTMLHeadingElement>(null);
   const mounted = useRef(false);
   useEffect(() => {
     mounted.current = true;
+    // 학생을 옮기면 누른 링크가 없어져 초점이 body(WebKit은 누른 자리를 감싼 main)로 간다. 화면은 밀지 않고 누구의 화면인지에 둔다.
+    if (cameFromGrading && document.activeElement?.matches("body, main")) titleRef.current?.focus({ preventScroll: true });
+    cameFromGrading = false;
     return () => {
       mounted.current = false;
+      cameFromGrading = true;
     };
   }, []);
 
@@ -200,9 +208,13 @@ export function EntryReview({ course, template, initial, entries, prevHref, next
   };
 
   const saveAndNext = async () => {
-    const blocked = pressedInvalid.current;
-    pressedInvalid.current = false;
-    if (blocked) return fail("표에 고칠 칸이 있어 넘어가지 않았습니다. 칸을 확인한 뒤 다시 눌러 주세요.");
+    if (openNote) return; // 쓰던 메모가 사라진다
+    // 칸의 안내(범위 밖 값, 되돌린 값)는 한 번 알리고 멈춘다. 서버가 거부해 강조만 된 칸은 저장이 다시 알린다.
+    const unseen = [...gridRef.current!.querySelectorAll('[role="alert"]')].filter((alert) => warned.current.get(alert) !== alert.textContent);
+    if (unseen.length > 0) {
+      for (const alert of unseen) warned.current.set(alert, alert.textContent);
+      return fail("표에 고칠 칸이 있어 넘어가지 않았습니다. 칸을 확인한 뒤 다시 눌러 주세요.");
+    }
     const leavesBefore = leaveCount();
     if (dirty) {
       const saved = await save();
@@ -263,7 +275,8 @@ export function EntryReview({ course, template, initial, entries, prevHref, next
   // 붙은 아래 줄에 초점을 받은 칸이 가리면 그만큼 페이지를 민다
   const revealCell = (event: FocusEvent) => {
     const cell = event.target as HTMLElement;
-    if (!gridRef.current?.contains(cell)) return;
+    // 눌러서 생긴 초점(표를 감싼 상자, 단추)은 따라가지 않는다: 누르는 중에 밀리면 누름이 사라진다(bottom-notices와 같은 기준).
+    if (!gridRef.current?.contains(cell) || !cell.closest("td") || !cell.matches(':focus-visible, input[type="date"]')) return;
     requestAnimationFrame(() => {
       const bar = barRef.current;
       if (!bar || getComputedStyle(bar).position !== "sticky") return;
@@ -287,7 +300,7 @@ export function EntryReview({ course, template, initial, entries, prevHref, next
 
         <div className="mt-1 flex flex-wrap items-start justify-between gap-3">
           <div className="min-w-0">
-            <h1 className="break-words text-2xl font-semibold" data-testid="entry-title">
+            <h1 ref={titleRef} tabIndex={-1} className="break-words text-2xl font-semibold outline-none" data-testid="entry-title">
               {studentLabel(entry.student)} · {template.title}
             </h1>
             <p className="mt-1 text-fg-muted" data-testid="entry-status">
@@ -352,7 +365,7 @@ export function EntryReview({ course, template, initial, entries, prevHref, next
           </p>
         )}
 
-        <div ref={gridRef} className="mt-4">
+        <div ref={gridRef} className="mt-4" onInput={() => (warned.current = new WeakMap())}>
           <TeacherGrid
             columns={columns}
             rows={rows}
@@ -360,6 +373,7 @@ export function EntryReview({ course, template, initial, entries, prevHref, next
             notes={notes}
             rejected={rejected}
             disabled={disabled}
+            notesLocked={busy || moving}
             onTeacherChange={onTeacherChange}
             onOpenLong={(rowId, key) => setOpenLong({ rowId, key })}
             onOpenImage={(rowId, key) => setOpenImage({ rowId, key })}
@@ -387,7 +401,6 @@ export function EntryReview({ course, template, initial, entries, prevHref, next
               <button
                 type="button"
                 disabled={disabled || scoreValue === undefined}
-                onPointerDown={() => (pressedInvalid.current = gridRef.current?.querySelector('[aria-invalid="true"]') != null)}
                 onClick={() => void saveAndNext()}
                 className={BTN_PRIMARY}
               >

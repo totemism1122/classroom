@@ -23,8 +23,7 @@ export function useLeaveGuard(message: string | null): void {
 /** message가 있는 동안 앱 안의 뒤로·앞으로 가기도 묻는다(useLeaveGuard 뒤에 함께 쓴다). */
 export function useHistoryGuard(message: string | null): void {
   useEffect(() => {
-    if (message === null) return;
-    holdHistory(true);
+    holdHistory(message !== null);
     return () => holdHistory(false);
   }, [message]);
 }

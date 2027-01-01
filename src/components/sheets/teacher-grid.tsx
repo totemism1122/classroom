@@ -28,6 +28,8 @@ type Props = {
   rejected: ReadonlySet<string>;
   /** teacherOnly 열을 쓸 수 없다(읽기 전용 학년도·저장 중) */
   disabled: boolean;
+  /** 메모를 열 수 없다(저장 중이거나 다른 학생으로 넘어가는 중: 쓰던 메모가 사라진다) */
+  notesLocked: boolean;
   onTeacherChange: (rowId: string, key: string, value: unknown) => void;
   onOpenLong: (rowId: string, key: string) => void;
   onOpenImage: (rowId: string, key: string) => void;
@@ -95,7 +97,7 @@ function StudentValue({ column, value, label, onOpenLong, onOpenImage }: { colum
   }
 }
 
-export function TeacherGrid({ columns, rows, teacherValue, notes, rejected, disabled, onTeacherChange, onOpenLong, onOpenImage, onOpenNote }: Props) {
+export function TeacherGrid({ columns, rows, teacherValue, notes, rejected, disabled, notesLocked, onTeacherChange, onOpenLong, onOpenImage, onOpenNote }: Props) {
   const widthOf = (c: SheetColumn) => (c.width ?? DEFAULT_WIDTH) + (c.teacherOnly ? 0 : NOTE_WIDTH);
   const total = INDEX_WIDTH + columns.reduce((sum, c) => sum + widthOf(c), 0);
   return (
@@ -159,6 +161,7 @@ export function TeacherGrid({ columns, rows, teacherValue, notes, rejected, disa
                         type="button"
                         aria-label={`${label} 메모 ${body !== undefined ? "보기·고치기" : "달기"}`}
                         data-testid={body !== undefined ? "note-marker" : "note-add"}
+                        disabled={notesLocked}
                         onClick={() => onOpenNote(row.id, c.key)}
                         className={`inline-flex min-h-touch min-w-touch shrink-0 items-center justify-center hover:bg-accent-soft ${body !== undefined ? "text-accent" : "text-fg-muted"}`}
                       >

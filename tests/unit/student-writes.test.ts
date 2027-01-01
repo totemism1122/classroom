@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { confirmLeave } from "@/lib/leave-guard";
 import { staleRead, takeUnseenWrites, trackWrite, writeState } from "@/lib/student-writes";
 
 const ok = Promise.resolve({ ok: true });
@@ -53,5 +54,15 @@ describe("옛 읽기 판별(교사 채점, 이슈 341)", () => {
     finish({ ok: true });
     await running;
     expect(staleRead("t2", "c1", "read-c")).toBe(true);
+  });
+
+  it("떠나기로 한 뒤에 끝난 쓰기는 다음에 처음 보는 읽기도 옛것으로 본다(서버가 저장 전에 읽은 새 화면)", async () => {
+    let finish!: (value: { ok: boolean }) => void;
+    const running = trackWrite("t3", "c1", new Promise<{ ok: boolean }>((resolve) => (finish = resolve)));
+    confirmLeave();
+    finish({ ok: true });
+    await running;
+    expect(staleRead("t3", "c1", "read-d")).toBe(true);
+    expect(staleRead("t3", "c1", "read-e")).toBe(false);
   });
 });

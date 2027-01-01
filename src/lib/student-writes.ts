@@ -2,9 +2,12 @@
 // 학생·강좌마다 세어 남의 것·다른 과목의 것으로는 읽지 않는다. 문서를 새로 읽으면 사라진다(그때는 화면도 새 것이다).
 // 교사 채점 화면(이슈 341)도 학생 id 자리에 TEACHER_WRITES를 넣어 함께 센다.
 
+import { leaveCount } from "./leave-guard";
+
 export const TEACHER_WRITES = "teacher";
 
-type Writes = { running: number; done: number };
+/** overtaken: 떠나기로 한 뒤에 끝난 쓰기가 있다(다음에 처음 보는 읽기는 그 전에 읽혔을 수 있다) */
+type Writes = { running: number; done: number; overtaken?: boolean };
 
 const writes = new Map<string, Writes>();
 /** 화면마다 마지막으로 반영한 done */
@@ -45,6 +48,7 @@ export function recordWrite(studentId: string, courseId: string): void {
  */
 export async function trackWrite<T extends { ok: boolean; code?: string | null }>(studentId: string, courseId: string, request: Promise<T>): Promise<T> {
   const state = writesOf(studentId, courseId);
+  const left = leaveCount();
   state.running += 1;
   notify();
   try {
@@ -53,6 +57,7 @@ export async function trackWrite<T extends { ok: boolean; code?: string | null }
     return result;
   } finally {
     state.running -= 1;
+    if (leaveCount() !== left) state.overtaken = true;
     notify();
   }
 }
@@ -71,7 +76,11 @@ export function takeUnseenWrites(studentId: string, courseId: string, screen: st
  * null은 가는 중인 쓰기가 있어 끝난 뒤에 다시 물어야 한다는 뜻이다. 화면이 떠 있는 동안 자기가 한 쓰기는 묻지 않는다.
  */
 export function staleRead(who: string, courseId: string, readId: string): boolean | null {
-  const { running, done } = writesOf(who, courseId);
-  if (!reads.has(readId)) reads.set(readId, running > 0 ? done - 1 : done);
+  const state = writesOf(who, courseId);
+  const { running, done } = state;
+  if (!reads.has(readId)) {
+    reads.set(readId, running > 0 || state.overtaken ? done - 1 : done);
+    state.overtaken = false;
+  }
   return running > 0 ? null : done > reads.get(readId)!;
 }

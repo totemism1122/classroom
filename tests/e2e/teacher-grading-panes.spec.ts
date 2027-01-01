@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import { createTestDb } from "../db/helpers";
 import { loginAsTeacher, mainNav } from "./support/admin";
 import { createCourseFor, createTeacherAccount, ensureSchoolYear } from "./support/fixtures";
@@ -10,7 +10,7 @@ test.describe.configure({ timeout: 180_000 });
 
 const TITLE = "과학 탐구 보고서";
 
-const schema = (mode: "assessment" | "portfolio", rowCount: number) => ({
+const schema = (mode: "assessment" | "portfolio", rowCount: number, longColumn: boolean) => ({
   version: 1,
   mode,
   layout: "rows",
@@ -18,19 +18,20 @@ const schema = (mode: "assessment" | "portfolio", rowCount: number) => ({
   rowCount,
   columns: [
     { key: "memo", label: "소감", type: "text", required: true },
+    ...(longColumn ? [{ key: "essay", label: "느낀 점", type: "long_text" }] : []),
     { key: "opinion", label: "교사 의견", type: "text", teacherOnly: true },
     { key: "pt", label: "항목 점수", type: "number", teacherOnly: true, min: 0, max: 10 },
   ],
 });
 
-type SeedOptions = { count?: number; unwritten?: number[]; mode?: "assessment" | "portfolio"; readOnlyYear?: boolean; rowCount?: number };
+type SeedOptions = { count?: number; unwritten?: number[]; mode?: "assessment" | "portfolio"; readOnlyYear?: boolean; rowCount?: number; longColumn?: boolean };
 
-async function seed({ count = 4, unwritten = [2], mode = "assessment", readOnlyYear = false, rowCount = 2 }: SeedOptions = {}) {
+async function seed({ count = 4, unwritten = [2], mode = "assessment", readOnlyYear = false, rowCount = 2, longColumn = false }: SeedOptions = {}) {
   const teacher = await createTeacherAccount("active");
   const course = await createCourseFor(teacher.id, readOnlyYear ? await ensureSchoolYear(2081, true) : await ensureSchoolYear(2087));
   const db = createTestDb();
   try {
-    const template = await db.sheetTemplate.create({ data: { courseId: course.id, title: TITLE, mode, schemaJson: schema(mode, rowCount), published: true } });
+    const template = await db.sheetTemplate.create({ data: { courseId: course.id, title: TITLE, mode, schemaJson: schema(mode, rowCount, longColumn), published: true } });
     const entries = new Map<number, string>();
     for (let number = 1; number <= count; number++) {
       const student = await db.student.create({ data: { courseId: course.id, number, name: `가상${number}`, codeHash: crypto.randomUUID(), codeIssuedAt: new Date() } });
@@ -41,7 +42,7 @@ async function seed({ count = 4, unwritten = [2], mode = "assessment", readOnlyY
           templateId: template.id,
           studentId: student.id,
           status: mode === "assessment" ? "submitted" : "draft",
-          dataJson: { rows: Array.from({ length: rowCount }, (_, i) => ({ id: `r${i + 1}`, cells: { memo: `${number}번의 ${i + 1}째 소감` } })) },
+          dataJson: { rows: Array.from({ length: rowCount }, (_, i) => ({ id: `r${i + 1}`, cells: { memo: `${number}번의 ${i + 1}째 소감`, ...(longColumn ? { essay: `${i + 1}째 긴 글` } : {}) } })) },
           lastSavedAt: now,
           submittedAt: mode === "assessment" ? now : null,
         },
@@ -375,4 +376,296 @@ test("다른 교사와 관리 교사는 채점 화면의 학생 목록을 볼 �
     }
   }
   await page.close();
+});
+
+// ---- 리뷰에서 나온 것(PR 348) ----
+
+const scrollY = (page: Page) => page.evaluate(() => window.scrollY);
+/** 20행 표: 표 상자의 아래 끝이 붙은 줄 밑으로 들어가 있다 */
+async function openTall(page: Page) {
+  const s = await seed({ rowCount: 20, longColumn: true });
+  await open(page, s, 1);
+  const table = (await page.getByTestId("teacher-scroll").boundingBox())!;
+  const bar = (await page.getByTestId("grade-bar").boundingBox())!;
+  expect(table.y + table.height, "표 상자가 붙은 줄에 가려진다(시험이 비지 않게)").toBeGreaterThan(bar.y);
+  return s;
+}
+
+test("학생 글을 누르거나 메모 단추를 누르고 있어도 페이지가 밀리지 않고 창이 열린다", async ({ page }) => {
+  await openTall(page);
+  const press = async (target: Locator) => {
+    const box = (await target.boundingBox())!;
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.down();
+    await page.waitForTimeout(90);
+    await page.mouse.up();
+  };
+  await press(page.getByText("1번의 1째 소감"));
+  await page.waitForTimeout(200);
+  expect(await scrollY(page)).toBe(0);
+
+  await press(page.getByRole("button", { name: "2번째 행 소감 메모 달기", exact: true }));
+  await expect(page.getByTestId("note-dialog")).toBeVisible();
+  expect(await scrollY(page)).toBe(0);
+  await page.getByRole("button", { name: "닫기", exact: true }).click();
+
+  // 창을 닫으면 WebKit은 표 상자에 초점을 돌려주며 상자를 보이게 민다(전과 같다). 누름이 더 밀지 않는지만 본다.
+  const before = await scrollY(page);
+  await press(page.getByRole("button", { name: "2번째 행 느낀 점 (긴 글 읽기)", exact: true }));
+  await expect(page.getByRole("dialog")).toBeVisible();
+  expect(await scrollY(page)).toBe(before);
+});
+
+test.describe("손가락", () => {
+  test.use({ hasTouch: true });
+  test("화면을 톡 눌러도 페이지가 그대로이고 창이 열린다", async ({ page }) => {
+    await openTall(page);
+    await page.getByText("1번의 1째 소감").tap();
+    await page.waitForTimeout(200);
+    expect(await scrollY(page)).toBe(0);
+    await page.getByRole("button", { name: "2번째 행 소감 메모 달기", exact: true }).tap();
+    await expect(page.getByTestId("note-dialog")).toBeVisible();
+    expect(await scrollY(page)).toBe(0);
+  });
+});
+
+test("Tab으로 가려진 칸에 가면 보이게 민다", async ({ page, browserName }) => {
+  await openTall(page);
+  const bar = page.getByTestId("grade-bar");
+  const barTop = (await bar.boundingBox())!.y;
+  // 붙은 줄에 반 넘게 가리는 첫 교사 의견 칸
+  let n = 1;
+  while (n < 20) {
+    const box = (await page.getByLabel(`${n}번째 행 교사 의견`, { exact: true }).boundingBox())!;
+    if (box.y + box.height > barTop) break;
+    n++;
+  }
+  const target = page.getByLabel(`${n}번째 행 교사 의견`, { exact: true });
+  await page.getByLabel(`${n - 1}번째 행 항목 점수`, { exact: true }).focus();
+  const key = browserName === "webkit" ? "Alt+Tab" : "Tab";
+  for (let i = 0; i < 12 && !(await target.evaluate((el) => el === document.activeElement)); i++) await page.keyboard.press(key);
+  await expect(target).toBeFocused();
+  await expect.poll(async () => { const c = (await target.boundingBox())!; return c.y + c.height - (await bar.boundingBox())!.y; }).toBeLessThanOrEqual(0);
+});
+
+for (const how of ["뒤로 두 번", "go(-2) 한 번"] as const) {
+  test(`건너뛰기 링크를 쓴 뒤 ${how}를 거절하면 주소·화면·쓴 값이 남고, 다시 수락하면 전체 표가 나온다`, async ({ page }) => {
+    const s = await seed();
+    await loginAsTeacher(page, s.teacher);
+    await page.goto(s.base);
+    await hydrated(page);
+    await page.getByRole("link", { name: "3번 가상3 기록 열기" }).click();
+    await isAt(page, 3);
+    const skip = page.getByRole("link", { name: "본문으로 건너뛰기" });
+    await skip.focus();
+    await page.keyboard.press("Enter");
+    await expect(page).toHaveURL(/#main-content$/);
+    await score(page).fill("14");
+
+    const asked: string[] = [];
+    let accept = false;
+    page.on("dialog", (dialog) => {
+      asked.push(dialog.message());
+      void (accept ? dialog.accept() : dialog.dismiss());
+    });
+    const leave = async () => {
+      if (how === "go(-2) 한 번") return page.evaluate(() => history.go(-2));
+      if (page.url().endsWith("#main-content")) {
+        await page.evaluate(() => history.back()); // 같은 화면 안
+        await expect(page).toHaveURL(new RegExp(`${s.url(3)}$`));
+      }
+      await page.evaluate(() => history.back());
+    };
+    await leave();
+    await expect.poll(() => asked.length).toBe(1);
+    await expect(page).toHaveURL(new RegExp(`${s.url(3)}(#main-content)?$`));
+    await page.waitForTimeout(500); // 잘못 그려지는 것은 거절한 뒤에 온다
+    await expect(title(page)).toContainText("3번");
+    await expect(score(page)).toHaveValue("14");
+    await expect(page.getByTestId("entry-row")).toHaveCount(0);
+
+    accept = true;
+    await page.evaluate(() => history.back());
+    await expect(page).toHaveURL(new RegExp(`${s.base}$`));
+    await expect(page.getByRole("heading", { name: `${TITLE} 학생 기록` })).toBeVisible();
+  });
+}
+
+test("뒤로 가기를 거절하면 보던 스크롤 자리가 그대로다", async ({ page }) => {
+  const s = await seed({ rowCount: 20 });
+  await loginAsTeacher(page, s.teacher);
+  await page.goto(s.base);
+  await hydrated(page);
+  await page.getByRole("link", { name: "1번 가상1 기록 열기" }).click();
+  await isAt(page, 1);
+  await score(page).fill("14");
+  await page.evaluate(() => window.scrollTo(0, 120));
+  await expect.poll(() => scrollY(page)).toBe(120);
+  await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))); // scroll 이벤트가 온 뒤
+  const asked: string[] = [];
+  page.on("dialog", (dialog) => {
+    asked.push(dialog.message());
+    void dialog.dismiss();
+  });
+  await page.evaluate(() => history.back());
+  await expect.poll(() => asked.length).toBe(1);
+  await expect(page).toHaveURL(new RegExp(`${s.url(1)}$`));
+  await page.waitForTimeout(500);
+  expect(await scrollY(page)).toBe(120);
+});
+
+test("서버가 거부해 강조된 칸은 「저장하고 다음」을 다시 막지 않는다", async ({ page }) => {
+  const s = await seed();
+  await open(page, s, 1);
+  let reject = true;
+  await page.route("**/api/admin/courses/*/entries/*", (route) =>
+    reject && route.request().method() === "PATCH" ? route.fulfill({ status: 400, contentType: "application/json", body: JSON.stringify({ error: { code: "bad_request", message: "값을 확인해 주세요." } }) }) : route.continue(),
+  );
+  await opinion(page).fill("의견");
+  await saveNext(page).click();
+  await expect(page.getByTestId("panel-message")).toContainText("값을 확인해 주세요");
+  await expect(opinion(page)).toHaveAttribute("aria-invalid", "true");
+  reject = false;
+  await saveNext(page).click();
+  await isAt(page, 3);
+});
+
+test("키보드로 「저장하고 다음」을 눌러도 고칠 칸이 있으면 한 번 멈추고, 눌렀다 만 것은 남지 않는다", async ({ page }) => {
+  const s = await seed();
+  await open(page, s, 1);
+  const point = page.getByLabel("1번째 행 항목 점수", { exact: true });
+  await point.fill("99");
+  await saveNext(page).focus();
+  await page.keyboard.press("Enter");
+  await expect(page.getByTestId("panel-message")).toContainText("고칠 칸");
+  await expect(title(page)).toContainText("1번");
+
+  // 단추 위에서 눌렀다가 밖에서 뗀 것은 다음 누름에 남지 않는다
+  await point.fill("5");
+  const box = (await saveNext(page).boundingBox())!;
+  await point.fill("99");
+  await page.mouse.move(box.x + 5, box.y + 5);
+  await page.mouse.down();
+  await page.mouse.move(box.x + 5, box.y - 200);
+  await page.mouse.up();
+  await point.fill("7"); // 다시 썼다
+  await saveNext(page).click();
+  await isAt(page, 3);
+});
+
+test("넘어가는 동안에는 메모를 열 수 없고, 메모 창이 열려 있으면 넘어가지 않는다", async ({ page }) => {
+  const s = await seed();
+  await open(page, s, 1);
+  const memo = page.getByRole("button", { name: "1번째 행 소감 메모 달기" });
+  // 창이 열려 있을 때 뒤의 단추가 눌려도 그대로다
+  await memo.click();
+  await page.getByRole("textbox", { name: /메모 내용/ }).fill("쓰던 메모");
+  await saveNext(page).evaluate((el: HTMLButtonElement) => el.click());
+  await page.waitForTimeout(500);
+  await expect(title(page)).toContainText("1번");
+  await expect(page.getByRole("textbox", { name: /메모 내용/ })).toHaveValue("쓰던 메모");
+  await page.getByRole("button", { name: "닫기", exact: true }).click();
+
+  let release!: () => void;
+  const saved = new Promise<void>((resolve) => (release = resolve));
+  let arrive!: () => void;
+  const rendered = new Promise<void>((resolve) => (arrive = resolve));
+  await page.route("**/api/admin/courses/*/entries/*", async (route) => {
+    await saved;
+    await route.continue();
+  });
+  await page.route(`**${s.url(3)}*`, async (route) => {
+    await rendered;
+    await route.continue();
+  });
+  await score(page).fill("15");
+  await saveNext(page).click();
+  await expect(memo).toBeDisabled(); // 저장 중
+  release();
+  await expect(row(page, 1)).toContainText("15점");
+  await expect(memo).toBeDisabled(); // 다음 화면을 읽는 중
+  arrive();
+  await isAt(page, 3);
+});
+
+test("저장 중에 다른 학생을 골랐는데 새 화면이 늦으면: 다음 학생으로 가지 않고, 옛 총점도 남지 않는다", async ({ page }) => {
+  const s = await seed({ count: 5, unwritten: [] });
+  await open(page, s, 1);
+  let release!: () => void;
+  const saved = new Promise<void>((resolve) => (release = resolve));
+  let arrive!: () => void;
+  const delivered = new Promise<void>((resolve) => (arrive = resolve));
+  let read!: () => void;
+  const serverRead = new Promise<void>((resolve) => (read = resolve));
+  await page.route("**/api/admin/courses/*/entries/*", async (route) => {
+    await saved;
+    await route.continue();
+  });
+  let first = true;
+  await page.route(`**${s.url(4)}*`, async (route) => {
+    if (!first) return route.continue();
+    first = false;
+    const response = await route.fetch(); // 서버는 저장 전에 읽었다
+    read();
+    await delivered;
+    await route.fulfill({ response });
+  });
+  await score(page).fill("15");
+  await saveNext(page).click();
+  page.once("dialog", (dialog) => void dialog.accept());
+  await row(page, 4).click();
+  await serverRead;
+  release();
+  await expect(page.getByTestId("panel-message")).toContainText("저장했습니다"); // 아직 1번 화면이다
+  await page.waitForTimeout(500);
+  arrive();
+  await isAt(page, 4);
+  await expect(row(page, 1)).toContainText("15점");
+  await page.waitForTimeout(500);
+  await expect(title(page)).toContainText("4번");
+});
+
+test("학생을 옮기면 문서 제목이 번호와 템플릿 이름이고 제목에 초점이 가며 화면은 움직이지 않는다", async ({ page }) => {
+  const s = await seed();
+  await open(page, s, 1);
+  await expect(page).toHaveTitle(`1번 ${TITLE} 채점 · classroom`);
+  await expect(title(page)).not.toBeFocused(); // 문서를 새로 연 때는 건너뛰기 링크가 먼저다
+  await saveNext(page).click();
+  await isAt(page, 3);
+  await expect(page).toHaveTitle(`3번 ${TITLE} 채점 · classroom`);
+  await expect(title(page)).toBeFocused();
+  expect(await scrollY(page)).toBe(0);
+  await row(page, 4).click();
+  await isAt(page, 4);
+  await expect(title(page)).toBeFocused();
+});
+
+test("뒤로 돌아와 다시 읽을 때 메모만 바뀐 내용을 받고, 그사이 쓴 칸과 총점은 남는다", async ({ page }) => {
+  const s = await seed();
+  await open(page, s, 1);
+  await page.getByRole("button", { name: "1번째 행 소감 메모 달기" }).click();
+  await page.getByRole("textbox", { name: /메모 내용/ }).fill("메모만");
+  await page.getByRole("button", { name: "메모 저장" }).click();
+  await expect(page.getByTestId("note-dialog")).toHaveCount(0);
+  await row(page, 3).click();
+  await isAt(page, 3);
+
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  let held = false;
+  await page.route(`**${s.url(1)}*`, async (route) => {
+    held = true;
+    await gate;
+    await route.continue();
+  });
+  await page.goBack();
+  await isAt(page, 1);
+  await expect.poll(() => held).toBe(true);
+  await expect(page.getByTestId("note-marker")).toHaveCount(0); // 되살아난 옛 화면
+  await opinion(page).fill("읽는 동안 쓴 의견");
+  await score(page).fill("7");
+  release();
+  await expect(page.getByTestId("note-marker")).toHaveCount(1);
+  await expect(opinion(page)).toHaveValue("읽는 동안 쓴 의견");
+  await expect(score(page)).toHaveValue("7");
 });
