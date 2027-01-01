@@ -63,7 +63,7 @@ POST auth/student · POST auth/remember(ADR 0013) · POST auth/teacher(선택 `t
 과제 마감(ADR 0027): 템플릿 `PATCH …/templates/:templateId`의 `dueAt`(오프셋이 있는 ISO 8601 또는 null, 수행평가가 아니면 400 `deadline_not_allowed`) · `PUT·DELETE admin/courses/:courseId/templates/:templateId/extensions/:studentId`(T, `{until}`, 마감이 없으면 409 `no_deadline`) · 재작성 허용의 선택 본문 `{extendUntil}`(마감이 지난 학생이면 필수, 없으면 409 `extension_required`) · 학생 쓰기의 423 `deadline_passed` · `GET courses/:courseId/access`의 `deadlines: {templateId: ISO}`(내 연장 반영, 수행평가 탭이 닫혀 있으면 `{}`) · `GET entries/mine` 과제의 `dueAt`·`duePassed` · 교사 엔트리 보기의 `dueAt`(연장을 반영한 실제 마감).
 
 ## 6. 디자인 토큰
-접이식 좌측 사이드바(펼침 240px·접힘 64px 레일, 상태 기억, 그리드 진입 시 자동 접기, ≤767px는 햄버거 서랍). 분기점 768·1024.
+배치(ADR 0040, 구현은 그 문서의 순서대로): 위쪽 띠 두 줄. 첫 줄 48px(sticky `<header>`, 강좌 이름·번호와 이름·로그아웃), 둘째 줄 48px 탭(고정하지 않음, 좁으면 옆으로 밀림). 바탕 강조색, 글자 흰색, 고른 탭은 흰 바탕. 본문은 1024px 이상에서 두 칸(목록 `pane-list` 320px | 내용, 표 | 쓰기 칸 `pane-write` 384px), 그보다 좁으면 한 칸. 분기점 768·1024.
 색: 바탕 #FFFFFF · 보조 바탕 #F5F7FB · 선 #D5DBEA · 진한 선 #B9C3DB · 글 #1F2328 · 보조 글 #5B6168 · 강조 #115E59(hover #0F766E, 연한 배경 #E6F4F1) · 성공 #15803D · 경고 #B45309 · 오류 #B91C1C.
 글꼴 Pretendard 자체 호스팅, 본문 16/1.6, 입력창 16(16 미만이면 iPad Safari가 초점 때 화면을 확대한다), 셀 15(표의 글자. 표 안의 입력칸은 디자인 문서의 15가 아니라 16이다: iPad 확대를 막는다), 머리글 13/600, 코드 JetBrains Mono. 간격 4px 배수, 터치 44px, 행 44px, 모서리 8px, 본문 최대 폭 maxWidth reading 720px(768~1023px)·page 1200px(1024px~). 다크 모드 미지원(토큰만 분리). 아이콘 Lucide, 글자 병기.
 
