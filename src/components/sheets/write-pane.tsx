@@ -51,6 +51,30 @@ function revealField(scroller: HTMLElement, focused: Element) {
   else if (box.bottom > view.bottom) scroller.scrollTop += box.bottom - view.bottom;
 }
 
+/**
+ * 쓰기 칸에 범위를 벗어난 값을 쓰던 채 행을 옮기는 단추(「앞 행」·「다음 행」·「행 추가」)를 누르면 한 번은 머문다: 되돌렸다는 안내를 보기 전에 행이 바뀌지 않게.
+ * 단추의 onPointerDown에 onPress를 걸고, onClick에서 stay()가 참이면 아무것도 하지 않는다.
+ */
+export function useHoldRejected(paneRef: React.RefObject<HTMLElement | null>) {
+  const held = useRef(false);
+  const rejected = () => {
+    const active = document.activeElement;
+    return active instanceof HTMLInputElement && paneRef.current?.contains(active) && active.matches('[aria-invalid="true"]') && active.parentElement?.querySelector('[role="alert"]') ? active : null;
+  };
+  return {
+    onPress: () => {
+      held.current = rejected() !== null; // 누르면 초점이 옮겨 가기 전에 본다
+    },
+    stay: () => {
+      const input = rejected(); // iPad Safari는 단추를 눌러도 초점이 남는다
+      input?.blur();
+      const stay = held.current || input !== null;
+      held.current = false;
+      return stay;
+    },
+  };
+}
+
 export function WritePane({ paneRef, columns, rows, rowId, disabled, missing, notes, cellId, onOpenRow, onCellChange, onLeave, onWriteStart, onWrite, onWriteEnd, onOpenImage, onOpenProblem, onOpenNote }: Props) {
   const touch = useTouchWebKit();
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -60,21 +84,9 @@ export function WritePane({ paneRef, columns, rows, rowId, disabled, missing, no
   const previous = rows[index - 1];
   const next = index < 0 ? undefined : rows[index + 1];
 
-  // 범위를 벗어난 값을 쓰던 채 「앞 행」·「다음 행」을 누르면 한 번은 머문다: 되돌렸다는 안내를 보기 전에 행이 바뀌지 않게.
-  const held = useRef(false);
-  const rejected = () => {
-    const active = document.activeElement;
-    return active instanceof HTMLInputElement && scrollRef.current?.contains(active) && active.matches('[aria-invalid="true"]') && active.parentElement?.querySelector('[role="alert"]') ? active : null;
-  };
-  const onPress = () => {
-    held.current = rejected() !== null; // 누르면 초점이 옮겨 가기 전에 본다
-  };
+  const held = useHoldRejected(paneRef);
   const go = (target: RowData | undefined) => {
-    const input = rejected(); // iPad Safari는 단추를 눌러도 초점이 남는다
-    input?.blur();
-    const stay = held.current || input !== null;
-    held.current = false;
-    if (!stay && target) onOpenRow(target.id);
+    if (!held.stay() && target) onOpenRow(target.id);
   };
 
   // 접거나 좁아져 사라질 때는 떠나는 것이다: 쓰던 글은 이미 저장기에 있고 바로 저장한다.
@@ -195,10 +207,10 @@ export function WritePane({ paneRef, columns, rows, rowId, disabled, missing, no
         </div>
         {/* 끝 행에서도 disabled로 두지 않는다: 키보드 초점이 사라진다 */}
         <div className="flex gap-2 border-t border-line p-2 group-data-floating:py-0">
-          <button type="button" aria-disabled={!previous} onPointerDown={onPress} onClick={() => go(previous)} className={BUTTON}>
+          <button type="button" aria-disabled={!previous} onPointerDown={held.onPress} onClick={() => go(previous)} className={BUTTON}>
             앞 행
           </button>
-          <button type="button" aria-disabled={!next} onPointerDown={onPress} onClick={() => go(next)} className={BUTTON}>
+          <button type="button" aria-disabled={!next} onPointerDown={held.onPress} onClick={() => go(next)} className={BUTTON}>
             다음 행
           </button>
         </div>

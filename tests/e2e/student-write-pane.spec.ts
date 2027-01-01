@@ -760,3 +760,69 @@ for (const pane of ["쓰기 칸과 함께", "표만 보기"]) {
     await expect.poll(async () => (await state()).maxHeight).toBe("70dvh");
   });
 }
+
+/** 0~5의 숫자 열(별점)이 있는 포트폴리오에 책 제목을 쓴 두 행. */
+async function stars(page: Page) {
+  const seed = await seedSheetCourse();
+  await editSchema(seed.portfolioId, (schema) => {
+    schema.columns.push({ key: "stars", label: "별점", type: "number", min: 0, max: 5 });
+  });
+  await open(page, seed, "portfolio");
+  for (let row = 1; row <= 2; row++) {
+    await page.getByRole("button", { name: "행 추가" }).click();
+    await cell(page, row, "책 제목").fill(`책 ${row}`);
+  }
+  await expect(heading(page)).toHaveText("2행"); // 쓰기 칸은 마지막에 더한 행
+  return seed;
+}
+const addRow = (page: Page) => page.getByRole("button", { name: "행 추가" });
+const reverted = (page: Page) => page.getByRole("alert").filter({ hasText: "이전 값으로 되돌렸습니다." });
+const rows = (page: Page) => page.getByRole("table").locator("tbody tr");
+
+test("쓰기 칸에 범위를 넘겨 쓰고 「행 추가」를 누르면 행을 늘리지 않고 되돌린 것을 보이며, 다시 누르면 추가한다", async ({ page }) => {
+  await stars(page);
+  await written(page, 2, "별점").fill("99");
+  await addRow(page).click();
+  await expect(pane(page).getByRole("alert").filter({ hasText: "이전 값으로 되돌렸습니다." })).toContainText("5 이하");
+  await expect(heading(page)).toHaveText("2행");
+  await expect(rows(page)).toHaveCount(2);
+  await addRow(page).click();
+  await expect(heading(page)).toHaveText("3행");
+  await expect(rows(page)).toHaveCount(3);
+});
+
+test("단추를 눌러도 초점이 남는 브라우저(iPad Safari)에서도 「행 추가」는 한 번 머문다", async ({ page }) => {
+  await stars(page);
+  await written(page, 2, "별점").fill("99");
+  await addRow(page).dispatchEvent("click");
+  await expect(reverted(page)).toBeVisible();
+  await expect(rows(page)).toHaveCount(2);
+  await addRow(page).dispatchEvent("click");
+  await expect(rows(page)).toHaveCount(3);
+});
+
+// 표의 칸은 행을 늘려도 남아 안내가 그대로 보인다
+for (const keeps of [false, true]) {
+  test(`쓰기 칸이 열린 채 표의 숫자 칸에 범위를 넘겨 쓰고 「행 추가」를 눌러도 안내가 보인다${keeps ? "(초점이 남는 브라우저)" : ""}`, async ({ page }) => {
+    await stars(page);
+    await cell(page, 1, "별점").fill("99");
+    await (keeps ? addRow(page).dispatchEvent("click") : addRow(page).click());
+    await expect(rows(page)).toHaveCount(3);
+    await expect(page.getByRole("table").getByRole("alert")).toContainText("5 이하");
+    await expect(page.getByRole("table").getByRole("alert")).toBeInViewport();
+  });
+}
+
+test("키보드 없이 페이지를 끝까지 민 뒤 표 칸에 써도 칸이 표 머리글에 덮이지 않는다", async ({ page }) => {
+  const seed = await seedSheetCourse();
+  await setTemplate(seed.assessmentId, { rowCount: 20 });
+  await page.setViewportSize({ width: page.viewportSize()!.width, height: 600 }); // 끝까지 밀면 표 윗변이 화면 밖인 높이
+  await open(page, seed);
+  await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+  const target = cell(page, 5, "이름");
+  expect(await target.evaluate((el) => el.closest("table")!.parentElement!.getBoundingClientRect().top)).toBeLessThan(0); // 표 상자의 윗변이 화면 위로 나가 있다
+  await target.evaluate((el: HTMLElement) => el.focus({ preventScroll: true }));
+  await target.pressSequentially("가");
+  const head = (await page.getByRole("table").locator("thead th").first().boundingBox())!;
+  expect((await target.boundingBox())!.y).toBeGreaterThanOrEqual(head.y + head.height - 1);
+});

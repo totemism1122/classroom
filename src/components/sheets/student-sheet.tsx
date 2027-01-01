@@ -30,7 +30,7 @@ import type { ProblemRefView } from "@/modules/sheets/problem-cells";
 import { ImageDialog } from "./image-dialog";
 import { LongTextDialog } from "./long-text-dialog";
 import { paneFold } from "./pane-fold";
-import { WritePane } from "./write-pane";
+import { useHoldRejected, WritePane } from "./write-pane";
 import { defaultRowId, keptRowId } from "./write-pane-rows";
 import { NoteDialog } from "./note-dialog";
 import { RestoreHistory, restoreBlocked } from "./restore-history";
@@ -336,12 +336,14 @@ export function StudentSheet({ courseId, studentId, student, template: initialTe
     },
     [saver, edit, photoIds],
   );
-  const onAddRow = useCallback(() => {
+  const addHold = useHoldRejected(paneRef);
+  const onAddRow = () => {
+    if (addHold.stay()) return;
     const id = newRowId();
     if (!edit((p) => addRow(p, id))) return;
     saver?.blur(); // 행 추가는 바로 저장한다
     if (paneOpen) openRow(id); // 새 행을 쓰기 칸에 연다(초점은 옮기지 않는다)
-  }, [saver, edit, paneOpen, openRow]);
+  };
   const onRemoveRow = useCallback(
     (rowId: string) => {
       const has = Object.keys(saver?.getSnapshot().rows.find((r) => r.id === rowId)?.cells ?? {}).length > 0;
@@ -674,6 +676,7 @@ export function StudentSheet({ courseId, studentId, student, template: initialTe
             onOpenProblem={onOpenProblem}
             onLeave={onLeave}
             onAddRow={onAddRow}
+        onPressAddRow={addHold.onPress}
             onRemoveRow={onRemoveRow}
           />
 

@@ -38,6 +38,8 @@ type Props = {
   onOpenNote: (rowId: string, key: string) => void;
   onLeave: () => void;
   onAddRow: () => void;
+  /** 「행 추가」를 누르는 순간(초점이 옮겨 가기 전) */
+  onPressAddRow: () => void;
   onRemoveRow: (rowId: string) => void;
   /** 쓰기 칸이 열려 있을 때(ADR 0040 7절). 칸을 누르거나 초점이 가면 그 행이 쓰기 칸에 열린다. */
   pane?: {
@@ -111,7 +113,7 @@ function ValueCell({ row, column, table }: CellContext<RowData, unknown>) {
   );
 }
 
-export function SheetGrid({ scrollRef, mode, columns, rows, growable, atRowLimit, rowLimit, disabled, missing, notes, onCellChange, onOpenLong, onOpenImage, onOpenProblem, onOpenNote, onLeave, onAddRow, onRemoveRow, pane }: Props) {
+export function SheetGrid({ scrollRef, mode, columns, rows, growable, atRowLimit, rowLimit, disabled, missing, notes, onCellChange, onOpenLong, onOpenImage, onOpenProblem, onOpenNote, onLeave, onAddRow, onPressAddRow, onRemoveRow, pane }: Props) {
   const touch = useTouchWebKit();
   const meta: Meta = { mode, disabled, missing, onCellChange, onOpenLong, onOpenImage, onOpenProblem, onLeave, growable, onRemoveRow, touch, inPane: Boolean(pane) };
 
@@ -225,6 +227,7 @@ export function SheetGrid({ scrollRef, mode, columns, rows, growable, atRowLimit
         <div className="flex flex-wrap items-center gap-3">
           <button
             type="button"
+            onPointerDown={onPressAddRow}
             onClick={onAddRow}
             disabled={disabled || atRowLimit}
             className="inline-flex min-h-touch items-center justify-center gap-2 rounded border border-line-strong bg-bg px-4 hover:bg-accent-soft disabled:cursor-not-allowed disabled:text-fg-muted"
