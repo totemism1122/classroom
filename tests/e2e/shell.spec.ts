@@ -271,3 +271,57 @@ test("자리가 남으면 강좌 이름을 줄이지 않는다", async ({ page }
   const name = picker(page).getByText(label(now));
   expect(await name.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
 });
+
+/** Tab으로 차례로 옮기며 첫 줄의 단추마다 초점 테두리가 안쪽인지 본다(바깥이면 위는 화면 밖, 아래는 흰 본문이라 잘린다). */
+async function expectInsetOutlines(page: Page, browserName: string, names: (string | RegExp)[]) {
+  await page.keyboard.press(tabKey(browserName)); // 본문으로 건너뛰기
+  for (const name of names) {
+    await page.keyboard.press(tabKey(browserName));
+    const control = page.getByRole("banner").getByRole("button", { name, exact: true }).or(page.getByRole("banner").getByRole("link", { name, exact: true }));
+    await expect(control).toBeFocused();
+    await expect(control).toHaveCSS("outline-style", "solid");
+    expect(parseFloat(await control.evaluate((el) => getComputedStyle(el).outlineOffset)), `${name}`).toBeLessThan(0);
+  }
+}
+
+test("첫 줄 단추의 초점 테두리는 안쪽이다", async ({ page, browserName }) => {
+  await openCourseHome(page);
+  await expectInsetOutlines(page, browserName, ["로그아웃"]);
+
+  const { teacher, now } = await seedTeacher();
+  await page.context().clearCookies();
+  await loginAsTeacher(page, teacher);
+  await page.goto("/admin");
+  await hydrated(page);
+  await expectInsetOutlines(page, browserName, ["교사 관리자", /^알림/, "로그아웃"]);
+  await page.goto(`/admin/courses/${now.id}/students`);
+  await hydrated(page);
+  await expectInsetOutlines(page, browserName, [/강좌 바꾸기/, "관리", /^알림/, "로그아웃"]);
+});
+
+test("지금 강좌를 다시 골라도 초점은 강좌 이름 단추로 돌아온다", async ({ page }) => {
+  const { teacher, now, label } = await seedTeacher();
+  await loginAsTeacher(page, teacher);
+  await page.goto(`/admin/courses/${now.id}/students`);
+  await hydrated(page);
+  await picker(page).click();
+  await page.getByRole("menuitem", { name: label(now) }).click();
+  await expect(page.getByRole("menu", { name: "강좌 바꾸기" })).toBeHidden();
+  await expect(picker(page)).toBeFocused();
+});
+
+test("강좌 고르기의 긴 과목 이름은 한 줄이고, 폭 375에서도 화면 안이다", async ({ page }) => {
+  const { teacher, now } = await seedTeacher();
+  await createCourseFor(teacher.id, await ensureSchoolYear(2042), { subject: "통합과학탐구실험", classNo: 2 });
+  await loginAsTeacher(page, teacher);
+  await page.goto(`/admin/courses/${now.id}/students`);
+  await hydrated(page);
+  for (const width of [1024, 375]) {
+    await page.setViewportSize({ width, height: 700 });
+    await picker(page).click();
+    const item = page.getByRole("menuitem", { name: "통합과학탐구실험 1학년 2반" });
+    expect((await item.boundingBox())!.height, `한 줄, 폭 ${width}`).toBe(44);
+    await expect(page.getByRole("menu", { name: "강좌 바꾸기" })).toBeInViewport({ ratio: 1 });
+    await page.keyboard.press("Escape");
+  }
+});

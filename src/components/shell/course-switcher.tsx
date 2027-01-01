@@ -67,23 +67,23 @@ export function CourseSwitcher({ studentId, current, courses }: { studentId: str
         <ChevronDown aria-hidden className="size-4" />
       </button>
       {open && (
-        <div ref={listRef} role="menu" aria-label="과목 바꾸기" className="absolute right-0 top-full z-30 mt-1 w-56 rounded border border-line-strong bg-bg py-1 text-fg shadow-lg">
+        <div ref={listRef} role="menu" aria-label="과목 바꾸기" className="absolute right-0 top-full z-30 mt-1 w-72 rounded border border-line-strong bg-bg py-1 text-fg shadow-lg max-md:fixed max-md:inset-x-2 max-md:top-12 max-md:w-auto">
           {[current, ...courses].map((course) => {
             const here = course.courseId === current.courseId;
             return (
-                <button
-                  key={course.courseId}
-                  type="button"
-                  role="menuitem"
-                  tabIndex={-1}
-                  aria-current={here || undefined}
-                  onClick={() => void choose(course.courseId)}
-                  className={`flex min-h-touch w-full items-center gap-2 px-3 text-left hover:bg-accent-soft ${here ? "font-semibold" : ""}`}
-                >
-                  <Check aria-hidden className={`size-4 shrink-0 ${here ? "" : "invisible"}`} />
-                  <span>{course.label}</span>
-                  {here && <span className="sr-only">(지금 과목)</span>}
-                </button>
+              <button
+                key={course.courseId}
+                type="button"
+                role="menuitem"
+                tabIndex={-1}
+                aria-current={here || undefined}
+                onClick={() => void choose(course.courseId)}
+                className={`flex min-h-touch w-full items-center gap-2 px-3 text-left hover:bg-accent-soft ${here ? "font-semibold" : ""}`}
+              >
+                <Check aria-hidden className={`size-4 shrink-0 ${here ? "" : "invisible"}`} />
+                <span className="min-w-0 break-keep break-words">{course.label}</span>
+                {here && <span className="sr-only">(지금 과목)</span>}
+              </button>
             );
           })}
         </div>

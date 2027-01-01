@@ -44,7 +44,7 @@ function outsideNav(isOwner: boolean): NavItem[] {
 
 /** 첫 줄의 강좌 이름. 학년도별(최근이 위)로 고르고, 보던 탭의 첫 화면으로 간다. */
 function CoursePicker({ current, courses, tabPath }: { current: ShellCourse; courses: ShellCourse[]; tabPath: string }) {
-  const { open, setOpen, onKeyDown, rootRef, buttonRef, listRef } = useMenu();
+  const { open, setOpen, close, onKeyDown, rootRef, buttonRef, listRef } = useMenu();
   const hydrated = useHydrated();
   const years = [...new Set(courses.map((course) => course.year))]; // 서버가 최근 학년도부터 준다
   return (
@@ -55,7 +55,7 @@ function CoursePicker({ current, courses, tabPath }: { current: ShellCourse; cou
         <ChevronDown aria-hidden className="size-4 shrink-0" />
       </button>
       {open && (
-        <div ref={listRef} role="menu" aria-label="강좌 바꾸기" className={`${MENU_PANEL} left-0 w-64`}>
+        <div ref={listRef} role="menu" aria-label="강좌 바꾸기" className={`${MENU_PANEL} left-0 w-72`}>
           {years.map((year) => (
             <div key={year} role="group" aria-label={`${year}학년도`}>
               <p aria-hidden className="px-3 py-1 text-head text-fg-muted">
@@ -72,17 +72,17 @@ function CoursePicker({ current, courses, tabPath }: { current: ShellCourse; cou
                       role="menuitem"
                       tabIndex={-1}
                       aria-current={here || undefined}
-                      onClick={() => setOpen(false)}
+                      onClick={close}
                       className={`${MENU_ITEM} ${here ? "font-semibold" : ""}`}
                     >
                       <Check aria-hidden className={`size-4 shrink-0 ${here ? "" : "invisible"}`} />
-                      {course.label}
+                      <span className="min-w-0 break-keep break-words">{course.label}</span>
                     </GuardedLink>
                   );
                 })}
             </div>
           ))}
-          <GuardedLink href="/admin/courses" role="menuitem" tabIndex={-1} onClick={() => setOpen(false)} className={`${MENU_ITEM} border-t border-line`}>
+          <GuardedLink href="/admin/courses" role="menuitem" tabIndex={-1} onClick={close} className={`${MENU_ITEM} border-t border-line`}>
             강좌 목록
           </GuardedLink>
         </div>
@@ -93,7 +93,7 @@ function CoursePicker({ current, courses, tabPath }: { current: ShellCourse; cou
 
 /** 강좌 안에서 강좌 밖의 메뉴와 지금 계정을 담는다. */
 function ManageMenu({ items, account }: { items: NavItem[]; account: string }) {
-  const { open, setOpen, onKeyDown, rootRef, buttonRef, listRef } = useMenu();
+  const { open, setOpen, close, onKeyDown, rootRef, buttonRef, listRef } = useMenu();
   const hydrated = useHydrated();
   return (
     <div ref={rootRef} className="relative" onKeyDown={onKeyDown}>
@@ -106,7 +106,7 @@ function ManageMenu({ items, account }: { items: NavItem[]; account: string }) {
           <p className="break-all border-b border-line px-3 py-2 text-head font-normal text-fg-muted">{account}</p>
           <div ref={listRef} role="menu" aria-label="관리">
             {items.map((item) => (
-              <GuardedLink key={item.key} href={item.href} role="menuitem" tabIndex={-1} onClick={() => setOpen(false)} className={MENU_ITEM}>
+              <GuardedLink key={item.key} href={item.href} role="menuitem" tabIndex={-1} onClick={close} className={MENU_ITEM}>
                 {item.label}
               </GuardedLink>
             ))}
