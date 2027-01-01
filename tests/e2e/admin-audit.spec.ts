@@ -1,6 +1,6 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type TestInfo } from "@playwright/test";
 import { createTestDb } from "../db/helpers";
-import { loginAsTeacher, postFromIp, workerClientIp, mainNav } from "./support/admin";
+import { loginAsTeacher, postFromIp, mainNav } from "./support/admin";
 import { createCourseFor, createTeacherAccount, ensureSchoolYear } from "./support/fixtures";
 import { hydrated } from "./support/sheets";
 
@@ -15,6 +15,14 @@ async function lockIp(baseURL: string, ip: string): Promise<void> {
   for (let sent = 0; sent < 200; sent += 20) {
     await Promise.all(Array.from({ length: 20 }, () => postFromIp(baseURL, "/api/auth/student", { code: "0000" }, ip)));
   }
+}
+
+// 잠긴 IP는 15분 동안 새 잠금 기록을 남기지 않으므로, 실행(프로젝트·재시도·repeatEach)마다 다른 IP를 잠근다.
+// 셋째 옥텟 128부터는 workerClientIp(셋째 옥텟 = 워커 번호)와 겹치지 않는다.
+function freshLockIp(testInfo: TestInfo): string {
+  const { projects } = testInfo.config;
+  const project = projects.findIndex((p) => p.name === testInfo.project.name);
+  return `198.19.${128 + testInfo.retry * projects.length + project}.${1 + testInfo.repeatEachIndex}`;
 }
 
 test("owner는 학교 전체 탭에서 로그인 잠금 기록을 보고, 일반 교사는 그 탭이 없다", async ({ page, browser, baseURL }, testInfo) => {
@@ -34,7 +42,7 @@ test("owner는 학교 전체 탭에서 로그인 잠금 기록을 보고, 일반
   } finally {
     await db.$disconnect();
   }
-  await lockIp(baseURL!, workerClientIp(testInfo, 201));
+  await lockIp(baseURL!, freshLockIp(testInfo));
 
   await loginAsTeacher(page, owner);
   await mainNav(page).getByRole("link", { name: "감사 기록", exact: true }).click();
