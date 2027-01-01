@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect } from "react";
-import { setLeaveGuard } from "./leave-guard";
+import { holdHistory, setLeaveGuard } from "./leave-guard";
 
 /** message가 있는 동안 beforeunload 경고와 셸 이동 확인을 켠다. null이면 끈다. */
 export function useLeaveGuard(message: string | null): void {
@@ -17,6 +17,15 @@ export function useLeaveGuard(message: string | null): void {
       window.removeEventListener("beforeunload", onBeforeUnload);
       setLeaveGuard(null);
     };
+  }, [message]);
+}
+
+/** message가 있는 동안 앱 안의 뒤로·앞으로 가기도 묻는다(useLeaveGuard 뒤에 함께 쓴다). */
+export function useHistoryGuard(message: string | null): void {
+  useEffect(() => {
+    if (message === null) return;
+    holdHistory(true);
+    return () => holdHistory(false);
   }, [message]);
 }
 

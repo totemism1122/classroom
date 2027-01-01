@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { EntryReview } from "@/components/admin/entry-review";
+import { RefreshStaleRead } from "@/components/admin/refresh-stale-read";
 import { HttpError } from "@/lib/errors";
 import { requireCoursePage } from "@/modules/auth/page-guards";
 import { getCourse } from "@/modules/courses/courses";
@@ -26,14 +27,18 @@ export default async function EntryReviewPage({ params }: { params: Promise<{ co
   const index = withEntry.findIndex((e) => e.entryId === entryId);
   const href = (id: string | null | undefined) => (id ? `/admin/courses/${courseId}/templates/${templateId}/entries/${id}` : null);
   return (
-    <EntryReview
-      key={detail.entry.id}
-      course={{ id: course.id, subject: course.subject, grade: course.grade, classNo: course.classNo, year: course.schoolYear.year, readOnly: course.schoolYear.readOnly }}
-      template={detail.template}
-      initial={detail.entry}
-      prevHref={href(withEntry[index - 1]?.entryId)}
-      nextHref={href(withEntry[index + 1]?.entryId)}
-      position={{ index: index + 1, total: withEntry.length }}
-    />
+    <>
+      <RefreshStaleRead key={detail.entry.id} courseId={courseId} readId={crypto.randomUUID()} />
+      <EntryReview
+        key={detail.entry.id}
+        course={{ id: course.id, subject: course.subject, grade: course.grade, classNo: course.classNo, year: course.schoolYear.year, readOnly: course.schoolYear.readOnly }}
+        template={detail.template}
+        initial={detail.entry}
+        prevHref={href(withEntry[index - 1]?.entryId)}
+        nextHref={href(withEntry[index + 1]?.entryId)}
+        position={{ index: index + 1, total: withEntry.length }}
+        entries={list.entries}
+      />
+    </>
   );
 }
