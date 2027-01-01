@@ -48,8 +48,8 @@ const config = {
       spacing: { touch: "44px", row: "44px" },
       // 본문 최대 폭(디자인 제안서 2절): 768~1023px는 720px 중앙, 1024px 이상은 1200px
       maxWidth: { reading: "720px", page: "1200px" },
-      // 두 칸의 왼쪽 목록(ADR 0040 3절)
-      width: { "pane-list": "320px" },
+      // 두 칸의 왼쪽 목록과 표 오른쪽의 쓰기 칸(ADR 0040 3절)
+      width: { "pane-list": "320px", "pane-write": "384px" },
     },
   },
 } satisfies Config;

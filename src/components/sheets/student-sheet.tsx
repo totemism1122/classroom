@@ -2,11 +2,13 @@
 
 import { Send } from "lucide-react";
 import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { flushSync } from "react-dom";
 import { registerBeforeLogout } from "@/lib/logout-hooks";
 import { closingAdvice, TabAccessBanner } from "@/components/access/tab-access-banner";
 import { useTabAccess } from "@/components/access/use-tab-access";
 import { EndingSoon } from "@/components/access/ending-soon";
 import { BottomNotices } from "@/components/access/bottom-notices";
+import { useWide } from "@/components/shell/wide";
 import { DeadlineText } from "./deadline-text";
 import { DroppedValues } from "./dropped-values";
 import { combinePhase, createTimeGate, type TimeGate } from "./time-gate";
@@ -27,6 +29,9 @@ import { LIMITS } from "@/modules/sheets/types";
 import type { ProblemRefView } from "@/modules/sheets/problem-cells";
 import { ImageDialog } from "./image-dialog";
 import { LongTextDialog } from "./long-text-dialog";
+import { paneFold } from "./pane-fold";
+import { WritePane } from "./write-pane";
+import { defaultRowId, keptRowId } from "./write-pane-rows";
 import { NoteDialog } from "./note-dialog";
 import { RestoreHistory, restoreBlocked } from "./restore-history";
 import { ProblemDialog } from "./problem-dialog";
@@ -42,9 +47,12 @@ import { gridMaxHeight, placeActiveCell } from "./viewport";
 type Props = { courseId: string; studentId: string; /** 문항 창의 워터마크에 쓰는 내 번호·이름 */ student: WatermarkStudent; template: StudentTemplate; entry: EntryView; /** 화면을 그릴 때의 내 마감(연장 반영) */ dueAt: string | null; duePassed: boolean };
 
 const noopSubscribe = () => () => {};
+/** 쓰기 칸이 열려 있으면 긴 글 단추는 창을 열지 않는다(표의 onPickCell이 쓰기 칸의 글 상자로 보낸다). */
+const ignore = () => {};
 const BTN_PRIMARY = "inline-flex min-h-touch items-center justify-center gap-2 rounded bg-accent px-6 font-semibold text-white hover:bg-accent-hover disabled:cursor-not-allowed disabled:bg-fg-muted";
 
 const BTN_SECONDARY = "inline-flex min-h-touch items-center justify-center rounded border border-line-strong bg-bg px-6 text-head text-fg hover:bg-accent-soft";
+const BTN_PANE = "hidden min-h-touch shrink-0 items-center justify-center rounded border border-line-strong bg-bg px-4 text-head text-fg hover:bg-accent-soft aria-pressed:bg-accent-soft disabled:text-fg-muted lg:inline-flex print:hidden";
 const MODE_LABEL = { assessment: "수행평가", portfolio: "포트폴리오" } as const;
 
 /** 고정 행은 r1…rN을 모두 보이고(값이 없는 행도), 가변 행은 엔트리의 행 순서 그대로다. */
@@ -95,8 +103,14 @@ export function StudentSheet({ courseId, studentId, student, template: initialTe
   const [submitNote, setSubmitNote] = useState<SubmitNote | null>(null);
   // 「제출」이 진행 중인 단계. 그동안 버튼에 보인다.
   const [submitting, setSubmitting] = useState<"저장하는 중…" | "제출하는 중…" | null>(null);
-  // 열린 긴 글 창. 창의 글을 여기에도 둔다: 창을 연 채 그 열이 없어지면 셀 값이 표에서 빠지기 때문이다(이슈 207).
-  const [openLong, setOpenLong] = useState<{ rowId: string; key: string; label: string; text: string } | null>(null);
+  // 쓰고 있는 긴 글(긴 글 창 또는 쓰기 칸의 글 상자). 글을 여기에도 둔다: 쓰는 중에 그 열·행이 없어지면 셀 값이 표에서 빠지기 때문이다(이슈 207).
+  const [writing, setWriting] = useState<{ rowId: string; key: string; label: string; text: string; inDialog: boolean } | null>(null);
+  // 쓰기 칸(ADR 0040 7절): 1024px 이상이고 접지 않았을 때. 서버와 하이드레이션 때는 없다.
+  const wide = useWide();
+  const folded = useSyncExternalStore(paneFold.subscribe, paneFold.read, () => false);
+  const paneOpen = wide && !folded;
+  const [opened, setOpened] = useState<{ id: string; index: number } | null>(null);
+  const paneRef = useRef<HTMLElement>(null);
   const [goneLong, setGoneLong] = useState<DroppedValue | null>(null);
   // 화면이 본 적 있는 열 이름·행 번호(양식에서 빠진 값의 이름을 잇는다)
   const known = useRef<Known>({ labels: {}, rowNumbers: {} });
@@ -268,14 +282,30 @@ export function StudentSheet({ courseId, studentId, student, template: initialTe
     [edit],
   );
   const onLeave = useCallback(() => saver?.blur(), [saver]);
-  const onOpenLong = useCallback(
-    (rowId: string, key: string) => {
+  const startWriting = useCallback(
+    (rowId: string, key: string, inDialog: boolean) => {
       const text = saver?.getSnapshot().rows.find((r) => r.id === rowId)?.cells[key];
       const number = known.current.rowNumbers[rowId];
-      setOpenLong({ rowId, key, label: `${number}번째 행 ${known.current.labels[key]}`, text: typeof text === "string" ? text : "" });
+      setWriting({ rowId, key, label: `${number}번째 행 ${known.current.labels[key]}`, text: typeof text === "string" ? text : "", inDialog });
     },
     [saver],
   );
+  const onOpenLong = useCallback((rowId: string, key: string) => startWriting(rowId, key, true), [startWriting]);
+  const onWriteStart = useCallback((rowId: string, key: string) => startWriting(rowId, key, false), [startWriting]);
+  const onWrite = useCallback(
+    (rowId: string, key: string, value: string | null) => {
+      setWriting((w) => w && { ...w, text: value ?? "" });
+      onCellChange(rowId, key, value);
+    },
+    [onCellChange],
+  );
+  const onWriteEnd = useCallback(() => setWriting(null), []);
+  // 쓰기 칸에 행을 연다. 쓰던 칸을 먼저 떠난다(조합 중인 글자까지 저장 흐름에 들어간다). iPad Safari는 단추를 눌러도 초점이 남는다.
+  const openRow = useCallback((rowId: string) => {
+    const active = document.activeElement;
+    if (active instanceof HTMLElement && paneRef.current?.contains(active) && !active.closest(`[data-row="${rowId}"]`)) active.blur();
+    setOpened((now) => (now?.id === rowId ? now : { id: rowId, index: 0 }));
+  }, []);
   const onOpenImage = useCallback((rowId: string, key: string) => setOpenImage({ rowId, key }), []);
   const onOpenNote = useCallback((rowId: string, key: string) => setOpenNote({ rowId, key }), []);
   const noteMap = useMemo(() => new Map(notes.map((n) => [cellId(n.rowId, n.key), n.body])), [notes]);
@@ -311,6 +341,7 @@ export function StudentSheet({ courseId, studentId, student, template: initialTe
     (rowId: string) => {
       const has = Object.keys(saver?.getSnapshot().rows.find((r) => r.id === rowId)?.cells ?? {}).length > 0;
       if (has && !window.confirm("이 행에 쓴 내용이 함께 지워집니다. 행을 삭제할까요?")) return;
+      setWriting((w) => (w?.rowId === rowId ? null : w)); // 내가 지운 행의 글은 떼어 낸 값이 아니다
       edit((p) => removeRow(p, rowId));
       saver?.blur();
     },
@@ -465,15 +496,36 @@ export function StudentSheet({ courseId, studentId, student, template: initialTe
     return () => window.removeEventListener("online", check);
   }, [doubting]);
 
-  const dialogRow = openLong ? rows.find((r) => r.id === openLong.rowId) : undefined;
-  const dialogColumn = openLong ? template.columns.find((c) => c.key === openLong.key) : undefined;
-  const dialogLabel = dialogRow && dialogColumn ? `${rows.indexOf(dialogRow) + 1}번째 행 ${dialogColumn.label}` : "";
-  // 창의 열·행이 없어졌다: 창을 닫고 글은 떼어 낸 값으로 넘긴다.
-  if (openLong && !(dialogRow && dialogColumn?.type === "long_text")) {
-    const { rowId, key, label, text } = openLong;
-    if (text) setGoneLong({ rowId, key, label, text, reason: dialogRow ? "열이 없어졌습니다." : "행이 없어졌습니다." });
-    setOpenLong(null);
+  const writingRow = writing ? rows.find((r) => r.id === writing.rowId) : undefined;
+  const writingColumn = writing ? template.columns.find((c) => c.key === writing.key) : undefined;
+  const dialogLabel = writingRow && writingColumn ? `${rows.indexOf(writingRow) + 1}번째 행 ${writingColumn.label}` : "";
+  // 쓰던 열·행이 없어졌다: 창을 닫고 글은 떼어 낸 값으로 넘긴다.
+  if (writing && !(writingRow && writingColumn?.type === "long_text")) {
+    const { rowId, key, label, text } = writing;
+    if (text) setGoneLong({ rowId, key, label, text, reason: writingRow ? "열이 없어졌습니다." : "행이 없어졌습니다." });
+    setWriting(null);
+  } else if (writing && !writing.inDialog && !paneOpen) {
+    setWriting(null); // 접었거나 좁아졌다: 글은 저장기에 있다
   }
+  // 처음 여는 행은 서버의 지금 내용을 읽은 뒤 한 번 정한다(쓰는 동안 필수 칸이 찼다고 옮겨 가지 않는다).
+  const openedAt = opened ? rows.findIndex((r) => r.id === opened.id) : -1;
+  if (paneOpen && ready && !opened && rows.length > 0) {
+    setOpened({ id: defaultRowId(template, rows)!, index: 0 });
+  } else if (opened && openedAt < 0) {
+    const id = keptRowId(rows.map((r) => r.id), opened.id, opened.index);
+    setOpened(id === null ? null : { id, index: opened.index });
+  } else if (opened && openedAt !== opened.index) {
+    setOpened({ id: opened.id, index: openedAt });
+  }
+  const openRowId = opened?.id ?? defaultRowId(template, rows);
+  const onPickCell = (rowId: string, key: string | null) => {
+    // 누름 안에서 초점을 줘야 iPad가 키보드를 올린다
+    flushSync(() => openRow(rowId));
+    if (!key || template.columns.find((c) => c.key === key)?.type !== "long_text") return;
+    const area = paneRef.current?.querySelector<HTMLTextAreaElement>(`[data-key="${CSS.escape(key)}"] textarea`);
+    area?.focus({ preventScroll: true });
+    area?.setSelectionRange(area.value.length, area.value.length); // 긴 글 창처럼 글 끝에서 이어 쓴다
+  };
   useEffect(() => {
     for (const column of template.columns) known.current.labels[column.key] = column.label;
     rows.forEach((row, i) => (known.current.rowNumbers[row.id] = i + 1));
@@ -500,7 +552,7 @@ export function StudentSheet({ courseId, studentId, student, template: initialTe
   const flagged = useMemo(() => new Set([...missing, ...snapshot.dropped.map((d) => cellId(d.rowId, d.key))]), [missing, snapshot.dropped]);
 
   return (
-    <div onFocusCapture={onFocusCapture} className="flex flex-col gap-4">
+    <div onFocusCapture={onFocusCapture} data-notice-scope className="flex flex-col gap-4">
       <header className="flex items-start gap-3 max-md:flex-wrap">
         <div className="min-w-0 max-w-[50%] max-md:max-w-full max-md:flex-1">
           <p className="text-head font-normal text-fg-muted">
@@ -509,6 +561,10 @@ export function StudentSheet({ courseId, studentId, student, template: initialTe
           </p>
           <h1 className="break-words text-2xl font-semibold">{template.title}</h1>
         </div>
+        {/* 저장 상태 앞에 둔다: 상태 글자는 「제출」 바로 옆에 있어야 한다(이슈 248) */}
+        <button type="button" aria-pressed={folded} disabled={!hydrated} onClick={() => paneFold.write(!folded)} className={BTN_PANE}>
+          표만 보기
+        </button>
         <SaveStatus snapshot={snapshot} onRetry={() => void saver?.retry()} />
         {submittable && (
           <button ref={submitRef} type="button" onClick={() => void submit()} disabled={disabled} className={`${BTN_PRIMARY} shrink-0`}>
@@ -519,6 +575,9 @@ export function StudentSheet({ courseId, studentId, student, template: initialTe
       </header>
 
       <DeadlineText templateId={templateId} initialDueAt={dueAt} initialPassed={duePassed} data={access.poll.data} receivedAtMs={access.poll.receivedAtMs} />
+      {/* 접었거나 좁으면 두 상자는 없는 것과 같다(contents): 구조를 그대로 둬 접을 때 안의 것이 다시 만들어지지 않는다 */}
+      <div className={paneOpen ? "flex gap-4" : "contents"}>
+      <div className={paneOpen ? "flex min-w-0 flex-1 flex-col gap-4" : "contents"}>
       <BottomNotices>
         {/* 낭독기가 읽도록 상자는 늘 두고 글만 바꾼다 */}
         <p role="status" className={submitting ? "rounded border border-line-strong bg-bg p-3" : "sr-only"}>
@@ -604,8 +663,9 @@ export function StudentSheet({ courseId, studentId, student, template: initialTe
         notes={noteMap}
         onOpenNote={onOpenNote}
         onCellChange={onCellChange}
-        onOpenLong={onOpenLong}
+        onOpenLong={paneOpen ? ignore : onOpenLong}
         onOpenImage={onOpenImage}
+        pane={paneOpen ? { openRowId, onFocusRow: openRow, onPickCell } : undefined}
         onOpenProblem={onOpenProblem}
         onLeave={onLeave}
         onAddRow={onAddRow}
@@ -626,6 +686,29 @@ export function StudentSheet({ courseId, studentId, student, template: initialTe
           onSessionChanged={() => saver.stopForSessionChange()}
         />
       )}
+      </div>
+      {paneOpen && (
+        <WritePane
+          paneRef={paneRef}
+          columns={template.columns}
+          rows={rows}
+          rowId={openRowId}
+          disabled={disabled}
+          missing={flagged}
+          notes={noteMap}
+          cellId={cellId}
+          onOpenRow={openRow}
+          onCellChange={onCellChange}
+          onLeave={onLeave}
+          onWriteStart={onWriteStart}
+          onWrite={onWrite}
+          onWriteEnd={onWriteEnd}
+          onOpenImage={onOpenImage}
+          onOpenProblem={onOpenProblem}
+          onOpenNote={onOpenNote}
+        />
+      )}
+      </div>
 
       {openImage && imageRow && imageColumn?.type === "image" && saver && (
         <ImageDialog
@@ -674,17 +757,14 @@ export function StudentSheet({ courseId, studentId, student, template: initialTe
       {openNote && noteRow && noteColumn && noteOf && (
         <NoteDialog mode="view" title={`${rows.indexOf(noteRow) + 1}번째 행 ${noteColumn.label}: 선생님 메모`} body={noteOf.body} updatedAt={noteOf.updatedAt} onClose={() => setOpenNote(null)} />
       )}
-      {openLong && dialogRow && (
+      {writing?.inDialog && writingRow && (
         <LongTextDialog
           title={dialogLabel}
           readOnly={disabled}
-          value={typeof dialogRow.cells[openLong.key] === "string" ? (dialogRow.cells[openLong.key] as string) : ""}
-          onChange={(value) => {
-            setOpenLong({ ...openLong, text: value ?? "" });
-            onCellChange(openLong.rowId, openLong.key, value);
-          }}
+          value={typeof writingRow.cells[writing.key] === "string" ? (writingRow.cells[writing.key] as string) : ""}
+          onChange={(value) => onWrite(writing.rowId, writing.key, value)}
           onClose={() => {
-            setOpenLong(null);
+            setWriting(null);
             onLeave();
           }}
         />

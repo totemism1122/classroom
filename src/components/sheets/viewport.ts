@@ -17,6 +17,11 @@ export function pageScrollDelta(container: VerticalBox, visible: { top: number; 
 /** 보이는 영역에 맞춘 그리드 최대 높이(머리글·아래 버튼 여유를 둔다). */
 export const gridMaxHeight = (visibleHeight: number, gridTopInVisible: number): number => Math.max(240, Math.floor(visibleHeight - Math.max(gridTopInVisible, 0) - 24));
 
+/** 쓰기 칸의 최대 높이: 칸의 윗변(첫 줄 아래)부터 보이는 영역의 아랫변까지. 아래 여백은 페이지 끝의 본문 여백이라 끝까지 밀어도 윗변이 첫 줄에 가리지 않는다. */
+export function paneMaxHeight(paneTop: number, visible: { top: number; height: number }, barBottom: number, margin = 24): number {
+  return Math.max(240, Math.floor(visible.top + visible.height - Math.max(paneTop, barBottom, visible.top) - margin));
+}
+
 /** 입력한 셀(el)을 그리드(container) 안에서 머리글 아래로 올리고, 그리드를 보이는 영역 위쪽으로 가져온다. */
 export function placeActiveCell(el: HTMLElement, container: HTMLElement): void {
   const vv = window.visualViewport;

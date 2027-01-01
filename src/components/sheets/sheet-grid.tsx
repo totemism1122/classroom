@@ -39,7 +39,23 @@ type Props = {
   onLeave: () => void;
   onAddRow: () => void;
   onRemoveRow: (rowId: string) => void;
+  /** 쓰기 칸이 열려 있을 때(ADR 0040 7절). 칸을 누르거나 초점이 가면 그 행이 쓰기 칸에 열린다. */
+  pane?: {
+    openRowId: string | null;
+    onFocusRow: (rowId: string) => void;
+    /** 누른 칸의 열 key. 번호 칸·메모 표시를 눌렀으면 null이다. */
+    onPickCell: (rowId: string, key: string | null) => void;
+  };
 };
+
+/** 눌리거나 초점을 받은 것이 든 행(data-row)과 칸의 열(data-key). 행 삭제 단추는 고르는 것이 아니다. */
+function placeOf(target: EventTarget) {
+  if (!(target instanceof Element)) return null;
+  const cell = target.closest("td");
+  const rowId = cell?.parentElement?.dataset.row;
+  if (!cell || !rowId) return null;
+  return { rowId, key: target.closest('[data-testid="note-marker"]') ? null : (cell.dataset.key ?? null) };
+}
 
 type Meta = Pick<Props, "mode" | "disabled" | "missing" | "onCellChange" | "onOpenLong" | "onOpenImage" | "onOpenProblem" | "onLeave" | "growable" | "onRemoveRow"> & { /** 고르는 창이 저절로 열리는 WebKit인가(grid-arrows) */ touch: boolean };
 
@@ -93,7 +109,7 @@ function ValueCell({ row, column, table }: CellContext<RowData, unknown>) {
   );
 }
 
-export function SheetGrid({ scrollRef, mode, columns, rows, growable, atRowLimit, rowLimit, disabled, missing, notes, onCellChange, onOpenLong, onOpenImage, onOpenProblem, onOpenNote, onLeave, onAddRow, onRemoveRow }: Props) {
+export function SheetGrid({ scrollRef, mode, columns, rows, growable, atRowLimit, rowLimit, disabled, missing, notes, onCellChange, onOpenLong, onOpenImage, onOpenProblem, onOpenNote, onLeave, onAddRow, onRemoveRow, pane }: Props) {
   const touch = useTouchWebKit();
   const meta: Meta = { mode, disabled, missing, onCellChange, onOpenLong, onOpenImage, onOpenProblem, onLeave, growable, onRemoveRow, touch };
 
@@ -147,9 +163,22 @@ export function SheetGrid({ scrollRef, mode, columns, rows, growable, atRowLimit
               </tr>
             ))}
           </thead>
-          <tbody {...arrowKeyHandlers}>
+          <tbody
+            {...arrowKeyHandlers}
+            // iPad Safari는 누른 단추에 초점을 주지 않아 누름과 초점을 둘 다 받는다. 잠긴 입력기는 누름을 삼키므로 칸이 대신 받게 한다.
+            className={pane ? "cursor-pointer [&_:disabled]:pointer-events-none" : undefined}
+            onFocus={(event) => {
+              arrowKeyHandlers.onFocus?.(event);
+              const place = placeOf(event.target);
+              if (place) pane?.onFocusRow(place.rowId);
+            }}
+            onClick={(event) => {
+              const place = placeOf(event.target);
+              if (place) pane?.onPickCell(place.rowId, place.key);
+            }}
+          >
             {table.getRowModel().rows.map((row) => (
-              <tr key={row.id} className="h-row">
+              <tr key={row.id} data-row={row.id} className="h-row">
                 {row.getVisibleCells().map((cell, i) => {
                   const bad = i > 0 && missing.has(cellId(row.id, cell.column.id));
                   const hasNote = i > 0 && notes.has(cellId(row.id, cell.column.id));
@@ -158,9 +187,10 @@ export function SheetGrid({ scrollRef, mode, columns, rows, growable, atRowLimit
                   return (
                     <td
                       key={cell.id}
+                      data-key={i > 0 ? cell.column.id : undefined}
                       data-missing={bad || undefined}
                       tabIndex={touch && !disabled && (type === "select" || type === "date") ? 0 : undefined}
-                      className={`h-row border-b border-r border-line p-0 align-top focus-visible:-outline-offset-2 ${i === 0 ? "sticky left-0 z-10 bg-bg-subtle" : bad ? "bg-bg-subtle" : "bg-bg"}`}
+                      className={`h-row border-b border-r border-line p-0 align-top focus-visible:-outline-offset-2 ${i === 0 ? `sticky left-0 z-10 ${pane?.openRowId === row.id ? "bg-accent-soft font-semibold" : "bg-bg-subtle"}` : bad ? "bg-bg-subtle" : "bg-bg"}`}
                     >
                       {i === 0 ? (
                         rendered

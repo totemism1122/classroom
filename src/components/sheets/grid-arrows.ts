@@ -15,8 +15,12 @@ import { useSyncExternalStore, type DOMAttributes, type KeyboardEvent } from "re
 
 type Arrow = "ArrowUp" | "ArrowDown" | "ArrowLeft" | "ArrowRight";
 
+/** 입력기 대신 초점을 받는 칸: 표의 td와 쓰기 칸의 감싼 칸(data-cell, ADR 0040 7절). */
+const CELL = "td, [data-cell]";
+const isCell = (target: EventTarget): target is HTMLTableCellElement | HTMLDivElement => target instanceof HTMLElement && target.matches(CELL);
+
 /** 칸의 입력기(메모 표시 단추와 삭제 단추는 뺀다). 잠겼거나 조작할 것이 없는 칸은 null이라 건너뛴다. */
-const controlIn = (cell: Element) => cell.querySelector<HTMLElement>(":scope > div > div :is(input, select, button):not(:disabled)");
+const controlIn = (cell: Element) => cell.querySelector<HTMLElement>(cell.matches("td") ? ":scope > div > div :is(input, select, button):not(:disabled)" : ":is(input, select):not(:disabled)");
 
 /** 누른 방향에서 가장 가까운, 조작할 수 있는 칸. 첫 칸(번호)은 대상이 아니다. */
 function nextControl(cell: HTMLTableCellElement, key: Arrow): HTMLElement | null {
@@ -38,7 +42,7 @@ function nextControl(cell: HTMLTableCellElement, key: Arrow): HTMLElement | null
 }
 
 /** 앱의 상단 고정 막대(app-shell의 header)의 아래 끝. 없으면 0이다. */
-function appBarBottom(): number {
+export function appBarBottom(): number {
   const bar = Array.from(document.querySelectorAll("header")).find((header) => getComputedStyle(header).position === "sticky");
   return bar ? bar.getBoundingClientRect().bottom : 0;
 }
@@ -52,8 +56,8 @@ export const useTouchWebKit = () => useSyncExternalStore(never, touchWebKit, () 
 const opensPicker = (control: EventTarget): control is HTMLSelectElement | HTMLInputElement =>
   (control instanceof HTMLSelectElement || (control instanceof HTMLInputElement && control.type === "date")) && touchWebKit();
 
-/** 입력기 대신 초점을 둘 그 칸(td). */
-const cellOf = (control: Element) => control.closest("td")!;
+/** 입력기 대신 초점을 둘 그 칸. */
+const cellOf = (control: Element) => control.closest<HTMLElement>(CELL)!;
 
 let restoring = false;
 /** 있던 곳으로 초점을 돌려놓는 중인가: 그때는 화면을 밀지 않는다(student-sheet의 onFocusCapture). */
@@ -66,8 +70,8 @@ function restore(cell: HTMLElement) {
 
 /** 창을 닫은 뒤의 초점 복귀. 고르는 창이 열릴 입력기면 그 칸에 둔다. */
 export function returnFocus(element: HTMLElement) {
-  if (element instanceof HTMLTableCellElement) restore(element);
-  else if (opensPicker(element) && element.closest("td")) restore(cellOf(element));
+  if (isCell(element)) restore(element);
+  else if (opensPicker(element) && element.closest(CELL)) restore(cellOf(element));
   else element.focus();
 }
 
@@ -125,7 +129,7 @@ const release = (target: EventTarget) => delete arrowSelect(target)?.dataset.arr
 function onKeyDown(event: KeyboardEvent<HTMLElement>) {
   const { key, target, nativeEvent } = event;
   const select = arrowSelect(target);
-  const onCell = target instanceof HTMLTableCellElement ? target : null; // 입력기 대신 초점을 받은 칸
+  const onCell = isCell(target) ? target : null; // 입력기 대신 초점을 받은 칸
   if (onCell && (key === " " || key === "Enter") && !event.ctrlKey && !event.metaKey) {
     event.preventDefault();
     const inner = controlIn(onCell);
@@ -177,7 +181,7 @@ function onKeyDown(event: KeyboardEvent<HTMLElement>) {
   }
 }
 
-/** 표 본문(tbody)에 거는 처리기. */
+/** 표 본문(tbody)과 쓰기 칸의 감싼 칸에 거는 처리기. */
 export const arrowKeyHandlers: DOMAttributes<HTMLElement> = {
   onKeyDown,
   // 목록이 키를 가져간 뒤 닫히면 keyup만 올 수 있다
@@ -186,7 +190,7 @@ export const arrowKeyHandlers: DOMAttributes<HTMLElement> = {
   },
   // 칸에 초점이 있는 동안 낭독기가 읽을 이름과 값(늘 두면 표를 읽을 때 칸 내용을 가린다)
   onFocus: ({ target }) => {
-    if (!(target instanceof HTMLTableCellElement)) return;
+    if (!isCell(target)) return;
     const control = controlIn(target);
     if (!(control instanceof HTMLSelectElement || control instanceof HTMLInputElement)) return;
     const value = control instanceof HTMLSelectElement ? (control.selectedOptions[0]?.text ?? "") : control.value || "비어 있음";
@@ -201,7 +205,7 @@ export const arrowKeyHandlers: DOMAttributes<HTMLElement> = {
   onBlur: ({ target, relatedTarget }) => {
     if (document.activeElement === target) return; // 창을 벗어난 것(초점 요소는 그대로)은 떠난 것이 아니다
     release(target);
-    if (target instanceof HTMLTableCellElement) target.removeAttribute("aria-label");
+    if (isCell(target)) target.removeAttribute("aria-label");
     else if (!relatedTarget && opensPicker(target)) {
       // 고르는 창이 닫히며 초점이 어디에도 없게 되면 방향키가 듣지 않는다
       requestAnimationFrame(() => {
