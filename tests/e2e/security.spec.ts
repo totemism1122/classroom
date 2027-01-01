@@ -57,7 +57,7 @@ test("쿠키 속성: 학생·교사 세션과 기기 키 쿠키는 __Host-·Http
     const page = await guest.newPage();
     // 직접 만든 컨텍스트도 프로젝트의 화면 크기를 따른다(관문 규칙: iPad 1024×768, 크롬북 1366×768)
     expect(page.viewportSize()).toEqual(testInfo.project.name === "ipad" ? { width: 1024, height: 768 } : { width: 1366, height: 768 });
-    await page.goto("/");
+    await page.goto("/privacy");
     const before = Date.now() / 1000;
     expect((await loginStudent(page, student.code)).status).toBe(200);
     const cookies = await guest.cookies();
@@ -130,7 +130,7 @@ test("admin 라우트: 세션이 없으면 401, 학생 세션이면 403이다 (�
   const guest = await newGuestContext(browser, baseURL!, testInfo, workerClientIp(testInfo));
   try {
     const page = await guest.newPage();
-    await page.goto("/");
+    await page.goto("/privacy");
     const send = (route: ApiRoute) => pageFetch(page, route.path, { method: route.method, body: route.method === "GET" || route.method === "DELETE" ? undefined : {} });
 
     for (const route of routes) {
@@ -158,7 +158,7 @@ test("다른 학생·다른 강좌: 학생 세션은 자기 정보만 보고, �
   const contexts = await Promise.all([newGuestContext(browser, baseURL!, testInfo, workerClientIp(testInfo)), newGuestContext(browser, baseURL!, testInfo, workerClientIp(testInfo))]);
   try {
     const [pageOne, pageTwo] = await Promise.all(contexts.map((c) => c.newPage()));
-    await Promise.all([pageOne.goto("/"), pageTwo.goto("/")]);
+    await Promise.all([pageOne.goto("/privacy"), pageTwo.goto("/privacy")]);
     expect((await loginStudent(pageOne, one.code)).status).toBe(200);
     expect((await loginStudent(pageTwo, two.code)).status).toBe(200);
 
@@ -196,7 +196,7 @@ test("코드 연속 실패: 처음 쓰는 기기는 실패 6번 뒤 7번째 시�
   const other = await newGuestContext(browser, baseURL!, testInfo, ip);
   try {
     const page = await device.newPage();
-    await page.goto("/");
+    await page.goto("/privacy");
     // 첫 응답이 기기 키(did)를 내려주므로 첫 실패는 기기 행에 세어지지 않는다. 틀린 코드는 형식만 맞으면 된다.
     const statuses: number[] = [];
     for (let i = 0; i < 6; i++) {
@@ -217,7 +217,7 @@ test("코드 연속 실패: 처음 쓰는 기기는 실패 6번 뒤 7번째 시�
 
     // 잠금은 기기 단위다: 같은 IP의 처음 보는 다른 기기는 올바른 코드로 들어간다
     const otherPage = await other.newPage();
-    await otherPage.goto("/");
+    await otherPage.goto("/privacy");
     expect((await loginStudent(otherPage, student.code)).status).toBe(200);
   } finally {
     await device.close();
@@ -234,7 +234,7 @@ test("재발급 후 구 코드 불가: 구 코드는 로그인되지 않고 열�
   const [open, again, fresh] = await Promise.all([0, 1, 2].map(() => newGuestContext(browser, baseURL!, testInfo, ip)));
   try {
     const openPage = await open.newPage();
-    await openPage.goto("/");
+    await openPage.goto("/privacy");
     expect((await loginStudent(openPage, issued.code)).status).toBe(200); // 재발급 전에 열어 둔 세션
     expect((await pageFetch(openPage, "/api/me")).status).toBe(200);
 
@@ -250,13 +250,13 @@ test("재발급 후 구 코드 불가: 구 코드는 로그인되지 않고 열�
     expect((await pageFetch(openPage, "/api/me")).status).toBe(401); // 구 세션도 끊긴다
 
     const againPage = await again.newPage();
-    await againPage.goto("/");
+    await againPage.goto("/privacy");
     const stale = await loginStudent(againPage, issued.code);
     expect(stale.status).toBe(401);
     expect(errorCodeOf(stale.body)).toBe("invalid_code");
 
     const freshPage = await fresh.newPage();
-    await freshPage.goto("/");
+    await freshPage.goto("/privacy");
     expect((await loginStudent(freshPage, newCode)).status).toBe(200);
     expect((await pageFetch(freshPage, "/api/me")).status).toBe(200);
   } finally {
@@ -410,7 +410,7 @@ test("[2] 학생용 API 전체(src/app/api/courses): 무세션 401, 교사 세�
   const guest = await newGuestContext(browser, baseURL!, testInfo, workerClientIp(testInfo));
   try {
     const guestPage = await guest.newPage();
-    await guestPage.goto("/");
+    await guestPage.goto("/privacy");
     await expectAll(guestPage, 401, "무세션", "unauthorized");
     expect((await loginStudent(guestPage, outsider.code)).status).toBe(200);
     await expectAll(guestPage, 403, "다른 강좌 학생", "forbidden");
@@ -437,7 +437,7 @@ test("[2] 파일 응답의 강좌 소속·공개 검사: 공개된 내 강좌 �
   const [contextA, contextB, anonymous] = await Promise.all([1, 2, 3].map((slot) => newGuestContext(browser, baseURL!, testInfo, workerClientIp(testInfo, slot))));
   try {
     const [pageA, pageB, pageAnon] = await Promise.all([contextA, contextB, anonymous].map((context) => context.newPage()));
-    await Promise.all([pageA.goto("/"), pageB.goto("/"), pageAnon.goto("/")]);
+    await Promise.all([pageA.goto("/privacy"), pageB.goto("/privacy"), pageAnon.goto("/privacy")]);
     expect((await loginStudent(pageA, studentA.code)).status).toBe(200);
     expect((await loginStudent(pageB, studentB.code)).status).toBe(200);
 
@@ -520,7 +520,7 @@ test("[2] 업로드 허용 목록·경로 조작: 허용 밖 확장자와 위장
   const guest = await newGuestContext(browser, baseURL!, testInfo, workerClientIp(testInfo));
   try {
     const studentPage = await guest.newPage();
-    await studentPage.goto("/");
+    await studentPage.goto("/privacy");
     expect((await loginStudent(studentPage, student.code)).status).toBe(200);
     for (const id of ["..%2f..%2f..%2fetc%2fpasswd", "%2e%2e%2f%2e%2e%2fpackage.json", "..%5c..%5cwindows%5cwin.ini", "ab%2f00000000-0000-4000-8000-000000000000"]) {
       const asStudent = await studentPage.request.get(`/api/courses/${course.id}/files/${id}`);
@@ -821,7 +821,7 @@ test("[3] 학생 간 403(엔트리·첨부): 같은 강좌의 다른 학생도 �
   const contexts = await Promise.all([1, 2, 3].map((slot) => newGuestContext(browser, baseURL!, testInfo, workerClientIp(testInfo, slot))));
   try {
     const [peerPage, outPage, ownerPage] = await Promise.all(contexts.map((context) => context.newPage()));
-    await Promise.all([peerPage.goto("/"), outPage.goto("/"), ownerPage.goto("/")]);
+    await Promise.all([peerPage.goto("/privacy"), outPage.goto("/privacy"), ownerPage.goto("/privacy")]);
     expect((await loginStudent(ownerPage, owner.code)).status).toBe(200);
     expect((await loginStudent(peerPage, peer.code)).status).toBe(200);
     expect((await loginStudent(outPage, outsider.code)).status).toBe(200);
@@ -938,7 +938,7 @@ test.describe("[4] 시간 외 423", () => {
       const versionId = await seedVersion(sheet.entryId);
       const before = await sheetSnapshot(course.id);
 
-      await page.goto("/");
+      await page.goto("/privacy");
       expect((await loginStudent(page, student.code)).status).toBe(200);
       const base = `/api/courses/${course.id}`;
       const entry = `${base}/entries/${sheet.entryId}`;
@@ -1126,7 +1126,7 @@ test("[4] 학생 간 403(AI 질답): 내 질답 목록에는 내 것만 있고, 
     const thread = await db.aiThread.create({ data: { courseId: course.id, studentId: ownerId } });
     await db.aiMessage.create({ data: { threadId: thread.id, courseId: course.id, studentId: ownerId, role: "user", content: SECRET } });
     const [ownerPage, peerPage, outPage] = await Promise.all(contexts.map((context) => context.newPage()));
-    await Promise.all([ownerPage.goto("/"), peerPage.goto("/"), outPage.goto("/")]);
+    await Promise.all([ownerPage.goto("/privacy"), peerPage.goto("/privacy"), outPage.goto("/privacy")]);
     expect((await loginStudent(ownerPage, owner.code)).status).toBe(200);
     expect((await loginStudent(peerPage, peer.code)).status).toBe(200);
     expect((await loginStudent(outPage, outsider.code)).status).toBe(200);

@@ -177,7 +177,7 @@ test("학생 세션이 끝난 화면에서 교사가 들어가 뒤로 간다", a
   await menu(page, "강좌 홈").click();
   await expect(page).toHaveURL(/\/login/);
   await hydrated(page);
-  await page.getByRole("link", { name: "교사 로그인" }).click();
+  await page.getByRole("navigation", { name: "로그인 종류" }).getByRole("link", { name: "교사" }).click();
   await expect(page).toHaveURL(/\/admin\/login/);
   await loginAsB(page, b);
   await goBackAndLook(page, [NAME, WROTE]);

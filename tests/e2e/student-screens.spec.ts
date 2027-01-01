@@ -299,7 +299,7 @@ test("터치 대상은 44px 이상이고 키보드 포커스가 보인다", asyn
   await expect(codeInput(page)).toBeFocused();
   await expect(codeInput(page)).toHaveCSS("outline-style", "solid");
 
-  const targets = [codeInput(page), submitButton(page), page.getByRole("button", { name: "다른 학생으로 로그인" }), page.getByRole("link", { name: "교사 로그인" })];
+  const targets = [codeInput(page), submitButton(page), page.getByRole("button", { name: "다른 학생으로 로그인" }), page.getByRole("navigation", { name: "로그인 종류" }).getByRole("link", { name: "교사" })];
   for (const target of targets) {
     const box = await target.boundingBox();
     expect(box, "보이는 요소여야 한다").not.toBeNull();

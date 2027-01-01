@@ -31,7 +31,7 @@ test("교사: 이메일·비밀번호만으로 정식 세션 → 로그아웃", 
   const email = `e2e-login-${testInfo.project.name}@example.test`;
   await makeTeacher(email, PASSWORD);
 
-  await page.goto("/");
+  await page.goto("/privacy");
   expect((await pageFetch(page, "/api/admin/me")).status).toBe(401);
 
   const wrong = await pageFetch(page, "/api/auth/teacher", { method: "POST", body: { email, password: "wrong-password-xyz" } });
@@ -57,7 +57,7 @@ test("임시 비밀번호 교사: 로그인은 되지만 교체 전에는 교사
   const email = `e2e-temp-${testInfo.project.name}@example.test`;
   await makeTeacher(email, TEMP, { mustChangePassword: true });
 
-  await page.goto("/");
+  await page.goto("/privacy");
   const login = await pageFetch(page, "/api/auth/teacher", { method: "POST", body: { email, password: TEMP } });
   expect(login.status).toBe(200);
   expect(login.body).toEqual({ next: "password" });

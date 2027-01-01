@@ -1,20 +1,6 @@
-import Link from "next/link";
-import { AuthCard } from "@/components/auth/auth-card";
+import { redirect } from "next/navigation";
 
-const LINK = "inline-flex min-h-touch items-center justify-center rounded border border-line-strong bg-bg px-4 font-semibold text-accent hover:bg-accent-soft";
-
-export default function HomePage() {
-  return (
-    <AuthCard>
-      <p className="mt-2 text-cell text-fg-muted">2027학년도 교과 수업 운영 사이트</p>
-      <div className="mt-6 flex flex-col gap-3">
-        <Link href="/login" className={LINK}>
-          학생 로그인
-        </Link>
-        <Link href="/admin/login" className={LINK}>
-          교사 로그인
-        </Link>
-      </div>
-    </AuthCard>
-  );
+// 첫 화면은 따로 두지 않고 학생 로그인으로 보낸다(ADR 0040 4절). 교사는 그 화면의 탭으로 간다.
+export default function RootPage() {
+  redirect("/login");
 }

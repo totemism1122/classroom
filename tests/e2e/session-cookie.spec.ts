@@ -20,7 +20,7 @@ test.afterAll(async () => {
 const fetchMe = (page: Page) => pageFetch(page, "/api/me");
 
 test("쿠키가 없으면 401 {error:{code,message}}", async ({ page }) => {
-  await page.goto("/");
+  await page.goto("/privacy");
   const res = await fetchMe(page);
   expect(res.status).toBe(401);
   expect(res.body).toEqual({ error: { code: "unauthorized", message: expect.any(String) } });
@@ -28,7 +28,7 @@ test("쿠키가 없으면 401 {error:{code,message}}", async ({ page }) => {
 
 test("위조한 Secure 쿠키도 401 형식이 같다", async ({ page, context, baseURL }) => {
   await context.addCookies([{ name: SESSION_COOKIE, value: "forged-token", url: baseURL!, secure: true, httpOnly: true, sameSite: "Lax" }]);
-  await page.goto("/");
+  await page.goto("/privacy");
   const res = await fetchMe(page);
   expect(res.status).toBe(401);
   expect(res.body).toEqual({ error: { code: "unauthorized", message: expect.any(String) } });
@@ -37,7 +37,7 @@ test("위조한 Secure 쿠키도 401 형식이 같다", async ({ page, context, 
 test("Secure 세션 쿠키가 페이지 fetch에 실려 /api/me가 본인 정보를 돌려준다", async ({ page, context, baseURL }) => {
   const { token } = await createSession({ studentId: studentId() });
   await context.addCookies([{ name: SESSION_COOKIE, value: token, url: baseURL!, secure: true, httpOnly: true, sameSite: "Lax" }]);
-  await page.goto("/");
+  await page.goto("/privacy");
 
   const res = await fetchMe(page);
   expect(res.status).toBe(200);

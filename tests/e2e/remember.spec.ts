@@ -17,7 +17,7 @@ const post = (page: Page, path: string, body?: unknown) => pageFetch(page, path,
 const fetchMe = (page: Page) => pageFetch(page, "/api/me");
 
 test("이 기기 기억: 세션 쿠키가 없어도 remember 쿠키로 세션을 되찾고, 로그아웃하면 remember도 무효다", async ({ page, context, browserName }) => {
-  await page.goto("/");
+  await page.goto("/privacy");
   expect((await post(page, "/api/auth/remember", {})).status).toBe(401); // 쿠키 없음
 
   const login = await post(page, "/api/auth/student", { code: studentCode(), remember: true });
@@ -59,7 +59,7 @@ test("이 기기 기억: 세션 쿠키가 없어도 remember 쿠키로 세션을
 });
 
 test("remember를 요청하지 않으면 쿠키가 없고 /api/auth/remember는 401이다", async ({ page, context }) => {
-  await page.goto("/");
+  await page.goto("/privacy");
   const login = await post(page, "/api/auth/student", { code: studentCode() });
   expect(login.body).toEqual({ courseId: expect.any(String), remember: false });
   expect((await context.cookies()).some((c) => c.name === REMEMBER)).toBe(false);

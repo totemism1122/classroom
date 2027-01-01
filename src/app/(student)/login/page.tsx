@@ -9,7 +9,7 @@ export const metadata: Metadata = { title: "학생 로그인" };
 export default async function StudentLoginPage() {
   await redirectSignedInStudent(); // 이미 로그인한 학생은 자기 강좌 홈으로
   return (
-    <AuthCard title="학생 로그인">
+    <AuthCard screen="student">
       <StudentLoginForm />
       <PrivacyLink />
     </AuthCard>

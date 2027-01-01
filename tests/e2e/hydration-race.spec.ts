@@ -3,6 +3,7 @@ import { courseLabel } from "@/lib/format";
 import { loginAsTeacher } from "./support/admin";
 import { createTestDb } from "../db/helpers";
 import { addStudentsTo, createCourseFor, createStudent, createTeacherAccount, ensureSchoolYear } from "./support/fixtures";
+import { holdScripts } from "./support/hold-scripts";
 
 // 이슈 #24 회귀 시험: hydration(React가 서버 렌더 DOM에 이벤트 처리를 붙이는 일)이 끝나기 전의 상호작용이 입력 유실로 이어지지 않는다.
 // 자연 발생을 기다리지 않고 JS 청크 응답을 붙잡거나(게이트) 렌더 직후 이벤트를 보내 그 순간을 결정적으로 만든다.
@@ -24,24 +25,6 @@ function watchDocuments(page: Page): string[] {
     if (request.resourceType() === "document") requests.push(`${request.method()} ${request.url().replace(/^https:\/\/[^/]+/, "")}`);
   });
   return requests;
-}
-
-/** 자바스크립트 청크(.js) 응답을 release() 전까지 붙잡는다. 문서(HTML)는 그대로 와서 서버 렌더 화면은 보인다. */
-async function holdScripts(page: Page) {
-  let release!: () => void;
-  const gate = new Promise<void>((resolve) => (release = resolve));
-  await page.route(
-    (url) => url.pathname.startsWith("/_next/static/chunks/") && url.pathname.endsWith(".js"),
-    async (route) => {
-      await gate;
-      try {
-        await route.continue();
-      } catch {
-        // 붙잡은 사이 문서가 바뀌어 요청이 이미 취소됐다
-      }
-    },
-  );
-  return release;
 }
 
 type Mid = { caught: boolean; done: boolean; disabledThen: boolean | null };
@@ -521,16 +504,15 @@ test("학생 로그인 화면은 확인 중에서 폼으로 바뀌어도 버튼�
   await expect(switchStudent).toBeEnabled();
   await expect(page.getByText("이 기기에 저장된 로그인을 확인하는 중입니다.")).toBeVisible();
 
-  // 확인 중: 입력란·체크박스·제출 버튼·교사 로그인 링크는 보이지 않고 접근성 트리에도 없다
+  // 확인 중: 입력란·체크박스·제출 버튼은 보이지 않고 접근성 트리에도 없다
   await expect(code).toBeHidden();
   await expect(page.getByRole("textbox", { name: "개별 코드" })).toHaveCount(0); // getByLabel은 숨은 요소도 찾으므로 역할로 본다
   await expect(page.getByRole("checkbox")).toHaveCount(0);
   await expect(page.getByRole("button", { name: "들어가기" })).toHaveCount(0);
-  await expect(page.getByRole("link", { name: "교사 로그인" })).toHaveCount(0);
 
   // 포커스를 직접 주거나 Tab으로 돌아도 숨은 컨트롤에는 닿지 않는다
   const hiddenFocused = await page.evaluate(() => {
-    const control = document.querySelector<HTMLElement>("#code, input, a[href='/admin/login'], button[type='submit']");
+    const control = document.querySelector<HTMLElement>("#code, input, button[type='submit']");
     control?.focus();
     return control !== null && document.activeElement === control;
   });
@@ -541,8 +523,8 @@ test("학생 로그인 화면은 확인 중에서 폼으로 바뀌어도 버튼�
       const el = document.activeElement as HTMLElement | null;
       return el === null || el === document.body ? "body" : `${el.tagName}|${el.getAttribute("type")}|${el.getAttribute("href")}|${el.id}`;
     });
-    // 본문, "다른 학생으로 로그인", 개인정보 처리 안내 링크(이슈 185: 입력 수단이 아니고 늘 있다)뿐
-    expect(active).toMatch(/^(body|BUTTON\|button\|null\||A\|null\|\/privacy\|)$/);
+    // 본문, "다른 학생으로 로그인", 개인정보 처리 안내 링크(이슈 185), 카드 위의 학생·교사 탭(이슈 338)뿐. 모두 입력 수단이 아니고 늘 있다
+    expect(active).toMatch(/^(body|BUTTON\|button\|null\||A\|null\|\/(privacy|login|admin\/login)\|)$/);
   }
 
   await trackSwitchButton(page);
