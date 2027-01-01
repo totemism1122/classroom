@@ -94,11 +94,13 @@ describe("화상 키보드 (ADR 0040 7절)", () => {
 
   it("고정한 쓰기 칸은 offsetTop에 둔다: 화면에서는 top − offsetTop(0)에 보이고 아랫변이 보이는 높이 안이다", () => {
     const box = floatingPane({ offsetTop: 316, height: 266 }, 48);
-    expect(box).toEqual({ top: 316, maxHeight: 242 });
+    expect(box).toEqual({ top: 316, maxHeight: 258 });
     expect(box.top - 316 + box.maxHeight).toBeLessThanOrEqual(266);
   });
 
   it("보이는 영역이 첫 줄에 걸치면 첫 줄 아래에 둔다(Chromium)", () => {
-    expect(floatingPane({ offsetTop: 0, height: 380 }, 48)).toEqual({ top: 48, maxHeight: 308 });
+    expect(floatingPane({ offsetTop: 0, height: 380 }, 48)).toEqual({ top: 48, maxHeight: 324 });
+    // 키보드만 올라오고 윗변이 그대로일 때(offsetTop 0)도 아랫변이 보이는 높이 안이다
+    expect(floatingPane({ offsetTop: 0, height: 266 }, 48)).toEqual({ top: 48, maxHeight: 210 });
   });
 });

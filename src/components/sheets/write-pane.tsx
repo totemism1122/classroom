@@ -87,7 +87,9 @@ export function WritePane({ paneRef, columns, rows, rowId, disabled, missing, no
     if (!pane || !scroller) return;
     const vv = window.visualViewport;
     const size = () => {
-      if (vv && keyboardUp(vv, document.documentElement.clientHeight)) {
+      const floating = vv !== null && keyboardUp(vv, document.documentElement.clientHeight);
+      pane.toggleAttribute("data-floating", floating); // 고정된 동안은 위아래 줄의 여백을 줄여 글 세 줄과 행 단추가 함께 들어가게 한다
+      if (floating) {
         const box = floatingPane(vv, appBarHeight());
         Object.assign(pane.style, { position: "fixed", top: `${box.top}px`, maxHeight: `${box.maxHeight}px` });
       } else {
@@ -127,8 +129,8 @@ export function WritePane({ paneRef, columns, rows, rowId, disabled, missing, no
   return (
     // 감싼 상자가 자리를 지킨다: 칸이 화면에 고정돼도 표가 넓어지지 않는다
     <div className="w-pane-write shrink-0 print:hidden">
-      <section ref={paneRef} data-write-pane aria-label="쓰기 칸" className="sticky top-12 flex w-pane-write flex-col rounded border border-line bg-bg">
-        <h2 className="border-b border-line px-3 py-2 font-semibold">{row ? `${number}행` : "쓰기 칸"}</h2>
+      <section ref={paneRef} data-write-pane aria-label="쓰기 칸" className="group sticky top-12 flex w-pane-write flex-col rounded border border-line bg-bg">
+        <h2 className="border-b border-line px-3 py-2 font-semibold group-data-floating:py-0">{row ? `${number}행` : "쓰기 칸"}</h2>
         <div ref={scrollRef} className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-3">
           {!row && <p className="text-fg-muted">행이 없습니다. 「행 추가」를 누르면 여기에서 씁니다.</p>}
           {row &&
@@ -192,7 +194,7 @@ export function WritePane({ paneRef, columns, rows, rowId, disabled, missing, no
             })}
         </div>
         {/* 끝 행에서도 disabled로 두지 않는다: 키보드 초점이 사라진다 */}
-        <div className="flex gap-2 border-t border-line p-2">
+        <div className="flex gap-2 border-t border-line p-2 group-data-floating:py-0">
           <button type="button" aria-disabled={!previous} onPointerDown={onPress} onClick={() => go(previous)} className={BUTTON}>
             앞 행
           </button>

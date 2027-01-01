@@ -668,3 +668,64 @@ test("쓰던 칸을 두고 다른 행을 열거나 접으면 자동 저장을 �
   await expectSaved(page);
   expect(await saved(seed)).toEqual([{ memo: "행을 바꾸기 전" }, { memo: "접기 전" }]);
 });
+
+test("「행 추가」를 누르면 쓰기 칸이 쓰던 칸을 저장하고 새 행을 연다. 초점은 옮기지 않는다", async ({ page }) => {
+  const seed = await fiveRows(page);
+  await cell(page, 2, "책 제목").click();
+  await append(page, "둘째 감상");
+  const request = saving(page);
+  await page.getByRole("button", { name: "행 추가" }).dispatchEvent("click"); // iPad Safari는 쓰던 칸에 초점이 남는다
+  await request;
+  await expect(heading(page)).toHaveText("6행");
+  await expect(written(page, 6, "감상")).toHaveValue("");
+  await expect(written(page, 6, "감상")).not.toBeFocused();
+  await expectSaved(page);
+  expect((await saved(seed, seed.portfolioId))?.[1]).toEqual({ book: "책 2", review: "둘째 감상" });
+});
+
+test("키보드가 보이는 영역의 윗변을 옮기지 않고 올라와도(offsetTop 0) 쓰기 칸의 이름·글 세 줄·행 단추가 그 안에 있다", async ({ page }) => {
+  await manyColumns(page);
+  await focusInPlace(page, "소감");
+  await keyboard(page, { height: 266 });
+  await frames(page);
+  const head = (await heading(page).boundingBox())!;
+  const name = (await pane(page).getByText("소감", { exact: true }).boundingBox())!;
+  const field = (await written(page, 1, "소감").boundingBox())!;
+  const button = (await next(page).boundingBox())!;
+  expect(head.y).toBeGreaterThanOrEqual(48);
+  expect(name.y).toBeGreaterThanOrEqual(head.y + head.height);
+  const line = await written(page, 1, "소감").evaluate((el) => parseFloat(getComputedStyle(el).lineHeight));
+  const pad = await written(page, 1, "소감").evaluate((el) => parseFloat(getComputedStyle(el).paddingTop));
+  expect(field.y + pad + 3 * line).toBeLessThanOrEqual(button.y); // 단추 줄에 가리지 않는다
+  expect(button.y + button.height).toBeLessThanOrEqual(266);
+});
+
+// 표의 칸: 보이는 영역의 client 윗변은 offsetTop이 아니라 pageTop − scrollY다(iPadOS는 0). 일반 흐름의 칸은 흉내와 실기기의 client 좌표가 같다.
+for (const pane of ["쓰기 칸과 함께", "표만 보기"]) {
+  test(`${pane}: iPadOS의 키보드가 올라오면 누른 표 아래쪽 칸이 키보드 위에 보인다`, async ({ page }) => {
+    const seed = await seedSheetCourse();
+    await setTemplate(seed.assessmentId, { rowCount: 7 });
+    await open(page, seed);
+    if (pane === "표만 보기") await fold(page).click();
+    // iPadOS는 키보드가 있는 동안 문서 끝보다 더 밀 수 있다
+    await page.evaluate(() => (document.body.style.paddingBottom = "600px"));
+    const target = cell(page, 7, "이름");
+    await target.click();
+    // Safari가 먼저 칸이 보이게 민 상태
+    await target.evaluate((el) => window.scrollBy(0, el.getBoundingClientRect().top - 110));
+    await ipadKeyboard(page, 489);
+    await frames(page);
+    const shown = async (message: string) => {
+      const box = (await target.boundingBox())!;
+      expect(box.y, message).toBeGreaterThanOrEqual(48);
+      expect(box.y + box.height, message).toBeLessThanOrEqual(266);
+      expect(await target.evaluate((el) => document.elementFromPoint(el.getBoundingClientRect().x + 5, el.getBoundingClientRect().y + el.getBoundingClientRect().height / 2) === el), message).toBe(true);
+    };
+    await shown("키보드가 올라옴");
+    // Safari가 밀지 않은 채 올라와도 같다
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await page.evaluate(() => window.visualViewport!.dispatchEvent(new Event("resize")));
+    await frames(page);
+    await shown("밀지 않은 상태");
+  });
+}

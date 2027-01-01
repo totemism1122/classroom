@@ -40,7 +40,7 @@ import { submitQuestion } from "./submit-question";
 import { lockedText } from "./locked-text";
 import { isRestoringFocus } from "./grid-arrows";
 import { cellId, SheetGrid } from "./sheet-grid";
-import { gridMaxHeight, placeActiveCell } from "./viewport";
+import { gridMaxHeight, placeActiveCell, keyboardUp } from "./viewport";
 
 // 학생 그리드 화면(이슈 108): 자동 저장·오프라인 보관·제출. 저장 규칙은 modules/sheets/client/autosave.ts에 있고 여기는 화면과 이어 주는 일만 한다.
 
@@ -239,7 +239,7 @@ export function StudentSheet({ courseId, studentId, student, template: initialTe
     const container = scrollRef.current;
     if (!vv || !container) return;
     const fit = () => {
-      const keyboard = vv.height < window.innerHeight - 120;
+      const keyboard = keyboardUp(vv, document.documentElement.clientHeight);
       container.style.maxHeight = keyboard ? `${gridMaxHeight(vv.height, 8)}px` : "70dvh";
       const active = document.activeElement;
       if (keyboard && active instanceof HTMLElement && container.contains(active)) placeActiveCell(active, container);
@@ -335,9 +335,10 @@ export function StudentSheet({ courseId, studentId, student, template: initialTe
   );
   const onAddRow = useCallback(() => {
     const id = newRowId();
-    edit((p) => addRow(p, id));
+    if (!edit((p) => addRow(p, id))) return;
     saver?.blur(); // 행 추가는 바로 저장한다
-  }, [saver, edit]);
+    if (paneOpen) openRow(id); // 새 행을 쓰기 칸에 연다(초점은 옮기지 않는다)
+  }, [saver, edit, paneOpen, openRow]);
   const onRemoveRow = useCallback(
     (rowId: string) => {
       const has = Object.keys(saver?.getSnapshot().rows.find((r) => r.id === rowId)?.cells ?? {}).length > 0;
