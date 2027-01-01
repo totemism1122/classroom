@@ -348,8 +348,9 @@ test("칸이 많은 행은 쓰기 칸 안에서 스크롤하고 앞 행·다음 
   }
   // 안내의 윗변보다 아래에 걸친 곳에 키보드 초점이 가도 페이지를 밀지 않는다
   await page.evaluate(() => window.scrollTo(0, 0));
-  await written(page, 1, "서술 5").focus();
-  await next(page).focus();
+  await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))); // 쓰기 칸이 높이를 다시 잡는다
+  await focusInPlace(page, "서술 5");
+  await next(page).evaluate((el: HTMLElement) => el.focus({ preventScroll: true }));
   const low = (await next(page).boundingBox())!;
   expect(low.y + low.height).toBeGreaterThan((await notice.boundingBox())!.y);
   await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
