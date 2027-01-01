@@ -16,7 +16,7 @@ const files = (dir: string): string[] => readdirSync(dir, { recursive: true, enc
 
 /** 입력 요소의 여는 태그들. `{…}` 안의 `>`는 태그의 끝이 아니다. */
 function controls(source: string): string[] {
-  return [...source.matchAll(/<(input|select|textarea)\b/g)].map((m) => {
+  return [...source.matchAll(/<(input|select|textarea|SteadyTextarea)\b/g)].map((m) => {
     let depth = 0;
     let end = m.index;
     for (; end < source.length; end++) {

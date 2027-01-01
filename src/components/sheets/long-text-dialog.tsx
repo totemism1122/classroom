@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { LoginEndedNotice } from "@/components/access/login-ended-notice";
+import { SteadyTextarea } from "@/components/steady-textarea";
 import { LIMITS } from "@/modules/sheets/types";
 import { useDialogFocus } from "./use-dialog-focus";
 import { readVisibleBox, type VisibleBox } from "./viewport";
@@ -44,14 +45,14 @@ export function LongTextDialog({ title, value, onChange, onClose, readOnly = fal
       <button type="button" tabIndex={-1} aria-label="편집창 닫기" className="absolute inset-0 bg-fg/40" onClick={onClose} />
       <section ref={sectionRef} style={visible ? { top: visible.top, maxHeight: visible.height } : undefined} tabIndex={-1} role="dialog" aria-modal="true" aria-label={title} className="outline-none absolute inset-x-0 top-0 mx-auto flex max-w-reading flex-col gap-3 rounded-b border border-line bg-bg p-4 shadow-lg">
         <h2 className="font-semibold">{title}</h2>
-        <textarea
+        <SteadyTextarea
           ref={ref}
           aria-label={title}
           rows={8}
           value={value}
           maxLength={LIMITS.longTextLength}
           readOnly={readOnly}
-          onChange={(e) => onChange(e.target.value === "" ? null : e.target.value)}
+          onChange={(text) => onChange(text === "" ? null : text)}
           className="min-h-0 w-full flex-1 rounded border border-line-strong bg-bg p-3"
         />
         <div className="flex items-center justify-between gap-3">
