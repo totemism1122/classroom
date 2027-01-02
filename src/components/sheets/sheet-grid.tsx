@@ -6,7 +6,7 @@ import { memo, useMemo, type RefObject } from "react";
 import type { RowData } from "@/modules/sheets/client/changes";
 import type { SheetColumn, SheetMode } from "@/modules/sheets/types";
 import { CellEditor } from "./cell-editors";
-import { arrowKeyHandlers, useTouchWebKit } from "./grid-arrows";
+import { arrowKeyHandlers, useTouchWebKit, isReturningFocus } from "./grid-arrows";
 
 // 학생 그리드(ADR 0002 유형 그리드, 이슈 108): TanStack Table로 열·행 모델을 만들고 셀은 유형별 입력기가 그린다.
 // 열 머리글은 위에, 행 번호 열은 왼쪽에 고정하고(sticky) 행은 그리드 안에서 스크롤한다. 행·터치 높이는 44px(디자인 토큰 row·touch), 머리글 글자는 head(13/600), 셀 글자는 cell(15).
@@ -38,10 +38,29 @@ type Props = {
   onOpenNote: (rowId: string, key: string) => void;
   onLeave: () => void;
   onAddRow: () => void;
+  /** 「행 추가」를 누르는 순간(초점이 옮겨 가기 전) */
+  onPressAddRow: () => void;
   onRemoveRow: (rowId: string) => void;
+  /** 쓰기 칸이 열려 있을 때(ADR 0040 7절). 칸을 누르거나 초점이 가면 그 행이 쓰기 칸에 열린다. */
+  pane?: {
+    openRowId: string | null;
+    onFocusRow: (rowId: string) => void;
+    /** 누른 칸의 열 key. 번호 칸·메모 표시를 눌렀으면 null이다. */
+    onPickCell: (rowId: string, key: string | null) => void;
+  };
 };
 
-type Meta = Pick<Props, "mode" | "disabled" | "missing" | "onCellChange" | "onOpenLong" | "onOpenImage" | "onOpenProblem" | "onLeave" | "growable" | "onRemoveRow"> & { /** 고르는 창이 저절로 열리는 WebKit인가(grid-arrows) */ touch: boolean };
+/** 눌리거나 초점을 받은 것이 든 행(data-row)과 칸의 열(data-key). 행 삭제 단추는 고르는 것이 아니다. */
+function placeOf(target: EventTarget) {
+  if (!(target instanceof Element)) return null;
+  const cell = target.closest("td");
+  const rowId = cell?.parentElement?.dataset.row;
+  if (!cell || !rowId) return null;
+  if (!cell.dataset.key && target.closest("button")) return null; // 번호 칸의 삭제 단추는 행을 열지 않는다
+  return { rowId, key: target.closest('[data-testid="note-marker"]') ? null : (cell.dataset.key ?? null) };
+}
+
+type Meta = Pick<Props, "mode" | "disabled" | "missing" | "onCellChange" | "onOpenLong" | "onOpenImage" | "onOpenProblem" | "onLeave" | "growable" | "onRemoveRow"> & { /** 고르는 창이 저절로 열리는 WebKit인가(grid-arrows) */ touch: boolean; /** 쓰기 칸이 옆에 있다 */ inPane: boolean };
 
 const IndexCell = memo(function IndexCell({ rowId, number, growable, disabled, onRemoveRow }: { rowId: string; number: number; growable: boolean; disabled: boolean; onRemoveRow: (rowId: string) => void }) {
   return (
@@ -89,13 +108,14 @@ function ValueCell({ row, column, table }: CellContext<RowData, unknown>) {
       onOpenProblem={m.onOpenProblem}
       onLeave={m.onLeave}
       offTab={m.touch}
+      inPane={m.inPane}
     />
   );
 }
 
-export function SheetGrid({ scrollRef, mode, columns, rows, growable, atRowLimit, rowLimit, disabled, missing, notes, onCellChange, onOpenLong, onOpenImage, onOpenProblem, onOpenNote, onLeave, onAddRow, onRemoveRow }: Props) {
+export function SheetGrid({ scrollRef, mode, columns, rows, growable, atRowLimit, rowLimit, disabled, missing, notes, onCellChange, onOpenLong, onOpenImage, onOpenProblem, onOpenNote, onLeave, onAddRow, onPressAddRow, onRemoveRow, pane }: Props) {
   const touch = useTouchWebKit();
-  const meta: Meta = { mode, disabled, missing, onCellChange, onOpenLong, onOpenImage, onOpenProblem, onLeave, growable, onRemoveRow, touch };
+  const meta: Meta = { mode, disabled, missing, onCellChange, onOpenLong, onOpenImage, onOpenProblem, onLeave, growable, onRemoveRow, touch, inPane: Boolean(pane) };
 
   const defs = useMemo<ColumnDef<RowData>[]>(
     () => [
@@ -147,9 +167,23 @@ export function SheetGrid({ scrollRef, mode, columns, rows, growable, atRowLimit
               </tr>
             ))}
           </thead>
-          <tbody {...arrowKeyHandlers}>
+          <tbody
+            {...arrowKeyHandlers}
+            // iPad Safari는 누른 단추에 초점을 주지 않아 누름과 초점을 둘 다 받는다. 잠긴 입력기는 누름을 삼키므로 칸이 대신 받게 한다.
+            className={pane ? "cursor-pointer [&_:disabled]:pointer-events-none" : undefined}
+            onFocus={(event) => {
+              arrowKeyHandlers.onFocus?.(event);
+              const place = placeOf(event.target);
+              // 창을 닫아 돌아온 초점은 행을 바꾸지 않는다
+              if (place && !isReturningFocus()) pane?.onFocusRow(place.rowId);
+            }}
+            onClick={(event) => {
+              const place = placeOf(event.target);
+              if (place) pane?.onPickCell(place.rowId, place.key);
+            }}
+          >
             {table.getRowModel().rows.map((row) => (
-              <tr key={row.id} className="h-row">
+              <tr key={row.id} data-row={row.id} className="h-row">
                 {row.getVisibleCells().map((cell, i) => {
                   const bad = i > 0 && missing.has(cellId(row.id, cell.column.id));
                   const hasNote = i > 0 && notes.has(cellId(row.id, cell.column.id));
@@ -158,9 +192,10 @@ export function SheetGrid({ scrollRef, mode, columns, rows, growable, atRowLimit
                   return (
                     <td
                       key={cell.id}
+                      data-key={i > 0 ? cell.column.id : undefined}
                       data-missing={bad || undefined}
                       tabIndex={touch && !disabled && (type === "select" || type === "date") ? 0 : undefined}
-                      className={`h-row border-b border-r border-line p-0 align-top focus-visible:-outline-offset-2 ${i === 0 ? "sticky left-0 z-10 bg-bg-subtle" : bad ? "bg-bg-subtle" : "bg-bg"}`}
+                      className={`h-row border-b border-r border-line p-0 align-top focus-visible:-outline-offset-2 ${i === 0 ? `sticky left-0 z-10 ${pane?.openRowId === row.id ? "bg-accent-soft font-semibold" : "bg-bg-subtle"}` : bad ? "bg-bg-subtle" : "bg-bg"}`}
                     >
                       {i === 0 ? (
                         rendered
@@ -192,6 +227,7 @@ export function SheetGrid({ scrollRef, mode, columns, rows, growable, atRowLimit
         <div className="flex flex-wrap items-center gap-3">
           <button
             type="button"
+            onPointerDown={onPressAddRow}
             onClick={onAddRow}
             disabled={disabled || atRowLimit}
             className="inline-flex min-h-touch items-center justify-center gap-2 rounded border border-line-strong bg-bg px-4 hover:bg-accent-soft disabled:cursor-not-allowed disabled:text-fg-muted"

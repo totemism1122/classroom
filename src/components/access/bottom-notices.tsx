@@ -5,7 +5,8 @@ import { claimNoticePlace, LoginEndedNotice, resetLoginEnded, useLoginEndedUnpla
 
 // 시간 안내(종료·마감 경고와 닫힘, 로그인 끝남)를 화면 아래에 겹쳐 보인다(이슈 266). 흐름 안의 높이가 없어 나타나고 사라져도 표가 움직이지 않는다.
 // 안내를 눌러도 밑에 숨은 칸은 눌리지 않고, 쓰고 있는 칸이나 버튼이 안내에 가리면 그만큼만 올린다. 화상 키보드가 올라오면 그 위에 붙는다.
-// 부모(세로 flex)의 맨 끝에 놓인다. 앞의 빈자리는 페이지 끝까지 내렸을 때 안내가 마지막 행과 「행 추가」를 가리지 않게 한다.
+// 쓰기 칸(data-write-pane, ADR 0040 7절) 안의 초점은 따라가지 않는다: 페이지만 밀린다.
+// 부모(세로 flex)의 맨 끝에 놓인다. 초점을 따라가는 범위는 data-notice-scope가 있으면 거기까지다(표와 쓰기 칸이 나란한 화면). 앞의 빈자리는 페이지 끝까지 내렸을 때 안내가 마지막 행과 「행 추가」를 가리지 않게 한다.
 
 export function BottomNotices({ children, forPage = false }: { children?: React.ReactNode; forPage?: boolean }) {
   useEffect(() => (forPage ? undefined : claimNoticePlace()), [forPage]);
@@ -27,7 +28,8 @@ export function BottomNotices({ children, forPage = false }: { children?: React.
       requestAnimationFrame(() => {
         // 눌러서 생긴 초점(표를 감싼 상자, 버튼, 확인란)은 따라가지 않는다: 표가 튀고 첫 누름이 사라진다. 날짜 칸은 iPad에서 눌러도 :focus-visible이 아니라 따로 적는다. 창(dialog) 안의 초점은 화면을 따라 움직이지 않으니 뺀다
         const focused = document.activeElement;
-        if (!focused?.matches(':focus-visible, input[type="date"]') || !anchor.parentElement?.contains(focused) || focused.closest('[role="dialog"]') || box.offsetHeight === 0) return;
+        const scope = anchor.closest("[data-notice-scope]") ?? anchor.parentElement;
+        if (!focused?.matches(':focus-visible, input[type="date"]') || !scope?.contains(focused) || focused.closest('[role="dialog"], [data-write-pane]') || box.offsetHeight === 0) return;
         const covered = (focused.closest("td") ?? focused).getBoundingClientRect().bottom - box.getBoundingClientRect().top;
         if (covered > 0) window.scrollBy({ top: covered + 8 });
       });
@@ -51,7 +53,7 @@ export function BottomNotices({ children, forPage = false }: { children?: React.
   }, []);
   return (
     <>
-      <div ref={spacerRef} aria-hidden className="order-last h-40" />
+      <div ref={spacerRef} aria-hidden className="order-last mt-auto h-40" />
       <div ref={anchorRef} className="sticky bottom-0 z-20 order-last h-0">
         <div ref={boxRef} data-testid="bottom-notices" className="pointer-events-none absolute inset-x-0 bottom-0 flex flex-col gap-2 *:pointer-events-auto">
           <LoginEndedNotice />

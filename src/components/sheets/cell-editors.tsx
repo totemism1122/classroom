@@ -24,6 +24,8 @@ export type EditorProps = {
   onLeave: () => void;
   /** 날짜·고르는 입력기를 Tab 순서에서 뺀다(iPad의 학생 표: 대신 칸이 순서에 있다, grid-arrows) */
   offTab?: boolean;
+  /** 쓰기 칸이 옆에 있는 표: 긴 글 단추는 창이 아니라 쓰기 칸을 연다 */
+  inPane?: boolean;
 };
 
 const FIELD = "h-row w-full min-w-0 bg-transparent px-3 disabled:text-fg-muted";
@@ -53,18 +55,19 @@ function TextEditor({ value, disabled, invalid, label, onChange, onLeave }: Edit
  */
 function useDraft(value: unknown, show: (v: unknown) => string, problemOf: (draft: string) => string | null) {
   const [draft, setDraft] = useState<string | null>(null);
-  const [reverted, setReverted] = useState<string | null>(null);
+  const [reverted, setReverted] = useState<{ message: string; shown: string } | null>(null);
+  if (reverted && reverted.shown !== show(value)) setReverted(null); // 다른 곳(쓰기 칸·표)에서 값을 고쳤다
   const error = draft === null ? null : problemOf(draft);
   return {
     text: draft ?? show(value),
     error,
-    reverted,
+    reverted: reverted?.message,
     set: (text: string) => {
       setDraft(text);
       setReverted(null);
     },
     reset: () => {
-      if (error) setReverted(`${error} 이전 값으로 되돌렸습니다.`);
+      if (error) setReverted({ message: `${error} 이전 값으로 되돌렸습니다.`, shown: show(value) });
       setDraft(null);
     },
   };
@@ -197,12 +200,12 @@ function CheckboxEditor({ value, disabled, invalid, label, onChange, onLeave }: 
   );
 }
 
-function LongTextButton({ value, disabled, invalid, label, onOpen }: Pick<EditorProps, "value" | "disabled" | "invalid" | "label"> & { onOpen: () => void }) {
+function LongTextButton({ value, disabled, invalid, label, inPane, onOpen }: Pick<EditorProps, "value" | "disabled" | "invalid" | "label" | "inPane"> & { onOpen: () => void }) {
   const text = asText(value);
   return (
     <button
       type="button"
-      aria-label={`${label} (긴 글 편집창 열기)`}
+      aria-label={`${label} (${inPane ? "쓰기 칸에서 열기" : "긴 글 편집창 열기"})`}
       data-invalid={invalid || undefined}
       disabled={disabled}
       onClick={onOpen}
@@ -299,7 +302,7 @@ export const CellEditor = memo(function CellEditor(props: CellEditorProps) {
     case "text":
       return <TextEditor {...editor} />;
     case "long_text":
-      return <LongTextButton value={props.value} disabled={props.disabled} invalid={props.invalid} label={props.label} onOpen={() => onOpenLong(rowId, column.key)} />;
+      return <LongTextButton value={props.value} disabled={props.disabled} invalid={props.invalid} label={props.label} inPane={props.inPane} onOpen={() => onOpenLong(rowId, column.key)} />;
     case "number":
       return <NumberEditor {...editor} column={column} />;
     case "date":

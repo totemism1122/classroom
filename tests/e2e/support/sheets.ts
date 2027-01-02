@@ -1,4 +1,5 @@
 import { expect, type Page, type Route } from "@playwright/test";
+import { PANE_FOLD_KEY } from "@/components/sheets/pane-fold";
 import { toDateColumn, toTimeColumn, today, weekday } from "@/lib/time";
 import { createTestDb } from "../../db/helpers";
 import { addStudentsTo, createCourseFor, createTeacherAccount, ensureSchoolYear, type TestTeacher } from "./fixtures";
@@ -108,8 +109,20 @@ export async function expectFailedReloadHandled(page: Page, browserName: string,
   await page.waitForFunction(() => !(window as unknown as { __before?: boolean }).__before);
 }
 
-/** 개별 코드로 로그인해 강좌 홈까지 간다. */
-export async function loginStudent(page: Page, code: string, courseId: string): Promise<void> {
+/**
+ * 개별 코드로 로그인해 강좌 홈까지 간다.
+ * 시트·제출 시험은 표에서 쓰는 것과 긴 글 창을 잰다: 「표만 보기」로 둔 기기로 시작한다(ADR 0040 「시험」). 쓰기 칸을 재는 시험은 `writePane`을 준다.
+ */
+export async function loginStudent(page: Page, code: string, courseId: string, { writePane = false } = {}): Promise<void> {
+  if (!writePane) {
+    await page.addInitScript((key) => {
+      try {
+        if (localStorage.getItem(key) === null) localStorage.setItem(key, "1");
+      } catch {
+        // 저장소를 막고 재는 시험
+      }
+    }, PANE_FOLD_KEY);
+  }
   await page.goto("/login");
   await page.getByLabel("개별 코드").fill(code); // 8자가 되면 자동 제출된다
   await page.waitForURL(`**/courses/${courseId}`);
@@ -194,18 +207,18 @@ export async function readAttachments(entryId: string) {
 }
 
 /** 템플릿을 DB에서 바꾼다(게시 취소, 열 삭제 = 교사가 템플릿을 고친 것). 열을 지우면 문서와 열의 version을 함께 올린다. */
-export async function setTemplate(templateId: string, change: { published?: boolean; dropColumn?: string; addColumn?: { key: string; label: string; type: "text" }; columnRules?: { key: string; min?: number; max?: number } }): Promise<void> {
+export async function setTemplate(templateId: string, change: { published?: boolean; dropColumn?: string; addColumn?: { key: string; label: string; type: "text" }; columnRules?: { key: string; min?: number; max?: number }; rowCount?: number }): Promise<void> {
   const db = createTestDb();
   try {
     const row = await db.sheetTemplate.findUniqueOrThrow({ where: { id: templateId } });
     const schema = row.schemaJson as { version: number; columns: { key: string }[] };
     const data: { published?: boolean; schemaJson?: object; version?: number } = {};
     if (change.published !== undefined) data.published = change.published;
-    if (change.dropColumn || change.addColumn || change.columnRules) {
+    if (change.dropColumn || change.addColumn || change.columnRules || change.rowCount) {
       data.version = row.version + 1;
       const columns = schema.columns.filter((c) => c.key !== change.dropColumn).map((c) => (c.key === change.columnRules?.key ? { ...c, ...change.columnRules } : c));
       if (change.addColumn) columns.push({ ...change.addColumn });
-      data.schemaJson = { ...schema, version: row.version + 1, columns };
+      data.schemaJson = { ...schema, version: row.version + 1, columns, ...(change.rowCount && { rowCount: change.rowCount }) };
     }
     await db.sheetTemplate.update({ where: { id: templateId }, data });
   } finally {
