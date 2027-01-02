@@ -20,6 +20,7 @@ import { useHydrated } from "@/lib/use-hydrated";
 import { useHistoryGuard, useLeaveGuard } from "@/lib/use-leave-guard";
 import { fixedRowIds } from "@/modules/sheets/cells";
 import { SCORE_TEXT_MESSAGE, numberText, parseScoreText } from "@/modules/sheets/number-text";
+import { teacherChangesSaved } from "@/modules/sheets/teacher-saved";
 import { LIMITS } from "@/modules/sheets/types";
 import type { EntryListItem, TeacherEntry, TeacherNoteView, TeacherTemplateInfo } from "@/modules/sheets/teacher-entries";
 import { ConfirmDialog } from "./confirm-dialog";
@@ -31,14 +32,17 @@ import { BTN, BTN_PRIMARY, INPUT, LABEL } from "./ui";
 // 학생 엔트리 보기·채점(이슈 111, ADR 0022 2절 '이슈 111' 판단). 학생 셀은 읽기 전용이고(절대 규칙 4) 교사는 teacherOnly 열·총점·셀 메모만 쓴다.
 // teacherOnly 값과 총점은 '저장' 버튼으로 한 번에 보낸다(If-Match). 학생이 그 사이 저장해 409가 오면 current의 version으로 같은 변경을 다시 보낸다.
 // 채점 완료는 저장을 먼저 하고, 재작성 허용은 확인을 거친다. 메모는 칸마다 따로 저장한다(엔트리 version과 무관).
+// 쓰기의 답이 없거나 5xx면 엔트리를 다시 읽어 처리됐는지 확인한다(이슈 361·363).
 // 1024px 이상에서는 왼쪽에 학생 목록을 두고 총점·단추 줄을 아래에 붙인다(ADR 0040 8절). 「저장하고 다음」은 저장에 성공하고
 // 그사이 학생이 고치지 않았을 때만 넘어간다. 화상 키보드로 보이는 높이가 줄면 줄을 붙이지 않는다.
 
 const LEAVE_MESSAGE = "저장하지 않은 점수·의견이 사라집니다. 떠날까요?";
 const MAX_TRIES = 3;
-// 메모 창은 쓰기가 도는 동안 닫히지 않으므로 답이 없어도 풀려야 한다(이슈 361). 쓰기와 확인 읽기를 각각 이만큼 기다린다.
-const NOTE_WAIT_MS = 15_000;
-const NOTE_RECHECK_WAIT_MS = 10_000;
+// 쓰기가 도는 동안에는 칸·단추·창이 잠기므로 답이 없어도 풀려야 한다(이슈 361·363). 쓰기와 확인 읽기를 각각 이만큼 기다린다.
+const WRITE_WAIT_MS = 15_000;
+const RECHECK_WAIT_MS = 10_000;
+/** 답을 못 받았거나 5xx면 서버에서는 처리됐을 수 있다 */
+const unanswered = (status: number) => status === 0 || status >= 500;
 
 type Props = {
   course: CourseHeader;
@@ -79,7 +83,11 @@ export function EntryReview({ course, template, initial, entries, prevHref, next
   const [entry, setEntry] = useState(initial);
   const [seen, setSeen] = useState(initial);
   const [edits, setEdits] = useState<Map<string, Edit>>(new Map());
-  const [score, setScore] = useState(numberText(initial.score));
+  /**
+   * unconfirmed: 저장됐는지 확인하지 못한 총점들과 마지막으로 보낸 버전(늦게 처리될 수도 있다). 있는 동안은 바뀐 것으로 두고 보낸다.
+   * 저장에 성공하거나 서버 버전이 그보다 오르면(If-Match에 걸려 더는 처리되지 않는다) 푼다.
+   */
+  const [{ text: score, unconfirmed }, setScore] = useState<{ text: string; unconfirmed: { version: number; values: (number | null)[] } | null }>({ text: numberText(initial.score), unconfirmed: null });
   const [message, setMessage] = useState<PanelMessageValue>(null);
   const [busy, setBusy] = useState(false);
   const [rejected, setRejected] = useState<ReadonlySet<string>>(new Set());
@@ -118,13 +126,19 @@ export function EntryReview({ course, template, initial, entries, prevHref, next
     if (below > 0) window.scrollBy(0, below + 4);
   }, [stick]);
 
+  /** 서버에서 받은 내용을 반영한다. 고치지 않은 총점은 따라 바꾼다(옛 총점이 고친 것으로 남아 남의 점수를 덮지 않게). `from`은 지금 보이는 내용. */
+  const adopt = (from: TeacherEntry, next: TeacherEntry) => {
+    setEntry(next);
+    setScore((s) => {
+      if (s.unconfirmed && next.version <= s.unconfirmed.version) return s;
+      const ours = s.unconfirmed?.values.includes(next.score); // 확인하지 못한 저장이 들어간 것이다: 그 뒤에 되돌린 총점을 지킨다
+      return { text: !ours && parseScoreText(s.text) === from.score ? numberText(next.score) : s.text, unconfirmed: null };
+    });
+  };
   // 다시 읽은 내용(RefreshStaleRead)을 받는다. 저장하지 않은 편집과 고친 총점은 남긴다.
   if (seen !== initial) {
     setSeen(initial);
-    if (initial.version >= entry.version) {
-      setEntry(initial);
-      if (parseScoreText(score) === entry.score) setScore(numberText(initial.score));
-    }
+    if (initial.version >= entry.version) adopt(entry, initial);
   }
 
   const entryUrl = `/api/admin/courses/${course.id}/entries/${entry.id}`;
@@ -133,8 +147,8 @@ export function EntryReview({ course, template, initial, entries, prevHref, next
   const schema = template.schema;
   const columns = useMemo(() => schema.columns.filter((c) => !c.hidden), [schema]);
   const scoreValue = parseScoreText(score);
-  const scoreChanged = scoreValue !== undefined && scoreValue !== entry.score;
-  const dirty = edits.size > 0 || scoreChanged;
+  const scoreChanged = scoreValue !== undefined && (unconfirmed !== null || scoreValue !== entry.score);
+  const dirty = edits.size > 0 || unconfirmed !== null || scoreChanged;
   const disabled = template.readOnly || busy || moving || !hydrated;
   useLeaveGuard(dirty ? LEAVE_MESSAGE : null);
   useHistoryGuard(dirty ? LEAVE_MESSAGE : null);
@@ -159,57 +173,102 @@ export function EntryReview({ course, template, initial, entries, prevHref, next
   };
   const notes = useMemo(() => new Map(entry.notes.map((n) => [cellId(n.rowId, n.key), n.body])), [entry.notes]);
 
-  /** 저장: 바뀐 teacherOnly 셀·총점을 보낸다. 409(학생이 그사이 저장)면 current 위에 같은 변경을 다시 보낸다. 성공하면 저장된 엔트리와 409가 있었는지, 실패하면 null. */
+  const reread = () => getJson<{ entry: TeacherEntry }>(entryUrl, { signal: abortAfter(RECHECK_WAIT_MS) });
+  /**
+   * 답을 못 받은 쓰기를 다시 읽어 확인한다(이슈 361·363). 처리됐으면 problem이 null이고, 아니면 보일 문구(unsaved, 읽지 못했으면 unknown)다.
+   * fresh는 읽은 내용(읽지 못했으면 null).
+   */
+  const confirmWrite = async (done: (fresh: TeacherEntry) => boolean, unsaved: string, unknown: string): Promise<{ problem: null; fresh: TeacherEntry } | { problem: string; fresh: TeacherEntry | null }> => {
+    const res = await reread();
+    if (!res.ok) return { problem: (res.status !== 0 && res.message) || unknown, fresh: null }; // 로그인이 끝났으면 그 안내가 온다
+    const fresh = res.data.entry;
+    if (!done(fresh)) return { problem: unsaved, fresh };
+    recordWrite(TEACHER_WRITES, course.id);
+    return { problem: null, fresh };
+  };
+
+  /** 저장: 바뀐 teacherOnly 셀·총점을 보낸다. 409(학생이 그사이 저장)면 current 위에 같은 변경을 다시 보낸다. 성공하면 저장된 엔트리와 그사이 바뀌었는지, 실패하면 null. */
   const save = async (): Promise<{ entry: TeacherEntry; conflicted: boolean } | null> => {
     setBusy(true);
     setMessage(null);
     const body: { cells?: Edit[]; score?: number | null } = {};
     if (edits.size > 0) body.cells = [...edits.values()];
     if (scoreChanged) body.score = scoreValue;
-    let version = entry.version;
+    const saved = (next: TeacherEntry, conflicted: boolean) => {
+      setEntry(next);
+      setScore({ text: numberText(next.score), unconfirmed: null });
+      setEdits(new Map());
+      setRejected(new Set());
+      setBusy(false);
+      ok("저장했습니다.");
+      return { entry: next, conflicted };
+    };
+    const failed = (text: string) => {
+      setBusy(false);
+      fail(text);
+      return null;
+    };
+    let base = entry;
     for (let attempt = 0; attempt < MAX_TRIES; attempt++) {
-      const res = await write(patchJson<{ entry: TeacherEntry }>(entryUrl, body, { headers: { "If-Match": `"${version}"` } }));
-      if (res.ok) {
-        setEntry(res.data.entry);
-        setScore(numberText(res.data.entry.score));
-        setEdits(new Map());
-        setRejected(new Set());
-        setBusy(false);
-        ok("저장했습니다.");
-        return { entry: res.data.entry, conflicted: attempt > 0 };
-      }
+      const res = await write(patchJson<{ entry: TeacherEntry }>(entryUrl, body, { headers: { "If-Match": `"${base.version}"` }, signal: abortAfter(WRITE_WAIT_MS) }));
+      if (res.ok) return saved(res.data.entry, attempt > 0);
       const current = res.code === "version_conflict" ? (res.extra?.current as TeacherEntry | undefined) : undefined;
-      if (!current) {
-        if (res.status === 400) setRejected(new Set(edits.keys())); // 서버가 값을 거부했다: 어느 칸인지 알려 주지 않으므로 보낸 칸을 모두 강조한다
-        setBusy(false);
-        fail(res.message ?? "저장하지 못했습니다. 다시 시도해 주세요.");
-        return null;
+      if (current) {
+        adopt(base, current); // 학생이 그사이 저장했다: 최신 학생 내용을 보이고 같은 변경을 다시 보낸다
+        // 확인하지 못해 보낸 총점(고친 것이 아니다)인데 서버 총점을 다른 곳에서 바꿨으면 덮지 않는다
+        if (unconfirmed && body.score === base.score && current.score !== base.score && !unconfirmed.values.includes(current.score)) {
+          return failed("다른 곳에서 총점이 바뀌어 저장하지 않았습니다. 바뀐 총점을 확인해 주세요.");
+        }
+        base = current;
+        continue;
       }
-      setEntry(current); // 학생이 그사이 저장했다: 최신 학생 내용을 보이고 같은 변경을 다시 보낸다
-      version = current.version;
+      const unsaved = res.message ?? "저장하지 못했습니다. 다시 시도해 주세요.";
+      if (unanswered(res.status)) {
+        const check = await confirmWrite((fresh) => teacherChangesSaved(fresh, body), unsaved, "저장됐는지 확인하지 못했습니다. 인터넷 연결을 확인하고 다시 눌러 주세요.");
+        if (check.problem !== null) {
+          const { score: sent } = body;
+          if (sent !== undefined) setScore((s) => ({ ...s, unconfirmed: { version: base.version, values: [...(s.unconfirmed?.values ?? []), sent] } }));
+          return failed(check.problem);
+        }
+        // 우리 저장은 버전을 하나만 올리고, 보낸 값이 이미 같았으면 올리지 않는다: 더 올랐으면 그사이 학생이 고쳤다
+        const ours = teacherChangesSaved(base, body) ? base.version : base.version + 1;
+        return saved(check.fresh, attempt > 0 || check.fresh.version > ours);
+      }
+      if (res.status === 400) setRejected(new Set(edits.keys())); // 서버가 값을 거부했다: 어느 칸인지 알려 주지 않으므로 보낸 칸을 모두 강조한다
+      return failed(unsaved);
     }
-    setBusy(false);
-    fail("다른 곳에서 계속 바뀌어 저장하지 못했습니다. 잠시 뒤에 다시 저장해 주세요.");
-    return null;
+    return failed("다른 곳에서 계속 바뀌어 저장하지 못했습니다. 잠시 뒤에 다시 저장해 주세요.");
   };
 
+  const gradeLabel = template.observation ? "기록 완료" : "채점 완료";
   const grade = async () => {
-    let version = entry.version;
+    let base = entry;
     if (dirty) {
       const saved = await save();
       if (!saved) return;
-      version = saved.entry.version;
+      base = saved.entry;
     }
     setBusy(true);
-    const res = await write(postEmpty<{ entry: TeacherEntry }>(`${entryUrl}/grade`, { headers: { "If-Match": `"${version}"` } }));
-    setBusy(false);
-    if (!res.ok) {
-      const current = res.code === "version_conflict" ? (res.extra?.current as TeacherEntry | undefined) : undefined;
-      if (current) setEntry(current);
-      return fail(res.code === "version_conflict" ? "다른 곳에서 바뀌었습니다. 내용을 확인한 뒤 다시 눌러 주세요." : (res.message ?? "채점 완료로 바꾸지 못했습니다. 다시 시도해 주세요."));
+    const res = await write(postEmpty<{ entry: TeacherEntry }>(`${entryUrl}/grade`, { headers: { "If-Match": `"${base.version}"` }, signal: abortAfter(WRITE_WAIT_MS) }));
+    const graded = (next: TeacherEntry) => {
+      setBusy(false);
+      adopt(base, next);
+      ok(template.observation ? "기록 완료로 바꿨습니다." : "채점 완료로 바꿨습니다. 학생 화면에서 메모를 볼 수 있습니다.");
+    };
+    if (res.ok) return graded(res.data.entry);
+    const unsaved = res.message ?? "채점 완료로 바꾸지 못했습니다. 다시 시도해 주세요.";
+    // not_gradable은 앞서 답을 못 받은 완료가 이미 처리된 경우일 수 있다
+    if (unanswered(res.status) || res.code === "not_gradable") {
+      const check = await confirmWrite((fresh) => fresh.status === "graded", unsaved, `${gradeLabel}됐는지 확인하지 못했습니다. 인터넷 연결을 확인하고 다시 눌러 주세요.`);
+      if (check.problem === null) return graded(check.fresh);
+      setBusy(false);
+      if (res.code === "not_gradable" && check.fresh) adopt(base, check.fresh); // 그사이 상태가 바뀌었다
+      return fail(check.problem);
     }
-    setEntry(res.data.entry);
-    ok(template.observation ? "기록 완료로 바꿨습니다." : "채점 완료로 바꿨습니다. 학생 화면에서 메모를 볼 수 있습니다.");
+    setBusy(false);
+    const current = res.code === "version_conflict" ? (res.extra?.current as TeacherEntry | undefined) : undefined;
+    if (current) adopt(base, current);
+    fail(res.code === "version_conflict" ? "다른 곳에서 바뀌었습니다. 내용을 확인한 뒤 다시 눌러 주세요." : unsaved);
   };
 
   // 메모 창은 그 칸이 있을 때만 그려진다(다시 읽은 내용에서 행이 없어질 수 있다)
@@ -236,63 +295,82 @@ export function EntryReview({ course, template, initial, entries, prevHref, next
 
   const reopen = async () => {
     setBusy(true);
-    const res = await write(extendUntil ? postJson(`${entryUrl}/reopen`, { extendUntil: seoulMinuteToIso(extendUntil) }) : postEmpty(`${entryUrl}/reopen`));
-    if (!res.ok) {
+    const before = entry.reopenedAt;
+    const until = extendUntil ? seoulMinuteToIso(extendUntil) : null;
+    const options = { signal: abortAfter(WRITE_WAIT_MS) };
+    const res = await write(until ? postJson(`${entryUrl}/reopen`, { extendUntil: until }, options) : postEmpty(`${entryUrl}/reopen`, options));
+    /** 창을 닫고 읽은 내용을 보인다 */
+    const close = (fresh: TeacherEntry | null) => {
       setBusy(false);
-      if (res.code === "extension_required") {
-        setReopenError(extendUntil ? "아직 오지 않은 시각으로 정해 주세요." : null);
-        return setExtendUntil(extendUntil ?? "");
-      }
-      return setReopenError(res.message ?? "재작성을 허용하지 못했습니다. 다시 시도해 주세요.");
+      setReopening(false);
+      if (fresh) adopt(entry, fresh);
+    };
+    const reopened = "재작성을 허용했습니다. 학생이 다시 고칠 수 있습니다.";
+    if (res.ok) {
+      const read = await reread();
+      close(read.ok ? read.data.entry : null);
+      if (read.ok) return ok(reopened);
+      return ok(`재작성을 허용했습니다. 화면을 다시 읽지 못했으니 ${dirty ? "저장하지 않은 입력을 먼저 저장한 뒤 " : ""}새로 고쳐 주세요.`);
     }
-    const fresh = await getJson<{ entry: TeacherEntry }>(entryUrl);
+    if (unanswered(res.status) || res.code === "not_reopenable") {
+      // 지금 임시저장이면 허용된 것이다. not_reopenable은 앞선 요청이 처리된 경우일 수 있다.
+      const check = await confirmWrite((e) => e.status === "draft", res.message ?? "재작성을 허용하지 못했습니다. 다시 시도해 주세요.", "재작성이 허용됐는지 확인하지 못했습니다. 인터넷 연결을 확인하고 다시 눌러 주세요.");
+      if (check.problem === null) {
+        close(check.fresh);
+        // 먼저 간 요청이 처리했으면 이번에 보낸 연장 시각은 쓰이지 않았다
+        const { dueAt } = check.fresh;
+        if (until && dueAt && Date.parse(dueAt) !== Date.parse(until)) return fail(`재작성은 이미 허용돼 있습니다. 지금 마감은 ${formatSeoulDateTime(dueAt)}이며, 방금 정한 연장 시각으로 바뀌지 않았습니다.`);
+        return ok(reopened);
+      }
+      if (check.fresh && check.fresh.reopenedAt !== before) {
+        recordWrite(TEACHER_WRITES, course.id);
+        close(check.fresh);
+        return fail("그사이 다시 제출된 상태입니다. 내용을 확인하고 필요하면 다시 재작성을 허용해 주세요.");
+      }
+      setBusy(false);
+      return setReopenError(check.problem);
+    }
     setBusy(false);
-    setReopening(false);
-    if (fresh.ok) setEntry(fresh.data.entry);
-    ok("재작성을 허용했습니다. 학생이 다시 고칠 수 있습니다.");
+    if (res.code === "extension_required") {
+      setReopenError(extendUntil ? "아직 오지 않은 시각으로 정해 주세요." : null);
+      return setExtendUntil(extendUntil ?? "");
+    }
+    return setReopenError(res.message ?? "재작성을 허용하지 못했습니다. 다시 시도해 주세요.");
   };
 
-  /**
-   * 답을 못 받은 메모 쓰기는 서버에서는 처리됐을 수 있다: 다시 읽어 메모만 받아 온다(점수·교사 열·버전·학생 내용은 그대로).
-   * 처리됐으면 null, 아니면 unsaved, 읽지 못했으면 unknown을 돌려준다.
-   */
+  /** 답을 못 받은 메모 쓰기를 확인한다: 메모만 받아 온다(점수·교사 열·버전·학생 내용은 그대로). 처리됐으면 null, 아니면 보일 문구. */
   const recheckNotes = async (done: (notes: TeacherNoteView[]) => boolean, unsaved: string, unknown: string): Promise<string | null> => {
-    const fresh = await getJson<{ entry: TeacherEntry }>(entryUrl, { signal: abortAfter(NOTE_RECHECK_WAIT_MS) });
-    if (!fresh.ok) return (fresh.status !== 0 && fresh.message) || unknown; // 로그인이 끝났으면 그 안내가 온다
-    const { notes } = fresh.data.entry;
-    setEntry((e) => ({ ...e, notes }));
-    if (!done(notes)) return unsaved;
-    recordWrite(TEACHER_WRITES, course.id);
-    return null;
+    const { problem, fresh } = await confirmWrite((e) => done(e.notes), unsaved, unknown);
+    if (fresh) setEntry((e) => ({ ...e, notes: fresh.notes }));
+    return problem;
   };
   const saveNote = (target: { rowId: string; key: string }) => async (body: string): Promise<string | null> => {
-    const res = await write(postJson<{ note: TeacherNoteView }>(`${entryUrl}/notes`, { rowId: target.rowId, key: target.key, body }, abortAfter(NOTE_WAIT_MS)));
+    const res = await write(postJson<{ note: TeacherNoteView }>(`${entryUrl}/notes`, { rowId: target.rowId, key: target.key, body }, abortAfter(WRITE_WAIT_MS)));
     if (res.ok) {
       // 메모는 칸마다 하나다: id가 아니라 칸으로 바꿔 넣는다(서버에서 지워졌던 칸이면 새 id가 온다)
       setEntry((e) => ({ ...e, notes: [...e.notes.filter((n) => n.rowId !== target.rowId || n.key !== target.key), res.data.note] }));
       return null;
     }
-    const unsaved = "메모를 저장하지 못했습니다. 다시 시도해 주세요.";
-    if (res.status !== 0) return res.message ?? unsaved;
+    const unsaved = res.message ?? "메모를 저장하지 못했습니다. 다시 시도해 주세요.";
+    if (!unanswered(res.status)) return unsaved;
     // 서버는 본문을 다듬지 않고 저장한다: 같은 글이면 저장된 것이다
     return recheckNotes((notes) => notes.some((n) => n.rowId === target.rowId && n.key === target.key && n.body === body), unsaved, "메모가 저장됐는지 확인하지 못했습니다. 인터넷 연결을 확인하고 다시 눌러 주세요.");
   };
   const deleteNote = (noteId: string) => async (): Promise<string | null> => {
-    const res = await write(deleteRequest(`${entryUrl}/notes/${noteId}`, { signal: abortAfter(NOTE_WAIT_MS) }));
+    const res = await write(deleteRequest(`${entryUrl}/notes/${noteId}`, { signal: abortAfter(WRITE_WAIT_MS) }));
     if (res.ok) {
       setEntry((e) => ({ ...e, notes: e.notes.filter((n) => n.id !== noteId) }));
       return null;
     }
     const unsaved = res.message ?? "메모를 지우지 못했습니다. 다시 시도해 주세요.";
     // 403은 앞서 답을 못 받은 지우기가 이미 지운 경우일 수 있다
-    if (res.status !== 0 && res.status !== 403) return unsaved;
+    if (!unanswered(res.status) && res.status !== 403) return unsaved;
     const unknown = res.status === 403 ? unsaved : "메모가 지워졌는지 확인하지 못했습니다. 인터넷 연결을 확인하고 다시 눌러 주세요.";
     return recheckNotes((notes) => !notes.some((n) => n.id === noteId), unsaved, unknown);
   };
 
   const canGrade = entry.status === "submitted" || (template.observation && entry.status !== "graded");
   const canReopen = entry.status === "submitted" || entry.status === "graded";
-  const gradeLabel = template.observation ? "기록 완료" : "채점 완료";
   const moved = entry.student.movedAway;
 
   const longTarget = openLong ? columns.find((c) => c.key === openLong.key) : undefined;
@@ -429,7 +507,7 @@ export function EntryReview({ course, template, initial, entries, prevHref, next
                 value={score}
                 disabled={disabled}
                 aria-invalid={scoreValue === undefined || undefined}
-                onChange={(e) => setScore(e.target.value)}
+                onChange={(e) => setScore((s) => ({ ...s, text: e.target.value }))}
                 className={`${INPUT} w-24`}
               />
             </label>
