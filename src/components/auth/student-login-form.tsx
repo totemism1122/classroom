@@ -67,7 +67,7 @@ export function StudentLoginForm() {
   }, [phase, hydrated]);
 
   const send = async (value: string) => {
-    // 확인 중에는 입력 영역이 보이지 않지만(invisible) 제출도 막는다: remember 확인·로그아웃(폐기) 전에 코드로 들어가면 안 된다.
+    // 확인 중에는 입력란·버튼이 잠겨 있지만 제출도 여기서 막는다: remember 확인·로그아웃(폐기) 전에 코드로 들어가면 안 된다.
     if (inFlight.current || phase !== "form") return;
     const problem = codeEntryProblem(value);
     if (problem) {
@@ -137,7 +137,9 @@ export function StudentLoginForm() {
   // 전환 때 버튼이 아래로 밀리거나 새로 만들어지면, 누르는 도중(눌림과 뗌 사이)에 전환된 눌림은 뗄 때의 대상이 달라 click이 일어나지 않고 사라진다.
   // 서버 HTML(하이드레이션 전)에는 <form>과 name 있는 입력이 없다: CSS·JS가 실패한 채 Enter를 누르면 코드 평문이 문서 POST로 /login에 실린다.
   // 그래서 하이드레이션 전에는 같은 크기의 자리 표시 요소(div·span)만 두고, 하이드레이션 뒤에 진짜 컨트롤로 바꾼다. 버튼은 이 영역 밖이라 영향이 없다.
+  // invisible(CSS)만 믿지 않는다: CSS를 받지 못해 보이더라도 확인 중에는 코드를 넣거나 보낼 수 없어야 한다(이슈 355).
   const checking = phase === "checking";
+  const locked = pending || checking;
   const Row = hydrated ? "label" : "div";
   const fields = (
     <>
@@ -169,8 +171,8 @@ export function StudentLoginForm() {
             type="text"
             value={code}
             onChange={(event) => onCodeChange(event.target.value)}
-            readOnly={pending}
-            aria-readonly={pending}
+            readOnly={locked}
+            aria-readonly={locked}
             autoComplete="off"
             autoCapitalize="characters"
             autoCorrect="off"
@@ -200,7 +202,7 @@ export function StudentLoginForm() {
       {hydrated ? (
         <button
           type="submit"
-          disabled={pending}
+          disabled={locked}
           className="min-h-touch w-full rounded bg-accent px-4 font-semibold text-white hover:bg-accent-hover disabled:bg-fg-muted"
         >
           {pending ? "확인하는 중" : "들어가기"}

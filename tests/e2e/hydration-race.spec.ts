@@ -546,6 +546,52 @@ test("학생 로그인 화면은 확인 중에서 폼으로 바뀌어도 버튼�
   expect([privacyAfter.x, privacyAfter.y]).toEqual([privacyBefore.x, privacyBefore.y]);
 });
 
+// 이슈 355: "확인 중"의 입력 영역을 CSS(invisible)로만 잠그면, CSS를 받지 못한 화면에서는 입력란이 보이고 쓸 수 있다.
+// 그때 넣은 8자는 확인 중이라 보내지 않는데 자동 제출 무장도 풀려, 확인이 끝나도 글자만 남고 제출이 나가지 않는다.
+// CSS 요청을 끊어 그 화면을 만든다. 로그인 요청은 401로 대신 답해 실패 횟수·IP 잠금에 영향을 주지 않는다.
+async function openLoginWithoutCss(page: Page) {
+  const releaseRemember = await holdRemember(page);
+  await page.route(/\.css(\?|$)/, (route) => route.abort());
+  const posts: unknown[] = [];
+  await page.route("**/api/auth/student", (route) => {
+    posts.push(route.request().postDataJSON());
+    return route.fulfill({ status: 401, contentType: "application/json", body: JSON.stringify({ error: { code: "invalid_code", message: "x" } }) });
+  });
+  await page.goto("/login");
+  const code = page.locator("#code");
+  await expect(code).toBeVisible(); // 확인 중인데 보인다 = CSS(invisible)가 정말 막혔다
+  await expect(page.getByText("이 기기에 저장된 로그인을 확인하는 중입니다.")).toBeVisible();
+  return { releaseRemember, posts, code };
+}
+
+test("학생 로그인 화면은 CSS가 없어도 확인 중에는 입력과 제출이 잠겨 있고, 끝난 뒤 넣은 코드는 한 번 제출된다", async ({ page }) => {
+  const { releaseRemember, posts, code } = await openLoginWithoutCss(page);
+  await expect(code).not.toBeEditable();
+  await expect(page.getByRole("button", { name: "들어가기" })).toBeDisabled();
+  await code.click();
+  await page.keyboard.type("z8pw4m3k");
+  await expect(code).toHaveValue("");
+  expect(posts).toEqual([]);
+
+  releaseRemember();
+  await expect(code).toBeEditable();
+  await code.click();
+  await page.keyboard.type("z8pw4m3k");
+  await expect(page.locator("#login-error")).not.toBeEmpty(); // 401 답이 화면에 닿았다
+  expect(posts).toEqual([{ code: "Z8PW4M3K", remember: false }]);
+});
+
+// 원래 실패한 모양(loginStudent의 fill): 확인 중에 건 fill은 입력란이 열릴 때까지 기다렸다가 들어가고 제출이 나간다.
+test("학생 로그인 화면은 CSS가 없는 확인 중에 건 fill도 확인이 끝난 뒤 들어가 제출된다", async ({ page }) => {
+  const { releaseRemember, posts, code } = await openLoginWithoutCss(page);
+  const filled = code.fill("z8pw4m3k");
+  await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))); // 잠겨 있지 않다면 fill이 확인 중에 들어갈 틈
+  releaseRemember();
+  await filled;
+  await expect(page.locator("#login-error")).not.toBeEmpty();
+  expect(posts).toEqual([{ code: "Z8PW4M3K", remember: false }]);
+});
+
 // 터치(tap) 경로 동작 확인: 탭하는 순간 remember 응답을 풀어 줘도 로그아웃되고 입력란이 열린다. 터치 기기가 아닌 프로젝트(크롬북)에서는 건너뛴다.
 // 이 시험은 눌림~뗌 사이 전환 유실을 가려내지 못한다: 원본 폼(96ba89d)에서도 WebKit의 tap은 눌림과 뗌이 붙어 전달돼 통과했다(눌림 처리 중 페이지를 멈춰
 // 응답을 먼저 처리시켜도 마찬가지였다). 그 유실의 판별은 위의 "누른 채" 시험과 구조 시험이 맡는다.
