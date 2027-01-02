@@ -226,15 +226,23 @@ test("집계 보기: 일괄 저장·내보내기 검사의 답이 오는 순간�
   }
 });
 
-/** 메모 창을 열어 쓰고, 저장 답을 쥔 채로 돌아온다. `answer`는 답을 놓는다(status를 주면 그 오류로 답한다). */
-async function saveNoteHeld(page: Page) {
+/** 학생 표 하나의 채점 화면을 연다. */
+async function openGrading(page: Page) {
   const { teacher, course } = await seed();
   const { template, entry } = await seedEntry(course.id, aggregateSchema);
   await loginAsTeacher(page, teacher);
   await open(page, `/admin/courses/${course.id}/templates/${template.id}/entries/${entry.id}`);
-  await page.getByRole("button", { name: "1번째 행 소감 메모 달기" }).click();
   const dialog = page.getByTestId("note-dialog");
-  const box = dialog.getByRole("textbox");
+  return { entry, dialog, box: dialog.getByRole("textbox") };
+}
+
+const addNote = (page: Page) => page.getByRole("button", { name: "1번째 행 소감 메모 달기" });
+const editNote = (page: Page) => page.getByRole("button", { name: "1번째 행 소감 메모 보기·고치기" });
+
+/** 메모 창을 열어 쓰고, 저장 답을 쥔 채로 돌아온다. `answer`는 답을 놓는다(status를 주면 그 오류로 답한다). */
+async function saveNoteHeld(page: Page) {
+  const { dialog, box } = await openGrading(page);
+  await addNote(page).click();
   await box.fill("쓰던 메모");
   const answer = await holdNotes(page);
   await dialog.getByRole("button", { name: "메모 저장" }).click();
@@ -300,4 +308,136 @@ test("메모 창: 저장 중에도 초점은 창 안에 있고, 실패하면 쓴
   remove();
   await expect(dialog).toHaveCount(0);
   await expect(page.getByRole("button", { name: "1번째 행 소감 메모 달기" })).toBeVisible();
+});
+
+// 이슈 361: 메모 창은 저장·지우기가 도는 동안 닫히지 않으므로 답이 없어도 풀려야 한다. 시계는 page.clock으로 앞당긴다.
+const NOTE_WRITES = "**/entries/*/notes**";
+const ENTRY_READ = /\/api\/admin\/courses\/[^/]+\/entries\/[^/]+$/;
+
+/** 다음 요청에 답하지 않는다. `processed`면 서버는 받아 처리한다. 돌려주는 약속은 그 요청이 간 뒤에 풀린다. */
+async function neverAnswer(page: Page, url: string | RegExp, processed = false) {
+  let arrived!: () => void;
+  const sent = new Promise<void>((resolve) => (arrived = resolve));
+  await page.route(
+    url,
+    async (route) => {
+      if (processed) await route.fetch();
+      arrived();
+    },
+    { times: 1 },
+  );
+  return { sent };
+}
+
+/** 메모를 지우는 시험의 시작: 저장한 메모의 창을 연다. */
+async function openSavedNote(page: Page) {
+  const { dialog, box } = await openGrading(page);
+  await addNote(page).click();
+  await box.fill("지울 메모");
+  await dialog.getByRole("button", { name: "메모 저장" }).click();
+  await editNote(page).click();
+  return { dialog, box };
+}
+
+test("메모 창: 저장에 답이 없고 서버에도 안 들어갔으면 15초 뒤에 알리고 풀리며, 다시 저장하거나 닫을 수 있다", async ({ page }) => {
+  await page.clock.install();
+  const { dialog, box } = await openGrading(page);
+  await addNote(page).click();
+  await box.fill("쓰던 메모");
+  const write = await neverAnswer(page, NOTE_WRITES);
+  await dialog.getByRole("button", { name: "메모 저장" }).click();
+  await write.sent;
+  await page.clock.fastForward(13_000);
+  await expect(box).toBeDisabled();
+  await page.clock.fastForward(3_000);
+  await expect(dialog.getByTestId("note-error")).toHaveText("메모를 저장하지 못했습니다. 다시 시도해 주세요.");
+  await expect(box).toHaveValue("쓰던 메모");
+  await expect(box).toBeEnabled();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+
+  await addNote(page).click();
+  await box.fill("쓰던 메모");
+  const again = await neverAnswer(page, NOTE_WRITES);
+  await dialog.getByRole("button", { name: "메모 저장" }).click();
+  await again.sent;
+  await page.clock.fastForward(16_000);
+  await expect(dialog.getByTestId("note-error")).toBeVisible();
+  await dialog.getByRole("button", { name: "메모 저장" }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(editNote(page)).toBeVisible();
+});
+
+test("메모 창: 서버에 저장됐는데 답이 없으면 다시 읽어 확인하고 닫으며, 저장하지 않은 총점·교사 열 입력은 그대로다", async ({ page }) => {
+  await page.clock.install();
+  const { entry, dialog, box } = await openGrading(page);
+  const score = page.getByLabel("총점", { exact: true });
+  const opinion = page.getByLabel("1번째 행 교사 의견", { exact: true });
+  await score.fill("7");
+  await opinion.fill("저장 전 의견");
+  const status = await page.getByTestId("entry-status").textContent();
+  await addNote(page).click();
+  await box.fill("  답 없는 메모\n둘째 줄  ");
+  const write = await neverAnswer(page, NOTE_WRITES, true);
+  await dialog.getByRole("button", { name: "메모 저장" }).click();
+  await write.sent;
+  // 그사이 학생 내용·점수·버전이 바뀌어도 다시 읽기는 메모만 받는다
+  const db = createTestDb();
+  await db.sheetEntry.update({ where: { id: entry.id }, data: { score: 9, version: { increment: 1 }, dataJson: { rows: [{ id: "r1", cells: { memo: "바나나" } }] } } });
+  await db.$disconnect();
+  await page.clock.fastForward(16_000);
+  await expect(dialog).toHaveCount(0);
+  await expect(editNote(page)).toBeVisible();
+  await expect(score).toHaveValue("7");
+  await expect(opinion).toHaveValue("저장 전 의견");
+  await expect(page.getByTestId("entry-status")).toHaveText(status!);
+  await expect(page.getByText("사과")).toBeVisible();
+  await expect(page.getByText("바나나")).toHaveCount(0);
+});
+
+test("메모 창: 서버에서 지워졌는데 답이 없으면 다시 읽어 확인하고 닫는다", async ({ page }) => {
+  await page.clock.install();
+  const { dialog } = await openSavedNote(page);
+  const remove = await neverAnswer(page, NOTE_WRITES, true);
+  await dialog.getByRole("button", { name: "메모 지우기" }).click();
+  await remove.sent;
+  await page.clock.fastForward(16_000);
+  await expect(dialog).toHaveCount(0);
+  await expect(addNote(page)).toBeVisible();
+});
+
+test("메모 창: 지우기의 답도 다시 읽기도 실패한 뒤 다시 눌러 이미 지워졌다는 403이 오면 성공으로 닫는다", async ({ page }) => {
+  await page.clock.install();
+  const { dialog } = await openSavedNote(page);
+  const remove = await neverAnswer(page, NOTE_WRITES, true);
+  await page.route(ENTRY_READ, (route) => route.abort("connectionreset"), { times: 1 });
+  await dialog.getByRole("button", { name: "메모 지우기" }).click();
+  await remove.sent;
+  await page.clock.fastForward(16_000);
+  await expect(dialog.getByTestId("note-error")).toHaveText("메모가 지워졌는지 확인하지 못했습니다. 인터넷 연결을 확인하고 다시 눌러 주세요.");
+  const refused = page.waitForResponse((res) => res.request().method() === "DELETE" && res.status() === 403);
+  await dialog.getByRole("button", { name: "메모 지우기" }).click();
+  await refused;
+  await expect(dialog).toHaveCount(0);
+  await expect(addNote(page)).toBeVisible();
+});
+
+test("메모 창: 다시 읽기도 답이 없으면 10초 뒤에 저장됐는지 확인하지 못했다고 알리고 풀린다", async ({ page }) => {
+  await page.clock.install();
+  const { dialog, box } = await openGrading(page);
+  await addNote(page).click();
+  await box.fill("쓰던 메모");
+  const write = await neverAnswer(page, NOTE_WRITES);
+  const read = await neverAnswer(page, ENTRY_READ);
+  await dialog.getByRole("button", { name: "메모 저장" }).click();
+  await write.sent;
+  await page.clock.fastForward(16_000);
+  await read.sent;
+  await expect(box).toBeDisabled();
+  await page.clock.fastForward(11_000);
+  await expect(dialog.getByTestId("note-error")).toHaveText("메모가 저장됐는지 확인하지 못했습니다. 인터넷 연결을 확인하고 다시 눌러 주세요.");
+  await expect(box).toHaveValue("쓰던 메모");
+  await expect(box).toBeEnabled();
+  await dialog.getByRole("button", { name: "닫기", exact: true }).click();
+  await expect(dialog).toHaveCount(0);
 });

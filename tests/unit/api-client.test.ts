@@ -45,6 +45,13 @@ describe("postJson", () => {
     expect(await postJson("/x")).toEqual({ ok: false, status: 502, code: null, message: null, retryAfter: null });
   });
 
+  it("머리만 오고 본문이 끊긴 답은 성공이 아니라 network 실패다(이슈 361)", async () => {
+    for (const status of [200, 409]) {
+      stubFetch(new Response(new ReadableStream({ start: (controller) => controller.error(new TypeError("network error")) }), { status }));
+      expect(await postJson("/x")).toEqual({ ok: false, status: 0, code: "network", message: null, retryAfter: null });
+    }
+  });
+
   it("네트워크 오류는 status 0", async () => {
     stubFetch(new TypeError("Failed to fetch"));
     expect(await postJson("/x")).toEqual({ ok: false, status: 0, code: "network", message: null, retryAfter: null });

@@ -2,6 +2,7 @@
 
 import { Send } from "lucide-react";
 import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { abortAfter } from "@/lib/abort-after";
 import { flushSync } from "react-dom";
 import { registerBeforeLogout } from "@/lib/logout-hooks";
 import { closingAdvice, TabAccessBanner } from "@/components/access/tab-access-banner";
@@ -67,11 +68,6 @@ const newRowId = () => crypto.randomUUID();
 // 「제출」은 표를 잠그고 진행하므로 응답이 없어도 풀려야 한다(이슈 319). 저장·제출 요청을 각각 이만큼 기다린다.
 const SUBMIT_WAIT_MS = 30_000;
 const RECHECK_WAIT_MS = 10_000;
-function abortAfter(ms: number): AbortSignal {
-  const controller = new AbortController();
-  setTimeout(() => controller.abort(), ms);
-  return controller.signal;
-}
 const whenAborted = (signal: AbortSignal) => new Promise<void>((resolve) => signal.addEventListener("abort", () => resolve(), { once: true }));
 
 const UNREADABLE = "최신 내용을 불러오지 못했습니다. 연결을 확인하고 다시 불러와 주세요.";
