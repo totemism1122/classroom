@@ -217,7 +217,7 @@ export function EntryReview({ course, template, initial, entries, prevHref, next
         adopt(base, current); // 학생이 그사이 저장했다: 최신 학생 내용을 보이고 같은 변경을 다시 보낸다
         // 확인하지 못해 보낸 총점(고친 것이 아니다)인데 서버 총점을 다른 곳에서 바꿨으면 덮지 않는다
         if (unconfirmed && body.score === base.score && current.score !== base.score && !unconfirmed.values.includes(current.score)) {
-          return failed("다른 곳에서 총점이 바뀌어 저장하지 않았습니다. 총점을 확인한 뒤 다시 저장해 주세요.");
+          return failed("다른 곳에서 총점이 바뀌어 저장하지 않았습니다. 바뀐 총점을 확인해 주세요.");
         }
         base = current;
         continue;

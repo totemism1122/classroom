@@ -434,7 +434,7 @@ test("확인하지 못한 총점: 되돌려 저장할 때 다른 곳에서 총�
   await expect(panel(page)).toHaveText(NOT_SAVED);
   await score(page).fill("");
   await button(page, "저장").click();
-  await expect(panel(page)).toHaveText("다른 곳에서 총점이 바뀌어 저장하지 않았습니다. 총점을 확인한 뒤 다시 저장해 주세요.");
+  await expect(panel(page)).toHaveText("다른 곳에서 총점이 바뀌어 저장하지 않았습니다. 바뀐 총점을 확인해 주세요.");
   await expect(score(page)).toHaveValue("9");
   await expect(opinion(page)).toHaveValue(OPINION);
   expect(await stored(entry.id)).toMatchObject({ score: 9, opinion: null });
