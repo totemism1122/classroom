@@ -361,6 +361,8 @@ export function EntryReview({ course, template, initial, entries, prevHref, next
       if (fresh) adopt(entry, fresh);
     };
     const reopened = "재작성을 허용했습니다. 학생이 다시 고칠 수 있습니다.";
+    /** 남이 다시 열고 학생이 또 제출한 것만 '다시 제출'이다. 그 밖의 변화(다시 채점 완료 등)는 바뀌었다고만 알린다 */
+    const changed = (fresh: TeacherEntry) => (fresh.status === "submitted" && fresh.reopenedAt !== before ? RESUBMITTED_MESSAGE : CHANGED_MESSAGE);
     if (res.ok) {
       const read = await reread();
       close(read.ok ? read.data.entry : null);
@@ -369,9 +371,9 @@ export function EntryReview({ course, template, initial, entries, prevHref, next
     }
     if (res.code === "version_conflict") {
       // 보지 못한 점수·채점 완료를 풀지 않는다: 다시 보내지 않고 최신 내용을 보인 뒤 다시 누르게 한다
-      const current = res.extra?.current as TeacherEntry;
-      close(current);
-      return fail(current.reopenedAt === before ? CHANGED_MESSAGE : RESUBMITTED_MESSAGE);
+      const current = res.extra?.current as TeacherEntry | undefined;
+      close(current ?? null);
+      return fail(current ? changed(current) : CHANGED_MESSAGE);
     }
     if (unanswered(res.status) || res.code === "not_reopenable") {
       // 지금 임시저장이면 허용된 것이다. not_reopenable은 앞선 요청이 처리된 경우일 수 있다.
@@ -386,7 +388,7 @@ export function EntryReview({ course, template, initial, entries, prevHref, next
       if (check.fresh && check.fresh.reopenedAt !== before) {
         recordWrite(TEACHER_WRITES, course.id);
         close(check.fresh);
-        return fail(RESUBMITTED_MESSAGE);
+        return fail(changed(check.fresh));
       }
       setBusy(false);
       return setReopenError(check.problem);

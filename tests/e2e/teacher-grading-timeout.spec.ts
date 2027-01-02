@@ -362,21 +362,6 @@ test("재작성 허용: 처리된 것을 모른 채 연장 시각을 바꿔 다�
   await expectInputs(page);
 });
 
-test("재작성 허용: 낡은 화면에서 답이 없고, 남이 다시 연 뒤 학생이 또 제출했으면 허용됐다고 하지 않는다", async ({ page }) => {
-  const { entry } = await start(page);
-  await write(page);
-  const db = createTestDb();
-  await db.sheetEntry.update({ where: { id: entry.id }, data: { reopenedAt: new Date(), score: 9, version: { increment: 1 } } });
-  await db.$disconnect();
-  await openReopen(page);
-  await timeOut(page, await neverAnswer(page, REOPEN_URL), () => confirmReopen(page).click());
-  await expect(confirmDialog(page)).toHaveCount(0);
-  await expect(panel(page)).toHaveText(SUBMITTED_AGAIN);
-  await expect(panel(page)).toHaveAttribute("role", "alert");
-  await expectInputs(page);
-  expect(await stored(entry.id)).toMatchObject({ status: "submitted" });
-});
-
 test("재작성 허용: 답을 못 받은 요청이 채점 완료 뒤에 늦게 처리돼도 채점 완료가 남는다(이슈 367)", async ({ page }) => {
   const { entry } = await start(page);
   await write(page);
@@ -419,17 +404,51 @@ test("재작성 허용: 낡은 화면에서 누르면 창을 닫고 바뀐 내�
   expect(await stored(entry.id)).toMatchObject({ status: "draft", score: 9 });
 });
 
-test("재작성 허용: 낡은 화면에서 누른 사이 남이 다시 열고 학생이 또 제출했으면 그렇게 알린다(이슈 367)", async ({ page }) => {
+// 낡은 화면에서 누른 사이 남이 다시 열었다: 학생이 또 제출한 상태일 때만 다시 제출됐다고 한다(이슈 367).
+for (const [path, held] of [
+  ["409를 받으면", false],
+  ["답이 없으면", true],
+] as const) {
+  for (const [state, graded, text] of [
+    ["학생이 또 제출한", false, SUBMITTED_AGAIN],
+    ["다시 채점 완료까지 끝난", true, CHANGED],
+  ] as const) {
+    test(`재작성 허용: 남이 다시 연 뒤 ${state} 기록에 낡은 화면에서 눌러 ${path} 창을 닫고 상태에 맞게 알린다`, async ({ page }) => {
+      const { entry } = await start(page);
+      await write(page);
+      const db = createTestDb();
+      await db.sheetEntry.update({ where: { id: entry.id }, data: { reopenedAt: new Date(), score: 9, version: { increment: 1 }, ...(graded ? { status: "graded", gradedAt: new Date() } : {}) } });
+      await db.$disconnect();
+      await openReopen(page);
+      if (held) await timeOut(page, await neverAnswer(page, REOPEN_URL), () => confirmReopen(page).click());
+      else await confirmReopen(page).click();
+      await expect(confirmDialog(page)).toHaveCount(0);
+      await expect(panel(page)).toHaveText(text);
+      await expect(panel(page)).toHaveAttribute("role", "alert");
+      await expect(status(page)).toHaveText(graded ? "채점 완료" : "제출");
+      await expectInputs(page);
+      expect(await stored(entry.id)).toMatchObject({ status: graded ? "graded" : "submitted" });
+    });
+  }
+}
+
+test("재작성 허용: 연장 시각을 적은 창에서 409를 받으면 창이 닫히고, 다시 누르면 연장 시각을 다시 물어 허용한다(이슈 367)", async ({ page }) => {
   const { entry } = await start(page);
-  const db = createTestDb();
-  await db.sheetEntry.update({ where: { id: entry.id }, data: { reopenedAt: new Date(), score: 9, version: { increment: 1 } } });
-  await db.$disconnect();
-  await openReopen(page);
+  await openExtension(page, entry.templateId);
+  await writeElsewhere(entry.id, { score: 9 });
   await confirmReopen(page).click();
   await expect(confirmDialog(page)).toHaveCount(0);
-  await expect(panel(page)).toHaveText(SUBMITTED_AGAIN);
-  await expect(score(page)).toHaveValue("9");
+  await expect(panel(page)).toHaveText(CHANGED);
   expect(await stored(entry.id)).toMatchObject({ status: "submitted" });
+  await openReopen(page);
+  await expect(page.getByLabel("연장 시각")).toHaveCount(0);
+  await confirmReopen(page).click();
+  await expect(page.getByLabel("연장 시각")).toHaveValue("");
+  await page.getByLabel("연장 시각").fill("2090-01-01T10:00");
+  await confirmReopen(page).click();
+  await expect(confirmDialog(page)).toHaveCount(0);
+  await expect(panel(page)).toHaveText(REOPENED);
+  expect(await stored(entry.id)).toMatchObject({ status: "draft", score: 9 });
 });
 
 test("저장하고 다음: 썼다 지워 서버 값과 같은 저장이 답 없이 끝난 사이 학생이 저장했으면 넘어가지 않는다", async ({ page }) => {
