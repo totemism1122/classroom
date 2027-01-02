@@ -1,7 +1,8 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { createTestDb } from "../db/helpers";
 import { loginAsTeacher } from "./support/admin";
-import { addStudentsTo, createCourseFor, createTeacherAccount, createUnitFor, ensureSchoolYear } from "./support/fixtures";
+import { createCourseFor, createTeacherAccount, createUnitFor, ensureSchoolYear } from "./support/fixtures";
+import { ENTRY_URL, gradingSchema, neverAnswer, openGrading, seedSubmitted } from "./support/grading";
 import { answerDuringNextInput } from "./support/held-answer";
 import { hydrated } from "./support/sheets";
 
@@ -183,33 +184,9 @@ test("AI 설정: 저장 답이 오는 순간에 친 지침이 남고, 서버가 
   await expect(box).toHaveValue("나");
 });
 
-/** 학생 한 명이 제출한 표. */
-async function seedEntry(courseId: string, schemaJson: object) {
-  await addStudentsTo(courseId, [1]);
-  const db = createTestDb();
-  const template = await db.sheetTemplate.create({ data: { courseId, title: "집계 표", mode: "assessment", schemaJson, published: true } });
-  const student = await db.student.findFirstOrThrow({ where: { courseId } });
-  const entry = await db.sheetEntry.create({ data: { templateId: template.id, studentId: student.id, status: "submitted", dataJson: { rows: [{ id: "r1", cells: { memo: "사과" } }] }, lastSavedAt: new Date(), submittedAt: new Date() } });
-  await db.$disconnect();
-  return { template, entry };
-}
-
-const aggregateSchema = {
-  version: 1,
-  mode: "assessment",
-  layout: "rows",
-  rowMode: "fixed",
-  rowCount: 1,
-  columns: [
-    { key: "memo", label: "소감", type: "text" },
-    { key: "opinion", label: "교사 의견", type: "text", teacherOnly: true },
-    { key: "pt", label: "항목 점수", type: "number", teacherOnly: true },
-  ],
-};
-
 test("집계 보기: 일괄 저장·내보내기 검사의 답이 오는 순간에 친 글자가 남는다", async ({ page }) => {
   const { teacher, course } = await seed();
-  const { template, entry } = await seedEntry(course.id, aggregateSchema);
+  const { template, entry } = await seedSubmitted(course.id, gradingSchema);
   await loginAsTeacher(page, teacher);
   await open(page, `/admin/courses/${course.id}/templates/${template.id}/entries/aggregate`);
 
@@ -226,22 +203,12 @@ test("집계 보기: 일괄 저장·내보내기 검사의 답이 오는 순간�
   }
 });
 
-/** 학생 표 하나의 채점 화면을 연다. */
-async function openGrading(page: Page) {
-  const { teacher, course } = await seed();
-  const { template, entry } = await seedEntry(course.id, aggregateSchema);
-  await loginAsTeacher(page, teacher);
-  await open(page, `/admin/courses/${course.id}/templates/${template.id}/entries/${entry.id}`);
-  const dialog = page.getByTestId("note-dialog");
-  return { entry, dialog, box: dialog.getByRole("textbox") };
-}
-
 const addNote = (page: Page) => page.getByRole("button", { name: "1번째 행 소감 메모 달기" });
 const editNote = (page: Page) => page.getByRole("button", { name: "1번째 행 소감 메모 보기·고치기" });
 
 /** 메모 창을 열어 쓰고, 저장 답을 쥔 채로 돌아온다. `answer`는 답을 놓는다(status를 주면 그 오류로 답한다). */
 async function saveNoteHeld(page: Page) {
-  const { dialog, box } = await openGrading(page);
+  const { dialog, box } = await openGrading(page, YEAR);
   await addNote(page).click();
   await box.fill("쓰던 메모");
   const answer = await holdNotes(page);
@@ -312,26 +279,10 @@ test("메모 창: 저장 중에도 초점은 창 안에 있고, 실패하면 쓴
 
 // 이슈 361: 메모 창은 저장·지우기가 도는 동안 닫히지 않으므로 답이 없어도 풀려야 한다. 시계는 page.clock으로 앞당긴다.
 const NOTE_WRITES = "**/entries/*/notes**";
-const ENTRY_READ = /\/api\/admin\/courses\/[^/]+\/entries\/[^/]+$/;
-
-/** 다음 요청에 답하지 않는다. `processed`면 서버는 받아 처리한다. 돌려주는 약속은 그 요청이 간 뒤에 풀린다. */
-async function neverAnswer(page: Page, url: string | RegExp, processed = false) {
-  let arrived!: () => void;
-  const sent = new Promise<void>((resolve) => (arrived = resolve));
-  await page.route(
-    url,
-    async (route) => {
-      if (processed) await route.fetch();
-      arrived();
-    },
-    { times: 1 },
-  );
-  return { sent };
-}
 
 /** 메모를 지우는 시험의 시작: 저장한 메모의 창을 연다. */
 async function openSavedNote(page: Page) {
-  const { dialog, box } = await openGrading(page);
+  const { dialog, box } = await openGrading(page, YEAR);
   await addNote(page).click();
   await box.fill("지울 메모");
   await dialog.getByRole("button", { name: "메모 저장" }).click();
@@ -341,7 +292,7 @@ async function openSavedNote(page: Page) {
 
 test("메모 창: 저장에 답이 없고 서버에도 안 들어갔으면 15초 뒤에 알리고 풀리며, 다시 저장하거나 닫을 수 있다", async ({ page }) => {
   await page.clock.install();
-  const { dialog, box } = await openGrading(page);
+  const { dialog, box } = await openGrading(page, YEAR);
   await addNote(page).click();
   await box.fill("쓰던 메모");
   const write = await neverAnswer(page, NOTE_WRITES);
@@ -370,7 +321,7 @@ test("메모 창: 저장에 답이 없고 서버에도 안 들어갔으면 15초
 
 test("메모 창: 서버에 저장됐는데 답이 없으면 다시 읽어 확인하고 닫으며, 저장하지 않은 총점·교사 열 입력은 그대로다", async ({ page }) => {
   await page.clock.install();
-  const { entry, dialog, box } = await openGrading(page);
+  const { entry, dialog, box } = await openGrading(page, YEAR);
   const score = page.getByLabel("총점", { exact: true });
   const opinion = page.getByLabel("1번째 행 교사 의견", { exact: true });
   await score.fill("7");
@@ -410,7 +361,7 @@ test("메모 창: 지우기의 답도 다시 읽기도 실패한 뒤 다시 눌�
   await page.clock.install();
   const { dialog } = await openSavedNote(page);
   const remove = await neverAnswer(page, NOTE_WRITES, true);
-  await page.route(ENTRY_READ, (route) => route.abort("connectionreset"), { times: 1 });
+  await page.route(ENTRY_URL, (route) => route.abort("connectionreset"), { times: 1 });
   await dialog.getByRole("button", { name: "메모 지우기" }).click();
   await remove.sent;
   await page.clock.fastForward(16_000);
@@ -424,11 +375,11 @@ test("메모 창: 지우기의 답도 다시 읽기도 실패한 뒤 다시 눌�
 
 test("메모 창: 다시 읽기도 답이 없으면 10초 뒤에 저장됐는지 확인하지 못했다고 알리고 풀린다", async ({ page }) => {
   await page.clock.install();
-  const { dialog, box } = await openGrading(page);
+  const { dialog, box } = await openGrading(page, YEAR);
   await addNote(page).click();
   await box.fill("쓰던 메모");
   const write = await neverAnswer(page, NOTE_WRITES);
-  const read = await neverAnswer(page, ENTRY_READ);
+  const read = await neverAnswer(page, ENTRY_URL);
   await dialog.getByRole("button", { name: "메모 저장" }).click();
   await write.sent;
   await page.clock.fastForward(16_000);
@@ -453,7 +404,7 @@ test("메모 창: 지우기가 실패로 보인 뒤 고쳐 저장하면 다시 �
     },
     { times: 1 },
   );
-  await page.route(ENTRY_READ, (route) => route.abort("connectionreset"), { times: 1 });
+  await page.route(ENTRY_URL, (route) => route.abort("connectionreset"), { times: 1 });
   await dialog.getByRole("button", { name: "메모 지우기" }).click();
   await expect(dialog.getByTestId("note-error")).toBeVisible();
   await box.fill("새 메모");
@@ -464,11 +415,11 @@ test("메모 창: 지우기가 실패로 보인 뒤 고쳐 저장하면 다시 �
 });
 
 test("메모 창: 답을 못 받은 사이 로그인이 끝났으면 연결이 아니라 로그인을 안내한다", async ({ page }) => {
-  const { dialog, box } = await openGrading(page);
+  const { dialog, box } = await openGrading(page, YEAR);
   await addNote(page).click();
   await box.fill("쓰던 메모");
   await page.route(NOTE_WRITES, (route) => route.abort("connectionreset"), { times: 1 });
-  await page.route(ENTRY_READ, (route) => route.fulfill({ status: 401, json: { error: { code: "unauthorized", message: "로그인이 필요합니다." } } }), { times: 1 });
+  await page.route(ENTRY_URL, (route) => route.fulfill({ status: 401, json: { error: { code: "unauthorized", message: "로그인이 필요합니다." } } }), { times: 1 });
   await dialog.getByRole("button", { name: "메모 저장" }).click();
   await expect(dialog.getByTestId("note-error")).toHaveText("로그인이 필요합니다.");
   await expect(box).toHaveValue("쓰던 메모");
