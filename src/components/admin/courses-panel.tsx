@@ -4,6 +4,7 @@ import { BookOpen, Bot, CalendarClock, ListChecks, Lock, Pencil, Table2, Users }
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
+import { SteadyInput } from "@/components/steady-input";
 import { deleteRequest, getJson, patchJson, postJson } from "@/lib/api-client";
 import { courseLabel } from "@/lib/format";
 import { useHydrated } from "@/lib/use-hydrated";
@@ -167,15 +168,15 @@ export function CoursesPanel({ initialCourses, initialYears, isOwner }: Props) {
               </label>
               <label className="flex flex-col gap-1">
                 <span className={LABEL}>과목</span>
-                <input value={create.subject} required maxLength={30} onChange={(e) => setCreate({ ...create, subject: e.target.value })} className={`${INPUT} w-40`} />
+                <SteadyInput value={create.subject} required maxLength={30} onChange={(subject) => setCreate({ ...create, subject })} className={`${INPUT} w-40`} />
               </label>
               <label className="flex flex-col gap-1">
                 <span className={LABEL}>학년</span>
-                <input type="number" inputMode="numeric" min={1} max={6} required value={create.grade} onChange={(e) => setCreate({ ...create, grade: e.target.value })} className={`${INPUT} w-24`} />
+                <SteadyInput type="number" inputMode="numeric" min={1} max={6} required value={create.grade} onChange={(grade) => setCreate({ ...create, grade })} className={`${INPUT} w-24`} />
               </label>
               <label className="flex flex-col gap-1">
                 <span className={LABEL}>반</span>
-                <input type="number" inputMode="numeric" min={1} max={99} required value={create.classNo} onChange={(e) => setCreate({ ...create, classNo: e.target.value })} className={`${INPUT} w-24`} />
+                <SteadyInput type="number" inputMode="numeric" min={1} max={99} required value={create.classNo} onChange={(classNo) => setCreate({ ...create, classNo })} className={`${INPUT} w-24`} />
               </label>
               <button type="submit" disabled={busy} className={BTN_PRIMARY}>
                 강좌 만들기
@@ -255,15 +256,15 @@ export function CoursesPanel({ initialCourses, initialYears, isOwner }: Props) {
                           <form onSubmit={saveEdit} aria-label={`${courseLabel(course)} 수정`} className="flex flex-wrap items-end gap-3">
                             <label className="flex flex-col gap-1">
                               <span className={LABEL}>과목</span>
-                              <input value={edit.subject} required maxLength={30} onChange={(e) => setEdit({ ...edit, subject: e.target.value })} className={`${INPUT} w-40`} />
+                              <SteadyInput value={edit.subject} required maxLength={30} onChange={(subject) => setEdit({ ...edit, subject })} className={`${INPUT} w-40`} />
                             </label>
                             <label className="flex flex-col gap-1">
                               <span className={LABEL}>학년</span>
-                              <input type="number" min={1} max={6} required value={edit.grade} onChange={(e) => setEdit({ ...edit, grade: e.target.value })} className={`${INPUT} w-24`} />
+                              <SteadyInput type="number" min={1} max={6} required value={edit.grade} onChange={(grade) => setEdit({ ...edit, grade })} className={`${INPUT} w-24`} />
                             </label>
                             <label className="flex flex-col gap-1">
                               <span className={LABEL}>반</span>
-                              <input type="number" min={1} max={99} required value={edit.classNo} onChange={(e) => setEdit({ ...edit, classNo: e.target.value })} className={`${INPUT} w-24`} />
+                              <SteadyInput type="number" min={1} max={99} required value={edit.classNo} onChange={(classNo) => setEdit({ ...edit, classNo })} className={`${INPUT} w-24`} />
                             </label>
                             <label className="flex min-h-touch items-center gap-2">
                               <input type="checkbox" checked={edit.rememberEnabled} onChange={(e) => setEdit({ ...edit, rememberEnabled: e.target.checked })} className="size-5" />
@@ -350,7 +351,7 @@ export function CoursesPanel({ initialCourses, initialYears, isOwner }: Props) {
             <fieldset disabled={!hydrated} className="contents">
               <label className="flex flex-col gap-1">
                 <span className={LABEL}>학년도</span>
-                <input type="number" inputMode="numeric" min={2000} max={2100} required value={newYear.year} onChange={(e) => setNewYear({ ...newYear, year: e.target.value })} className={`${INPUT} w-28`} />
+                <SteadyInput type="number" inputMode="numeric" min={2000} max={2100} required value={newYear.year} onChange={(year) => setNewYear({ ...newYear, year })} className={`${INPUT} w-28`} />
               </label>
               <label className="flex flex-col gap-1">
                 <span className={LABEL}>시작일</span>

@@ -2,6 +2,8 @@
 
 import { ArrowDown, ArrowUp, FileText, Link2, RefreshCw, Trash2, TriangleAlert, Upload } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
+import { SteadyInput } from "@/components/steady-input";
+import { SteadyTextarea } from "@/components/steady-textarea";
 import { deleteRequest, getJson, patchJson, postBytes, postEmpty, postJson, type ApiFailure } from "@/lib/api-client";
 import { CATEGORY_LABELS, KIND_LABELS, MATERIAL_CATEGORIES } from "@/lib/material-kinds";
 import { useHydrated } from "@/lib/use-hydrated";
@@ -317,11 +319,11 @@ export function MaterialEditor({ courseId, readOnly, initial, onChanged, onDone,
           </fieldset>
           <label className="flex flex-col gap-1">
             <span className={LABEL}>제목</span>
-            <input type="text" value={title} maxLength={MAX_TITLE_LENGTH} required onChange={(event) => setTitle(event.target.value)} className={INPUT} />
+            <SteadyInput type="text" value={title} maxLength={MAX_TITLE_LENGTH} required onChange={setTitle} className={INPUT} />
           </label>
           <label className="flex flex-col gap-1">
             <span className={LABEL}>본문 (마크다운)</span>
-            <textarea value={bodyMd} rows={8} maxLength={MAX_BODY_LENGTH} onChange={(event) => setBodyMd(event.target.value)} className={`${INPUT} py-2 font-mono`} />
+            <SteadyTextarea value={bodyMd} rows={8} maxLength={MAX_BODY_LENGTH} onChange={setBodyMd} className={`${INPUT} py-2 font-mono`} />
           </label>
           <div className="flex flex-wrap gap-x-6 gap-y-1">
             <label className="flex min-h-touch items-center gap-2">
@@ -351,13 +353,13 @@ export function MaterialEditor({ courseId, readOnly, initial, onChanged, onDone,
                   <div className="flex flex-wrap items-center gap-2">
                     {file.kind === "gdoc_link" || file.kind === "video_link" ? <Link2 aria-hidden className="size-5" /> : <FileText aria-hidden className="size-5" />}
                     <span className="text-head text-fg-muted">{KIND_LABELS[file.kind]}</span>
-                    <input
+                    <SteadyInput
                       type="text"
                       aria-label={`${file.title} 이름`}
                       value={draft ?? file.title}
                       maxLength={MAX_FILE_TITLE_LENGTH}
                       disabled={disabled}
-                      onChange={(event) => setTitles((rows) => ({ ...rows, [file.id]: event.target.value }))}
+                      onChange={(text) => setTitles((rows) => ({ ...rows, [file.id]: text }))}
                       className={`${INPUT} min-w-0 flex-1`}
                     />
                     {draft !== undefined && draft !== file.title && (
@@ -459,21 +461,17 @@ export function MaterialEditor({ courseId, readOnly, initial, onChanged, onDone,
 
           <div className="flex flex-wrap items-end gap-2">
             <fieldset disabled={disabled} className="contents">
-              <label className="flex min-w-0 flex-1 flex-col gap-1">
+              <label
+                className="flex min-w-0 flex-1 flex-col gap-1"
+                onKeyDown={(event) => {
+                  if (event.key === "Enter") {
+                    event.preventDefault(); // 안쪽 입력의 Enter가 자료 저장 폼을 제출하지 않게 한다
+                    void addLink();
+                  }
+                }}
+              >
                 <span className={LABEL}>링크 붙이기 (구글 문서·시트·슬라이드, 유튜브, Vimeo)</span>
-                <input
-                  type="url"
-                  value={linkText}
-                  onChange={(event) => setLinkText(event.target.value)}
-                  onKeyDown={(event) => {
-                    if (event.key === "Enter") {
-                      event.preventDefault(); // 안쪽 입력의 Enter가 자료 저장 폼을 제출하지 않게 한다
-                      void addLink();
-                    }
-                  }}
-                  placeholder="https://"
-                  className={INPUT}
-                />
+                <SteadyInput type="url" value={linkText} onChange={setLinkText} placeholder="https://" className={INPUT} />
               </label>
               <button type="button" onClick={() => void addLink()} disabled={linkText.trim() === ""} className={BTN}>
                 링크 붙이기

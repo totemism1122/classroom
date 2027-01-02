@@ -3,6 +3,7 @@
 import { flexRender, getCoreRowModel, getFilteredRowModel, getSortedRowModel, useReactTable, type ColumnDef, type SortingState } from "@tanstack/react-table";
 import { useMemo, useRef, useState, type MouseEvent } from "react";
 import { GuardedLink } from "@/components/shell/guarded-link";
+import { SteadyInput } from "@/components/steady-input";
 import { getJson, patchJson } from "@/lib/api-client";
 import { courseLabel } from "@/lib/format";
 import { useHydrated } from "@/lib/use-hydrated";
@@ -176,7 +177,7 @@ export function AggregatePanel({ course, templateId, aggregate }: Props) {
     const disabled = disabledFor(row);
     switch (c.type) {
       case "number":
-        return <input type="number" step="any" min={c.min ?? undefined} max={c.max ?? undefined} aria-label={label} disabled={disabled} className={`${INPUT} w-24`} value={value === null ? "" : String(value)} onChange={(e) => setCell(row, c, e.target.value === "" ? null : Number(e.target.value))} />;
+        return <SteadyInput type="number" step="any" min={c.min ?? undefined} max={c.max ?? undefined} aria-label={label} disabled={disabled} className={`${INPUT} w-24`} value={value === null ? "" : String(value)} onChange={(text) => setCell(row, c, text === "" ? null : Number(text))} />;
       case "select":
         return (
           <select aria-label={label} disabled={disabled} className={SELECT} value={typeof value === "string" ? value : ""} onChange={(e) => setCell(row, c, e.target.value === "" ? null : e.target.value)}>
@@ -194,7 +195,7 @@ export function AggregatePanel({ course, templateId, aggregate }: Props) {
         return <input type="date" aria-label={label} disabled={disabled} className={INPUT} value={typeof value === "string" ? value : ""} onChange={(e) => setCell(row, c, e.target.value === "" ? null : e.target.value)} />;
       case "text":
       case "long_text":
-        return <input type="text" aria-label={label} disabled={disabled} className={`${INPUT} w-40`} value={typeof value === "string" ? value : ""} onChange={(e) => setCell(row, c, e.target.value === "" ? null : e.target.value)} />;
+        return <SteadyInput type="text" aria-label={label} disabled={disabled} className={`${INPUT} w-40`} value={typeof value === "string" ? value : ""} onChange={(text) => setCell(row, c, text === "" ? null : text)} />;
       default:
         return <span className="text-fg-muted">-</span>;
     }
@@ -210,7 +211,7 @@ export function AggregatePanel({ course, templateId, aggregate }: Props) {
       case "row": return row.rowLabel;
       case "score":
         return row.first ? (
-          <input type="number" step="0.01" min={0} aria-label={`${row.number}번 총점`} disabled={disabledFor(row)} className={`${INPUT} w-24`} value={scoreOf(row) === null ? "" : String(scoreOf(row))} onChange={(e) => setScore(row, e.target.value === "" ? null : Number(e.target.value))} />
+          <SteadyInput type="number" step="0.01" min={0} aria-label={`${row.number}번 총점`} disabled={disabledFor(row)} className={`${INPUT} w-24`} value={scoreOf(row) === null ? "" : String(scoreOf(row))} onChange={(text) => setScore(row, text === "" ? null : Number(text))} />
         ) : null;
       default: {
         const r = results[row.entryId ?? ""];
@@ -234,7 +235,7 @@ export function AggregatePanel({ course, templateId, aggregate }: Props) {
       <section className={`${CARD} mt-6 flex flex-wrap items-center gap-x-6 gap-y-3`}>
         <label className="flex items-center gap-2">
           찾기
-          <input type="search" value={search} onChange={(e) => setSearch(e.target.value)} className={INPUT} placeholder="번호·이름·내용" data-testid="aggregate-search" />
+          <SteadyInput type="search" value={search} onChange={setSearch} className={INPUT} placeholder="번호·이름·내용" data-testid="aggregate-search" />
         </label>
         <label className="flex items-center gap-2">
           상태

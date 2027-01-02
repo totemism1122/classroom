@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { SteadyInput } from "@/components/steady-input";
 import { deleteRequest, getJson, postJson } from "@/lib/api-client";
 import { useHydrated } from "@/lib/use-hydrated";
 import { useLeaveGuard } from "@/lib/use-leave-guard";
@@ -132,7 +133,7 @@ export function SchoolClosuresPanel({ year }: { year: SchoolYearView }) {
               <fieldset disabled={!hydrated} className="contents">
                 <label className="flex flex-col gap-1">
                   <span className={LABEL}>이름</span>
-                  <input value={form.title} required maxLength={60} onChange={(e) => setForm({ ...form, title: e.target.value })} className={`${INPUT} w-48`} />
+                  <SteadyInput value={form.title} required maxLength={60} onChange={(title) => setForm({ ...form, title })} className={`${INPUT} w-48`} />
                 </label>
                 <label className="flex flex-col gap-1">
                   <span className={LABEL}>시작일</span>

@@ -2,6 +2,7 @@
 
 import { ArrowRightLeft, KeyRound, Power, PowerOff, Trash2 } from "lucide-react";
 import { useCallback, useMemo, useRef, useState } from "react";
+import { SteadyInput } from "@/components/steady-input";
 import { getJson, patchJson, postEmpty, postJson } from "@/lib/api-client";
 import { courseLabel, formatSeoulDateTime, studentLabel } from "@/lib/format";
 import { useHydrated } from "@/lib/use-hydrated";
@@ -246,14 +247,14 @@ export function StudentsPanel({ course, initialStudents, targets }: Props) {
               <fieldset disabled={!hydrated} className="contents">
                 <label className="flex flex-col gap-1">
                   <span className={LABEL}>인원 수</span>
-                  <input
+                  <SteadyInput
                     type="number"
                     inputMode="numeric"
                     min={1}
                     max={99}
                     value={slotCount}
                     disabled={readOnly || busy}
-                    onChange={(event) => setSlotCount(event.target.value)}
+                    onChange={setSlotCount}
                     className={`${INPUT} w-28`}
                   />
                 </label>

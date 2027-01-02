@@ -5,15 +5,15 @@ import type { Page } from "@playwright/test";
 // 타이밍 운에 맡기지 않고 같은 순서를 만든다: 답을 쥐고 있다가 window의 capture 단계(React보다 먼저)에서 푼다.
 // 답은 본문까지 미리 읽어 두어, 푼 뒤의 처리가 microtask만으로 끝난다.
 
-/** `path`로 끝나는 다음 GET의 답을 쥐고 돌아온다. 그 답은 다음 input 사건 도중에 화면에 전해진다. `act`는 그 GET을 일으킨다(기본: online 사건). */
-export async function answerDuringNextInput(page: Page, path: string, act: () => Promise<unknown> = () => page.evaluate(() => void window.dispatchEvent(new Event("online")))): Promise<void> {
-  await page.evaluate((path) => {
+/** `path`로 끝나는 다음 요청(`method`)의 답을 쥐고 돌아온다. 그 답은 다음 input 사건 도중에 화면에 전해진다. `act`는 그 요청을 일으킨다(기본: online 사건). */
+export async function answerDuringNextInput(page: Page, path: string, act: () => Promise<unknown> = () => page.evaluate(() => void window.dispatchEvent(new Event("online"))), method = "GET"): Promise<void> {
+  await page.evaluate(({ path, method }) => {
     const w = window as unknown as { __held?: boolean; __release?: () => void };
     const real = window.fetch;
     w.__held = false;
     window.fetch = async (input, init) => {
       const response = await real.call(window, input, init);
-      if ((init?.method ?? "GET") !== "GET" || !String(input).endsWith(path) || w.__held) return response;
+      if ((init?.method ?? "GET") !== method || !String(input).endsWith(path) || w.__held) return response;
       w.__held = true;
       window.fetch = real;
       const text = await response.text();
@@ -21,7 +21,7 @@ export async function answerDuringNextInput(page: Page, path: string, act: () =>
         window.addEventListener("input", () => resolve({ ok: response.ok, status: response.status, headers: response.headers, text: () => Promise.resolve(text) } as Response), { capture: true, once: true });
       });
     };
-  }, path);
+  }, { path, method });
   await act();
   await page.waitForFunction(() => (window as unknown as { __held?: boolean }).__held);
 }

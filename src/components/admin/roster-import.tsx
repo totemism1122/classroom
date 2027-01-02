@@ -1,6 +1,7 @@
 "use client";
 
 import { useRef, useState } from "react";
+import { SteadyTextarea } from "@/components/steady-textarea";
 import { postBytes, postJson, type ApiResult } from "@/lib/api-client";
 import { useHydrated } from "@/lib/use-hydrated";
 import type { RosterPreview, RosterResult } from "@/modules/courses/roster";
@@ -112,12 +113,12 @@ export function RosterImport({ courseId, disabled: parentDisabled, onApplied }: 
       <div className="mt-3 flex flex-col gap-3">
         <label className="flex flex-col gap-1">
           <span className={LABEL}>붙여넣기 (한 줄에 번호, 이름)</span>
-          <textarea
+          <SteadyTextarea
             value={text}
             rows={5}
             disabled={disabled || pending || file !== null}
-            onChange={(event) => {
-              setText(event.target.value);
+            onChange={(next) => {
+              setText(next);
               changed();
             }}
             className={`${INPUT} py-2 font-mono`}

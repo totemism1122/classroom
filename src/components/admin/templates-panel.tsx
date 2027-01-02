@@ -4,6 +4,7 @@ import { Archive, ArchiveRestore, ClipboardList, Copy, Eye, EyeOff, Pencil, Plus
 import { useRouter } from "next/navigation";
 import { useCallback, useState } from "react";
 import { GuardedLink } from "@/components/shell/guarded-link";
+import { SteadyInput } from "@/components/steady-input";
 import { deleteRequest, getJson, patchJson, postEmpty, postJson } from "@/lib/api-client";
 import { courseLabel, formatSeoulDateTime } from "@/lib/format";
 import { useHydrated } from "@/lib/use-hydrated";
@@ -147,7 +148,7 @@ export function TemplatesPanel({ course, initialTemplates }: Props) {
         >
           <label className="flex min-w-64 flex-1 flex-col gap-1">
             <span className={LABEL}>제목</span>
-            <input aria-label="새 템플릿 제목" value={newTitle} maxLength={100} onChange={(e) => setNewTitle(e.target.value)} className={INPUT} />
+            <SteadyInput aria-label="새 템플릿 제목" value={newTitle} maxLength={100} onChange={setNewTitle} className={INPUT} />
           </label>
           <label className="flex flex-col gap-1">
             <span className={LABEL}>종류</span>

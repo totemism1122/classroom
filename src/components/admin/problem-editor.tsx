@@ -2,8 +2,9 @@
 
 import { ImagePlus, Save } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { useEffect, useRef, useState } from "react";
+import { createRef, useEffect, useRef, useState, type RefObject } from "react";
 import { flushSync } from "react-dom";
+import { SteadyTextarea } from "@/components/steady-textarea";
 import { patchJson, postBytes, postJson } from "@/lib/api-client";
 import { DIFFICULTIES, DIFFICULTY_LABEL } from "@/lib/difficulty";
 import { useHydrated } from "@/lib/use-hydrated";
@@ -75,7 +76,8 @@ export function ProblemEditor({ course, unit, problem, initialDifficulty }: Prop
   /** 서버가 Retry-After로 기다리라고 한 시각(ms). 그 전에는 미리보기를 다시 보내지 않는다. */
   const previewNotBefore = useRef(0);
   const [uploading, setUploading] = useState(0);
-  const textareas = useRef<Partial<Record<Field, HTMLTextAreaElement | null>>>({});
+  // 칸마다 늘 같은 ref여야 SteadyTextarea가 다시 그려지지 않는다
+  const [textareas] = useState<Record<Field, RefObject<HTMLTextAreaElement | null>>>(() => ({ bodyMd: createRef(), answerMd: createRef(), solutionMd: createRef() }));
   const fileInputs = useRef<Partial<Record<Field, HTMLInputElement | null>>>({});
 
   const courseApi = `/api/admin/courses/${course.id}`;
@@ -122,7 +124,7 @@ export function ProblemEditor({ course, unit, problem, initialDifficulty }: Prop
   useEffect(() => () => previewAbort.current?.abort(), []); // 화면을 떠나면 진행 중인 요청을 끊는다
 
   const insertAtCaret = (field: Field, text: string) => {
-    const el = textareas.current[field];
+    const el = textareas[field].current;
     const value = el?.value ?? "";
     const at = Math.min(el?.selectionEnd ?? value.length, value.length); // 선택해 둔 글은 남기고 그 뒤에 넣는다
     const caret = at + text.length;
@@ -209,7 +211,17 @@ export function ProblemEditor({ course, unit, problem, initialDifficulty }: Prop
             </div>
 
             {FIELDS.map((field) => (
-              <div key={field.key} className={`${CARD} flex flex-col gap-2`}>
+              <div
+                key={field.key}
+                className={`${CARD} flex flex-col gap-2`}
+                onPaste={(event) => {
+                  if (event.target !== textareas[field.key].current) return;
+                  const image = Array.from(event.clipboardData.files).find((file) => file.type.startsWith("image/"));
+                  if (!image) return; // 글자 붙여넣기는 그대로 둔다
+                  event.preventDefault();
+                  void upload(field.key, image);
+                }}
+              >
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <label htmlFor={`field-${field.key}`} className="font-semibold">
                     {field.label}
@@ -233,21 +245,13 @@ export function ProblemEditor({ course, unit, problem, initialDifficulty }: Prop
                     }}
                   />
                 </div>
-                <textarea
+                <SteadyTextarea
                   id={`field-${field.key}`}
-                  ref={(el) => {
-                    textareas.current[field.key] = el;
-                  }}
+                  ref={textareas[field.key]}
                   rows={field.rows}
                   value={md[field.key]}
                   spellCheck={false}
-                  onChange={(e) => setMd({ ...md, [field.key]: e.target.value })}
-                  onPaste={(event) => {
-                    const image = Array.from(event.clipboardData.files).find((file) => file.type.startsWith("image/"));
-                    if (!image) return; // 글자 붙여넣기는 그대로 둔다
-                    event.preventDefault();
-                    void upload(field.key, image);
-                  }}
+                  onChange={(text) => setMd((current) => ({ ...current, [field.key]: text }))}
                   className={`${INPUT} w-full resize-y py-2 font-mono text-cell`}
                 />
                 <p className="text-head font-normal text-fg-muted">{field.hint} 그림은 붙여넣어도 됩니다.</p>
