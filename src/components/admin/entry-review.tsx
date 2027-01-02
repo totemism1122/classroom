@@ -83,8 +83,11 @@ export function EntryReview({ course, template, initial, entries, prevHref, next
   const [entry, setEntry] = useState(initial);
   const [seen, setSeen] = useState(initial);
   const [edits, setEdits] = useState<Map<string, Edit>>(new Map());
-  /** unconfirmed: 보낸 총점이 저장됐는지 확인하지 못했다(늦게 처리될 수도 있다). 저장에 성공할 때까지 바뀐 것으로 두고 보낸다 */
-  const [{ text: score, unconfirmed }, setScore] = useState({ text: numberText(initial.score), unconfirmed: false });
+  /**
+   * unconfirmed: 저장됐는지 확인하지 못한 총점들과 마지막으로 보낸 버전(늦게 처리될 수도 있다). 있는 동안은 바뀐 것으로 두고 보낸다.
+   * 저장에 성공하거나 서버 버전이 그보다 오르면(If-Match에 걸려 더는 처리되지 않는다) 푼다.
+   */
+  const [{ text: score, unconfirmed }, setScore] = useState<{ text: string; unconfirmed: { version: number; values: (number | null)[] } | null }>({ text: numberText(initial.score), unconfirmed: null });
   const [message, setMessage] = useState<PanelMessageValue>(null);
   const [busy, setBusy] = useState(false);
   const [rejected, setRejected] = useState<ReadonlySet<string>>(new Set());
@@ -123,10 +126,14 @@ export function EntryReview({ course, template, initial, entries, prevHref, next
     if (below > 0) window.scrollBy(0, below + 4);
   }, [stick]);
 
-  /** 서버에서 받은 내용을 반영한다. 고치지 않은 총점은 따라 바꾼다(옛 총점이 고친 것으로 남아 남의 점수를 덮지 않게). 확인하지 못한 총점은 교사가 정한 값이라 두고, `from`은 지금 보이는 내용. */
+  /** 서버에서 받은 내용을 반영한다. 고치지 않은 총점은 따라 바꾼다(옛 총점이 고친 것으로 남아 남의 점수를 덮지 않게). `from`은 지금 보이는 내용. */
   const adopt = (from: TeacherEntry, next: TeacherEntry) => {
     setEntry(next);
-    setScore((s) => (!s.unconfirmed && parseScoreText(s.text) === from.score ? { ...s, text: numberText(next.score) } : s));
+    setScore((s) => {
+      if (s.unconfirmed && next.version <= s.unconfirmed.version) return s;
+      const ours = s.unconfirmed?.values.includes(next.score); // 확인하지 못한 저장이 들어간 것이다: 그 뒤에 되돌린 총점을 지킨다
+      return { text: !ours && parseScoreText(s.text) === from.score ? numberText(next.score) : s.text, unconfirmed: null };
+    });
   };
   // 다시 읽은 내용(RefreshStaleRead)을 받는다. 저장하지 않은 편집과 고친 총점은 남긴다.
   if (seen !== initial) {
@@ -140,8 +147,8 @@ export function EntryReview({ course, template, initial, entries, prevHref, next
   const schema = template.schema;
   const columns = useMemo(() => schema.columns.filter((c) => !c.hidden), [schema]);
   const scoreValue = parseScoreText(score);
-  const scoreChanged = scoreValue !== undefined && (unconfirmed || scoreValue !== entry.score);
-  const dirty = edits.size > 0 || unconfirmed || scoreChanged;
+  const scoreChanged = scoreValue !== undefined && (unconfirmed !== null || scoreValue !== entry.score);
+  const dirty = edits.size > 0 || unconfirmed !== null || scoreChanged;
   const disabled = template.readOnly || busy || moving || !hydrated;
   useLeaveGuard(dirty ? LEAVE_MESSAGE : null);
   useHistoryGuard(dirty ? LEAVE_MESSAGE : null);
@@ -189,7 +196,7 @@ export function EntryReview({ course, template, initial, entries, prevHref, next
     if (scoreChanged) body.score = scoreValue;
     const saved = (next: TeacherEntry, conflicted: boolean) => {
       setEntry(next);
-      setScore({ text: numberText(next.score), unconfirmed: false });
+      setScore({ text: numberText(next.score), unconfirmed: null });
       setEdits(new Map());
       setRejected(new Set());
       setBusy(false);
@@ -208,6 +215,10 @@ export function EntryReview({ course, template, initial, entries, prevHref, next
       const current = res.code === "version_conflict" ? (res.extra?.current as TeacherEntry | undefined) : undefined;
       if (current) {
         adopt(base, current); // 학생이 그사이 저장했다: 최신 학생 내용을 보이고 같은 변경을 다시 보낸다
+        // 확인하지 못해 보낸 총점(고친 것이 아니다)인데 서버 총점을 다른 곳에서 바꿨으면 덮지 않는다
+        if (unconfirmed && body.score === base.score && current.score !== base.score && !unconfirmed.values.includes(current.score)) {
+          return failed("다른 곳에서 총점이 바뀌어 저장하지 않았습니다. 총점을 확인한 뒤 다시 저장해 주세요.");
+        }
         base = current;
         continue;
       }
@@ -215,7 +226,8 @@ export function EntryReview({ course, template, initial, entries, prevHref, next
       if (unanswered(res.status)) {
         const check = await confirmWrite((fresh) => teacherChangesSaved(fresh, body), unsaved, "저장됐는지 확인하지 못했습니다. 인터넷 연결을 확인하고 다시 눌러 주세요.");
         if (check.problem !== null) {
-          if (body.score !== undefined) setScore((s) => ({ ...s, unconfirmed: true }));
+          const { score: sent } = body;
+          if (sent !== undefined) setScore((s) => ({ ...s, unconfirmed: { version: base.version, values: [...(s.unconfirmed?.values ?? []), sent] } }));
           return failed(check.problem);
         }
         // 우리 저장은 버전을 하나만 올리고, 보낸 값이 이미 같았으면 올리지 않는다: 더 올랐으면 그사이 학생이 고쳤다

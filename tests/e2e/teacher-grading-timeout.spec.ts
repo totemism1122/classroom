@@ -80,9 +80,9 @@ async function timeOut(page: Page, held: { sent: Promise<void> }, act: () => Pro
   await page.clock.fastForward(16_000);
 }
 
-/** 쓰기의 답도, 확인 읽기의 답도 오지 않는다. */
-async function timeOutTwice(page: Page, url: RegExp, method: string, act: () => Promise<unknown>) {
-  const write = await neverAnswer(page, url, true, method);
+/** 쓰기의 답도, 확인 읽기의 답도 오지 않는다. 쓰기는 서버에서 처리된다(`processed`가 false면 닿지도 않는다). */
+async function timeOutTwice(page: Page, url: RegExp, method: string, act: () => Promise<unknown>, processed = true) {
+  const write = await neverAnswer(page, url, processed, method);
   const read = await neverAnswer(page, ENTRY_URL, false, "GET");
   await timeOut(page, write, act);
   await read.sent;
@@ -422,6 +422,36 @@ test("확인하지 못한 총점: 저장되지 않았다고 읽힌 옛 요청이
   await timeOut(page, await neverAnswer(page, ENTRY_URL, false, "PATCH"), pressSave(page));
   await expect(panel(page)).toHaveText(NOT_SAVED);
   await writeElsewhere(entry.id, { score: 7 }); // 늦게 닿은 옛 요청의 결과
+  await clearScoreAndSave(page, entry.id);
+});
+
+test("확인하지 못한 총점: 되돌려 저장할 때 다른 곳에서 총점이 바뀌어 있으면 덮지 않고 알린다", async ({ page }) => {
+  const { entry } = await start(page);
+  await score(page).fill("7");
+  await opinion(page).fill(OPINION);
+  await writeElsewhere(entry.id, { score: 9 });
+  await timeOut(page, await neverAnswer(page, ENTRY_URL, false, "PATCH"), pressSave(page));
+  await expect(panel(page)).toHaveText(NOT_SAVED);
+  await score(page).fill("");
+  await button(page, "저장").click();
+  await expect(panel(page)).toHaveText("다른 곳에서 총점이 바뀌어 저장하지 않았습니다. 총점을 확인한 뒤 다시 저장해 주세요.");
+  await expect(score(page)).toHaveValue("9");
+  await expect(opinion(page)).toHaveValue(OPINION);
+  expect(await stored(entry.id)).toMatchObject({ score: 9, opinion: null });
+  await button(page, "저장").click();
+  await expect(panel(page)).toHaveText(SAVED);
+  expect(await stored(entry.id)).toMatchObject({ score: 9, opinion: OPINION });
+});
+
+test("확인하지 못한 총점: 되돌린 저장도 답을 못 받고 첫 요청이 늦게 처리돼도, 다시 저장하면 되돌아간다", async ({ page }) => {
+  const { entry } = await start(page);
+  await score(page).fill("7");
+  await timeOut(page, await neverAnswer(page, ENTRY_URL, false, "PATCH"), pressSave(page));
+  await expect(panel(page)).toHaveText(NOT_SAVED);
+  await score(page).fill("");
+  await timeOutTwice(page, ENTRY_URL, "PATCH", pressSave(page), false);
+  await expect(panel(page)).toHaveText(SAVE_UNKNOWN);
+  await writeElsewhere(entry.id, { score: 7 }); // 늦게 닿은 첫 요청의 결과
   await clearScoreAndSave(page, entry.id);
 });
 
