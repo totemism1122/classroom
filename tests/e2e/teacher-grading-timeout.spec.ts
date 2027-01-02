@@ -1,6 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { createTestDb } from "../db/helpers";
-import { ENTRY_URL, neverAnswer, openGrading } from "./support/grading";
+import { ENTRY_URL, gradingSchema, neverAnswer, openGrading } from "./support/grading";
+import { hydrated } from "./support/sheets";
 
 // 이슈 363: 점수 저장·채점 완료·재작성 허용은 답이 없어도 풀리고, 서버에서 처리됐는지 다시 읽어 확인한다.
 // 어느 경우에도 쓰던 입력이 사라지거나 남의 값을 덮지 않는다. 시계는 page.clock으로 앞당긴다.
@@ -313,17 +314,144 @@ test("재작성 허용: 확인 읽기도 답이 없으면 창 안에 알리고, 
   await expectInputs(page);
 });
 
-test("재작성 허용: 허용 뒤의 다시 읽기에 답이 없으면 허용됐고 새로 고쳐야 한다고 알린다", async ({ page }) => {
-  await start(page);
-  await write(page);
+for (const [when, dirty, text] of [
+  ["저장하지 않은 입력이 있으면 저장한 뒤", true, "재작성을 허용했습니다. 화면을 다시 읽지 못했으니 저장하지 않은 입력을 먼저 저장한 뒤 새로 고쳐 주세요."],
+  ["저장하지 않은 입력이 없으면", false, "재작성을 허용했습니다. 화면을 다시 읽지 못했으니 새로 고쳐 주세요."],
+] as const) {
+  test(`재작성 허용: 허용 뒤의 다시 읽기에 답이 없으면 허용됐고 ${when} 새로 고쳐야 한다고 알린다`, async ({ page }) => {
+    await start(page);
+    if (dirty) await write(page);
+    await openReopen(page);
+    const read = await neverAnswer(page, ENTRY_URL, false, "GET");
+    await confirmReopen(page).click();
+    await read.sent;
+    await page.clock.fastForward(11_000);
+    await expect(confirmDialog(page)).toHaveCount(0);
+    await expect(panel(page)).toHaveText(text);
+    if (dirty) await expectInputs(page);
+  });
+}
+
+/** 마감을 지난 것으로 두고, 연장 시각 칸이 나올 때까지 연다. */
+async function openExtension(page: Page, templateId: string) {
+  const db = createTestDb();
+  await db.sheetTemplate.update({ where: { id: templateId }, data: { dueAt: new Date(Date.now() - 86_400_000) } });
+  await db.$disconnect();
   await openReopen(page);
-  const read = await neverAnswer(page, ENTRY_URL, false, "GET");
   await confirmReopen(page).click();
-  await read.sent;
-  await page.clock.fastForward(11_000);
+  await page.getByLabel("연장 시각").fill("2090-01-01T10:00");
+}
+
+test("재작성 허용: 연장 시각을 보낸 요청에 답이 없어도 처리됐으면 성공으로 알린다", async ({ page }) => {
+  const { entry } = await start(page);
+  await write(page);
+  await openExtension(page, entry.templateId);
+  await timeOut(page, await neverAnswer(page, REOPEN_URL, true), () => confirmReopen(page).click());
   await expect(confirmDialog(page)).toHaveCount(0);
-  await expect(panel(page)).toHaveText("재작성을 허용했습니다. 화면을 다시 읽지 못했으니 새로 고쳐 주세요.");
+  await expect(panel(page)).toHaveText(REOPENED);
   await expectInputs(page);
+  expect(await stored(entry.id)).toMatchObject({ status: "draft" });
+});
+
+test("재작성 허용: 처리된 것을 모른 채 연장 시각을 바꿔 다시 누르면, 이미 허용돼 있고 마감이 바뀌지 않았다고 알린다", async ({ page }) => {
+  const { entry } = await start(page);
+  await write(page);
+  await openExtension(page, entry.templateId);
+  await timeOutTwice(page, REOPEN_URL, "POST", () => confirmReopen(page).click());
+  await expect(reopenError(page)).toHaveText(REOPEN_UNKNOWN);
+  await page.getByLabel("연장 시각").fill("2090-02-02T10:00");
+  await confirmReopen(page).click();
+  await expect(confirmDialog(page)).toHaveCount(0);
+  await expect(panel(page)).toHaveText("재작성은 이미 허용돼 있습니다. 지금 마감은 2090-01-01 10:00이며, 방금 정한 연장 시각으로 바뀌지 않았습니다.");
+  await expect(button(page, "재작성 허용")).toBeDisabled();
+  await expectInputs(page);
+});
+
+test("재작성 허용: 낡은 화면에서 답이 없고, 남이 다시 연 뒤 학생이 또 제출했으면 허용됐다고 하지 않는다", async ({ page }) => {
+  const { entry } = await start(page);
+  await write(page);
+  const db = createTestDb();
+  await db.sheetEntry.update({ where: { id: entry.id }, data: { reopenedAt: new Date(), score: 9, version: { increment: 1 } } });
+  await db.$disconnect();
+  await openReopen(page);
+  await timeOut(page, await neverAnswer(page, REOPEN_URL), () => confirmReopen(page).click());
+  await expect(confirmDialog(page)).toHaveCount(0);
+  await expect(panel(page)).toHaveText("그사이 다시 제출된 상태입니다. 내용을 확인하고 필요하면 다시 재작성을 허용해 주세요.");
+  await expect(panel(page)).toHaveAttribute("role", "alert");
+  await expectInputs(page);
+  expect(await stored(entry.id)).toMatchObject({ status: "submitted" });
+});
+
+test("저장하고 다음: 썼다 지워 서버 값과 같은 저장이 답 없이 끝난 사이 학생이 저장했으면 넘어가지 않는다", async ({ page }) => {
+  const { entry } = await start(page, [1, 2]);
+  await opinion(page).fill("썼다 지움");
+  await opinion(page).fill("");
+  const held = await neverAnswer(page, ENTRY_URL, false, "PATCH");
+  await button(page, "저장하고 다음").click();
+  await held.sent;
+  await writeElsewhere(entry.id, { dataJson: { rows: [{ id: "r1", cells: { memo: "바나나" } }] } });
+  await page.clock.fastForward(16_000);
+  await expect(panel(page)).toHaveText("저장했습니다. 그사이 학생이 내용을 바꿨습니다. 확인한 뒤 넘어가 주세요.");
+  await expect(page.getByTestId("entry-title")).toContainText("1번");
+});
+
+/** 총점을 원래 값(빈 칸)으로 되돌려 저장하면 서버도 비어야 한다. */
+async function clearScoreAndSave(page: Page, entryId: string) {
+  await score(page).fill("");
+  await expect(unsavedMark(page)).toBeVisible();
+  await button(page, "저장").click();
+  await expect(panel(page)).toHaveText(SAVED);
+  await expect(score(page)).toHaveValue("");
+  await expect(unsavedMark(page)).toHaveCount(0);
+  await expect(button(page, "저장")).toBeDisabled();
+  expect(await stored(entryId)).toMatchObject({ score: null });
+}
+
+test("확인하지 못한 총점: 처리됐는데 모를 때 총점을 되돌려 저장하면 서버도 되돌아간다", async ({ page }) => {
+  const { entry } = await start(page);
+  await score(page).fill("7");
+  await timeOutTwice(page, ENTRY_URL, "PATCH", pressSave(page));
+  await expect(panel(page)).toHaveText(SAVE_UNKNOWN);
+  expect(await stored(entry.id)).toMatchObject({ score: 7 });
+  await clearScoreAndSave(page, entry.id);
+});
+
+test("확인하지 못한 총점: 저장되지 않았다고 읽힌 옛 요청이 늦게 처리돼도, 총점을 되돌려 저장할 수 있다", async ({ page }) => {
+  const { entry } = await start(page);
+  await score(page).fill("7");
+  await timeOut(page, await neverAnswer(page, ENTRY_URL, false, "PATCH"), pressSave(page));
+  await expect(panel(page)).toHaveText(NOT_SAVED);
+  await writeElsewhere(entry.id, { score: 7 }); // 늦게 닿은 옛 요청의 결과
+  await clearScoreAndSave(page, entry.id);
+});
+
+test("채점 완료: 이미 학생 손에 돌아간 기록이면 알리고 최신 상태를 보인다", async ({ page }) => {
+  const { entry } = await start(page);
+  const db = createTestDb();
+  await db.sheetEntry.update({ where: { id: entry.id }, data: { status: "draft", submittedAt: null, score: 9, version: { increment: 1 } } });
+  await db.$disconnect();
+  await button(page, "채점 완료").click();
+  await expect(panel(page)).toHaveText("학생이 제출한 기록만 채점 완료로 바꿀 수 있습니다.");
+  await expect(status(page)).not.toHaveText("제출");
+  await expect(button(page, "채점 완료")).toBeDisabled();
+  await expect(score(page)).toHaveValue("9");
+  await expect(unsavedMark(page)).toHaveCount(0);
+});
+
+test("기록 완료(관찰기록 표): 서버에 들어갔는데 답이 없으면 다시 읽어 확인한다", async ({ page }) => {
+  const { entry } = await start(page);
+  const db = createTestDb();
+  await db.sheetTemplate.update({ where: { id: entry.templateId }, data: { schemaJson: { ...gradingSchema, columns: gradingSchema.columns.filter((c) => c.teacherOnly) } } });
+  await db.sheetEntry.update({ where: { id: entry.id }, data: { status: "draft", submittedAt: null, dataJson: { rows: [] } } });
+  await db.$disconnect();
+  await page.reload();
+  await hydrated(page);
+  await write(page);
+  await timeOut(page, await neverAnswer(page, GRADE_URL, true), () => button(page, "기록 완료").click());
+  await expect(panel(page)).toHaveText("기록 완료로 바꿨습니다.");
+  await expect(button(page, "기록 완료")).toBeDisabled();
+  await expectInputs(page);
+  expect(await stored(entry.id)).toMatchObject({ status: "graded", score: 7, opinion: OPINION });
 });
 
 test("502로 보이지만 처리된 점수 저장·채점 완료·재작성 허용·메모 저장은 성공으로 보인다", async ({ page }) => {
