@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Page, type Route } from "@playwright/test";
 import { createTestDb } from "../db/helpers";
 import { ENTRY_URL, gradingSchema, neverAnswer, openGrading, timeOut } from "./support/grading";
 import { hydrated } from "./support/sheets";
@@ -31,6 +31,8 @@ const GRADE_UNKNOWN = "채점 완료됐는지 확인하지 못했습니다. 인�
 const REOPENED = "재작성을 허용했습니다. 학생이 다시 고칠 수 있습니다.";
 const NOT_REOPENED = "재작성을 허용하지 못했습니다. 다시 시도해 주세요.";
 const REOPEN_UNKNOWN = "재작성이 허용됐는지 확인하지 못했습니다. 인터넷 연결을 확인하고 다시 눌러 주세요.";
+const SUBMITTED_AGAIN = "그사이 다시 제출된 상태입니다. 내용을 확인하고 필요하면 다시 재작성을 허용해 주세요.";
+const CHANGED = "다른 곳에서 바뀌었습니다. 내용을 확인한 뒤 다시 눌러 주세요.";
 
 async function start(page: Page, numbers?: number[]) {
   await page.clock.install();
@@ -187,7 +189,7 @@ test("남의 총점: 채점 완료의 버전 충돌 뒤에 다시 눌러도 옛 
   const { entry } = await start(page);
   await writeElsewhere(entry.id, { score: 9 });
   await button(page, "채점 완료").click();
-  await expect(panel(page)).toHaveText("다른 곳에서 바뀌었습니다. 내용을 확인한 뒤 다시 눌러 주세요.");
+  await expect(panel(page)).toHaveText(CHANGED);
   await expect(score(page)).toHaveValue("9");
   await expect(unsavedMark(page)).toHaveCount(0);
   await button(page, "채점 완료").click();
@@ -369,9 +371,64 @@ test("재작성 허용: 낡은 화면에서 답이 없고, 남이 다시 연 뒤
   await openReopen(page);
   await timeOut(page, await neverAnswer(page, REOPEN_URL), () => confirmReopen(page).click());
   await expect(confirmDialog(page)).toHaveCount(0);
-  await expect(panel(page)).toHaveText("그사이 다시 제출된 상태입니다. 내용을 확인하고 필요하면 다시 재작성을 허용해 주세요.");
+  await expect(panel(page)).toHaveText(SUBMITTED_AGAIN);
   await expect(panel(page)).toHaveAttribute("role", "alert");
   await expectInputs(page);
+  expect(await stored(entry.id)).toMatchObject({ status: "submitted" });
+});
+
+test("재작성 허용: 답을 못 받은 요청이 채점 완료 뒤에 늦게 처리돼도 채점 완료가 남는다(이슈 367)", async ({ page }) => {
+  const { entry } = await start(page);
+  await write(page);
+  let late: Route | undefined;
+  let arrived!: () => void;
+  const sent = new Promise<void>((resolve) => (arrived = resolve));
+  await page.route(REOPEN_URL, (route) => {
+    late = route; // 붙잡아 두고, 채점 완료 뒤에 화면이 보낸 그대로 서버에 보낸다
+    arrived();
+  });
+  await openReopen(page);
+  await timeOut(page, { sent }, () => confirmReopen(page).click());
+  await expect(reopenError(page)).toHaveText(NOT_REOPENED);
+  await confirmDialog(page).getByRole("button", { name: "취소" }).click();
+  await button(page, "채점 완료").click();
+  await expect(panel(page)).toHaveText(GRADED);
+
+  const res = await late!.fetch();
+  expect(res.status()).toBe(409);
+  expect(await res.json()).toMatchObject({ error: { code: "version_conflict" } });
+  expect(await stored(entry.id)).toMatchObject({ status: "graded", score: 7, opinion: OPINION });
+});
+
+test("재작성 허용: 낡은 화면에서 누르면 창을 닫고 바뀐 내용을 보인 뒤, 다시 눌러야 허용된다(이슈 367)", async ({ page }) => {
+  const { entry } = await start(page);
+  await opinion(page).fill(OPINION);
+  await writeElsewhere(entry.id, { score: 9 });
+  await openReopen(page);
+  await confirmReopen(page).click();
+  await expect(confirmDialog(page)).toHaveCount(0);
+  await expect(panel(page)).toHaveText(CHANGED);
+  await expect(panel(page)).toHaveAttribute("role", "alert");
+  await expect(score(page)).toHaveValue("9");
+  await expect(opinion(page)).toHaveValue(OPINION);
+  expect(await stored(entry.id)).toMatchObject({ status: "submitted" });
+  await openReopen(page);
+  await confirmReopen(page).click();
+  await expect(panel(page)).toHaveText(REOPENED);
+  await expect(opinion(page)).toHaveValue(OPINION);
+  expect(await stored(entry.id)).toMatchObject({ status: "draft", score: 9 });
+});
+
+test("재작성 허용: 낡은 화면에서 누른 사이 남이 다시 열고 학생이 또 제출했으면 그렇게 알린다(이슈 367)", async ({ page }) => {
+  const { entry } = await start(page);
+  const db = createTestDb();
+  await db.sheetEntry.update({ where: { id: entry.id }, data: { reopenedAt: new Date(), score: 9, version: { increment: 1 } } });
+  await db.$disconnect();
+  await openReopen(page);
+  await confirmReopen(page).click();
+  await expect(confirmDialog(page)).toHaveCount(0);
+  await expect(panel(page)).toHaveText(SUBMITTED_AGAIN);
+  await expect(score(page)).toHaveValue("9");
   expect(await stored(entry.id)).toMatchObject({ status: "submitted" });
 });
 

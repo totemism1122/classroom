@@ -1,6 +1,9 @@
 import type { Prisma } from "@/generated/prisma/client";
+import type { SheetEntryStatus } from "@/generated/prisma/enums";
 import { db } from "@/lib/db";
 import { HttpError } from "@/lib/errors";
+import { loadDeadline, writeExtension } from "@/modules/access/deadlines";
+import { effectiveDeadline, isBeforeDeadline } from "@/modules/access/rules";
 import { record } from "@/modules/audit";
 import { invalid } from "@/modules/courses/input";
 import { canonical } from "./canonical";
@@ -14,7 +17,7 @@ import type { TeacherData, TemplateSchema } from "./types";
 import { now } from "@/lib/time";
 
 // 교사 쓰기(이슈 111, ADR 0022 2·3절). 교사 경로는 teacher_json·score만 갱신한다(절대 규칙 4: 학생 열은 403). isOpen은 부르지 않는다(5절).
-// 검사 순서(3절): 소유자 조건 조회 403 → 형식 400 → 학생 열 403 → 읽기 전용 409 → 버전 409. 모든 쓰기는 엔트리 행을 FOR UPDATE로 잠근 트랜잭션 안이다.
+// 검사 순서(3절): 소유자 조건 조회 403 → 형식 400 → 학생 열 403 → 읽기 전용 409 → 버전 409(채점 완료·재작성 허용은 그 앞에 상태 409). 모든 쓰기는 엔트리 행을 FOR UPDATE로 잠근 트랜잭션 안이다.
 
 const TEACHER_JSON_MAX_BYTES = 256 * 1024;
 
@@ -130,5 +133,47 @@ export async function gradeEntry(teacherId: string, courseId: string, entryId: s
     await snapshot(tx, saved.studentId, saved, "grade", at); // 결정 S
     await record({ actorType: "teacher", actorId: teacherId, courseId, action: "sheet.grade", target: entryId, meta: { templateId: row.templateId, studentNumber: row.student.number } }, tx);
     return toTeacherEntry(tx, teacherId, saved);
+  });
+}
+
+export type ReopenedEntry = { id: string; templateId: string; status: SheetEntryStatus; version: number; submittedAt: null; gradedAt: null; reopenedAt: string };
+
+/**
+ * 재작성 허용: submitted·graded → draft. submitted_at·graded_at을 지우고 reopened_at을 기록하며 version을 올리고 reopen 스냅숏(직후 상태)과 audit sheet.reopen을 남긴다.
+ * 학생 입력·교사 값·점수·메모는 그대로다. 소유 교사의 강좌 엔트리만(없거나 남의 것은 403), 읽기 전용 학년도는 409. 학생의 열람 시간대와 무관해 isOpen을 부르지 않는다.
+ * 관찰기록 표(결정 H)의 '기록 완료'(graded)도 같은 규칙으로 draft로 돌아간다.
+ * `expected`가 있으면 그 버전과 같을 때만 한다: 늦게 처리되는 요청이 그사이의 채점 완료를 되돌리지 않게(이슈 367). 없으면 지금 내용에 건다.
+ * 그 학생의 실제 마감이 지났으면 extendUntil(아직 오지 않은 시각)을 함께 받아 연장한다. 없으면 409 extension_required(ADR 0027 7절).
+ */
+export async function reopenEntry(teacherId: string, courseId: string, entryId: string, expected: number | null = null, extendUntil: Date | null = null, at?: Date): Promise<ReopenedEntry> {
+  return db.$transaction(async (tx) => {
+    // 잠금 순서 템플릿 → 엔트리(ADR 0022 3절). 연장을 함께 쓰므로 템플릿은 FOR UPDATE다.
+    await tx.$queryRaw`
+      SELECT t.id FROM sheet_templates t JOIN sheet_entries e ON e.template_id = t.id JOIN courses c ON c.id = t.course_id
+      WHERE e.id = ${entryId}::uuid AND t.course_id = ${courseId}::uuid AND c.teacher_id = ${teacherId}::uuid FOR UPDATE OF t`;
+    await lockTeacherEntry(tx, teacherId, courseId, entryId);
+    const row = await loadTeacherEntry(tx, teacherId, courseId, entryId);
+    assertEntryWritable(row);
+    if (row.status !== "submitted" && row.status !== "graded") {
+      throw new HttpError(409, "제출했거나 채점이 끝난 기록만 재작성을 허용할 수 있습니다.", "not_reopenable");
+    }
+    if (expected !== null && row.version !== expected) throw versionConflict(await toTeacherEntry(tx, teacherId, row)); // 마감보다 먼저: 늦은 요청이 연장을 쓰지 않는다
+    const when = at ?? now();
+    const deadline = await loadDeadline(tx, courseId, row.studentId, row.templateId);
+    if (!isBeforeDeadline(deadline, when)) {
+      if (!extendUntil || !isBeforeDeadline({ ...deadline, extendedUntil: extendUntil }, when)) {
+        throw new HttpError(409, "이 학생은 마감이 지났습니다. 연장 시각을 함께 정해 주세요.", "extension_required", undefined, { dueAt: effectiveDeadline(deadline)!.toISOString() });
+      }
+      await writeExtension(tx, { teacherId, courseId, templateId: row.templateId, studentId: row.studentId, studentNumber: row.student.number, until: extendUntil });
+    }
+    const done = await tx.sheetEntry.updateMany({
+      where: { ...ownedEntry(teacherId, courseId, entryId), version: row.version },
+      data: { status: "draft", submittedAt: null, gradedAt: null, reopenedAt: when, version: { increment: 1 }, updatedAt: when },
+    });
+    if (done.count !== 1) throw versionConflict(await toTeacherEntry(tx, teacherId, row));
+    const saved = await loadTeacherEntry(tx, teacherId, courseId, entryId);
+    await snapshot(tx, saved.studentId, saved, "reopen", when);
+    await record({ actorType: "teacher", actorId: teacherId, courseId, action: "sheet.reopen", target: saved.id, meta: { templateId: saved.templateId, studentNumber: row.student.number } }, tx);
+    return { id: saved.id, templateId: saved.templateId, status: saved.status, version: saved.version, submittedAt: null, gradedAt: null, reopenedAt: when.toISOString() };
   });
 }
