@@ -8,6 +8,7 @@ import { hydrated } from "./support/sheets";
 const YEAR = 2077; // 다른 spec이 쓰는 학년도와 겹치지 않는 값
 const LOST = "그사이 학생이 내용을 바꾸면서 쓰던 행을 지워 저장하지 않았습니다. 「삭제된 행」에 쓴 내용은 저장할 수 없으니 필요하면 옮겨 적어 주세요. 다시 누르면 그 내용을 빼고 저장합니다.";
 const SAVED = "저장했습니다.";
+const UNREAD = "「삭제된 행」에 쓴 내용을 빼기 전에 최신 내용을 확인하지 못했습니다. 인터넷 연결을 확인하고 다시 눌러 주세요.";
 const DROPPED = "학생이 지운 행에 쓴 내용은 저장하지 않았습니다.";
 
 const schema = {
@@ -276,6 +277,61 @@ test("지워진 행의 입력뿐이어도 비우기 전에 행이 되살아났�
   await expect(opinion(page, 2)).toHaveValue("2행 의견");
   await expect(goneRow(page)).toHaveCount(0);
   expect(await stored(entry.id)).toMatchObject({ cells: { r2: { opinion: "2행 의견" } } });
+});
+
+/** 지워진 행의 글만 쓴 채 한 번 알림을 받는다. */
+async function toldOnly(page: Page, entryId: string, press: string) {
+  await opinion(page, 2).fill("2행 의견");
+  await studentSaves(entryId, [ROW1]);
+  await button(page, press).click();
+  await expect(panel(page)).toHaveText(LOST);
+}
+
+for (const press of ["저장", "저장하고 다음"]) {
+  test(`비우기 전의 다시 읽기가 실패하면 글을 남기고 멈춘다(${press})`, async ({ page }) => {
+    const { entry } = await open(page, [1, 2]);
+    await toldOnly(page, entry.id, press);
+    await studentSaves(entry.id, [ROW1, ROW2]);
+    await page.route(ENTRY_URL, (route) => (route.request().method() === "GET" ? route.abort("connectionreset") : route.fallback()));
+    await button(page, press).click();
+    await expect(panel(page)).toHaveText(UNREAD);
+    await expect(goneOpinion(page)).toHaveValue("2행 의견");
+    await page.unroute(ENTRY_URL);
+    await button(page, "저장").click();
+    await expect(panel(page)).toHaveText(SAVED);
+    expect(await stored(entry.id)).toMatchObject({ cells: { r2: { opinion: "2행 의견" } } });
+  });
+}
+
+test("비울 때 다시 읽은 내용이 바뀌었으면 보이고, 「저장하고 다음」은 저장했다고 하지 않고 멈춘다", async ({ page }) => {
+  const { entry } = await open(page, [1, 2]);
+  await toldOnly(page, entry.id, "저장하고 다음");
+  const db = createTestDb();
+  await db.sheetEntry.update({ where: { id: entry.id }, data: { dataJson: { rows: [{ id: "r1", cells: { memo: "바나나" } }] }, score: 9, version: { increment: 1 } } });
+  await db.$disconnect();
+  await button(page, "저장하고 다음").click();
+  await expect(panel(page)).toHaveText(`그사이 학생이 내용을 바꿨습니다. 확인한 뒤 넘어가 주세요. ${DROPPED}`);
+  await expect(page.getByTestId("entry-title")).toContainText("1번");
+  await expect(rows(page)).toHaveCount(1);
+  await expect(rows(page)).toContainText("바나나");
+  await expect(score(page)).toHaveValue("9");
+  await expect(button(page, "저장")).toBeDisabled();
+  expect(await stored(entry.id)).toMatchObject({ score: 9, cells: {} });
+  await button(page, "저장하고 다음").click();
+  await expect(page.getByTestId("entry-title")).toContainText("2번");
+});
+
+test("채점 완료: 저장할 것 없이 비울 때 학생이 내용을 바꿨으면 완료하지 않고 보인다", async ({ page }) => {
+  const { entry } = await open(page);
+  await toldOnly(page, entry.id, "채점 완료");
+  await studentSaves(entry.id, [{ id: "r1", cells: { memo: "바나나" } }]);
+  await button(page, "채점 완료").click();
+  await expect(panel(page)).toHaveText(`다른 곳에서 바뀌었습니다. 내용을 확인한 뒤 다시 눌러 주세요. ${DROPPED}`);
+  await expect(rows(page)).toContainText("바나나");
+  expect(await stored(entry.id)).toMatchObject({ status: "submitted" });
+  await button(page, "채점 완료").click();
+  await expect(page.getByTestId("status-label")).toHaveText("채점 완료");
+  expect(await stored(entry.id)).toMatchObject({ status: "graded" });
 });
 
 test("답 없는 저장의 확인 읽기에서 행 삭제가 드러나면 다음에 알리고, 그다음에 나머지를 저장한다", async ({ page }) => {

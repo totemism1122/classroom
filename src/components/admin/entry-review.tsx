@@ -41,6 +41,8 @@ import { BTN, BTN_PRIMARY, INPUT, LABEL } from "./ui";
 const LEAVE_MESSAGE = "저장하지 않은 점수·의견이 사라집니다. 떠날까요?";
 const MAX_TRIES = 3;
 const LOST_MESSAGE = "그사이 학생이 내용을 바꾸면서 쓰던 행을 지워 저장하지 않았습니다. 「삭제된 행」에 쓴 내용은 저장할 수 없으니 필요하면 옮겨 적어 주세요. 다시 누르면 그 내용을 빼고 저장합니다.";
+const UNREAD_MESSAGE = "「삭제된 행」에 쓴 내용을 빼기 전에 최신 내용을 확인하지 못했습니다. 인터넷 연결을 확인하고 다시 눌러 주세요.";
+const CHANGED_MESSAGE = "다른 곳에서 바뀌었습니다. 내용을 확인한 뒤 다시 눌러 주세요.";
 const DROPPED_MESSAGE = "학생이 지운 행에 쓴 내용은 저장하지 않았습니다.";
 // 쓰기가 도는 동안에는 칸·단추·창이 잠기므로 답이 없어도 풀려야 한다(이슈 361·363). 쓰기와 확인 읽기를 각각 이만큼 기다린다.
 const WRITE_WAIT_MS = 15_000;
@@ -206,9 +208,9 @@ export function EntryReview({ course, template, initial, entries, prevHref, next
   /**
    * 저장: 바뀐 teacherOnly 셀·총점을 보낸다. 409(학생이 그사이 저장)면 current 위에 같은 변경을 다시 보낸다.
    * 학생이 지운 행의 편집은 처음에는 알리고 멈추며, 알린 뒤에는 빼고 보낸다.
-   * 성공하면 저장된 엔트리와 그사이 바뀌었는지, 뺀 글이 있으면 덧붙일 안내를, 실패하면 null.
+   * 성공하면 저장된 엔트리와 그사이 바뀌었는지, 뺀 글이 있으면 덧붙일 안내와 보낸 것이 있었는지(sent), 실패하면 null.
    */
-  const save = async (): Promise<{ entry: TeacherEntry; conflicted: boolean; note: string } | null> => {
+  const save = async (): Promise<{ entry: TeacherEntry; conflicted: boolean; note: string; sent: boolean } | null> => {
     setBusy(true);
     setMessage(null);
     const sentScore = scoreChanged ? scoreValue : undefined;
@@ -220,7 +222,7 @@ export function EntryReview({ course, template, initial, entries, prevHref, next
       setBusy(false);
       const note = dropped ? ` ${DROPPED_MESSAGE}` : "";
       ok(sent || !dropped ? `저장했습니다.${note}` : DROPPED_MESSAGE);
-      return { entry: next, conflicted, note };
+      return { entry: next, conflicted, note, sent };
     };
     const failed = (text: string) => {
       setBusy(false);
@@ -241,14 +243,16 @@ export function EntryReview({ course, template, initial, entries, prevHref, next
       if (cells.length > 0) body.cells = cells;
       if (sentScore !== undefined) body.score = sentScore;
       if (cells.length === 0 && sentScore === undefined) {
+        // 서버는 빈 본문을 거부하므로 보내지 않고 비운다
+        if (lost.size === 0) return saved(base, attempt > 0, false, false);
         // 쓴 글을 비우기 전에 다시 읽는다: 알린 뒤 학생이 행을 되살렸으면 그 위에서 이어 저장한다
-        const read = lost.size > 0 ? await reread() : null;
-        if (read?.ok && lostRows(read.data.entry).size < lost.size) {
-          adopt(base, read.data.entry);
-          base = read.data.entry;
-          continue;
-        }
-        return saved(base, attempt > 0, lost.size > 0, false); // 서버는 빈 본문을 거부한다
+        const read = await reread();
+        if (!read.ok) return failed((read.status !== 0 && read.message) || UNREAD_MESSAGE); // 로그인이 끝났으면 그 안내가 온다
+        const fresh = read.data.entry;
+        if (lostRows(fresh).size === lost.size) return saved(fresh, attempt > 0 || fresh.version !== base.version, true, false);
+        adopt(base, fresh);
+        base = fresh;
+        continue;
       }
       const res = await write(patchJson<{ entry: TeacherEntry }>(entryUrl, body, { headers: { "If-Match": `"${base.version}"` }, signal: abortAfter(WRITE_WAIT_MS) }));
       if (res.ok) return saved(res.data.entry, attempt > 0, lost.size > 0);
@@ -294,6 +298,8 @@ export function EntryReview({ course, template, initial, entries, prevHref, next
       const saved = await save();
       if (!saved) return;
       ({ entry: base, note } = saved);
+      // 저장한 것 없이 최신 내용만 받아 왔다: 보지 못한 내용으로 완료하지 않는다
+      if (saved.conflicted && !saved.sent) return fail(CHANGED_MESSAGE + note);
     }
     setBusy(true);
     const res = await write(postEmpty<{ entry: TeacherEntry }>(`${entryUrl}/grade`, { headers: { "If-Match": `"${base.version}"` }, signal: abortAfter(WRITE_WAIT_MS) }));
@@ -315,7 +321,7 @@ export function EntryReview({ course, template, initial, entries, prevHref, next
     setBusy(false);
     const current = res.code === "version_conflict" ? (res.extra?.current as TeacherEntry | undefined) : undefined;
     if (current) adopt(base, current);
-    fail((res.code === "version_conflict" ? "다른 곳에서 바뀌었습니다. 내용을 확인한 뒤 다시 눌러 주세요." : unsaved) + note);
+    fail((res.code === "version_conflict" ? CHANGED_MESSAGE : unsaved) + note);
   };
 
   // 메모 창은 그 칸이 있을 때만 그려진다(다시 읽은 내용에서 행이 없어질 수 있다)
@@ -334,7 +340,7 @@ export function EntryReview({ course, template, initial, entries, prevHref, next
     if (dirty) {
       const saved = await save();
       if (!saved) return;
-      if (saved.conflicted) return ok(`저장했습니다. 그사이 학생이 내용을 바꿨습니다. 확인한 뒤 넘어가 주세요.${saved.note}`);
+      if (saved.conflicted) return ok(`${saved.sent ? "저장했습니다. " : ""}그사이 학생이 내용을 바꿨습니다. 확인한 뒤 넘어가 주세요.${saved.note}`);
     }
     // 저장을 기다리는 동안 다른 곳으로 가기로 했으면 따라가지 않는다
     if (mounted.current && leaveCount() === leavesBefore) startMove(() => router.push(nextHref!));
