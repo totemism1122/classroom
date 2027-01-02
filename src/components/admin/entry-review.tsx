@@ -40,7 +40,7 @@ import { BTN, BTN_PRIMARY, INPUT, LABEL } from "./ui";
 
 const LEAVE_MESSAGE = "저장하지 않은 점수·의견이 사라집니다. 떠날까요?";
 const MAX_TRIES = 3;
-const LOST_MESSAGE = "쓰던 행을 학생이 지워 저장하지 않았습니다. 「삭제된 행」에 쓴 내용은 저장할 수 없으니 필요하면 옮겨 적어 주세요. 다시 누르면 그 내용을 빼고 저장합니다.";
+const LOST_MESSAGE = "그사이 학생이 내용을 바꾸면서 쓰던 행을 지워 저장하지 않았습니다. 「삭제된 행」에 쓴 내용은 저장할 수 없으니 필요하면 옮겨 적어 주세요. 다시 누르면 그 내용을 빼고 저장합니다.";
 const DROPPED_MESSAGE = "학생이 지운 행에 쓴 내용은 저장하지 않았습니다.";
 // 쓰기가 도는 동안에는 칸·단추·창이 잠기므로 답이 없어도 풀려야 한다(이슈 361·363). 쓰기와 확인 읽기를 각각 이만큼 기다린다.
 const WRITE_WAIT_MS = 15_000;
@@ -232,6 +232,7 @@ export function EntryReview({ course, template, initial, entries, prevHref, next
       const lost = lostRows(base);
       if ([...lost].some((id) => !told.has(id))) {
         setTold(lost);
+        setRejected(new Set()); // 앞선 거부의 강조가 남지 않게
         return failed(LOST_MESSAGE);
       }
       const stranded = new Set(strandedEdits(schema, base, edits.values()));
@@ -239,18 +240,24 @@ export function EntryReview({ course, template, initial, entries, prevHref, next
       const body: { cells?: Edit[]; score?: number | null } = {};
       if (cells.length > 0) body.cells = cells;
       if (sentScore !== undefined) body.score = sentScore;
-      if (cells.length === 0 && sentScore === undefined) return saved(base, attempt > 0, lost.size > 0, false); // 서버는 빈 본문을 거부한다
+      if (cells.length === 0 && sentScore === undefined) {
+        // 쓴 글을 비우기 전에 다시 읽는다: 알린 뒤 학생이 행을 되살렸으면 그 위에서 이어 저장한다
+        const read = lost.size > 0 ? await reread() : null;
+        if (read?.ok && lostRows(read.data.entry).size < lost.size) {
+          adopt(base, read.data.entry);
+          base = read.data.entry;
+          continue;
+        }
+        return saved(base, attempt > 0, lost.size > 0, false); // 서버는 빈 본문을 거부한다
+      }
       const res = await write(patchJson<{ entry: TeacherEntry }>(entryUrl, body, { headers: { "If-Match": `"${base.version}"` }, signal: abortAfter(WRITE_WAIT_MS) }));
       if (res.ok) return saved(res.data.entry, attempt > 0, lost.size > 0);
       let current = res.code === "version_conflict" ? (res.extra?.current as TeacherEntry | undefined) : undefined;
       if (res.status === 400) {
         // 행 검사가 버전 검사보다 먼저라(ADR 0022 3절) 학생이 행을 지웠으면 409가 아니라 400이 온다
         const read = await reread();
-        if (read.ok) {
-          const fresh = read.data.entry;
-          if (strandedEdits(schema, fresh, cells).length > 0) current = fresh;
-          else adopt(base, fresh);
-        }
+        // 값만 거부된 것이면 읽은 내용을 반영하지 않는다: 다음 저장이 409를 받아야 그사이의 수정을 알린다
+        if (read.ok && strandedEdits(schema, read.data.entry, cells).length > 0) current = read.data.entry;
       }
       if (current) {
         adopt(base, current); // 학생이 그사이 저장했다: 최신 학생 내용을 보이고 같은 변경을 다시 보낸다
@@ -303,12 +310,12 @@ export function EntryReview({ course, template, initial, entries, prevHref, next
       if (check.problem === null) return graded(check.fresh);
       setBusy(false);
       if (res.code === "not_gradable" && check.fresh) adopt(base, check.fresh); // 그사이 상태가 바뀌었다
-      return fail(check.problem);
+      return fail(check.problem + note);
     }
     setBusy(false);
     const current = res.code === "version_conflict" ? (res.extra?.current as TeacherEntry | undefined) : undefined;
     if (current) adopt(base, current);
-    fail(res.code === "version_conflict" ? "다른 곳에서 바뀌었습니다. 내용을 확인한 뒤 다시 눌러 주세요." : unsaved);
+    fail((res.code === "version_conflict" ? "다른 곳에서 바뀌었습니다. 내용을 확인한 뒤 다시 눌러 주세요." : unsaved) + note);
   };
 
   // 메모 창은 그 칸이 있을 때만 그려진다(다시 읽은 내용에서 행이 없어질 수 있다)

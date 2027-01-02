@@ -62,3 +62,10 @@ export async function neverAnswer(page: Page, url: string | RegExp, processed = 
   });
   return { sent };
 }
+
+/** `act`로 요청을 보내고 답이 오지 않은 채 쓰기 제한(15초)을 넘긴다. 시계는 page.clock이 설치돼 있어야 한다. */
+export async function timeOut(page: Page, held: { sent: Promise<void> }, act: () => Promise<unknown>) {
+  await act();
+  await held.sent;
+  await page.clock.fastForward(16_000);
+}

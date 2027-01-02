@@ -1,12 +1,12 @@
 import { expect, test, type Page } from "@playwright/test";
 import { createTestDb } from "../db/helpers";
-import { ENTRY_URL, gradingSchema, openGrading } from "./support/grading";
+import { ENTRY_URL, gradingSchema, neverAnswer, openGrading, timeOut } from "./support/grading";
 import { hydrated } from "./support/sheets";
 
 // 이슈 366: 교사가 의견을 쓰던 행을 학생이 지워도 점수 저장이 막히지 않는다. 쓴 글은 화면에 남기고 알린 뒤에 나머지를 저장한다.
 
 const YEAR = 2077; // 다른 spec이 쓰는 학년도와 겹치지 않는 값
-const LOST = "쓰던 행을 학생이 지워 저장하지 않았습니다. 「삭제된 행」에 쓴 내용은 저장할 수 없으니 필요하면 옮겨 적어 주세요. 다시 누르면 그 내용을 빼고 저장합니다.";
+const LOST = "그사이 학생이 내용을 바꾸면서 쓰던 행을 지워 저장하지 않았습니다. 「삭제된 행」에 쓴 내용은 저장할 수 없으니 필요하면 옮겨 적어 주세요. 다시 누르면 그 내용을 빼고 저장합니다.";
 const SAVED = "저장했습니다.";
 const DROPPED = "학생이 지운 행에 쓴 내용은 저장하지 않았습니다.";
 
@@ -221,4 +221,80 @@ test("다시 읽기가 실패해도 화면이 풀리고 입력이 남는다", as
   await expect(score(page)).toBeEnabled();
   await expect(score(page)).toHaveValue("7");
   await expect(opinion(page, 2)).toHaveValue("2행 의견");
+  await expect(opinion(page, 1)).toHaveAttribute("aria-invalid", "true");
+
+  // 앞에서 남은 강조는 알리고 멈출 때 지운다
+  await page.unroute(ENTRY_URL);
+  await button(page, "저장").click();
+  await expect(panel(page)).toHaveText(LOST);
+  await expect(opinion(page, 1)).not.toHaveAttribute("aria-invalid");
+  await expect(goneOpinion(page)).not.toHaveAttribute("aria-invalid");
+});
+
+test("값이 거부된 400에서는 읽은 내용을 반영하지 않아, 다음 저장이 학생의 수정을 알린다", async ({ page }) => {
+  const { entry } = await open(page, [1, 2]);
+  const db = createTestDb();
+  const columns = schema.columns.map((c) => (c.key === "pt" ? { ...c, max: 5 } : c));
+  await db.sheetTemplate.update({ where: { id: entry.templateId }, data: { schemaJson: { ...schema, columns } } });
+  await db.$disconnect();
+  const point = page.getByLabel("1번째 행 항목 점수", { exact: true });
+  await point.fill("8");
+  await studentSaves(entry.id, [{ id: "r1", cells: { memo: "바나나" } }, ROW2]);
+  await button(page, "저장하고 다음").click();
+  await expect(point).toHaveAttribute("aria-invalid", "true");
+  await expect(panel(page)).toContainText("5");
+  await point.fill("3");
+  await button(page, "저장하고 다음").click();
+  await expect(panel(page)).toHaveText(`${SAVED} 그사이 학생이 내용을 바꿨습니다. 확인한 뒤 넘어가 주세요.`);
+  await expect(page.getByTestId("entry-title")).toContainText("1번");
+  expect(await stored(entry.id)).toMatchObject({ cells: { r1: { pt: 3 } } });
+});
+
+test("채점 완료: 저장은 됐는데 완료가 실패하면 실패 문구 뒤에도 뺀 내용을 알린다", async ({ page }) => {
+  const { entry } = await open(page);
+  await writeAndDelete(page, entry.id);
+  await button(page, "채점 완료").click();
+  await expect(panel(page)).toHaveText(LOST);
+  await page.route(/\/entries\/[^/]+\/grade$/, async (route) => {
+    await studentSaves(entry.id, [ROW1]); // 저장과 완료 사이에 학생이 저장했다
+    await route.fallback();
+  });
+  await button(page, "채점 완료").click();
+  await expect(panel(page)).toHaveText(`다른 곳에서 바뀌었습니다. 내용을 확인한 뒤 다시 눌러 주세요. ${DROPPED}`);
+  expect(await stored(entry.id)).toMatchObject({ status: "submitted", ...REST_SAVED });
+});
+
+test("지워진 행의 입력뿐이어도 비우기 전에 행이 되살아났으면 저장한다", async ({ page }) => {
+  const { entry } = await open(page);
+  await opinion(page, 2).fill("2행 의견");
+  await studentSaves(entry.id, [ROW1]);
+  await button(page, "저장").click();
+  await expect(panel(page)).toHaveText(LOST);
+  await studentSaves(entry.id, [ROW1, ROW2]);
+  await button(page, "저장").click();
+  await expect(panel(page)).toHaveText(SAVED);
+  await expect(opinion(page, 2)).toHaveValue("2행 의견");
+  await expect(goneRow(page)).toHaveCount(0);
+  expect(await stored(entry.id)).toMatchObject({ cells: { r2: { opinion: "2행 의견" } } });
+});
+
+test("답 없는 저장의 확인 읽기에서 행 삭제가 드러나면 다음에 알리고, 그다음에 나머지를 저장한다", async ({ page }) => {
+  await page.clock.install();
+  const { entry } = await open(page);
+  await score(page).fill("7");
+  await opinion(page, 1).fill("1행 의견");
+  await opinion(page, 2).fill("2행 의견");
+  const held = await neverAnswer(page, ENTRY_URL, false, "PATCH");
+  await timeOut(page, held, async () => {
+    await button(page, "저장").click();
+    await held.sent;
+    await studentSaves(entry.id, [ROW1]);
+  });
+  await expect(panel(page)).toHaveText("저장하지 못했습니다. 다시 시도해 주세요.");
+  await button(page, "저장").click();
+  await expect(panel(page)).toHaveText(LOST);
+  await expect(goneOpinion(page)).toHaveValue("2행 의견");
+  await button(page, "저장").click();
+  await expect(panel(page)).toHaveText(`${SAVED} ${DROPPED}`);
+  expect(await stored(entry.id)).toMatchObject(REST_SAVED);
 });
