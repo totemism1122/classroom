@@ -183,6 +183,17 @@ test("AI 설정: 저장 답이 오는 순간에 친 지침이 남고, 서버가 
   await expect(box).toHaveValue("나");
 });
 
+/** 학생 한 명이 제출한 표. */
+async function seedEntry(courseId: string, schemaJson: object) {
+  await addStudentsTo(courseId, [1]);
+  const db = createTestDb();
+  const template = await db.sheetTemplate.create({ data: { courseId, title: "집계 표", mode: "assessment", schemaJson, published: true } });
+  const student = await db.student.findFirstOrThrow({ where: { courseId } });
+  const entry = await db.sheetEntry.create({ data: { templateId: template.id, studentId: student.id, status: "submitted", dataJson: { rows: [{ id: "r1", cells: { memo: "사과" } }] }, lastSavedAt: new Date(), submittedAt: new Date() } });
+  await db.$disconnect();
+  return { template, entry };
+}
+
 const aggregateSchema = {
   version: 1,
   mode: "assessment",
@@ -198,12 +209,7 @@ const aggregateSchema = {
 
 test("집계 보기: 일괄 저장·내보내기 검사의 답이 오는 순간에 친 글자가 남는다", async ({ page }) => {
   const { teacher, course } = await seed();
-  await addStudentsTo(course.id, [1]);
-  const db = createTestDb();
-  const template = await db.sheetTemplate.create({ data: { courseId: course.id, title: "집계 표", mode: "assessment", schemaJson: aggregateSchema, published: true } });
-  const student = await db.student.findFirstOrThrow({ where: { courseId: course.id } });
-  const entry = await db.sheetEntry.create({ data: { templateId: template.id, studentId: student.id, status: "submitted", dataJson: { rows: [{ id: "r1", cells: { memo: "사과" } }] }, lastSavedAt: new Date(), submittedAt: new Date() } });
-  await db.$disconnect();
+  const { template, entry } = await seedEntry(course.id, aggregateSchema);
   await loginAsTeacher(page, teacher);
   await open(page, `/admin/courses/${course.id}/templates/${template.id}/entries/aggregate`);
 
@@ -218,4 +224,80 @@ test("집계 보기: 일괄 저장·내보내기 검사의 답이 오는 순간�
     await typeDuringAnswer(page, page.getByLabel(label, { exact: true }), char, "check=1", () => page.getByTestId("aggregate-export").click());
     await expect(page.getByTestId("panel-message")).toHaveText("내보낼 수 없습니다.");
   }
+});
+
+/** 메모 창을 열어 쓰고, 저장 답을 쥔 채로 돌아온다. `answer`는 답을 놓는다(status를 주면 그 오류로 답한다). */
+async function saveNoteHeld(page: Page) {
+  const { teacher, course } = await seed();
+  const { template, entry } = await seedEntry(course.id, aggregateSchema);
+  await loginAsTeacher(page, teacher);
+  await open(page, `/admin/courses/${course.id}/templates/${template.id}/entries/${entry.id}`);
+  await page.getByRole("button", { name: "1번째 행 소감 메모 달기" }).click();
+  const dialog = page.getByTestId("note-dialog");
+  const box = dialog.getByRole("textbox");
+  await box.fill("쓰던 메모");
+  const answer = await holdNotes(page);
+  await dialog.getByRole("button", { name: "메모 저장" }).click();
+  await expect(box).toBeDisabled();
+  return { dialog, box, answer };
+}
+
+/** 메모 쓰기 요청을 한 번 쥔다. */
+async function holdNotes(page: Page) {
+  let release!: (status?: number) => void;
+  const held = new Promise<number | undefined>((resolve) => (release = resolve));
+  await page.route(
+    "**/entries/*/notes**",
+    async (route) => {
+      const status = await held;
+      if (status) await route.fulfill({ status, json: { error: { code: "test", message: "저장하지 못했습니다." } } });
+      else await route.continue();
+    },
+    { times: 1 },
+  );
+  return release;
+}
+
+// 닫는 길 셋. 막혀 있어야 하므로 눌러지기를 기다리지 않는다(force).
+const CLOSE_WAYS: [string, (page: Page) => Promise<unknown>][] = [
+  ["닫기 단추로", (page) => page.getByTestId("note-dialog").getByRole("button", { name: "닫기", exact: true }).click({ force: true })],
+  ["배경 누름으로", (page) => page.getByRole("button", { name: "메모 창 닫기" }).click({ position: { x: 5, y: 600 }, force: true })],
+  ["Esc로", (page) => page.keyboard.press("Escape")],
+];
+
+for (const [way, close] of CLOSE_WAYS) {
+  test(`메모 창: 저장이 도는 동안에는 ${way} 닫히지 않고, 답이 오면 저장되고 닫힌다`, async ({ page }) => {
+    const { dialog, box, answer } = await saveNoteHeld(page);
+    await close(page);
+    await expect(box).toHaveValue("쓰던 메모");
+    answer();
+    await expect(dialog).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "1번째 행 소감 메모 보기·고치기" })).toBeVisible();
+  });
+}
+
+test("메모 창: 저장 중에도 초점은 창 안에 있고, 실패하면 쓴 글이 남아 다시 닫을 수 있다. 지우는 동안에도 닫히지 않는다", async ({ page }) => {
+  const { dialog, box, answer } = await saveNoteHeld(page);
+  const focusInside = () => dialog.evaluate((el) => el.contains(document.activeElement));
+  for (let i = 0; i < 3; i++) await page.keyboard.press("Tab");
+  expect(await focusInside()).toBe(true);
+  answer(500);
+  await expect(dialog.getByTestId("note-error")).toBeVisible();
+  await expect(box).toHaveValue("쓰던 메모");
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+
+  // 지우기도 같은 길을 막는다
+  await page.getByRole("button", { name: "1번째 행 소감 메모 달기" }).click();
+  await box.fill("지울 메모");
+  await dialog.getByRole("button", { name: "메모 저장" }).click();
+  await page.getByRole("button", { name: "1번째 행 소감 메모 보기·고치기" }).click();
+  const remove = await holdNotes(page);
+  await dialog.getByRole("button", { name: "메모 지우기" }).click();
+  await expect(box).toBeDisabled();
+  for (const [, close] of CLOSE_WAYS) await close(page);
+  await expect(dialog).toBeVisible();
+  remove();
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "1번째 행 소감 메모 달기" })).toBeVisible();
 });
