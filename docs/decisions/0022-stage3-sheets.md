@@ -182,7 +182,7 @@
 - `PATCH`(학생 `courses/:courseId/entries/:entryId`, 교사 `admin/courses/:courseId/entries/:entryId`)는 `If-Match: "<version>"`(따옴표 포함 한 값)이 **필수**다. 없거나 모양이 틀리면 400 `if_match_required`. GET·쓰기 응답은 `ETag: "<version>"`을 같이 준다.
 - **재작성 허용의 `If-Match`(이슈 367)**: 채점 완료처럼 선택이다. 보내면 그 버전과 같을 때만 허용하고, 다르면 409 `version_conflict`와 `current`(교사 보기)다. 모양이 틀리면 400 `if_match_required`. 없으면 지금 내용에 건다.
   - 까닭: 화면이 답을 기다리다 끊은 요청도 서버에서 늦게 처리될 수 있다. 버전을 보지 않으면 그사이 끝낸 채점 완료를 `draft`로 되돌린다. 채점 완료가 버전을 올리므로 늦은 요청은 409로 끝난다.
-  - 검사 순서: 소유자 조회 403 → 읽기 전용 409 → 상태 409 `not_reopenable` → 버전 409 → 마감 409 `extension_required`. 버전이 마감보다 앞이라 늦은 요청은 연장도 쓰지 않는다.
+  - 검사 순서: 헤더 모양 400(채점 완료와 같이 엔트리를 찾기 전) → 소유자 조회 403 → 읽기 전용 409 → 상태 409 `not_reopenable` → 버전 409 → 마감 409 `extension_required`. 버전이 마감보다 앞이라 늦은 요청은 연장도 쓰지 않는다.
   - 채점 화면은 보고 있는 버전을 늘 보낸다. 409면 다시 보내지 않고 창을 닫아 `current`를 보이고, 확인한 뒤 다시 누르게 한다(채점 완료와 같다). 교사가 보지 못한 점수·채점 완료를 풀지 않기 위해서다.
   - 필수로 하지 않는 까닭: 배포 때 열려 있던 옛 화면과 시드 스크립트가 버전 없이 부른다. 대신 버전 없는 요청은 늦게 처리되는 것을 막지 못한다.
 - 본문은 바뀐 것만: `{ cells: [{ rowId, key, value }], rows?: { add?: [{ id }], remove?: [rowId], order?: [rowId] } }`. `value: null`은 지움. 교사는 `cells`에 teacherOnly 열만 쓸 수 있다.
