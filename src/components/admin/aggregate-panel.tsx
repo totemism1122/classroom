@@ -29,6 +29,7 @@ const cellKey = (rowKey: string, column: string): CellKey => `${rowKey}|${column
 const same = (a: unknown, b: unknown) => (a ?? null) === (b ?? null);
 const numberOrNone = (v: unknown): number | undefined => (v === undefined || v === null || v === "" ? undefined : Number(v));
 const NUMERIC = { sortingFn: "basic", sortUndefined: "last" } as const;
+const NUMBER_INPUT = `${INPUT} w-24 aria-[invalid=true]:border-danger`;
 
 /** 초안을 보낼 값으로 바꾼다. 숫자 열의 초안만 친 글자라 검사한다. */
 const checkDraft = (c: AggregateColumn, draft: unknown) =>
@@ -197,7 +198,7 @@ export function AggregatePanel({ course, templateId, aggregate }: Props) {
       case "number": {
         const k = cellKey(row.key, c.key);
         const invalid = k in cellDraft && !checkDraft(c, cellDraft[k]).ok;
-        return <SteadyInput type="text" inputMode="decimal" aria-label={label} aria-invalid={invalid || undefined} disabled={disabled} className={`${INPUT} w-24`} value={value === null ? "" : String(value)} onChange={(text) => setCell(row, c, text)} />;
+        return <SteadyInput type="text" inputMode="decimal" aria-label={label} aria-invalid={invalid || undefined} disabled={disabled} className={NUMBER_INPUT} value={value === null ? "" : String(value)} onChange={(text) => setCell(row, c, text)} />;
       }
       case "select":
         return (
@@ -232,7 +233,7 @@ export function AggregatePanel({ course, templateId, aggregate }: Props) {
       case "row": return row.rowLabel;
       case "score":
         return row.first ? (
-          <SteadyInput type="text" inputMode="decimal" aria-label={`${row.number}번 총점`} aria-invalid={parseScoreText(scoreOf(row)) === undefined || undefined} disabled={disabledFor(row)} className={`${INPUT} w-24`} value={scoreOf(row)} onChange={(text) => setScore(row, text)} />
+          <SteadyInput type="text" inputMode="decimal" aria-label={`${row.number}번 총점`} aria-invalid={parseScoreText(scoreOf(row)) === undefined || undefined} disabled={disabledFor(row)} className={NUMBER_INPUT} value={scoreOf(row)} onChange={(text) => setScore(row, text)} />
         ) : null;
       default: {
         const r = results[row.entryId ?? ""];

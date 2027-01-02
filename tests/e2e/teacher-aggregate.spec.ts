@@ -261,6 +261,10 @@ test("집계 보기: 잘못된 글은 남기고 나머지만 저장하며, 값�
   await expect(bonus(page, 1)).toHaveAttribute("aria-invalid", "true");
   await expect(score(page, 2)).toHaveAttribute("aria-invalid", "true");
   await expect(score(page, 3)).not.toHaveAttribute("aria-invalid");
+  // 잘못된 칸은 저장을 누르기 전에도 테두리로 보인다
+  const border = (box: Locator) => box.evaluate((el) => getComputedStyle(el).borderTopColor);
+  expect(await border(score(page, 2))).toBe(await border(bonus(page, 1)));
+  expect(await border(score(page, 2))).not.toBe(await border(score(page, 3)));
   await expect(save).toContainText("3명");
 
   const patched: string[] = [];
