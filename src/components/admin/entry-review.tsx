@@ -11,10 +11,11 @@ import { NoteDialog } from "@/components/sheets/note-dialog";
 import { cellId } from "@/components/sheets/sheet-grid";
 import { TeacherGrid, type TeacherGridRow } from "@/components/sheets/teacher-grid";
 import { TeacherImageDialog } from "@/components/sheets/teacher-image-dialog";
+import { abortAfter } from "@/lib/abort-after";
 import { deleteRequest, getJson, patchJson, postEmpty, postJson } from "@/lib/api-client";
 import { formatSeoulDateTime, studentLabel } from "@/lib/format";
 import { leaveCount } from "@/lib/leave-guard";
-import { TEACHER_WRITES, trackWrite } from "@/lib/student-writes";
+import { TEACHER_WRITES, recordWrite, trackWrite } from "@/lib/student-writes";
 import { useHydrated } from "@/lib/use-hydrated";
 import { useHistoryGuard, useLeaveGuard } from "@/lib/use-leave-guard";
 import { fixedRowIds } from "@/modules/sheets/cells";
@@ -35,6 +36,9 @@ import { BTN, BTN_PRIMARY, INPUT, LABEL } from "./ui";
 
 const LEAVE_MESSAGE = "저장하지 않은 점수·의견이 사라집니다. 떠날까요?";
 const MAX_TRIES = 3;
+// 메모 창은 쓰기가 도는 동안 닫히지 않으므로 답이 없어도 풀려야 한다(이슈 361). 쓰기와 확인 읽기를 각각 이만큼 기다린다.
+const NOTE_WAIT_MS = 15_000;
+const NOTE_RECHECK_WAIT_MS = 10_000;
 
 type Props = {
   course: CourseHeader;
@@ -248,17 +252,42 @@ export function EntryReview({ course, template, initial, entries, prevHref, next
     ok("재작성을 허용했습니다. 학생이 다시 고칠 수 있습니다.");
   };
 
-  const saveNote = (target: { rowId: string; key: string }) => async (body: string): Promise<string | null> => {
-    const res = await write(postJson<{ note: TeacherNoteView }>(`${entryUrl}/notes`, { rowId: target.rowId, key: target.key, body }));
-    if (!res.ok) return res.message ?? "메모를 저장하지 못했습니다. 다시 시도해 주세요.";
-    setEntry((e) => ({ ...e, notes: [...e.notes.filter((n) => n.id !== res.data.note.id), res.data.note] }));
+  /**
+   * 답을 못 받은 메모 쓰기는 서버에서는 처리됐을 수 있다: 다시 읽어 메모만 받아 온다(점수·교사 열·버전·학생 내용은 그대로).
+   * 처리됐으면 null, 아니면 unsaved, 읽지 못했으면 unknown을 돌려준다.
+   */
+  const recheckNotes = async (done: (notes: TeacherNoteView[]) => boolean, unsaved: string, unknown: string): Promise<string | null> => {
+    const fresh = await getJson<{ entry: TeacherEntry }>(entryUrl, { signal: abortAfter(NOTE_RECHECK_WAIT_MS) });
+    if (!fresh.ok) return (fresh.status !== 0 && fresh.message) || unknown; // 로그인이 끝났으면 그 안내가 온다
+    const { notes } = fresh.data.entry;
+    setEntry((e) => ({ ...e, notes }));
+    if (!done(notes)) return unsaved;
+    recordWrite(TEACHER_WRITES, course.id);
     return null;
   };
+  const saveNote = (target: { rowId: string; key: string }) => async (body: string): Promise<string | null> => {
+    const res = await write(postJson<{ note: TeacherNoteView }>(`${entryUrl}/notes`, { rowId: target.rowId, key: target.key, body }, abortAfter(NOTE_WAIT_MS)));
+    if (res.ok) {
+      // 메모는 칸마다 하나다: id가 아니라 칸으로 바꿔 넣는다(서버에서 지워졌던 칸이면 새 id가 온다)
+      setEntry((e) => ({ ...e, notes: [...e.notes.filter((n) => n.rowId !== target.rowId || n.key !== target.key), res.data.note] }));
+      return null;
+    }
+    const unsaved = "메모를 저장하지 못했습니다. 다시 시도해 주세요.";
+    if (res.status !== 0) return res.message ?? unsaved;
+    // 서버는 본문을 다듬지 않고 저장한다: 같은 글이면 저장된 것이다
+    return recheckNotes((notes) => notes.some((n) => n.rowId === target.rowId && n.key === target.key && n.body === body), unsaved, "메모가 저장됐는지 확인하지 못했습니다. 인터넷 연결을 확인하고 다시 눌러 주세요.");
+  };
   const deleteNote = (noteId: string) => async (): Promise<string | null> => {
-    const res = await write(deleteRequest(`${entryUrl}/notes/${noteId}`));
-    if (!res.ok) return res.message ?? "메모를 지우지 못했습니다. 다시 시도해 주세요.";
-    setEntry((e) => ({ ...e, notes: e.notes.filter((n) => n.id !== noteId) }));
-    return null;
+    const res = await write(deleteRequest(`${entryUrl}/notes/${noteId}`, { signal: abortAfter(NOTE_WAIT_MS) }));
+    if (res.ok) {
+      setEntry((e) => ({ ...e, notes: e.notes.filter((n) => n.id !== noteId) }));
+      return null;
+    }
+    const unsaved = res.message ?? "메모를 지우지 못했습니다. 다시 시도해 주세요.";
+    // 403은 앞서 답을 못 받은 지우기가 이미 지운 경우일 수 있다
+    if (res.status !== 0 && res.status !== 403) return unsaved;
+    const unknown = res.status === 403 ? unsaved : "메모가 지워졌는지 확인하지 못했습니다. 인터넷 연결을 확인하고 다시 눌러 주세요.";
+    return recheckNotes((notes) => !notes.some((n) => n.id === noteId), unsaved, unknown);
   };
 
   const canGrade = entry.status === "submitted" || (template.observation && entry.status !== "graded");

@@ -25,6 +25,7 @@ type Method = "GET" | "POST" | "PATCH" | "PUT" | "DELETE";
 
 async function send<T>(method: Method, path: string, init: { body?: BodyInit; contentType?: string; headers?: Record<string, string>; signal?: AbortSignal }): Promise<ApiResult<T>> {
   let res: Response;
+  let text: string;
   try {
     res = await fetch(path, {
       method,
@@ -33,10 +34,11 @@ async function send<T>(method: Method, path: string, init: { body?: BodyInit; co
       cache: "no-store",
       signal: init.signal,
     });
+    // 머리만 오고 본문이 끊긴 답도 받지 못한 것이다: 2xx를 빈 성공으로 읽지 않는다(이슈 361)
+    text = await res.text();
   } catch {
     return { ok: false, status: 0, code: "network", message: null, retryAfter: null };
   }
-  const text = await res.text().catch(() => "");
   let json: unknown = null;
   try {
     json = text === "" ? null : JSON.parse(text);
