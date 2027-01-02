@@ -36,7 +36,7 @@
    docker compose run --rm --build migrate pnpm teacher:create
    ```
    `.env not found. Continuing without it.`는 정상이다(값은 compose가 환경변수로 넘긴다). `owner 교사를 만들었습니다`가 나오면 된다. owner 복구(`--recover <이메일>`)도 `docker compose run --rm --build migrate pnpm teacher:create --recover <이메일>`로 한다(복구는 연습하지 않았다).
-6. `https://<도메인>/`에서 교사 로그인(이메일·비밀번호)을 확인한다. 연습에서는 로그인 API(`/api/auth/teacher`)가 200이었고, `docker compose down` 뒤 `docker compose up -d` 한 번으로 다시 떠서 같은 계정으로 로그인됐다(서버 재부팅은 미확인). `curl -s https://<도메인>/api/health`는 `{"status":"ok"}`여야 한다. 상태 감시에 이 주소를 쓴다(app과 DB 연결만 본다. worker·converter·백업은 보지 않는다. 외부 감시가 정상이어도 문서 변환(6절)과 디스크·백업(15절)은 따로 본다).
+6. `https://<도메인>/admin/login`에서 교사 로그인(이메일·비밀번호)을 확인한다. 연습에서는 로그인 API(`/api/auth/teacher`)가 200이었고, `docker compose down` 뒤 `docker compose up -d` 한 번으로 다시 떠서 같은 계정으로 로그인됐다(서버 재부팅은 미확인). `curl -s https://<도메인>/api/health`는 `{"status":"ok"}`여야 한다. 상태 감시에 이 주소를 쓴다(app과 DB 연결만 본다. worker·converter·백업은 보지 않는다. 외부 감시가 정상이어도 문서 변환(6절)과 디스크·백업(15절)은 따로 본다).
 7. **학생에게 열기 전에** 3절(접속 IP), 4절(백업, 서버 밖 복사 확인까지), 9절(AI 응답), 11절(지출 한도)을 마친다.
 
 **로컬에서 다시 연습할 때**: `.env`에 `SITE_DOMAIN=classroom.localhost`, `COMPOSE_PROJECT_NAME`(개발 환경과 다른 이름)을 두고, 커밋하지 않는 override 파일에 `caddy.ports: !override ["127.0.0.1:80:80", "127.0.0.1:443:443"]`를 넣어 `COMPOSE_FILE`로 함께 읽는다. 인증서는 Caddy 내부 CA라서 `docker compose cp caddy:/data/caddy/pki/authorities/local/root.crt .` 뒤 `curl --cacert root.crt`를 쓴다. 볼륨을 지우면 CA가 새로 만들어지므로 다시 복사한다.
