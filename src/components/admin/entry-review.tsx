@@ -21,6 +21,7 @@ import { useHistoryGuard, useLeaveGuard } from "@/lib/use-leave-guard";
 import { fixedRowIds } from "@/modules/sheets/cells";
 import { SCORE_TEXT_MESSAGE, numberText, parseScoreText } from "@/modules/sheets/number-text";
 import { teacherChangesSaved } from "@/modules/sheets/teacher-saved";
+import { strandedEdits } from "@/modules/sheets/teacher-stranded";
 import { LIMITS } from "@/modules/sheets/types";
 import type { EntryListItem, TeacherEntry, TeacherNoteView, TeacherTemplateInfo } from "@/modules/sheets/teacher-entries";
 import { ConfirmDialog } from "./confirm-dialog";
@@ -31,6 +32,7 @@ import { BTN, BTN_PRIMARY, INPUT, LABEL } from "./ui";
 
 // 학생 엔트리 보기·채점(이슈 111, ADR 0022 2절 '이슈 111' 판단). 학생 셀은 읽기 전용이고(절대 규칙 4) 교사는 teacherOnly 열·총점·셀 메모만 쓴다.
 // teacherOnly 값과 총점은 '저장' 버튼으로 한 번에 보낸다(If-Match). 학생이 그 사이 저장해 409가 오면 current의 version으로 같은 변경을 다시 보낸다.
+// 학생이 지운 행에 쓴 편집은 그 행을 「삭제된 행」으로 남겨 보이고, 한 번 알린 뒤에 빼고 저장한다(이슈 366).
 // 채점 완료는 저장을 먼저 하고, 재작성 허용은 확인을 거친다. 메모는 칸마다 따로 저장한다(엔트리 version과 무관).
 // 쓰기의 답이 없거나 5xx면 엔트리를 다시 읽어 처리됐는지 확인한다(이슈 361·363).
 // 1024px 이상에서는 왼쪽에 학생 목록을 두고 총점·단추 줄을 아래에 붙인다(ADR 0040 8절). 「저장하고 다음」은 저장에 성공하고
@@ -38,6 +40,8 @@ import { BTN, BTN_PRIMARY, INPUT, LABEL } from "./ui";
 
 const LEAVE_MESSAGE = "저장하지 않은 점수·의견이 사라집니다. 떠날까요?";
 const MAX_TRIES = 3;
+const LOST_MESSAGE = "쓰던 행을 학생이 지워 저장하지 않았습니다. 「삭제된 행」에 쓴 내용은 저장할 수 없으니 필요하면 옮겨 적어 주세요. 다시 누르면 그 내용을 빼고 저장합니다.";
+const DROPPED_MESSAGE = "학생이 지운 행에 쓴 내용은 저장하지 않았습니다.";
 // 쓰기가 도는 동안에는 칸·단추·창이 잠기므로 답이 없어도 풀려야 한다(이슈 361·363). 쓰기와 확인 읽기를 각각 이만큼 기다린다.
 const WRITE_WAIT_MS = 15_000;
 const RECHECK_WAIT_MS = 10_000;
@@ -99,6 +103,11 @@ export function EntryReview({ course, template, initial, entries, prevHref, next
   const [openLong, setOpenLong] = useState<{ rowId: string; key: string } | null>(null);
   const [openImage, setOpenImage] = useState<{ rowId: string; key: string } | null>(null);
   const [openNote, setOpenNote] = useState<{ rowId: string; key: string } | null>(null);
+  /** 학생이 지워 저장할 수 없다고 알린 행. 그 행을 다시 고치거나 행이 되살아나면 뺀다 */
+  const [told, setTold] = useState<ReadonlySet<string>>(new Set());
+  const schema = template.schema;
+  /** `from`에 없는 행에 써서 잃게 되는 글이 있는 행(비운 칸만 있으면 잃을 것이 없다) */
+  const lostRows = (from: TeacherEntry) => new Set(strandedEdits(schema, from, edits.values()).flatMap((e) => (e.value === null ? [] : [e.rowId])));
 
   const barRef = useRef<HTMLDivElement>(null);
   const gridRef = useRef<HTMLDivElement>(null);
@@ -129,6 +138,10 @@ export function EntryReview({ course, template, initial, entries, prevHref, next
   /** 서버에서 받은 내용을 반영한다. 고치지 않은 총점은 따라 바꾼다(옛 총점이 고친 것으로 남아 남의 점수를 덮지 않게). `from`은 지금 보이는 내용. */
   const adopt = (from: TeacherEntry, next: TeacherEntry) => {
     setEntry(next);
+    setTold((prev) => {
+      const lost = lostRows(next);
+      return new Set([...prev].filter((id) => lost.has(id)));
+    });
     setScore((s) => {
       if (s.unconfirmed && next.version <= s.unconfirmed.version) return s;
       const ours = s.unconfirmed?.values.includes(next.score); // 확인하지 못한 저장이 들어간 것이다: 그 뒤에 되돌린 총점을 지킨다
@@ -144,7 +157,6 @@ export function EntryReview({ course, template, initial, entries, prevHref, next
   const entryUrl = `/api/admin/courses/${course.id}/entries/${entry.id}`;
   const listHref = `/admin/courses/${course.id}/templates/${template.id}/entries`;
   const write = <T extends { ok: boolean; code?: string | null }>(request: Promise<T>) => trackWrite(TEACHER_WRITES, course.id, request);
-  const schema = template.schema;
   const columns = useMemo(() => schema.columns.filter((c) => !c.hidden), [schema]);
   const scoreValue = parseScoreText(score);
   const scoreChanged = scoreValue !== undefined && (unconfirmed !== null || scoreValue !== entry.score);
@@ -160,14 +172,18 @@ export function EntryReview({ course, template, initial, entries, prevHref, next
     const byId = new Map(entry.data.rows.map((r) => [r.id, r.cells]));
     const fixed = fixedRowIds(schema);
     const live = (fixed ?? entry.data.rows.map((r) => r.id)).map((id, i) => ({ id, number: String(i + 1), removed: false, cells: byId.get(id) ?? {} }));
-    return [...live, ...entry.removedRows.map((id) => ({ id, number: "삭제된 행", removed: true, cells: {} }))];
-  }, [entry.data.rows, entry.removedRows, schema]);
+    const removed = (id: string, gone: boolean) => ({ id, number: "삭제된 행", removed: true, gone, cells: {} });
+    // 저장할 곳 없는 글도 옮겨 적을 수 있게 남긴다. 긴 글 창이 열린 행은 글을 비워도 남긴다.
+    const stranded = strandedEdits(schema, entry, edits.values()).filter((e) => e.value !== null || e.rowId === openLong?.rowId);
+    return [...live, ...entry.removedRows.map((id) => removed(id, false)), ...[...new Set(stranded.map((e) => e.rowId))].map((id) => removed(id, true))];
+  }, [entry, schema, edits, openLong]);
 
   const teacherValue = (rowId: string, key: string): unknown => {
     const edit = edits.get(cellId(rowId, key));
     return edit ? edit.value : entry.teacher.cells[rowId]?.[key];
   };
   const onTeacherChange = (rowId: string, key: string, value: unknown) => {
+    setTold((prev) => (prev.has(rowId) ? new Set([...prev].filter((id) => id !== rowId)) : prev));
     setEdits((prev) => new Map(prev).set(cellId(rowId, key), { rowId, key, value }));
     setRejected((prev) => (prev.has(cellId(rowId, key)) ? new Set([...prev].filter((id) => id !== cellId(rowId, key))) : prev));
   };
@@ -187,21 +203,24 @@ export function EntryReview({ course, template, initial, entries, prevHref, next
     return { problem: null, fresh };
   };
 
-  /** 저장: 바뀐 teacherOnly 셀·총점을 보낸다. 409(학생이 그사이 저장)면 current 위에 같은 변경을 다시 보낸다. 성공하면 저장된 엔트리와 그사이 바뀌었는지, 실패하면 null. */
-  const save = async (): Promise<{ entry: TeacherEntry; conflicted: boolean } | null> => {
+  /**
+   * 저장: 바뀐 teacherOnly 셀·총점을 보낸다. 409(학생이 그사이 저장)면 current 위에 같은 변경을 다시 보낸다.
+   * 학생이 지운 행의 편집은 처음에는 알리고 멈추며, 알린 뒤에는 빼고 보낸다.
+   * 성공하면 저장된 엔트리와 그사이 바뀌었는지, 뺀 글이 있으면 덧붙일 안내를, 실패하면 null.
+   */
+  const save = async (): Promise<{ entry: TeacherEntry; conflicted: boolean; note: string } | null> => {
     setBusy(true);
     setMessage(null);
-    const body: { cells?: Edit[]; score?: number | null } = {};
-    if (edits.size > 0) body.cells = [...edits.values()];
-    if (scoreChanged) body.score = scoreValue;
-    const saved = (next: TeacherEntry, conflicted: boolean) => {
+    const sentScore = scoreChanged ? scoreValue : undefined;
+    const saved = (next: TeacherEntry, conflicted: boolean, dropped: boolean, sent = true) => {
       setEntry(next);
       setScore({ text: numberText(next.score), unconfirmed: null });
       setEdits(new Map());
       setRejected(new Set());
       setBusy(false);
-      ok("저장했습니다.");
-      return { entry: next, conflicted };
+      const note = dropped ? ` ${DROPPED_MESSAGE}` : "";
+      ok(sent || !dropped ? `저장했습니다.${note}` : DROPPED_MESSAGE);
+      return { entry: next, conflicted, note };
     };
     const failed = (text: string) => {
       setBusy(false);
@@ -210,9 +229,29 @@ export function EntryReview({ course, template, initial, entries, prevHref, next
     };
     let base = entry;
     for (let attempt = 0; attempt < MAX_TRIES; attempt++) {
+      const lost = lostRows(base);
+      if ([...lost].some((id) => !told.has(id))) {
+        setTold(lost);
+        return failed(LOST_MESSAGE);
+      }
+      const stranded = new Set(strandedEdits(schema, base, edits.values()));
+      const cells = [...edits.values()].filter((e) => !stranded.has(e));
+      const body: { cells?: Edit[]; score?: number | null } = {};
+      if (cells.length > 0) body.cells = cells;
+      if (sentScore !== undefined) body.score = sentScore;
+      if (cells.length === 0 && sentScore === undefined) return saved(base, attempt > 0, lost.size > 0, false); // 서버는 빈 본문을 거부한다
       const res = await write(patchJson<{ entry: TeacherEntry }>(entryUrl, body, { headers: { "If-Match": `"${base.version}"` }, signal: abortAfter(WRITE_WAIT_MS) }));
-      if (res.ok) return saved(res.data.entry, attempt > 0);
-      const current = res.code === "version_conflict" ? (res.extra?.current as TeacherEntry | undefined) : undefined;
+      if (res.ok) return saved(res.data.entry, attempt > 0, lost.size > 0);
+      let current = res.code === "version_conflict" ? (res.extra?.current as TeacherEntry | undefined) : undefined;
+      if (res.status === 400) {
+        // 행 검사가 버전 검사보다 먼저라(ADR 0022 3절) 학생이 행을 지웠으면 409가 아니라 400이 온다
+        const read = await reread();
+        if (read.ok) {
+          const fresh = read.data.entry;
+          if (strandedEdits(schema, fresh, cells).length > 0) current = fresh;
+          else adopt(base, fresh);
+        }
+      }
       if (current) {
         adopt(base, current); // 학생이 그사이 저장했다: 최신 학생 내용을 보이고 같은 변경을 다시 보낸다
         // 확인하지 못해 보낸 총점(고친 것이 아니다)인데 서버 총점을 다른 곳에서 바꿨으면 덮지 않는다
@@ -232,9 +271,9 @@ export function EntryReview({ course, template, initial, entries, prevHref, next
         }
         // 우리 저장은 버전을 하나만 올리고, 보낸 값이 이미 같았으면 올리지 않는다: 더 올랐으면 그사이 학생이 고쳤다
         const ours = teacherChangesSaved(base, body) ? base.version : base.version + 1;
-        return saved(check.fresh, attempt > 0 || check.fresh.version > ours);
+        return saved(check.fresh, attempt > 0 || check.fresh.version > ours, lost.size > 0);
       }
-      if (res.status === 400) setRejected(new Set(edits.keys())); // 서버가 값을 거부했다: 어느 칸인지 알려 주지 않으므로 보낸 칸을 모두 강조한다
+      if (res.status === 400) setRejected(new Set(cells.map((c) => cellId(c.rowId, c.key)))); // 서버가 값을 거부했다: 어느 칸인지 알려 주지 않으므로 보낸 칸을 모두 강조한다
       return failed(unsaved);
     }
     return failed("다른 곳에서 계속 바뀌어 저장하지 못했습니다. 잠시 뒤에 다시 저장해 주세요.");
@@ -243,17 +282,18 @@ export function EntryReview({ course, template, initial, entries, prevHref, next
   const gradeLabel = template.observation ? "기록 완료" : "채점 완료";
   const grade = async () => {
     let base = entry;
+    let note = "";
     if (dirty) {
       const saved = await save();
       if (!saved) return;
-      base = saved.entry;
+      ({ entry: base, note } = saved);
     }
     setBusy(true);
     const res = await write(postEmpty<{ entry: TeacherEntry }>(`${entryUrl}/grade`, { headers: { "If-Match": `"${base.version}"` }, signal: abortAfter(WRITE_WAIT_MS) }));
     const graded = (next: TeacherEntry) => {
       setBusy(false);
       adopt(base, next);
-      ok(template.observation ? "기록 완료로 바꿨습니다." : "채점 완료로 바꿨습니다. 학생 화면에서 메모를 볼 수 있습니다.");
+      ok((template.observation ? "기록 완료로 바꿨습니다." : "채점 완료로 바꿨습니다. 학생 화면에서 메모를 볼 수 있습니다.") + note);
     };
     if (res.ok) return graded(res.data.entry);
     const unsaved = res.message ?? "채점 완료로 바꾸지 못했습니다. 다시 시도해 주세요.";
@@ -287,7 +327,7 @@ export function EntryReview({ course, template, initial, entries, prevHref, next
     if (dirty) {
       const saved = await save();
       if (!saved) return;
-      if (saved.conflicted) return ok("저장했습니다. 그사이 학생이 내용을 바꿨습니다. 확인한 뒤 넘어가 주세요.");
+      if (saved.conflicted) return ok(`저장했습니다. 그사이 학생이 내용을 바꿨습니다. 확인한 뒤 넘어가 주세요.${saved.note}`);
     }
     // 저장을 기다리는 동안 다른 곳으로 가기로 했으면 따라가지 않는다
     if (mounted.current && leaveCount() === leavesBefore) startMove(() => router.push(nextHref!));
