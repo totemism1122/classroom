@@ -18,6 +18,7 @@ import { TEACHER_WRITES, trackWrite } from "@/lib/student-writes";
 import { useHydrated } from "@/lib/use-hydrated";
 import { useHistoryGuard, useLeaveGuard } from "@/lib/use-leave-guard";
 import { fixedRowIds } from "@/modules/sheets/cells";
+import { SCORE_TEXT_MESSAGE, numberText, parseScoreText } from "@/modules/sheets/number-text";
 import { LIMITS } from "@/modules/sheets/types";
 import type { EntryListItem, TeacherEntry, TeacherNoteView, TeacherTemplateInfo } from "@/modules/sheets/teacher-entries";
 import { ConfirmDialog } from "./confirm-dialog";
@@ -48,16 +49,6 @@ type Props = {
 };
 
 type Edit = { rowId: string; key: string; value: unknown };
-const scoreText = (score: number | null) => (score === null ? "" : String(score));
-
-/** 총점 입력의 값: ""는 지움(null), 잘못된 값은 undefined. */
-function parseScoreText(text: string): number | null | undefined {
-  if (text.trim() === "") return null;
-  const n = Number(text);
-  if (!Number.isFinite(n) || n < 0 || n > LIMITS.scoreMax || Math.abs(n * 100 - Math.round(n * 100)) > 1e-6) return undefined;
-  return n;
-}
-
 /** 앞 채점 화면이 떨어졌다: 다음에 붙는 화면은 학생을 옮겨 온 것이다 */
 let cameFromGrading = false;
 
@@ -84,7 +75,7 @@ export function EntryReview({ course, template, initial, entries, prevHref, next
   const [entry, setEntry] = useState(initial);
   const [seen, setSeen] = useState(initial);
   const [edits, setEdits] = useState<Map<string, Edit>>(new Map());
-  const [score, setScore] = useState(scoreText(initial.score));
+  const [score, setScore] = useState(numberText(initial.score));
   const [message, setMessage] = useState<PanelMessageValue>(null);
   const [busy, setBusy] = useState(false);
   const [rejected, setRejected] = useState<ReadonlySet<string>>(new Set());
@@ -128,7 +119,7 @@ export function EntryReview({ course, template, initial, entries, prevHref, next
     setSeen(initial);
     if (initial.version >= entry.version) {
       setEntry(initial);
-      if (parseScoreText(score) === entry.score) setScore(scoreText(initial.score));
+      if (parseScoreText(score) === entry.score) setScore(numberText(initial.score));
     }
   }
 
@@ -176,7 +167,7 @@ export function EntryReview({ course, template, initial, entries, prevHref, next
       const res = await write(patchJson<{ entry: TeacherEntry }>(entryUrl, body, { headers: { "If-Match": `"${version}"` } }));
       if (res.ok) {
         setEntry(res.data.entry);
-        setScore(scoreText(res.data.entry.score));
+        setScore(numberText(res.data.entry.score));
         setEdits(new Map());
         setRejected(new Set());
         setBusy(false);
@@ -443,7 +434,7 @@ export function EntryReview({ course, template, initial, entries, prevHref, next
           </section>
           {scoreValue === undefined && (
             <p role="alert" className="mt-1 text-danger">
-              총점은 0 이상 {LIMITS.scoreMax} 이하, 소수 둘째 자리까지의 숫자여야 합니다.
+              {SCORE_TEXT_MESSAGE}
             </p>
           )}
           <p className="mt-1 text-head font-normal text-fg-muted">

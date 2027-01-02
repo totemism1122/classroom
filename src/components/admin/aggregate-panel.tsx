@@ -9,6 +9,7 @@ import { courseLabel } from "@/lib/format";
 import { useHydrated } from "@/lib/use-hydrated";
 import { useLeaveGuard } from "@/lib/use-leave-guard";
 import type { Aggregate, AggregateColumn, AggregateRow } from "@/modules/sheets/aggregate";
+import { SCORE_TEXT_MESSAGE, numberText, parseNumberText, parseScoreText } from "@/modules/sheets/number-text";
 import type { TeacherEntry } from "@/modules/sheets/teacher-entries";
 import { PanelMessage, type PanelMessageValue } from "./panel-message";
 import type { CourseHeader } from "./students-panel";
@@ -17,6 +18,7 @@ import { BTN, BTN_PRIMARY, CARD, INPUT, SELECT, TD, TH } from "./ui";
 // 템플릿별 집계 보기(이슈 152): 학생×열 표(정렬·필터)와 teacherOnly 열·총점의 일괄 입력.
 // 학생 열은 읽기만 한다(절대 규칙 4). 일괄 저장은 새 API 없이 기존 교사 PATCH를 엔트리마다 `If-Match: "<version>"`으로 부른다.
 // 한 엔트리가 409 version_conflict여도 나머지는 저장된다: 충돌한 엔트리는 서버의 최신 값으로 되돌리고 그 행에만 표시한다.
+// 숫자 열과 총점의 초안은 친 글자 그대로다(number-text). 잘못된 글이 있는 학생은 보내지 않고 글을 남긴 채 그 행에 이유를 표시한다.
 
 type Props = { course: CourseHeader; templateId: string; aggregate: Aggregate };
 type Result = { kind: "saved" | "conflict" | "error"; text: string };
@@ -27,12 +29,24 @@ const cellKey = (rowKey: string, column: string): CellKey => `${rowKey}|${column
 const same = (a: unknown, b: unknown) => (a ?? null) === (b ?? null);
 const numberOrNone = (v: unknown): number | undefined => (v === undefined || v === null || v === "" ? undefined : Number(v));
 const NUMERIC = { sortingFn: "basic", sortUndefined: "last" } as const;
+const NUMBER_INPUT = `${INPUT} w-24 aria-[invalid=true]:border-danger`;
+
+/** 초안을 보낼 값으로 바꾼다. 숫자 열의 초안만 친 글자라 검사하되, 저장된 값과 같으면 지금 범위를 벗어나도 바뀌지 않은 것으로 본다. */
+const checkDraft = (c: AggregateColumn, draft: unknown, saved: unknown) => {
+  if (c.type !== "number") return { ok: true as const, value: draft };
+  const text = draft as string;
+  if (text.trim() !== "" && Number(text) === saved) return { ok: true as const, value: saved };
+  return parseNumberText({ key: c.key, label: c.label, type: "number", min: c.min ?? undefined, max: c.max ?? undefined }, text);
+};
+
+/** 한 학생의 저장할 변경. problem이 있으면 보내지 않는다. */
+type Change = { cells: { rowId: string; key: string; value: unknown }[]; score?: number | null; problem?: string };
 
 export function AggregatePanel({ course, templateId, aggregate }: Props) {
   const hydrated = useHydrated();
   const [rows, setRows] = useState<AggregateRow[]>(aggregate.rows);
   const [cellDraft, setCellDraft] = useState<Record<CellKey, unknown>>({});
-  const [scoreDraft, setScoreDraft] = useState<Record<string, number | null>>({});
+  const [scoreDraft, setScoreDraft] = useState<Record<string, string>>({});
   const [results, setResults] = useState<Record<string, Result>>({});
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<PanelMessageValue>(null);
@@ -46,14 +60,34 @@ export function AggregatePanel({ course, templateId, aggregate }: Props) {
   const studentCols = useMemo(() => aggregate.columns.filter((c) => !c.teacherOnly), [aggregate.columns]);
 
   const valueOf = (row: AggregateRow, key: string): unknown => (cellKey(row.key, key) in cellDraft ? cellDraft[cellKey(row.key, key)] : (row.teacher[key] ?? null));
-  const scoreOf = (row: AggregateRow): number | null => (row.entryId !== null && row.entryId in scoreDraft ? scoreDraft[row.entryId] : row.score);
-  const dirtyEntries = useMemo(() => {
-    const ids = new Set<string>(Object.keys(scoreDraft));
-    for (const row of rows) if (row.entryId !== null && teacherCols.some((c) => cellKey(row.key, c.key) in cellDraft)) ids.add(row.entryId);
-    return ids;
+  const scoreOf = (row: AggregateRow): string => (row.entryId !== null && row.entryId in scoreDraft ? scoreDraft[row.entryId] : numberText(row.score));
+  // 초안을 저장된 값과 견주어 다른 것만 모은다. 잘못된 글은 바뀐 것으로 센다(나가기 경고).
+  const changes = useMemo(() => {
+    const map = new Map<string, Change>();
+    const of = (id: string) => {
+      const change = map.get(id) ?? { cells: [] };
+      map.set(id, change);
+      return change;
+    };
+    for (const row of rows) {
+      if (row.entryId === null) continue;
+      for (const c of teacherCols) {
+        const k = cellKey(row.key, c.key);
+        if (row.rowId === null || !(k in cellDraft)) continue;
+        const checked = checkDraft(c, cellDraft[k], row.teacher[c.key]);
+        if (!checked.ok) of(row.entryId).problem = checked.message;
+        else if (!same(checked.value, row.teacher[c.key])) of(row.entryId).cells.push({ rowId: row.rowId, key: c.key, value: checked.value });
+      }
+      if (row.first && row.entryId in scoreDraft) {
+        const score = parseScoreText(scoreDraft[row.entryId]);
+        if (score === undefined) of(row.entryId).problem = SCORE_TEXT_MESSAGE;
+        else if (!same(score, row.score)) of(row.entryId).score = score;
+      }
+    }
+    return map;
   }, [rows, cellDraft, scoreDraft, teacherCols]);
 
-  useLeaveGuard(dirtyEntries.size > 0 ? LEAVE_MESSAGE : null);
+  useLeaveGuard(changes.size > 0 ? LEAVE_MESSAGE : null);
   const pass = useRef(false);
   // 내보내기: 서버 사전 검사(?check=1)를 통과해야 내려받는다(entries-panel과 같다)
   const checkAndDownload = async (event: MouseEvent<HTMLAnchorElement>) => {
@@ -111,22 +145,8 @@ export function AggregatePanel({ course, templateId, aggregate }: Props) {
     getRowId: (r) => r.key,
   });
 
-  const setCell = (row: AggregateRow, column: AggregateColumn, value: unknown) =>
-    setCellDraft((d) => {
-      const k = cellKey(row.key, column.key);
-      const next = { ...d };
-      if (same(value, row.teacher[column.key])) delete next[k];
-      else next[k] = value;
-      return next;
-    });
-  const setScore = (row: AggregateRow, value: number | null) =>
-    setScoreDraft((d) => {
-      const next = { ...d };
-      if (row.entryId === null) return d;
-      if (same(value, row.score)) delete next[row.entryId];
-      else next[row.entryId] = value;
-      return next;
-    });
+  const setCell = (row: AggregateRow, column: AggregateColumn, value: unknown) => setCellDraft((d) => ({ ...d, [cellKey(row.key, column.key)]: value }));
+  const setScore = (row: AggregateRow, text: string) => setScoreDraft((d) => (row.entryId === null ? d : { ...d, [row.entryId]: text }));
 
   const apply = (entry: Pick<TeacherEntry, "id" | "version" | "score" | "teacher">) => {
     setRows((all) => all.map((r) => (r.entryId === entry.id ? { ...r, version: entry.version, score: r.first ? entry.score : null, teacher: r.rowId ? (entry.teacher.cells[r.rowId] ?? {}) : r.teacher } : r)));
@@ -141,11 +161,14 @@ export function AggregatePanel({ course, templateId, aggregate }: Props) {
     let saved = 0;
     let conflicts = 0;
     let failed = 0;
-    for (const id of dirtyEntries) {
-      const mine = rows.filter((r) => r.entryId === id);
-      const cells = mine.flatMap((r) => teacherCols.filter((c) => r.rowId !== null && cellKey(r.key, c.key) in cellDraft).map((c) => ({ rowId: r.rowId!, key: c.key, value: cellDraft[cellKey(r.key, c.key)] })));
-      const body = { ...(cells.length > 0 ? { cells } : {}), ...(id in scoreDraft ? { score: scoreDraft[id] } : {}) };
-      const res = await patchJson<{ entry: TeacherEntry }>(`/api/admin/courses/${course.id}/entries/${id}`, body, { headers: { "If-Match": `"${mine[0].version}"` } });
+    for (const [id, { cells, score, problem }] of changes) {
+      if (problem) {
+        next[id] = { kind: "error", text: problem };
+        failed++;
+        continue;
+      }
+      const body = { ...(cells.length > 0 ? { cells } : {}), ...(score !== undefined ? { score } : {}) };
+      const res = await patchJson<{ entry: TeacherEntry }>(`/api/admin/courses/${course.id}/entries/${id}`, body, { headers: { "If-Match": `"${rows.find((r) => r.entryId === id)!.version}"` } });
       if (res.ok) {
         apply(res.data.entry);
         next[id] = { kind: "saved", text: "저장됨" };
@@ -176,8 +199,11 @@ export function AggregatePanel({ course, templateId, aggregate }: Props) {
     const value = valueOf(row, c.key);
     const disabled = disabledFor(row);
     switch (c.type) {
-      case "number":
-        return <SteadyInput type="number" step="any" min={c.min ?? undefined} max={c.max ?? undefined} aria-label={label} disabled={disabled} className={`${INPUT} w-24`} value={value === null ? "" : String(value)} onChange={(text) => setCell(row, c, text === "" ? null : Number(text))} />;
+      case "number": {
+        const k = cellKey(row.key, c.key);
+        const invalid = k in cellDraft && !checkDraft(c, cellDraft[k], row.teacher[c.key]).ok;
+        return <SteadyInput type="text" inputMode="decimal" aria-label={label} aria-invalid={invalid || undefined} disabled={disabled} className={NUMBER_INPUT} value={value === null ? "" : String(value)} onChange={(text) => setCell(row, c, text)} />;
+      }
       case "select":
         return (
           <select aria-label={label} disabled={disabled} className={SELECT} value={typeof value === "string" ? value : ""} onChange={(e) => setCell(row, c, e.target.value === "" ? null : e.target.value)}>
@@ -211,7 +237,7 @@ export function AggregatePanel({ course, templateId, aggregate }: Props) {
       case "row": return row.rowLabel;
       case "score":
         return row.first ? (
-          <SteadyInput type="number" step="0.01" min={0} aria-label={`${row.number}번 총점`} disabled={disabledFor(row)} className={`${INPUT} w-24`} value={scoreOf(row) === null ? "" : String(scoreOf(row))} onChange={(text) => setScore(row, text === "" ? null : Number(text))} />
+          <SteadyInput type="text" inputMode="decimal" aria-label={`${row.number}번 총점`} aria-invalid={parseScoreText(scoreOf(row)) === undefined || undefined} disabled={disabledFor(row)} className={NUMBER_INPUT} value={scoreOf(row)} onChange={(text) => setScore(row, text)} />
         ) : null;
       default: {
         const r = results[row.entryId ?? ""];
@@ -244,8 +270,8 @@ export function AggregatePanel({ course, templateId, aggregate }: Props) {
             {statuses.map((s) => <option key={s} value={s}>{s}</option>)}
           </select>
         </label>
-        <button type="button" className={BTN_PRIMARY} disabled={!editable || !hydrated || busy || dirtyEntries.size === 0} onClick={() => void saveAll()} data-testid="aggregate-save">
-          일괄 저장{dirtyEntries.size > 0 ? ` (${dirtyEntries.size}명)` : ""}
+        <button type="button" className={BTN_PRIMARY} disabled={!editable || !hydrated || busy || changes.size === 0} onClick={() => void saveAll()} data-testid="aggregate-save">
+          일괄 저장{changes.size > 0 ? ` (${changes.size}명)` : ""}
         </button>
         <a href={exportHref} download className={BTN} data-testid="aggregate-export" onClick={(e) => (pass.current ? (pass.current = false) : void checkAndDownload(e))}>엑셀로 내보내기</a>
       </section>
