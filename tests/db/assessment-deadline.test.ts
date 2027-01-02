@@ -139,8 +139,8 @@ const dropExtension = (as: string, templateId: string, studentId: string) =>
   call(extensionDelete, "DELETE", `/api/admin/courses/${cid()}/templates/${templateId}/extensions/${studentId}`, { as, params: { courseId: cid(), templateId, studentId } });
 const setTemplate = (templateId: string, body: unknown, as = sA) =>
   call(templatePatch, "PATCH", `/api/admin/courses/${cid()}/templates/${templateId}`, { as, params: { courseId: cid(), templateId }, body });
-const reopen = (entryId: string, body?: unknown) =>
-  call(reopenPost, "POST", `/api/admin/courses/${cid()}/entries/${entryId}/reopen`, { as: sA, params: ep(entryId), ...(body === undefined ? { empty: true } : { body }) });
+const reopen = (entryId: string, body?: unknown, ifMatch?: string) =>
+  call(reopenPost, "POST", `/api/admin/courses/${cid()}/entries/${entryId}/reopen`, { as: sA, params: ep(entryId), ...(body === undefined ? { empty: true } : { body }), headers: ifMatch === undefined ? undefined : { "if-match": ifMatch } });
 const access = async (as: string) => json<{ deadlines: Record<string, string> }>(await call(accessGet, "GET", `/api/courses/${cid()}/access`, { as, params: { courseId: cid() } }));
 const closeToday = () => db.accessOverride.create({ data: { courseId: cid(), tab: "assessment", onDate: toDateColumn(seoulParts(clock.at!).date), mode: "closed" } });
 
@@ -395,6 +395,16 @@ describe("재작성 허용", () => {
     expect((await reopen(e.id, { extendUntil: LATER_KST })).status).toBe(200);
     expect((await save(st1, e.id, "다시", 2)).status).toBe(200);
     expect(await db.auditLog.count({ where: { action: { in: ["sheet.reopen", "sheet.extend"] } } })).toBe(2);
+  });
+
+  it("버전이 다르면 마감보다 먼저 409 version_conflict이고 연장도 쓰지 않는다(이슈 367)", async () => {
+    const e = await entryOf((await template()).id, world.studentA1.id, { status: "submitted" });
+    clock.at = DUE;
+    for (const body of [undefined, { extendUntil: LATER_KST }]) expect(await errorCode(await reopen(e.id, body, '"9"'))).toBe("version_conflict");
+    expect(await db.sheetDueExtension.count()).toBe(0);
+    expect((await db.sheetEntry.findUniqueOrThrow({ where: { id: e.id } })).status).toBe("submitted");
+    expect(await errorCode(await reopen(e.id, undefined, '"1"'))).toBe("extension_required");
+    expect((await reopen(e.id, { extendUntil: LATER_KST }, '"1"')).status).toBe(200);
   });
 
   it("마감이 남았거나 이미 연장돼 있으면 그대로 된다", async () => {

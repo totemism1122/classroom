@@ -33,7 +33,8 @@ import { BTN, BTN_PRIMARY, INPUT, LABEL } from "./ui";
 // 학생 엔트리 보기·채점(이슈 111, ADR 0022 2절 '이슈 111' 판단). 학생 셀은 읽기 전용이고(절대 규칙 4) 교사는 teacherOnly 열·총점·셀 메모만 쓴다.
 // teacherOnly 값과 총점은 '저장' 버튼으로 한 번에 보낸다(If-Match). 학생이 그 사이 저장해 409가 오면 current의 version으로 같은 변경을 다시 보낸다.
 // 학생이 지운 행에 쓴 편집은 그 행을 「삭제된 행」으로 남겨 보이고, 한 번 알린 뒤에 빼고 저장한다(이슈 366).
-// 채점 완료는 저장을 먼저 하고, 재작성 허용은 확인을 거친다. 메모는 칸마다 따로 저장한다(엔트리 version과 무관).
+// 채점 완료는 저장을 먼저 하고, 재작성 허용은 확인을 거친다. 둘 다 보고 있는 버전을 If-Match로 보내며, 409면 다시 보내지 않고 최신 내용을 보인다.
+// 메모는 칸마다 따로 저장한다(엔트리 version과 무관).
 // 쓰기의 답이 없거나 5xx면 엔트리를 다시 읽어 처리됐는지 확인한다(이슈 361·363).
 // 1024px 이상에서는 왼쪽에 학생 목록을 두고 총점·단추 줄을 아래에 붙인다(ADR 0040 8절). 「저장하고 다음」은 저장에 성공하고
 // 그사이 학생이 고치지 않았을 때만 넘어간다. 화상 키보드로 보이는 높이가 줄면 줄을 붙이지 않는다.
@@ -44,6 +45,7 @@ const LOST_MESSAGE = "그사이 학생이 내용을 바꾸면서 쓰던 행을 �
 const UNREAD_MESSAGE = "「삭제된 행」에 쓴 내용을 빼기 전에 최신 내용을 확인하지 못했습니다. 인터넷 연결을 확인하고 다시 눌러 주세요.";
 const CHANGED_MESSAGE = "다른 곳에서 바뀌었습니다. 내용을 확인한 뒤 다시 눌러 주세요.";
 const DROPPED_MESSAGE = "학생이 지운 행에 쓴 내용은 저장하지 않았습니다.";
+const RESUBMITTED_MESSAGE = "그사이 다시 제출된 상태입니다. 내용을 확인하고 필요하면 다시 재작성을 허용해 주세요.";
 // 쓰기가 도는 동안에는 칸·단추·창이 잠기므로 답이 없어도 풀려야 한다(이슈 361·363). 쓰기와 확인 읽기를 각각 이만큼 기다린다.
 const WRITE_WAIT_MS = 15_000;
 const RECHECK_WAIT_MS = 10_000;
@@ -350,7 +352,7 @@ export function EntryReview({ course, template, initial, entries, prevHref, next
     setBusy(true);
     const before = entry.reopenedAt;
     const until = extendUntil ? seoulMinuteToIso(extendUntil) : null;
-    const options = { signal: abortAfter(WRITE_WAIT_MS) };
+    const options = { headers: { "If-Match": `"${entry.version}"` }, signal: abortAfter(WRITE_WAIT_MS) };
     const res = await write(until ? postJson(`${entryUrl}/reopen`, { extendUntil: until }, options) : postEmpty(`${entryUrl}/reopen`, options));
     /** 창을 닫고 읽은 내용을 보인다 */
     const close = (fresh: TeacherEntry | null) => {
@@ -359,11 +361,19 @@ export function EntryReview({ course, template, initial, entries, prevHref, next
       if (fresh) adopt(entry, fresh);
     };
     const reopened = "재작성을 허용했습니다. 학생이 다시 고칠 수 있습니다.";
+    /** 남이 다시 열고 학생이 또 제출한 것만 '다시 제출'이다. 그 밖의 변화(다시 채점 완료 등)는 바뀌었다고만 알린다 */
+    const changed = (fresh: TeacherEntry) => (fresh.status === "submitted" && fresh.reopenedAt !== before ? RESUBMITTED_MESSAGE : CHANGED_MESSAGE);
     if (res.ok) {
       const read = await reread();
       close(read.ok ? read.data.entry : null);
       if (read.ok) return ok(reopened);
       return ok(`재작성을 허용했습니다. 화면을 다시 읽지 못했으니 ${dirty ? "저장하지 않은 입력을 먼저 저장한 뒤 " : ""}새로 고쳐 주세요.`);
+    }
+    if (res.code === "version_conflict") {
+      // 보지 못한 점수·채점 완료를 풀지 않는다: 다시 보내지 않고 최신 내용을 보인 뒤 다시 누르게 한다
+      const current = res.extra?.current as TeacherEntry | undefined;
+      close(current ?? null);
+      return fail(current ? changed(current) : CHANGED_MESSAGE);
     }
     if (unanswered(res.status) || res.code === "not_reopenable") {
       // 지금 임시저장이면 허용된 것이다. not_reopenable은 앞선 요청이 처리된 경우일 수 있다.
@@ -378,7 +388,7 @@ export function EntryReview({ course, template, initial, entries, prevHref, next
       if (check.fresh && check.fresh.reopenedAt !== before) {
         recordWrite(TEACHER_WRITES, course.id);
         close(check.fresh);
-        return fail("그사이 다시 제출된 상태입니다. 내용을 확인하고 필요하면 다시 재작성을 허용해 주세요.");
+        return fail(changed(check.fresh));
       }
       setBusy(false);
       return setReopenError(check.problem);

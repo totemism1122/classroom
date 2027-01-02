@@ -2,7 +2,7 @@ import { Prisma } from "@/generated/prisma/client";
 import type { SheetEntryStatus } from "@/generated/prisma/enums";
 import { db } from "@/lib/db";
 import { HttpError } from "@/lib/errors";
-import { loadDeadline, loadDeadlines, writeExtension } from "@/modules/access/deadlines";
+import { loadDeadline, loadDeadlines } from "@/modules/access/deadlines";
 import { effectiveDeadline, isBeforeDeadline, type Deadline } from "@/modules/access/rules";
 import { record } from "@/modules/audit";
 import { removeStored } from "@/modules/files/storage";
@@ -16,7 +16,7 @@ import { toStudentTemplate, type StudentTemplate } from "./templates";
 import { LIMITS, type EntryData, type SheetMode, type TemplateSchema } from "./types";
 import { now } from "@/lib/time";
 
-// 학생 엔트리 서비스(이슈 107, ADR 0022 2·3절)와 교사의 재작성 허용.
+// 학생 엔트리 서비스(이슈 107, ADR 0022 2·3절). 교사의 쓰기(채점·재작성 허용)는 teacher-writes.ts다.
 // 학생 경로의 모든 조회에는 `studentId = session.studentId`와 `template.courseId`를 건다(절대 규칙 2). studentId 조건 없는 선조회는 금지다.
 // 라우트의 순서는 가드 → loadOwnEntry/loadWritableTemplate(소유자 조건 조회, 403) → isOpen(423) → 이 파일의 쓰기 함수다.
 // 쓰기 함수는 트랜잭션 안에서 다시 소유자 조건으로 읽고(행 잠금 뒤) 형식 400 → teacherOnly 403 → 제출 뒤 403 → 과제 마감 423(ADR 0027) → data 1MiB 초과 413 → 읽기 전용 409 → 버전 409 순으로 검사한다.
@@ -456,52 +456,5 @@ export async function submitEntry(scope: Scope, entryId: string, expected: numbe
     const student = await tx.student.findFirstOrThrow({ where: { id: scope.studentId }, select: { number: true } });
     await record({ actorType: "student", actorId: scope.studentId, courseId: scope.courseId, action: "sheet.submit", target: saved.id, meta: { templateId: saved.templateId, studentNumber: student.number } }, tx);
     return toView(tx, scope.studentId, saved);
-  });
-}
-
-// ---- 교사: 재작성 허용 ----
-
-export type ReopenedEntry = { id: string; templateId: string; status: SheetEntryStatus; version: number; submittedAt: null; gradedAt: null; reopenedAt: string };
-
-/**
- * 재작성 허용: submitted·graded → draft. submitted_at·graded_at을 지우고 reopened_at을 기록하며 version을 올리고 reopen 스냅숏(직후 상태)과 audit sheet.reopen을 남긴다.
- * 학생 입력·교사 값·점수·메모는 그대로다. 소유 교사의 강좌 엔트리만(없거나 남의 것은 403), 읽기 전용 학년도는 409. 학생의 열람 시간대와 무관해 isOpen을 부르지 않는다.
- * 관찰기록 표(결정 H)의 '기록 완료'(graded)도 같은 규칙으로 draft로 돌아간다.
- * 그 학생의 실제 마감이 지났으면 extendUntil(아직 오지 않은 시각)을 함께 받아 연장한다. 없으면 409 extension_required(ADR 0027 7절).
- */
-export async function reopenEntry(teacherId: string, courseId: string, entryId: string, extendUntil: Date | null = null, at?: Date): Promise<ReopenedEntry> {
-  const owned = { id: entryId, template: { courseId, course: { teacherId } } } satisfies Prisma.SheetEntryWhereInput;
-  return db.$transaction(async (tx) => {
-    // 잠금 순서 템플릿 → 엔트리(ADR 0022 3절). 연장을 함께 쓰므로 템플릿은 FOR UPDATE다.
-    await tx.$queryRaw`
-      SELECT t.id FROM sheet_templates t JOIN sheet_entries e ON e.template_id = t.id JOIN courses c ON c.id = t.course_id
-      WHERE e.id = ${entryId}::uuid AND t.course_id = ${courseId}::uuid AND c.teacher_id = ${teacherId}::uuid FOR UPDATE OF t`;
-    const lockedRows = await tx.$queryRaw<{ id: string }[]>`
-      SELECT e.id FROM sheet_entries e JOIN sheet_templates t ON t.id = e.template_id JOIN courses c ON c.id = t.course_id
-      WHERE e.id = ${entryId}::uuid AND t.course_id = ${courseId}::uuid AND c.teacher_id = ${teacherId}::uuid FOR UPDATE OF e`;
-    if (lockedRows.length !== 1) throw forbidden();
-    const row = await tx.sheetEntry.findFirst({ where: owned, select: { ...ENTRY_SELECT, student: { select: { number: true } } } });
-    if (!row) throw forbidden();
-    assertEntryWritable(row);
-    if (row.status !== "submitted" && row.status !== "graded") {
-      throw new HttpError(409, "제출했거나 채점이 끝난 기록만 재작성을 허용할 수 있습니다.", "not_reopenable");
-    }
-    const when = at ?? now();
-    const deadline = await loadDeadline(tx, courseId, row.studentId, row.templateId);
-    if (!isBeforeDeadline(deadline, when)) {
-      if (!extendUntil || !isBeforeDeadline({ ...deadline, extendedUntil: extendUntil }, when)) {
-        throw new HttpError(409, "이 학생은 마감이 지났습니다. 연장 시각을 함께 정해 주세요.", "extension_required", undefined, { dueAt: effectiveDeadline(deadline)!.toISOString() });
-      }
-      await writeExtension(tx, { teacherId, courseId, templateId: row.templateId, studentId: row.studentId, studentNumber: row.student.number, until: extendUntil });
-    }
-    const done = await tx.sheetEntry.updateMany({
-      where: { ...owned, version: row.version },
-      data: { status: "draft", submittedAt: null, gradedAt: null, reopenedAt: when, version: { increment: 1 }, updatedAt: when },
-    });
-    if (done.count !== 1) throw new HttpError(409, "다른 곳에서 바뀌었습니다. 새로 고친 뒤 다시 시도하세요.", "version_conflict");
-    const saved = await tx.sheetEntry.findFirstOrThrow({ where: owned, select: ENTRY_SELECT });
-    await snapshot(tx, saved.studentId, saved, "reopen", when);
-    await record({ actorType: "teacher", actorId: teacherId, courseId, action: "sheet.reopen", target: saved.id, meta: { templateId: saved.templateId, studentNumber: row.student.number } }, tx);
-    return { id: saved.id, templateId: saved.templateId, status: saved.status, version: saved.version, submittedAt: null, gradedAt: null, reopenedAt: when.toISOString() };
   });
 }

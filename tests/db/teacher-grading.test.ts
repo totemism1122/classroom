@@ -127,7 +127,8 @@ const write = (as: string | undefined, entryId: string, body: unknown, ifMatch: 
   call(entryPatch, "PATCH", `${base(courseId)}/entries/${entryId}`, { as, params: { courseId, entryId }, body, headers: ifMatch === null ? undefined : { "if-match": ifMatch } });
 const grade = (as: string | undefined, entryId: string, ifMatch: string | null = null, courseId = cid()) =>
   call(gradePost, "POST", `${base(courseId)}/entries/${entryId}/grade`, { as, params: { courseId, entryId }, empty: true, headers: ifMatch === null ? undefined : { "if-match": ifMatch } });
-const reopen = (as: string | undefined, entryId: string, courseId = cid()) => call(reopenPost, "POST", `${base(courseId)}/entries/${entryId}/reopen`, { as, params: { courseId, entryId }, empty: true });
+const reopen = (as: string | undefined, entryId: string, courseId = cid(), ifMatch: string | null = null) =>
+  call(reopenPost, "POST", `${base(courseId)}/entries/${entryId}/reopen`, { as, params: { courseId, entryId }, empty: true, headers: ifMatch === null ? undefined : { "if-match": ifMatch } });
 const note = (as: string | undefined, entryId: string, body: unknown, courseId = cid()) => call(notesPost, "POST", `${base(courseId)}/entries/${entryId}/notes`, { as, params: { courseId, entryId }, body });
 const editNote = (as: string | undefined, entryId: string, noteId: string, body: unknown, courseId = cid()) =>
   call(notePatch, "PATCH", `${base(courseId)}/entries/${entryId}/notes/${noteId}`, { as, params: { courseId, entryId, noteId }, body });
@@ -674,6 +675,68 @@ describe("셀 메모", () => {
     expect((await reopen(sA, e.id)).status).toBe(200);
     expect((await seen())[t.id]).toEqual([]);
     expect((await entryOf(await view(sA, e.id))).notes.map((n) => n.body)).toEqual(["채점 메모"]); // 값은 보존, 교사는 계속 본다
+  });
+});
+
+describe("재작성 허용의 If-Match (이슈 367)", () => {
+  const submitted = async (courseId = cid(), studentId = world.studentA1.id) => seedEntry((await seedTemplate(courseId)).id, studentId, { status: "submitted", score: 4 });
+
+  it("제출 버전으로 보낸 재작성 허용이 채점 완료 뒤에 늦게 오면 409 version_conflict와 current이고 아무것도 쓰지 않는다", async () => {
+    const e = await submitted();
+    expect((await grade(sA, e.id, '"1"')).status).toBe(200);
+    const before = await dbSnapshot();
+    const res = await reopen(sA, e.id, cid(), '"1"');
+    expect(res.status).toBe(409);
+    expect(await json(res)).toMatchObject({ error: { code: "version_conflict" }, current: { id: e.id, status: "graded", version: 2, score: 4, student: { number: world.studentA1.number } } });
+    expect(await dbSnapshot()).toBe(before);
+    const saved = await row(e.id);
+    expect(saved).toMatchObject({ status: "graded", version: 2, reopenedAt: null });
+    expect(saved.gradedAt).not.toBeNull();
+    expect(await db.sheetEntryVersion.count({ where: { entryId: e.id, reason: "reopen" } })).toBe(0);
+    expect(await db.auditLog.count({ where: { action: "sheet.reopen", target: e.id } })).toBe(0);
+  });
+
+  it("버전이 같거나 헤더가 없으면 허용한다", async () => {
+    const same = await submitted();
+    const res = await reopen(sA, same.id, cid(), '"1"');
+    expect(res.status).toBe(200);
+    expect(res.headers.get("etag")).toBe('"2"');
+    const without = await submitted();
+    expect((await grade(sA, without.id)).status).toBe(200);
+    expect((await reopen(sA, without.id)).status).toBe(200);
+    expect(await row(without.id)).toMatchObject({ status: "draft", version: 3 });
+  });
+
+  it("모양이 틀리면 400 if_match_required이고 쓰지 않는다", async () => {
+    const e = await submitted();
+    const before = await dbSnapshot();
+    for (const bad of ["1", 'W/"1"', "*", "", '"2147483648"']) {
+      const res = await reopen(sA, e.id, cid(), bad);
+      expect(res.status, bad).toBe(400);
+      expect(await errorCode(res), bad).toBe("if_match_required");
+    }
+    expect(await dbSnapshot()).toBe(before);
+  });
+
+  it("읽기 전용 학년도·허용할 수 없는 상태는 버전이 달라도 그 이유가 먼저다", async () => {
+    const draft = await seedEntry((await seedTemplate(cid())).id, world.studentA1.id);
+    const ro = await submitted(courseRO.id, studentRO.id);
+    expect(await errorCode(await reopen(sA, draft.id, cid(), '"9"'))).toBe("not_reopenable");
+    expect(await errorCode(await reopen(sA, ro.id, courseRO.id, '"9"'))).toBe("read_only");
+  });
+
+  it("다른 교사는 If-Match가 무엇이든 403이고 current가 없다", async () => {
+    const e = await submitted();
+    const before = await dbSnapshot();
+    const responses = [
+      ...(await Promise.all([null, '"1"', '"9"', "x"].map((v) => reopen(sB, e.id, cid(), v)))),
+      ...(await Promise.all([null, '"1"', '"9"'].map((v) => reopen(sB, e.id, world.courseB.id, v)))),
+    ];
+    for (const res of responses) {
+      expect(res.status).toBe(403);
+      expect(await json(res)).not.toHaveProperty("current");
+    }
+    expect(await dbSnapshot()).toBe(before);
   });
 });
 
