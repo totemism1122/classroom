@@ -441,3 +441,35 @@ test("메모 창: 다시 읽기도 답이 없으면 10초 뒤에 저장됐는지
   await dialog.getByRole("button", { name: "닫기", exact: true }).click();
   await expect(dialog).toHaveCount(0);
 });
+
+test("메모 창: 지우기가 실패로 보인 뒤 고쳐 저장하면 다시 연 창에 새 글이 보인다", async ({ page }) => {
+  const { dialog, box } = await openSavedNote(page);
+  // 서버는 지웠지만 답도 다시 읽기도 끊긴다: 화면에는 지운 메모가 남아 있고, 저장하면 새 메모가 만들어진다
+  await page.route(
+    NOTE_WRITES,
+    async (route) => {
+      await route.fetch();
+      await route.abort("connectionreset");
+    },
+    { times: 1 },
+  );
+  await page.route(ENTRY_READ, (route) => route.abort("connectionreset"), { times: 1 });
+  await dialog.getByRole("button", { name: "메모 지우기" }).click();
+  await expect(dialog.getByTestId("note-error")).toBeVisible();
+  await box.fill("새 메모");
+  await dialog.getByRole("button", { name: "메모 저장" }).click();
+  await expect(dialog).toHaveCount(0);
+  await editNote(page).click();
+  await expect(box).toHaveValue("새 메모");
+});
+
+test("메모 창: 답을 못 받은 사이 로그인이 끝났으면 연결이 아니라 로그인을 안내한다", async ({ page }) => {
+  const { dialog, box } = await openGrading(page);
+  await addNote(page).click();
+  await box.fill("쓰던 메모");
+  await page.route(NOTE_WRITES, (route) => route.abort("connectionreset"), { times: 1 });
+  await page.route(ENTRY_READ, (route) => route.fulfill({ status: 401, json: { error: { code: "unauthorized", message: "로그인이 필요합니다." } } }), { times: 1 });
+  await dialog.getByRole("button", { name: "메모 저장" }).click();
+  await expect(dialog.getByTestId("note-error")).toHaveText("로그인이 필요합니다.");
+  await expect(box).toHaveValue("쓰던 메모");
+});

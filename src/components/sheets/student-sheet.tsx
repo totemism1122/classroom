@@ -2,8 +2,8 @@
 
 import { Send } from "lucide-react";
 import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { abortAfter } from "@/lib/abort-after";
 import { flushSync } from "react-dom";
+import { abortAfter } from "@/lib/abort-after";
 import { registerBeforeLogout } from "@/lib/logout-hooks";
 import { closingAdvice, TabAccessBanner } from "@/components/access/tab-access-banner";
 import { useTabAccess } from "@/components/access/use-tab-access";

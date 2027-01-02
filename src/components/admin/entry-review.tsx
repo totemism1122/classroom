@@ -258,7 +258,7 @@ export function EntryReview({ course, template, initial, entries, prevHref, next
    */
   const recheckNotes = async (done: (notes: TeacherNoteView[]) => boolean, unsaved: string, unknown: string): Promise<string | null> => {
     const fresh = await getJson<{ entry: TeacherEntry }>(entryUrl, { signal: abortAfter(NOTE_RECHECK_WAIT_MS) });
-    if (!fresh.ok) return unknown;
+    if (!fresh.ok) return (fresh.status !== 0 && fresh.message) || unknown; // 로그인이 끝났으면 그 안내가 온다
     const { notes } = fresh.data.entry;
     setEntry((e) => ({ ...e, notes }));
     if (!done(notes)) return unsaved;
@@ -268,7 +268,8 @@ export function EntryReview({ course, template, initial, entries, prevHref, next
   const saveNote = (target: { rowId: string; key: string }) => async (body: string): Promise<string | null> => {
     const res = await write(postJson<{ note: TeacherNoteView }>(`${entryUrl}/notes`, { rowId: target.rowId, key: target.key, body }, abortAfter(NOTE_WAIT_MS)));
     if (res.ok) {
-      setEntry((e) => ({ ...e, notes: [...e.notes.filter((n) => n.id !== res.data.note.id), res.data.note] }));
+      // 메모는 칸마다 하나다: id가 아니라 칸으로 바꿔 넣는다(서버에서 지워졌던 칸이면 새 id가 온다)
+      setEntry((e) => ({ ...e, notes: [...e.notes.filter((n) => n.rowId !== target.rowId || n.key !== target.key), res.data.note] }));
       return null;
     }
     const unsaved = "메모를 저장하지 못했습니다. 다시 시도해 주세요.";
