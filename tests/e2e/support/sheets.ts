@@ -123,6 +123,12 @@ export async function openGrid(page: Page, courseId: string, mode: "assessment" 
   await expect(page.getByRole("button", { name: /^(제출|행 추가)$/ })).toBeEnabled(); // 하이드레이션과 저장기 준비가 끝나야 켜진다
 }
 
+/** 메뉴의 「수행평가」로 옮겨 표를 연다. 홈의 「지금 할 것」에도 같은 이름의 링크가 있어 목록의 것만 고른다(홈의 링크를 누르는 사이 화면이 바뀌면 click이 나지 않는다, 이슈 349). */
+export async function openAssessmentFromMenu(page: Page): Promise<void> {
+  await page.getByRole("navigation", { name: "주 메뉴" }).getByRole("link", { name: "수행평가" }).click();
+  await page.getByTestId("sheet-item").filter({ hasText: ASSESSMENT_TITLE }).click();
+}
+
 export const saveState = (page: Page) => page.getByTestId("save-status");
 
 /** 저장됨이 될 때까지 기다린다(자동 저장은 2초 디바운스). */

@@ -2,7 +2,7 @@ import { expect, test, type Page } from "@playwright/test";
 import { createTestDb } from "../db/helpers";
 import { loginAsTeacher, openFromManageMenu } from "./support/admin";
 import { createTeacherAccount, type TestTeacher } from "./support/fixtures";
-import { ASSESSMENT_TITLE, expectFailedReloadHandled, expectNewDocument, hydrated, loginStudent, seedSheetCourse, type SheetSeed } from "./support/sheets";
+import { ASSESSMENT_TITLE, expectFailedReloadHandled, expectNewDocument, hydrated, loginStudent, openAssessmentFromMenu, seedSheetCourse, type SheetSeed } from "./support/sheets";
 
 // 이슈 294: 공용 PC에서 앞사람의 세션이 끝난 뒤(또는 로그아웃 뒤) 같은 탭에서 뒤로 가도, 앞 교사·학생의 화면은 보이지 않는다.
 const NAME = "가나다앞학생";
@@ -170,8 +170,7 @@ test("학생 세션이 끝난 화면에서 교사가 들어가 뒤로 간다", a
   const student = a.students[0];
   const b = await createTeacherAccount("active");
   await loginStudent(page, student.code, a.courseId);
-  await menu(page, "수행평가").click();
-  await page.getByRole("link", { name: new RegExp(ASSESSMENT_TITLE) }).click();
+  await openAssessmentFromMenu(page);
   await expect.poll(() => shown(page)).toContain(WROTE);
   await revoke({ studentId: student.id });
   await menu(page, "강좌 홈").click();
