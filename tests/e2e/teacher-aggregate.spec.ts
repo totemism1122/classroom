@@ -294,3 +294,27 @@ test("집계 보기: 잘못된 글은 남기고 나머지만 저장하며, 값�
   await expect(score(page, 1)).toHaveValue("8");
   expect(await savedNumbers(s.templateId)).toEqual({ score: [8, 6, 7], bonus: [5, null, null] });
 });
+
+test("집계 보기: 범위 밖으로 저장돼 있던 값을 그대로 되돌려 쓰면 바뀐 것이 아니고 나머지가 저장된다", async ({ page }) => {
+  const s = await seed([BONUS]);
+  const db = createTestDb();
+  try {
+    // 템플릿의 범위를 나중에 줄이면 범위(20) 밖의 값이 남아 있을 수 있다
+    await db.sheetEntry.update({ where: { id: s.entries[0].id }, data: { teacherJson: { cells: { r1: { bonus: 25 } } } } });
+  } finally {
+    await db.$disconnect();
+  }
+  await loginAsTeacher(page, s.teacher);
+  await openAggregate(page, s);
+
+  await retype(bonus(page, 1), "26");
+  await expect(bonus(page, 1)).toHaveAttribute("aria-invalid", "true");
+  await retype(bonus(page, 1), "25");
+  await expect(bonus(page, 1)).not.toHaveAttribute("aria-invalid");
+  await expect(page.getByTestId("aggregate-save")).toHaveText("일괄 저장");
+
+  await score(page, 1).pressSequentially("9.5");
+  await page.getByTestId("aggregate-save").click();
+  await expect(page.getByTestId("panel-message")).toContainText("1명의 점수·교사 열을 저장했습니다.");
+  expect(await savedNumbers(s.templateId)).toEqual({ score: [9.5, null, null], bonus: [25, null, null] });
+});

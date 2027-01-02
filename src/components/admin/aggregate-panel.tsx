@@ -31,9 +31,13 @@ const numberOrNone = (v: unknown): number | undefined => (v === undefined || v =
 const NUMERIC = { sortingFn: "basic", sortUndefined: "last" } as const;
 const NUMBER_INPUT = `${INPUT} w-24 aria-[invalid=true]:border-danger`;
 
-/** 초안을 보낼 값으로 바꾼다. 숫자 열의 초안만 친 글자라 검사한다. */
-const checkDraft = (c: AggregateColumn, draft: unknown) =>
-  c.type === "number" ? parseNumberText({ key: c.key, label: c.label, type: "number", min: c.min ?? undefined, max: c.max ?? undefined }, draft as string) : { ok: true as const, value: draft };
+/** 초안을 보낼 값으로 바꾼다. 숫자 열의 초안만 친 글자라 검사하되, 저장된 값과 같으면 지금 범위를 벗어나도 바뀌지 않은 것으로 본다. */
+const checkDraft = (c: AggregateColumn, draft: unknown, saved: unknown) => {
+  if (c.type !== "number") return { ok: true as const, value: draft };
+  const text = draft as string;
+  if (text.trim() !== "" && Number(text) === saved) return { ok: true as const, value: saved };
+  return parseNumberText({ key: c.key, label: c.label, type: "number", min: c.min ?? undefined, max: c.max ?? undefined }, text);
+};
 
 /** 한 학생의 저장할 변경. problem이 있으면 보내지 않는다. */
 type Change = { cells: { rowId: string; key: string; value: unknown }[]; score?: number | null; problem?: string };
@@ -70,7 +74,7 @@ export function AggregatePanel({ course, templateId, aggregate }: Props) {
       for (const c of teacherCols) {
         const k = cellKey(row.key, c.key);
         if (row.rowId === null || !(k in cellDraft)) continue;
-        const checked = checkDraft(c, cellDraft[k]);
+        const checked = checkDraft(c, cellDraft[k], row.teacher[c.key]);
         if (!checked.ok) of(row.entryId).problem = checked.message;
         else if (!same(checked.value, row.teacher[c.key])) of(row.entryId).cells.push({ rowId: row.rowId, key: c.key, value: checked.value });
       }
@@ -197,7 +201,7 @@ export function AggregatePanel({ course, templateId, aggregate }: Props) {
     switch (c.type) {
       case "number": {
         const k = cellKey(row.key, c.key);
-        const invalid = k in cellDraft && !checkDraft(c, cellDraft[k]).ok;
+        const invalid = k in cellDraft && !checkDraft(c, cellDraft[k], row.teacher[c.key]).ok;
         return <SteadyInput type="text" inputMode="decimal" aria-label={label} aria-invalid={invalid || undefined} disabled={disabled} className={NUMBER_INPUT} value={value === null ? "" : String(value)} onChange={(text) => setCell(row, c, text)} />;
       }
       case "select":
