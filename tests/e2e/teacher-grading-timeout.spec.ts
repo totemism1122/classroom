@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { createTestDb } from "../db/helpers";
-import { ENTRY_URL, gradingSchema, neverAnswer, openGrading } from "./support/grading";
+import { ENTRY_URL, gradingSchema, neverAnswer, openGrading, timeOut } from "./support/grading";
 import { hydrated } from "./support/sheets";
 
 // 이슈 363: 점수 저장·채점 완료·재작성 허용은 답이 없어도 풀리고, 서버에서 처리됐는지 다시 읽어 확인한다.
@@ -71,13 +71,6 @@ async function gatewayError(page: Page, url: RegExp, method: string) {
     await route.fetch();
     await route.fulfill({ status: 502, body: "Bad Gateway" });
   });
-}
-
-/** `act`로 요청을 보내고 답이 오지 않은 채 쓰기 제한(15초)을 넘긴다. */
-async function timeOut(page: Page, held: { sent: Promise<void> }, act: () => Promise<unknown>) {
-  await act();
-  await held.sent;
-  await page.clock.fastForward(16_000);
 }
 
 /** 쓰기의 답도, 확인 읽기의 답도 오지 않는다. 쓰기는 서버에서 처리된다(`processed`가 false면 닿지도 않는다). */

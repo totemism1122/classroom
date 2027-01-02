@@ -14,7 +14,7 @@ const DEFAULT_WIDTH = 160;
 const INDEX_WIDTH = 96;
 const NOTE_WIDTH = 44;
 
-export type TeacherGridRow = { id: string; /** 화면의 번호 칸 */ number: string; /** 학생이 지운 행 */ removed: boolean; cells: Record<string, unknown> };
+export type TeacherGridRow = { id: string; /** 화면의 번호 칸 */ number: string; /** 학생이 지운 행 */ removed: boolean; /** 서버에 남은 것이 없는 지운 행(저장 전 편집만 보인다): 메모를 달 수 없다 */ gone?: boolean; cells: Record<string, unknown> };
 
 type Props = {
   /** 숨기지 않은 열(학생 열과 teacherOnly 열, 템플릿 순서) */
@@ -161,7 +161,7 @@ export function TeacherGrid({ columns, rows, teacherValue, notes, rejected, disa
                         type="button"
                         aria-label={`${label} 메모 ${body !== undefined ? "보기·고치기" : "달기"}`}
                         data-testid={body !== undefined ? "note-marker" : "note-add"}
-                        disabled={notesLocked}
+                        disabled={notesLocked || row.gone}
                         onClick={() => onOpenNote(row.id, c.key)}
                         className={`inline-flex min-h-touch min-w-touch shrink-0 items-center justify-center hover:bg-accent-soft ${body !== undefined ? "text-accent" : "text-fg-muted"}`}
                       >

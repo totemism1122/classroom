@@ -19,25 +19,27 @@ export const gradingSchema = {
   ],
 };
 
+const ONE_ROW = [{ id: "r1", cells: { memo: "사과" } }];
+
 /** 학생 `numbers`가 각자 제출한 표. 첫 학생의 엔트리를 돌려준다. */
-export async function seedSubmitted(courseId: string, schemaJson: object, numbers: number[] = [1]) {
+export async function seedSubmitted(courseId: string, schemaJson: object, numbers: number[] = [1], rows: object[] = ONE_ROW) {
   await addStudentsTo(courseId, numbers);
   const db = createTestDb();
   const template = await db.sheetTemplate.create({ data: { courseId, title: "집계 표", mode: "assessment", schemaJson, published: true } });
   const students = await db.student.findMany({ where: { courseId }, orderBy: { number: "asc" } });
   const entries = [];
   for (const student of students) {
-    entries.push(await db.sheetEntry.create({ data: { templateId: template.id, studentId: student.id, status: "submitted", dataJson: { rows: [{ id: "r1", cells: { memo: "사과" } }] }, lastSavedAt: new Date(), submittedAt: new Date() } }));
+    entries.push(await db.sheetEntry.create({ data: { templateId: template.id, studentId: student.id, status: "submitted", dataJson: { rows }, lastSavedAt: new Date(), submittedAt: new Date() } }));
   }
   await db.$disconnect();
   return { template, entry: entries[0] };
 }
 
 /** 학생 표 하나의 채점 화면을 연다. */
-export async function openGrading(page: Page, year: number, numbers: number[] = [1]) {
+export async function openGrading(page: Page, year: number, numbers: number[] = [1], { schema = gradingSchema, rows }: { schema?: object; rows?: object[] } = {}) {
   const teacher = await createTeacherAccount("active");
   const course = await createCourseFor(teacher.id, await ensureSchoolYear(year));
-  const { template, entry } = await seedSubmitted(course.id, gradingSchema, numbers);
+  const { template, entry } = await seedSubmitted(course.id, schema, numbers, rows);
   await loginAsTeacher(page, teacher);
   await page.goto(`/admin/courses/${course.id}/templates/${template.id}/entries/${entry.id}`);
   await hydrated(page);
@@ -59,4 +61,11 @@ export async function neverAnswer(page: Page, url: string | RegExp, processed = 
     arrived();
   });
   return { sent };
+}
+
+/** `act`로 요청을 보내고 답이 오지 않은 채 쓰기 제한(15초)을 넘긴다. 시계는 page.clock이 설치돼 있어야 한다. */
+export async function timeOut(page: Page, held: { sent: Promise<void> }, act: () => Promise<unknown>) {
+  await act();
+  await held.sent;
+  await page.clock.fastForward(16_000);
 }
