@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { SteadyTextarea } from "@/components/steady-textarea";
 import { putJson } from "@/lib/api-client";
 import { courseLabel } from "@/lib/format";
 import { useHydrated } from "@/lib/use-hydrated";
@@ -90,12 +91,12 @@ export function AiSettingsPanel({ course, initial }: Props) {
           <label htmlFor="ai-extra-prompt" className={LABEL}>
             교사 추가 지침
           </label>
-          <textarea
+          <SteadyTextarea
             id="ai-extra-prompt"
             rows={8}
             value={extraPrompt}
             disabled={locked}
-            onChange={(e) => setExtraPrompt(e.target.value)}
+            onChange={setExtraPrompt}
             aria-describedby="ai-extra-help ai-extra-count"
             className="w-full rounded border border-line-strong bg-bg px-3 py-2 disabled:bg-bg-subtle disabled:text-fg-muted"
           />

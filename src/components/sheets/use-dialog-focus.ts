@@ -21,7 +21,7 @@ export function useDialogFocus(onClose: () => void, initialFocus?: React.RefObje
     if (event.key === "Escape") return onClose();
     if (event.key !== "Tab" || !sectionRef.current) return;
     const items = Array.from(sectionRef.current.querySelectorAll<HTMLElement>(FOCUSABLE));
-    if (items.length === 0) return;
+    if (items.length === 0) return event.preventDefault(); // 모두 꺼진 동안 Tab이 뒤 화면으로 가지 않게
     const [first, last] = [items[0], items[items.length - 1]];
     const active = document.activeElement;
     if (event.shiftKey && (active === first || active === sectionRef.current)) {

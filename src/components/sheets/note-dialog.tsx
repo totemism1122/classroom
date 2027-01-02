@@ -29,12 +29,17 @@ type Props =
     });
 
 export function NoteDialog(props: Props) {
-  const { sectionRef, onKeyDown } = useDialogFocus(props.onClose);
   const [text, setText] = useState(props.mode === "edit" ? (props.note?.body ?? "") : "");
   const [busy, setBusy] = useState(false);
+  // 저장·삭제가 도는 동안에는 닫지 않는다: 늦게 온 답이 그때 쓰던 칸이나 새로 연 메모 창을 덮는다(이슈 241)
+  const close = () => {
+    if (!busy) props.onClose();
+  };
+  const { sectionRef, onKeyDown } = useDialogFocus(close);
   const [error, setError] = useState<string | null>(null);
 
   const run = async (action: () => Promise<string | null>) => {
+    sectionRef.current?.focus(); // 누른 단추가 꺼져도 초점(Esc·Tab)이 창 안에 남게
     setBusy(true);
     setError(null);
     const failure = await action();
@@ -45,7 +50,7 @@ export function NoteDialog(props: Props) {
 
   return (
     <div className="fixed inset-0 z-50" onKeyDown={onKeyDown}>
-      <button type="button" tabIndex={-1} aria-label="메모 창 닫기" className="absolute inset-0 bg-fg/40" onClick={props.onClose} />
+      <button type="button" tabIndex={-1} aria-label="메모 창 닫기" className="absolute inset-0 bg-fg/40" onClick={close} />
       <section ref={sectionRef} tabIndex={-1} role="dialog" aria-modal="true" aria-label={props.title} data-testid="note-dialog" className="outline-none absolute inset-x-0 top-0 mx-auto flex max-h-dvh max-w-reading flex-col gap-3 overflow-auto rounded-b border border-line bg-bg p-4 shadow-lg">
         <h2 className="font-semibold">{props.title}</h2>
         {props.mode === "view" ? (
@@ -90,7 +95,7 @@ export function NoteDialog(props: Props) {
                 )}
               </div>
               <div className="flex flex-wrap gap-3">
-                <button type="button" onClick={props.onClose} className={BTN}>
+                <button type="button" disabled={busy} onClick={props.onClose} className={BTN}>
                   닫기
                 </button>
                 <button type="button" disabled={props.disabled || busy || text.trim() === "" || text === props.note?.body} onClick={() => void run(() => props.onSave(text))} className={BTN_PRIMARY}>

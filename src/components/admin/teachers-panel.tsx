@@ -2,6 +2,7 @@
 
 import { Copy, KeyRound, Power, UserPlus } from "lucide-react";
 import { useCallback, useState } from "react";
+import { SteadyInput } from "@/components/steady-input";
 import { getJson, postEmpty, postJson } from "@/lib/api-client";
 import { formatSeoulDateTime } from "@/lib/format";
 import { useHydrated } from "@/lib/use-hydrated";
@@ -136,7 +137,7 @@ export function TeachersPanel({ initialTeachers, selfId }: Props) {
           <fieldset disabled={!hydrated} className="contents">
             <label className="flex flex-col gap-1">
               <span className={LABEL}>이메일</span>
-              <input type="email" required value={email} onChange={(event) => setEmail(event.target.value)} className={`${INPUT} w-72`} />
+              <SteadyInput type="email" required value={email} onChange={setEmail} className={`${INPUT} w-72`} />
             </label>
             <button type="submit" disabled={busy} className={BTN_PRIMARY}>
               <UserPlus aria-hidden className="size-5" />
